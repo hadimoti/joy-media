@@ -1,7 +1,18 @@
 import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  readSync,
+  statSync,
+} from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { Readable } from 'node:stream';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -20,14 +31,35 @@ const MAX_CHUNK_BYTES = 1024 * 1024;
 
 interface RenderRequest {
   readonly version: 1;
+  readonly kind: 'render';
   readonly databasePath: string;
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly preset: string;
 }
 
-function readRequest(requestPath: string): RenderRequest {
+interface VerifyExportRequest {
+  readonly version: 1;
+  readonly kind: 'verify-export';
+  readonly inputPath: string;
+}
+
+type HeadlessRequest = RenderRequest | VerifyExportRequest;
+
+function readRequest(requestPath: string): HeadlessRequest {
   const request: unknown = JSON.parse(readFileSync(requestPath, 'utf8'));
+  if (
+    request !== null &&
+    typeof request === 'object' &&
+    'version' in request &&
+    request.version === 1 &&
+    'kind' in request &&
+    request.kind === 'verify-export' &&
+    'inputPath' in request &&
+    typeof request.inputPath === 'string' &&
+    request.inputPath === resolve(request.inputPath)
+  )
+    return { version: 1, kind: 'verify-export', inputPath: request.inputPath };
   if (
     !request ||
     typeof request !== 'object' ||
@@ -50,6 +82,7 @@ function readRequest(requestPath: string): RenderRequest {
     throw new Error('Invalid offscreen render request.');
   return {
     version: 1,
+    kind: 'render',
     databasePath: request.databasePath,
     projectId: request.projectId,
     expectedRevision: request.expectedRevision,
@@ -88,6 +121,33 @@ function checkedVerification(value: unknown): Record<string, unknown> {
   return result;
 }
 
+function checkedExistingVerification(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object')
+    throw new Error('The decoded MP4 verification report is missing.');
+  const report = value as Record<string, unknown>;
+  const integerCounts = [
+    'durationUs',
+    'videoTrackCount',
+    'decodedVideoFrames',
+    'audioTrackCount',
+    'decodedAudioFrames',
+  ];
+  if (
+    report.container !== 'mp4' ||
+    !integerCounts.every(
+      (key) => Number.isSafeInteger(report[key]) && (report[key] as number) >= 0,
+    ) ||
+    (report.videoTrackCount as number) < 1 ||
+    (report.decodedVideoFrames as number) < 1 ||
+    !Array.isArray(report.videoTracks) ||
+    report.videoTracks.length !== report.videoTrackCount ||
+    !Array.isArray(report.audioTracks) ||
+    report.audioTracks.length !== report.audioTrackCount
+  )
+    throw new Error('The decoded MP4 verification report is invalid.');
+  return report;
+}
+
 /** Run before single-instance locking or reading Desktop's ordinary profile. */
 export function startHeadlessRender(requestArgument: string, rendererRoot: string): void {
   const requestPath = resolve(requestArgument);
@@ -110,17 +170,42 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     await writeFile(receiptPath, JSON.stringify(data), { flag: 'wx' }).catch(() => undefined);
     app.exit(code);
   };
-  const fail = (message: string) => settle({ version: 1, kind: 'error', message }, 1);
+  const fail = (message: string, code = 'renderer_failed') =>
+    settle({ version: 1, kind: 'error', code, message }, 1);
 
   void app
     .whenReady()
     .then(async () => {
       if (statSync(requestPath).size > 8192) throw new Error('Invalid offscreen render request.');
       const request = readRequest(requestPath);
-      const head = readSavedProjectHead(request.databasePath, request.projectId);
-      if (head === undefined) throw new Error('The saved project was not found.');
-      if (head.revision !== request.expectedRevision)
-        throw new Error('The saved project revision changed.');
+      let head: ReturnType<typeof readSavedProjectHead>;
+      if (request.kind === 'render') {
+        head = readSavedProjectHead(request.databasePath, request.projectId);
+        if (head === undefined) throw new Error('The saved project was not found.');
+        if (head.revision !== request.expectedRevision)
+          throw new Error('The saved project revision changed.');
+      } else {
+        head = undefined;
+        const inputStats = statSync(request.inputPath, { throwIfNoEntry: false });
+        const canonicalInput = realpathSync(request.inputPath);
+        if (
+          inputStats === undefined ||
+          !inputStats.isFile() ||
+          inputStats.size < 8 ||
+          canonicalInput !== request.inputPath
+        )
+          throw new Error('The MP4 input is unavailable or changed.');
+        const signature = Buffer.alloc(8);
+        const descriptor = openSync(request.inputPath, 'r');
+        try {
+          if (readSync(descriptor, signature, 0, signature.length, 0) !== signature.length)
+            throw new Error('The MP4 input signature is truncated.');
+        } finally {
+          closeSync(descriptor);
+        }
+        if (signature.toString('ascii', 4) !== 'ftyp')
+          throw new Error('The input does not have an MP4 ftyp signature.');
+      }
       const sandbox = session.fromPartition('joy-headless-render');
       sandbox.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
       sandbox.setPermissionCheckHandler(() => false);
@@ -136,7 +221,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         Promise<{ bytes: Uint8Array<ArrayBuffer>; mimeType: string } | undefined>
       >();
       async function loadAsset(id: string) {
-        if (!ID.test(id) || !head || !Object.hasOwn(head.bundle.visual.assets, id))
+        if (
+          request.kind !== 'render' ||
+          !ID.test(id) ||
+          head === undefined ||
+          !Object.hasOwn(head.bundle.visual.assets, id)
+        )
           return undefined;
         const expected = head.bundle.visual.assets[id];
         if (expected === undefined) return undefined;
@@ -198,6 +288,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             ? new Response(null, { status: 404 })
             : new Response(result.bytes, { headers: { 'content-type': result.mimeType } });
         }
+        if (url.pathname === '/headless-input.mp4' && request.kind === 'verify-export')
+          return headlessInputResponse(
+            request.inputPath,
+            input.method,
+            input.headers.get('range') ?? undefined,
+          );
         if (
           url.pathname !== '/headless-render.html' &&
           !/^\/assets\/[A-Za-z0-9._-]+$/.test(url.pathname)
@@ -240,7 +336,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       const hash = createHash('sha256');
       ipcMain.handle('joy.headless-render.request', (event) => {
         trusted(event);
-        return { bundle: head.bundle, preset: request.preset };
+        if (request.kind === 'verify-export')
+          return { kind: 'verify-export', inputUrl: '/headless-input.mp4' };
+        if (head === undefined) throw new Error('The saved project is unavailable.');
+        return { kind: 'render', bundle: head.bundle, preset: request.preset };
       });
       ipcMain.handle('joy.headless-render.append', async (event, bytes: ArrayBuffer) => {
         trusted(event);
@@ -264,7 +363,13 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       });
       ipcMain.handle('joy.headless-render.finish', (event, verification: unknown) => {
         trusted(event);
+        if (request.kind === 'verify-export') {
+          const report = checkedExistingVerification(verification);
+          void settle({ version: 1, kind: 'verified-export', verification: report }, 0);
+          return;
+        }
         if (outputBytes === 0 || appending) throw new Error('The encoded artifact is incomplete.');
+        if (head === undefined) throw new Error('The saved project disappeared during encoding.');
         const result = checkedVerification(verification);
         void settle(
           {
@@ -291,4 +396,43 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       await window.loadURL(RENDER_PAGE);
     })
     .catch((error: unknown) => fail(publicMessage(error)));
+}
+
+function headlessInputResponse(
+  path: string,
+  method: string,
+  rangeHeader: string | undefined,
+): Response {
+  const size = statSync(path).size;
+  const baseHeaders = {
+    'content-type': 'video/mp4',
+    'accept-ranges': 'bytes',
+    'cache-control': 'no-store',
+  };
+  if (method === 'HEAD')
+    return new Response(null, {
+      status: 200,
+      headers: { ...baseHeaders, 'content-length': String(size) },
+    });
+  if (method !== 'GET') return new Response(null, { status: 405 });
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  if (rangeHeader !== undefined) {
+    const match = /^bytes=(\d+)-(\d*)$/u.exec(rangeHeader);
+    if (match === null)
+      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+    start = Number(match[1]);
+    end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size)
+      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
+    status = 206;
+  }
+  const headers = {
+    ...baseHeaders,
+    'content-length': String(end - start + 1),
+    ...(status === 206 ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
+  };
+  const stream = createReadStream(path, { start, end });
+  return new Response(Readable.toWeb(stream) as ReadableStream, { status, headers });
 }

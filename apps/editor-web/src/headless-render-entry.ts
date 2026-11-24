@@ -1,9 +1,13 @@
 import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { renderHeadlessMp4 } from './headless-mp4-render.js';
+import { renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
+
+type HeadlessRequest =
+  | { readonly kind: 'render'; readonly bundle: ProjectDocumentBundle; readonly preset: string }
+  | { readonly kind: 'verify-export'; readonly inputUrl: string };
 
 interface HeadlessRenderBridge {
-  request(): Promise<{ readonly bundle: ProjectDocumentBundle; readonly preset: string }>;
+  request(): Promise<HeadlessRequest>;
   append(bytes: ArrayBuffer): Promise<void>;
   finish(verification: unknown): Promise<void>;
   fail(message: string): Promise<void>;
@@ -15,6 +19,14 @@ const bridge = (window as Window & { readonly joyHeadlessRender?: HeadlessRender
 async function run(transport: HeadlessRenderBridge): Promise<void> {
   try {
     const request = await transport.request();
+    if (request.kind === 'verify-export') {
+      const verification = await verifyExistingMp4(
+        new URL(request.inputUrl, window.location.href),
+        new AbortController().signal,
+      );
+      await transport.finish(verification);
+      return;
+    }
     const { blob, verification } = await renderHeadlessMp4({
       ...request,
       loadAsset: async (id, signal) => {

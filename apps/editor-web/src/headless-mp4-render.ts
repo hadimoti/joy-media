@@ -2,7 +2,15 @@ import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
 import { normalizePlaybackRate } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { ALL_FORMATS, AudioSampleSink, BlobSource, Input, VideoSampleSink } from 'mediabunny';
+import {
+  ALL_FORMATS,
+  AudioSampleSink,
+  BlobSource,
+  Input,
+  UrlSource,
+  VideoSampleSink,
+} from 'mediabunny';
+import type { InputAudioTrack, InputVideoTrack } from 'mediabunny';
 import { audioStateFromProject } from './timeline-presentation.js';
 import { prepareExportAudioChannels, selectExportAudioClips } from './export-audio.js';
 import { decodeExportAudioWindow } from './export-audio-window.js';
@@ -246,26 +254,8 @@ async function decodeCompleteMp4(
     )
       throw new Error('Encoded MP4 streams did not match the planned output.');
 
-    let decodedFrames = 0;
-    for await (const frame of new VideoSampleSink(video).samples()) {
-      try {
-        signal.throwIfAborted();
-        if (Math.abs(frame.timestamp - decodedFrames / manifest.frameRate) > 0.002)
-          throw new Error('Decoded video cadence did not match the planned output.');
-        decodedFrames += 1;
-      } finally {
-        frame.close();
-      }
-    }
-    let decodedAudioFrames = 0;
-    for await (const sample of new AudioSampleSink(audio).samples()) {
-      try {
-        signal.throwIfAborted();
-        decodedAudioFrames += sample.numberOfFrames;
-      } finally {
-        sample.close();
-      }
-    }
+    const decodedFrames = await decodeVideoTrack(video, signal, manifest.frameRate);
+    const decodedAudioFrames = await decodeAudioTrack(audio, signal);
     if (
       decodedFrames !== frameCount ||
       Math.abs((decodedAudioFrames / manifest.audio.sampleRate) * SECOND_US - manifest.durationUs) >
@@ -288,4 +278,136 @@ async function decodeCompleteMp4(
   } finally {
     input.dispose();
   }
+}
+
+export interface ExistingMp4Verification {
+  readonly container: 'mp4';
+  readonly durationUs: number;
+  readonly videoTrackCount: number;
+  readonly decodedVideoFrames: number;
+  readonly videoTracks: readonly {
+    readonly codec: string;
+    readonly width: number;
+    readonly height: number;
+    readonly decodedFrames: number;
+    readonly frameRate: number;
+  }[];
+  readonly audioTrackCount: number;
+  readonly decodedAudioFrames: number;
+  readonly audioTracks: readonly {
+    readonly codec: string;
+    readonly sampleRate: number;
+    readonly channels: number;
+    readonly decodedFrames: number;
+  }[];
+}
+
+/** Independently demux and fully decode an existing MP4 through Mediabunny/WebCodecs. */
+export async function verifyExistingMp4(
+  url: string | URL,
+  signal: AbortSignal,
+): Promise<ExistingMp4Verification> {
+  const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url) });
+  try {
+    const [format, videos, audios, duration] = await Promise.all([
+      input.getFormat(),
+      input.getVideoTracks(),
+      input.getAudioTracks(),
+      input.computeDuration(),
+    ]);
+    const durationUs = Math.round(duration * SECOND_US);
+    if (format.name.toLowerCase() !== 'mp4' || videos.length === 0 || durationUs <= 0)
+      throw new Error('The file is not a playable MP4 export.');
+
+    const videoTracks = [];
+    let decodedVideoFrames = 0;
+    for (const track of videos) {
+      signal.throwIfAborted();
+      const [codec, width, height] = await Promise.all([
+        track.getCodec(),
+        track.getDisplayWidth(),
+        track.getDisplayHeight(),
+      ]);
+      if (codec === null || width <= 0 || height <= 0)
+        throw new Error('An MP4 video track has invalid codec or dimensions.');
+      const decodedFrames = await decodeVideoTrack(track, signal);
+      if (decodedFrames === 0) throw new Error('An MP4 video track decoded no frames.');
+      decodedVideoFrames += decodedFrames;
+      videoTracks.push({
+        codec: codec === 'avc' ? 'h264' : codec,
+        width,
+        height,
+        decodedFrames,
+        frameRate: Math.round((decodedFrames / (durationUs / SECOND_US)) * 1000) / 1000,
+      });
+    }
+
+    const audioTracks = [];
+    let decodedAudioFrames = 0;
+    for (const track of audios) {
+      signal.throwIfAborted();
+      const [codec, sampleRate, channels] = await Promise.all([
+        track.getCodec(),
+        track.getSampleRate(),
+        track.getNumberOfChannels(),
+      ]);
+      if (codec === null || sampleRate <= 0 || channels <= 0)
+        throw new Error('An MP4 audio track has invalid codec or format.');
+      const decodedFrames = await decodeAudioTrack(track, signal);
+      decodedAudioFrames += decodedFrames;
+      audioTracks.push({
+        codec,
+        sampleRate,
+        channels,
+        decodedFrames,
+      });
+    }
+    return {
+      container: 'mp4',
+      durationUs,
+      videoTrackCount: videoTracks.length,
+      decodedVideoFrames,
+      videoTracks,
+      audioTrackCount: audioTracks.length,
+      decodedAudioFrames,
+      audioTracks,
+    };
+  } finally {
+    input.dispose();
+  }
+}
+
+async function decodeVideoTrack(
+  track: InputVideoTrack,
+  signal: AbortSignal,
+  expectedFrameRate?: number,
+): Promise<number> {
+  let decodedFrames = 0;
+  for await (const frame of new VideoSampleSink(track).samples()) {
+    try {
+      signal.throwIfAborted();
+      if (
+        expectedFrameRate !== undefined &&
+        Math.abs(frame.timestamp - decodedFrames / expectedFrameRate) > 0.002
+      )
+        throw new Error('Decoded video cadence did not match the planned output.');
+      decodedFrames += 1;
+    } finally {
+      frame.close();
+    }
+  }
+  return decodedFrames;
+}
+
+async function decodeAudioTrack(track: InputAudioTrack, signal: AbortSignal): Promise<number> {
+  let decodedAudioFrames = 0;
+  for await (const sample of new AudioSampleSink(track).samples()) {
+    try {
+      signal.throwIfAborted();
+      decodedAudioFrames += sample.numberOfFrames;
+    } finally {
+      sample.close();
+    }
+  }
+  return decodedAudioFrames;
 }

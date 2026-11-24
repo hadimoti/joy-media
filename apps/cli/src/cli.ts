@@ -12,6 +12,7 @@ import { handleQcCommand } from './commands/qc-cmd.js';
 import { handleRenderCommand } from './commands/render-cmd.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
+import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
   type CliOptionSpec,
   type ParsedCommandLine,
@@ -256,6 +257,15 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--allow-missing', 'Render even when a used clip has no file (it renders black and silent)'],
       ['--sqlite-path <path>', 'Project database'],
       ['--json', 'Newline-delimited JSON progress events'],
+    ],
+  },
+  verify: {
+    summary: 'Independent local MP4 export verification',
+    usage: 'joy-media verify export <file.mp4> [--json]',
+    subcommands: [['export <file.mp4>', 'Fully decode an existing MP4 and report stream facts']],
+    options: [['--json', 'One JSON verification report document on stdout']],
+    notes: [
+      'Runs the packaged offscreen decoder locally; does not mutate projects or call a model.',
     ],
   },
   qc: {
@@ -692,6 +702,8 @@ async function dispatchParsed(
         if (subArgs[0] === 'encode')
           return await handleRenderEncodeCommand(subArgs.slice(1), flags);
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
+      case 'verify':
+        return await handleVerifyExportCommand(subArgs, flags);
       case 'qc':
         return await handleQcCommand(subArgs, flags);
       case 'benchmark':
