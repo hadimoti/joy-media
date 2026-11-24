@@ -67,6 +67,12 @@ export interface ProjectHeadDetailedOutcome {
   readonly result: ProjectHeadSaveResult;
 }
 
+export type ProjectHeadDispatchGuard = (request: ProjectHeadWriteRequest) => boolean;
+export type ProjectHeadReceiptConfirmation = (
+  request: ProjectHeadWriteRequest,
+  receipt: ProjectHeadReceipt,
+) => boolean | Promise<boolean>;
+
 export interface ProjectHeadClientOptions {
   readonly transport: ProjectHeadTransport;
   readonly store: PendingProjectHeadStore;
@@ -146,7 +152,8 @@ export class ProjectHeadClient {
       readonly policyDigest: string;
       readonly operationDigest: string;
     },
-    shouldDispatch: () => boolean = () => true,
+    shouldDispatch: ProjectHeadDispatchGuard = () => true,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
   ): Promise<ProjectHeadDetailedOutcome> {
     const projectId = input.projectId;
     let serializedRequest: string;
@@ -189,12 +196,9 @@ export class ProjectHeadClient {
       } catch {
         return { request: frozenRequest, result: { kind: 'local-error' } };
       }
-      if (!this.#canContinue(shouldDispatch)) {
-        return { request: frozenRequest, result: { kind: 'cancelled' } };
-      }
       return {
         request: frozenRequest,
-        result: await this.#send(projectId, serializedRequest),
+        result: await this.#send(projectId, serializedRequest, shouldDispatch, confirmReceipt),
       };
     });
   }
@@ -206,7 +210,8 @@ export class ProjectHeadClient {
 
   resumePendingWithRequest(
     projectId: string,
-    shouldDispatch: () => boolean = () => true,
+    shouldDispatch: ProjectHeadDispatchGuard = () => true,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
   ): Promise<ProjectHeadDetailedOutcome> {
     if (!isProjectHeadProjectId(projectId)) {
       return Promise.resolve({ result: { kind: 'local-error' } });
@@ -222,32 +227,57 @@ export class ProjectHeadClient {
       if (!isStoredRequest(bytes, projectId))
         return { result: { kind: 'pending', reason: 'invalid-response' } };
       const request = JSON.parse(bytes) as ProjectHeadWriteRequest;
-      if (!this.#canContinue(shouldDispatch)) return { request, result: { kind: 'cancelled' } };
-      return { request, result: await this.#send(projectId, bytes) };
+      return {
+        request,
+        result: await this.#send(projectId, bytes, shouldDispatch, confirmReceipt),
+      };
     });
   }
 
-  #canContinue(check: () => boolean): boolean {
+  #canContinue(check: ProjectHeadDispatchGuard, request: ProjectHeadWriteRequest): boolean {
     try {
-      return check();
+      return check(request);
     } catch {
       return false;
     }
   }
 
-  #send(projectId: string, serializedRequest: string): Promise<ProjectHeadSaveResult> {
+  #send(
+    projectId: string,
+    serializedRequest: string,
+    shouldDispatch: ProjectHeadDispatchGuard,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
+  ): Promise<ProjectHeadSaveResult> {
     let request: ProjectHeadWriteRequest;
     try {
       request = JSON.parse(serializedRequest) as ProjectHeadWriteRequest;
     } catch {
       return Promise.resolve({ kind: 'pending', reason: 'invalid-response' });
     }
-    return Promise.resolve()
-      .then(() => this.options.transport.put(request))
+    // Keep the final request-aware fence check and actual bridge call in one
+    // synchronous continuation. No promise hop may open a writer-change gap.
+    if (!this.#canContinue(shouldDispatch, request)) return Promise.resolve({ kind: 'cancelled' });
+    let put: Promise<unknown>;
+    try {
+      put = this.options.transport.put(request);
+    } catch {
+      return Promise.resolve({ kind: 'pending', reason: 'transport' });
+    }
+    return Promise.resolve(put)
       .then(async (response) => {
         const result = validateWriteResponse(response, request);
         if (result.kind === 'saved') {
+          if (confirmReceipt !== undefined) {
+            try {
+              if (!(await confirmReceipt(request, result.receipt)))
+                return { kind: 'pending', reason: 'local-error' } as const;
+            } catch {
+              return { kind: 'pending', reason: 'local-error' } as const;
+            }
+          }
           try {
+            // A false result means another exact request now owns the slot;
+            // the accepted receipt remains valid and must not delete it.
             await this.options.store.remove(projectId, serializedRequest);
           } catch {
             return { kind: 'pending', reason: 'local-error' } as const;

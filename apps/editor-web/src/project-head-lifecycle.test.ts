@@ -9,7 +9,9 @@ import {
 } from './project-head-lifecycle.js';
 import type {
   ProjectHeadDetailedOutcome,
+  ProjectHeadDispatchGuard,
   ProjectHeadReadResult,
+  ProjectHeadReceiptConfirmation,
   ProjectHeadSaveResult,
   ProjectHeadWriteRequest,
 } from './project-head-client.js';
@@ -73,10 +75,12 @@ function receipt(request: ProjectHeadWriteRequest, revision: string): ProjectHea
 
 class MemoryStorage {
   readonly values = new Map<string, string>();
+  failWrites = false;
   getItem(key: string) {
     return this.values.get(key) ?? null;
   }
   setItem(key: string, value: string) {
+    if (this.failWrites) throw new Error('quota');
     this.values.set(key, value);
   }
 }
@@ -98,13 +102,52 @@ class FakeClient implements ProjectHeadLifecycleClient {
       ? { ...this.head, projectId }
       : this.head;
   }
-  async saveDetailed(input: Parameters<ProjectHeadLifecycleClient['saveDetailed']>[0]) {
+  async saveDetailed(
+    input: Parameters<ProjectHeadLifecycleClient['saveDetailed']>[0],
+    shouldDispatch: ProjectHeadDispatchGuard = () => true,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
+  ) {
     this.events.push('save');
     this.saves.push(input);
-    return this.saveResult(input);
+    const request = this.request(input);
+    if (!shouldDispatch(request)) return { request, result: { kind: 'cancelled' as const } };
+    const outcome = await this.saveResult(input);
+    if (outcome.result.kind === 'saved' && confirmReceipt !== undefined) {
+      try {
+        if (!(await confirmReceipt(request, outcome.result.receipt)))
+          return { request, result: { kind: 'pending' as const, reason: 'local-error' as const } };
+      } catch {
+        return { request, result: { kind: 'pending' as const, reason: 'local-error' as const } };
+      }
+    }
+    return outcome;
   }
-  async resumePendingWithRequest(_projectId: string) {
+  async resumePendingWithRequest(
+    _projectId: string,
+    shouldDispatch: ProjectHeadDispatchGuard = () => true,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
+  ) {
     this.events.push('resume');
+    if (this.pending.request !== undefined && !shouldDispatch(this.pending.request))
+      return { request: this.pending.request, result: { kind: 'cancelled' as const } };
+    if (
+      this.pending.result.kind === 'saved' &&
+      this.pending.request !== undefined &&
+      confirmReceipt !== undefined
+    ) {
+      try {
+        if (!(await confirmReceipt(this.pending.request, this.pending.result.receipt)))
+          return {
+            request: this.pending.request,
+            result: { kind: 'pending' as const, reason: 'local-error' as const },
+          };
+      } catch {
+        return {
+          request: this.pending.request,
+          result: { kind: 'pending' as const, reason: 'local-error' as const },
+        };
+      }
+    }
     return this.pending;
   }
   request(
@@ -122,7 +165,11 @@ class FakeClient implements ProjectHeadLifecycleClient {
   }
 }
 
-function lifecycle(client: FakeClient, storage = new MemoryStorage()) {
+function lifecycle(
+  client: FakeClient,
+  storage = new MemoryStorage(),
+  canPromoteLegacy?: (entry: ProjectCatalogEntry, bundle: ProjectDocumentBundle) => boolean,
+) {
   return {
     storage,
     controller: new ProjectHeadLifecycle({
@@ -131,6 +178,7 @@ function lifecycle(client: FakeClient, storage = new MemoryStorage()) {
       policyDigest: 'policy-v1',
       operationDigest: 'editor-save-v1',
       hashBundle: hash,
+      ...(canPromoteLegacy === undefined ? {} : { canPromoteLegacy }),
     }),
   };
 }
@@ -370,6 +418,123 @@ describe('DesktopProjectHeadLifecycle', () => {
       reason: 'local-unavailable',
     });
     expect(client.saves).toHaveLength(0);
+  });
+
+  it('does not promote a missing native head when a prior witness exists', async () => {
+    const project = entry();
+    const local = bundle(project, 'Draft');
+    const client = new FakeClient();
+    client.head = missing(project.id);
+    const storage = new MemoryStorage();
+    storage.setItem(
+      `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`,
+      JSON.stringify({
+        version: 1,
+        projectId: project.id,
+        revision: 'revision-previous',
+        bundleSha256: 'a'.repeat(64),
+      }),
+    );
+    const { controller } = lifecycle(client, storage);
+    await expect(controller.open(project, () => local)).resolves.toMatchObject({
+      kind: 'legacy-recovery',
+      reason: 'head-missing-with-witness',
+    });
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('does not promote a missing head when its witness is unreadable', async () => {
+    const project = entry();
+    const client = new FakeClient();
+    client.head = missing(project.id);
+    const storage = new MemoryStorage();
+    storage.setItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`, '{broken');
+    const { controller } = lifecycle(client, storage);
+    await expect(controller.open(project, () => bundle(project, 'Initial'))).resolves.toMatchObject(
+      {
+        kind: 'legacy-recovery',
+        reason: 'head-missing-with-witness',
+      },
+    );
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('refuses to replay a staged request from another trusted scope', async () => {
+    const project = entry();
+    const client = new FakeClient();
+    const staged = client.request({
+      projectId: project.id,
+      expectedRevision: null,
+      bundle: bundle(project, 'Staged'),
+      policyDigest: 'policy-v1',
+      operationDigest: 'editor-save-v1',
+    });
+    client.pending = receipt({ ...staged, policyDigest: 'unexpected-policy' }, 'saved-revision');
+    client.head = found(project.id, 'saved-revision', bundle(project, 'Staged'));
+    const { controller } = lifecycle(client);
+    await expect(controller.open(project, () => bundle(project, 'Staged'))).resolves.toMatchObject({
+      kind: 'pending',
+      result: { kind: 'cancelled' },
+    });
+    expect(client.events).toEqual(['resume']);
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('fails closed when same-revision witness digest disagrees with native head', async () => {
+    const project = entry();
+    const local = bundle(project, 'Draft');
+    const client = new FakeClient();
+    client.head = found(project.id, 'revision-2', bundle(project, 'Initial'));
+    const storage = new MemoryStorage();
+    storage.setItem(
+      `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`,
+      JSON.stringify({
+        version: 1,
+        projectId: project.id,
+        revision: 'revision-2',
+        bundleSha256: 'd'.repeat(64),
+      }),
+    );
+    const { controller } = lifecycle(client, storage);
+    await expect(controller.open(project, () => local)).resolves.toMatchObject({
+      kind: 'conflict',
+      headRevision: 'revision-2',
+      headBundle: bundle(project, 'Initial'),
+      localBundle: local,
+    });
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('does not null-promote when the legacy authority callback declines', async () => {
+    const project = entry();
+    const local = bundle(project, 'Initial');
+    const client = new FakeClient();
+    client.head = missing(project.id);
+    const { controller } = lifecycle(client, new MemoryStorage(), () => false);
+    await expect(
+      controller.open(
+        project,
+        () => local,
+        () => true,
+      ),
+    ).resolves.toMatchObject({ kind: 'legacy-recovery', reason: 'legacy-authority-unconfirmed' });
+    expect(client.saves).toHaveLength(0);
+  });
+
+  it('retains pending receipt when durable witness confirmation fails', async () => {
+    const project = entry();
+    const client = new FakeClient();
+    client.head = missing(project.id);
+    const storage = new MemoryStorage();
+    storage.failWrites = true;
+    const { controller } = lifecycle(client, storage);
+    await expect(controller.open(project, () => bundle(project, 'Initial'))).resolves.toMatchObject(
+      {
+        kind: 'pending',
+        result: { kind: 'pending', reason: 'local-error' },
+      },
+    );
+    expect(storage.getItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`)).toBeNull();
   });
 
   it('ignores a corrupt witness and refuses to overwrite a different native head', async () => {

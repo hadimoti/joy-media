@@ -181,6 +181,103 @@ describe('ProjectHeadClient', () => {
     expect(sent).toBe(0);
   });
 
+  it('runs the request-aware fence synchronously at the transport call boundary', async () => {
+    const order: string[] = [];
+    const store = memoryStore();
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) => {
+        order.push(`put:${request.projectId}`);
+        return saved(request as unknown as Record<string, unknown>, 'revision-1');
+      }),
+      createRequestKey: () => 'request-boundary',
+    });
+    const result = await client.saveDetailed(
+      {
+        projectId: 'catalog-boundary',
+        expectedRevision: null,
+        bundle: bundle('Boundary'),
+        policyDigest: 'policy-v1',
+        operationDigest: 'op-v1',
+      },
+      (request) => {
+        order.push(`guard:${request.requestKey}`);
+        return request.policyDigest === 'policy-v1';
+      },
+    );
+    expect(result.result.kind).toBe('saved');
+    expect(order).toEqual(['guard:request-boundary', 'put:catalog-boundary']);
+  });
+
+  it('keeps the exact staged request when receipt confirmation is not durable', async () => {
+    const store = memoryStore();
+    let stagedBytes: string | undefined;
+    const innerStage = store.stage;
+    store.stage = async (projectId, bytes) => {
+      stagedBytes = bytes;
+      return innerStage(projectId, bytes);
+    };
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) =>
+        saved(request as unknown as Record<string, unknown>, 'revision-1'),
+      ),
+      createRequestKey: () => 'request-confirm',
+    });
+    const result = await client.saveDetailed(
+      {
+        projectId: 'catalog-confirm',
+        expectedRevision: null,
+        bundle: bundle('Confirm'),
+        policyDigest: 'p',
+        operationDigest: 'o',
+      },
+      () => true,
+      async (_request, receiptValue) => {
+        expect(receiptValue.resultingRevision).toBe('revision-1');
+        expect(store.values.get('catalog-confirm')).toBe(stagedBytes);
+        return false;
+      },
+    );
+    expect(result.result).toEqual({ kind: 'pending', reason: 'local-error' });
+    expect(store.values.get('catalog-confirm')).toBe(stagedBytes);
+  });
+
+  it('preserves exact pending bytes when request-aware dispatch is denied on replay', async () => {
+    const store = memoryStore();
+    const first = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        throw new Error('offline');
+      }),
+      createRequestKey: () => 'request-denied',
+    });
+    await first.save({
+      projectId: 'catalog-denied',
+      expectedRevision: null,
+      bundle: bundle('Frozen'),
+      policyDigest: 'policy-v1',
+      operationDigest: 'op-v1',
+    });
+    const original = store.values.get('catalog-denied');
+    let sends = 0;
+    const restarted = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        sends += 1;
+        return {};
+      }),
+    });
+    const outcome = await restarted.resumePendingWithRequest(
+      'catalog-denied',
+      (request) => request.policyDigest === 'different-policy',
+    );
+    expect(outcome.result).toEqual({ kind: 'cancelled' });
+    expect(outcome.request?.requestKey).toBe('request-denied');
+    expect(store.values.get('catalog-denied')).toBe(original);
+    expect(sends).toBe(0);
+  });
+
   it('queues writes per project in call order and freezes each bundle before awaiting', async () => {
     const store = memoryStore();
     const order: string[] = [];

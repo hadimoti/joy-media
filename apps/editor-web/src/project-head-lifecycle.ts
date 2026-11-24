@@ -3,8 +3,12 @@ import type { ProjectCatalogEntry } from './project-catalog.js';
 import { isProjectHeadBundle, isProjectHeadProjectId } from './project-head-client.js';
 import type {
   ProjectHeadDetailedOutcome,
+  ProjectHeadDispatchGuard,
+  ProjectHeadReceiptConfirmation,
   ProjectHeadReadResult,
   ProjectHeadSaveResult,
+  ProjectHeadWriteRequest,
+  ProjectHeadReceipt,
 } from './project-head-client.js';
 
 export const PROJECT_HEAD_BINDING_KEY_PREFIX = 'joy-media.project-head-binding.v1:';
@@ -21,11 +25,13 @@ export interface ProjectHeadLifecycleClient {
       readonly policyDigest: string;
       readonly operationDigest: string;
     },
-    shouldDispatch?: () => boolean,
+    shouldDispatch?: ProjectHeadDispatchGuard,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
   ): Promise<ProjectHeadDetailedOutcome>;
   resumePendingWithRequest(
     projectId: string,
-    shouldDispatch?: () => boolean,
+    shouldDispatch?: ProjectHeadDispatchGuard,
+    confirmReceipt?: ProjectHeadReceiptConfirmation,
   ): Promise<ProjectHeadDetailedOutcome>;
 }
 
@@ -55,7 +61,8 @@ export type ProjectHeadLifecycleOpenResult =
   | {
       readonly kind: 'legacy-recovery';
       readonly projectId: string;
-      readonly reason: 'local-unavailable';
+      readonly reason:
+        'local-unavailable' | 'head-missing-with-witness' | 'legacy-authority-unconfirmed';
     }
   | { readonly kind: 'pending'; readonly projectId: string; readonly result: ProjectHeadSaveResult }
   | {
@@ -80,6 +87,10 @@ export interface ProjectHeadLifecycleOptions {
   readonly policyDigest: string;
   readonly operationDigest: string;
   readonly hashBundle?: (bundle: ProjectDocumentBundle) => Promise<string>;
+  readonly canPromoteLegacy?: (
+    entry: ProjectCatalogEntry,
+    bundle: ProjectDocumentBundle,
+  ) => boolean | Promise<boolean>;
 }
 
 interface ProjectHeadWitness {
@@ -125,8 +136,25 @@ export class ProjectHeadLifecycle {
     // Settle any exact prior write before consulting current native authority.
     let pending: ProjectHeadDetailedOutcome;
     try {
-      pending = await this.options.client.resumePendingWithRequest(projectId, () =>
-        this.#writerIsCurrent(generation, isWriterCurrent),
+      pending = await this.options.client.resumePendingWithRequest(
+        projectId,
+        (request) => this.#requestIsInScope(entry, request, generation, isWriterCurrent),
+        async (request, receipt) => {
+          if (!this.#receiptMatchesRequest(projectId, request, receipt)) return false;
+          const digest = await this.#hashBundle(request.bundle);
+          if (
+            !isSha256(digest) ||
+            !this.#requestIsInScope(entry, request, generation, isWriterCurrent)
+          )
+            return false;
+          this.#writeWitness({
+            version: 1,
+            projectId,
+            revision: receipt.resultingRevision,
+            bundleSha256: digest,
+          });
+          return true;
+        },
       );
     } catch {
       return { kind: 'error', projectId, reason: 'head-read' };
@@ -256,13 +284,20 @@ export class ProjectHeadLifecycle {
       return this.#cancelled(projectId, generation);
 
     let witness: ProjectHeadWitness | undefined;
+    let witnessState: 'absent' | 'valid' | 'invalid';
     try {
-      witness = this.#readWitness(projectId);
+      const read = this.#readWitness(projectId);
+      witness = read.kind === 'valid' ? read.witness : undefined;
+      witnessState = read.kind;
     } catch {
       return { kind: 'error', projectId, reason: 'marker-storage' };
     }
 
     if (head.kind === 'missing') {
+      if (witnessState !== 'absent') {
+        this.#active.mode = 'recovery';
+        return { kind: 'legacy-recovery', projectId, reason: 'head-missing-with-witness' };
+      }
       if (localBundle === undefined) {
         this.#active.mode = 'recovery';
         return { kind: 'legacy-recovery', projectId, reason: 'local-unavailable' };
@@ -281,6 +316,20 @@ export class ProjectHeadLifecycle {
       return { kind: 'error', projectId, reason: 'invalid-head' };
     }
     if (!isSha256(headHash)) return { kind: 'error', projectId, reason: 'invalid-head' };
+    if (
+      witnessState === 'valid' &&
+      witness?.revision === head.revision &&
+      witness.bundleSha256 !== headHash
+    ) {
+      this.#active.mode = 'conflict';
+      return {
+        kind: 'conflict',
+        projectId,
+        headRevision: head.revision,
+        headBundle: head.bundle,
+        ...(localBundle === undefined ? {} : { localBundle }),
+      };
+    }
     let localHash: string | undefined;
     if (localBundle !== undefined) {
       try {
@@ -316,7 +365,11 @@ export class ProjectHeadLifecycle {
       };
     }
 
-    if (witness?.revision === head.revision) {
+    if (
+      witnessState === 'valid' &&
+      witness?.revision === head.revision &&
+      witness.bundleSha256 === headHash
+    ) {
       this.#active.mode = 'local-draft';
       this.#active.baseRevision = head.revision;
       this.#active.confirmedSha256 = headHash;
@@ -370,6 +423,26 @@ export class ProjectHeadLifecycle {
       return { kind: 'saved', revision: active.baseRevision };
     }
     let outcome: ProjectHeadDetailedOutcome;
+    const isRequestAllowed = (request: ProjectHeadWriteRequest): boolean =>
+      this.#writerIsCurrent(active.generation, isWriterCurrent) &&
+      this.#requestMatchesSave(active.entry, request, expectedRevision, frozenBundle);
+    const confirmReceipt = (
+      request: ProjectHeadWriteRequest,
+      receipt: ProjectHeadReceipt,
+    ): boolean => {
+      if (
+        !isRequestAllowed(request) ||
+        !this.#receiptMatchesRequest(active.entry.id, request, receipt)
+      )
+        return false;
+      this.#writeWitness({
+        version: 1,
+        projectId: active.entry.id,
+        revision: receipt.resultingRevision,
+        bundleSha256: digest,
+      });
+      return true;
+    };
     try {
       outcome = await this.options.client.saveDetailed(
         {
@@ -379,7 +452,8 @@ export class ProjectHeadLifecycle {
           policyDigest: this.options.policyDigest,
           operationDigest: this.options.operationDigest,
         },
-        () => this.#writerIsCurrent(active.generation, isWriterCurrent),
+        isRequestAllowed,
+        confirmReceipt,
       );
     } catch {
       active.mode = 'recovery';
@@ -446,6 +520,20 @@ export class ProjectHeadLifecycle {
     const projectId = entry.id;
     if (!this.#writerIsCurrent(generation, isWriterCurrent))
       return this.#cancelled(projectId, generation);
+    if (this.options.canPromoteLegacy !== undefined) {
+      let allowed: boolean;
+      try {
+        allowed = await this.options.canPromoteLegacy(entry, bundle);
+      } catch {
+        allowed = false;
+      }
+      if (!this.#writerIsCurrent(generation, isWriterCurrent))
+        return this.#cancelled(projectId, generation);
+      if (!allowed) {
+        this.#active!.mode = 'recovery';
+        return { kind: 'legacy-recovery', projectId, reason: 'legacy-authority-unconfirmed' };
+      }
+    }
     let digest: string;
     try {
       digest = await this.#hashBundle(bundle);
@@ -456,6 +544,23 @@ export class ProjectHeadLifecycle {
     if (!this.#writerIsCurrent(generation, isWriterCurrent))
       return this.#cancelled(projectId, generation);
     let outcome: ProjectHeadDetailedOutcome;
+    const isRequestAllowed = (request: ProjectHeadWriteRequest): boolean =>
+      this.#writerIsCurrent(generation, isWriterCurrent) &&
+      this.#requestMatchesSave(entry, request, null, bundle);
+    const confirmReceipt = (
+      request: ProjectHeadWriteRequest,
+      receipt: ProjectHeadReceipt,
+    ): boolean => {
+      if (!isRequestAllowed(request) || !this.#receiptMatchesRequest(projectId, request, receipt))
+        return false;
+      this.#writeWitness({
+        version: 1,
+        projectId,
+        revision: receipt.resultingRevision,
+        bundleSha256: digest,
+      });
+      return true;
+    };
     try {
       outcome = await this.options.client.saveDetailed(
         {
@@ -465,7 +570,8 @@ export class ProjectHeadLifecycle {
           policyDigest: this.options.policyDigest,
           operationDigest: this.options.operationDigest,
         },
-        () => this.#writerIsCurrent(generation, isWriterCurrent),
+        isRequestAllowed,
+        confirmReceipt,
       );
     } catch {
       this.#active!.mode = 'recovery';
@@ -505,10 +611,17 @@ export class ProjectHeadLifecycle {
     return { kind: 'promoted', projectId, revision: outcome.result.receipt.resultingRevision };
   }
 
-  #readWitness(projectId: string): ProjectHeadWitness | undefined {
+  #readWitness(projectId: string):
+    | { readonly kind: 'absent' }
+    | { readonly kind: 'invalid' }
+    | {
+        readonly kind: 'valid';
+        readonly witness: ProjectHeadWitness;
+      } {
     const raw = this.options.storage.getItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${projectId}`);
-    if (raw === null || new TextEncoder().encode(raw).byteLength > MAX_BINDING_MARKER_BYTES)
-      return undefined;
+    if (raw === null) return { kind: 'absent' };
+    if (new TextEncoder().encode(raw).byteLength > MAX_BINDING_MARKER_BYTES)
+      return { kind: 'invalid' };
     try {
       const value: unknown = JSON.parse(raw);
       if (
@@ -518,16 +631,64 @@ export class ProjectHeadLifecycle {
         !isRevision(value.revision) ||
         !isSha256(value.bundleSha256)
       )
-        return undefined;
+        return { kind: 'invalid' };
       return {
-        version: 1,
-        projectId,
-        revision: value.revision,
-        bundleSha256: value.bundleSha256,
+        kind: 'valid',
+        witness: {
+          version: 1,
+          projectId,
+          revision: value.revision,
+          bundleSha256: value.bundleSha256,
+        },
       };
     } catch {
-      return undefined;
+      return { kind: 'invalid' };
     }
+  }
+
+  #requestIsInScope(
+    entry: ProjectCatalogEntry,
+    request: ProjectHeadWriteRequest,
+    generation: number,
+    isWriterCurrent: () => boolean,
+  ): boolean {
+    return (
+      this.#writerIsCurrent(generation, isWriterCurrent) &&
+      request.projectId === entry.id &&
+      request.policyDigest === this.options.policyDigest &&
+      request.operationDigest === this.options.operationDigest &&
+      isProjectHeadBundle(request.bundle) &&
+      bundleMatchesCatalog(entry, request.bundle)
+    );
+  }
+
+  #requestMatchesSave(
+    entry: ProjectCatalogEntry,
+    request: ProjectHeadWriteRequest,
+    expectedRevision: string | null,
+    bundle: ProjectDocumentBundle,
+  ): boolean {
+    return (
+      request.projectId === entry.id &&
+      request.expectedRevision === expectedRevision &&
+      request.policyDigest === this.options.policyDigest &&
+      request.operationDigest === this.options.operationDigest &&
+      bundleMatchesCatalog(entry, request.bundle) &&
+      JSON.stringify(request.bundle) === JSON.stringify(bundle)
+    );
+  }
+
+  #receiptMatchesRequest(
+    projectId: string,
+    request: ProjectHeadWriteRequest,
+    receipt: ProjectHeadReceipt,
+  ): boolean {
+    return (
+      request.projectId === projectId &&
+      receipt.projectId === projectId &&
+      receipt.baseRevision === request.expectedRevision &&
+      isRevision(receipt.resultingRevision)
+    );
   }
 
   #writeWitness(witness: ProjectHeadWitness): void {
