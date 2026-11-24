@@ -133,7 +133,7 @@ const OPERATION_EVIDENCE: Readonly<
   'transition.addAtJunction': {
     id: 'joy-code.transition-compiler',
     status: 'verified',
-    source: 'apps/editor-web/src/joy-code-transition-operations.ts',
+    source: 'packages/agent-tools/src/joy-code-transition-operations.ts',
     tests: ['apps/editor-web/src/joy-code-transition-operations.test.ts'],
   },
   'transition.remove': {

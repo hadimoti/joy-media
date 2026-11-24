@@ -525,6 +525,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a source-continuous asset split',
       ],
       [
+        'prepare transition.addAtJunction <outgoing-id> <incoming-id> --track <id> --duration <seconds>',
+        'Prepare an adjacent root-track dissolve',
+      ],
+      [
         'prepare timeline.removeClip --clip <id> --track <id> [--ripple]',
         'Prepare a scoped clip removal',
       ],

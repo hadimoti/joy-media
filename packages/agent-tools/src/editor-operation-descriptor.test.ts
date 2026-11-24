@@ -65,6 +65,7 @@ describe('JOY editor operation discovery descriptor', () => {
       'timeline.removeClip',
       'timeline.splitClip',
       'timeline.trimClip',
+      'transition.addAtJunction',
     ]);
     expect(descriptor.deliveryCli.find(({ id }) => id === 'render.encode-mp4')?.example).toContain(
       'render encode --project <catalog-id>',
@@ -186,6 +187,23 @@ describe('JOY editor operation discovery descriptor', () => {
     );
     expect(routes.find((entry) => entry.id === 'caption.splitCue')?.preparedCli.undo).toContain(
       'edit undo <plan.json>',
+    );
+  });
+
+  it('discovers the saved-root dissolve route and its exact scope', () => {
+    const transition = createJoyEditorOperationDescriptor().operations.find(
+      (entry) => entry.id === 'transition.addAtJunction',
+    );
+    expect(transition?.availability.deterministicCli).toBe('prepared-native');
+    expect(transition?.preparedCli).toMatchObject({
+      scope: 'saved-native-project',
+      coverage:
+        'The gl:fade dissolve between adjacent ordinary visual assets on the saved root track.',
+      apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
+      undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+    });
+    expect(transition?.preparedCli?.prepare).toContain(
+      'edit prepare transition.addAtJunction <outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds>',
     );
   });
 });

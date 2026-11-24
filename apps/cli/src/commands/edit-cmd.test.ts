@@ -268,7 +268,687 @@ function bundleWithRenamedRootMovieClip(
   };
   return { ...bundle, timeline, visual };
 }
+
+function adjacentDissolveBundle(
+  bundle: ProjectDocumentBundle,
+  incomingKind: 'video' | 'image' = 'video',
+): ProjectDocumentBundle {
+  const renamed = bundleWithRenamedRootMovieClip(bundle, 'fade-out');
+  const incoming = {
+    id: 'fade-in',
+    kind: 'video' as const,
+    assetId: incomingKind === 'image' ? 'image-source' : 'movie-source',
+    startUs: 5_000_000,
+    durationUs: 3_000_000,
+    sourceInUs: 0,
+  };
+  const rootTimeline = renamed.timeline.compositions.root!;
+  const rootVisual = renamed.visual.compositions.root!;
+  const imageObject = {
+    id: 'fade-in-image',
+    kind: 'image' as const,
+    assetId: incoming.assetId,
+    transform: {
+      x: 0,
+      y: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    },
+  };
+  const clips = rootTimeline.tracks.map((track) =>
+    track.id === 'movie-track' ? { ...track, clips: [...track.clips, incoming] } : track,
+  );
+  return {
+    ...renamed,
+    timeline: {
+      ...renamed.timeline,
+      compositions: {
+        ...renamed.timeline.compositions,
+        root: { ...rootTimeline, tracks: clips },
+      },
+    },
+    visual: {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: {
+          ...rootVisual,
+          tracks: rootVisual.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, clips: [] } : track,
+          ),
+        },
+      },
+      assets:
+        incomingKind === 'image'
+          ? {
+              ...renamed.visual.assets,
+              'image-source': {
+                id: 'image-source',
+                kind: 'image',
+                displayName: 'Published still',
+                descriptor: { mimeType: 'image/png' },
+              },
+            }
+          : renamed.visual.assets,
+      visualObjects:
+        incomingKind === 'image'
+          ? { ...renamed.visual.visualObjects, [imageObject.id]: imageObject }
+          : renamed.visual.visualObjects,
+      pluginData:
+        incomingKind === 'image'
+          ? {
+              ...renamed.visual.pluginData,
+              'joy.clipObjects': { 'fade-in': imageObject.id },
+            }
+          : renamed.visual.pluginData,
+      universalTimeline: {
+        ...renamed.visual.universalTimeline!,
+        items: [
+          ...renamed.visual.universalTimeline!.items,
+          {
+            id: incoming.id,
+            compositionId: 'root',
+            trackId: 'movie-track',
+            elementKind: incomingKind,
+            startUs: incoming.startUs,
+            durationUs: incoming.durationUs,
+            source:
+              incomingKind === 'image'
+                ? { kind: 'object' as const, id: imageObject.id }
+                : { kind: 'asset' as const, id: incoming.assetId },
+            ...(incomingKind === 'video' ? { sourceInUs: incoming.sourceInUs } : {}),
+            withinTrackOrder: 2,
+          },
+        ],
+      },
+    },
+  };
+}
+
+function desktopLegacyStillDissolveBundle(bundle: ProjectDocumentBundle): ProjectDocumentBundle {
+  const pair = adjacentDissolveBundle(bundle, 'image');
+  const imageControllerId = 'media-controller-fade-in';
+  const imageController = {
+    id: imageControllerId,
+    kind: 'image' as const,
+    assetId: 'image-source',
+    transform: {
+      x: 0,
+      y: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    },
+  };
+  const visualRoot = pair.visual.compositions.root!;
+  return {
+    ...pair,
+    visual: {
+      ...pair.visual,
+      compositions: {
+        ...pair.visual.compositions,
+        root: {
+          ...visualRoot,
+          // A fresh v1 Desktop creative can have only a caption row. The Classic
+          // root timeline's visual row remains authoritative in that case.
+          tracks: visualRoot.tracks.filter((track) => track.id !== 'movie-track'),
+        },
+      },
+      visualObjects: {
+        ...pair.visual.visualObjects,
+        [imageControllerId]: imageController,
+      },
+      pluginData: {
+        ...pair.visual.pluginData,
+        'joy.clipObjects': {
+          ...((pair.visual.pluginData['joy.clipObjects'] as Record<string, string> | undefined) ??
+            {}),
+          'fade-in': imageControllerId,
+        },
+        'joy.clipMediaKinds': {
+          'fade-in': 'image',
+        },
+      },
+      universalTimeline: {
+        ...pair.visual.universalTimeline!,
+        items: pair.visual.universalTimeline!.items.map((item) =>
+          item.id === 'fade-in'
+            ? {
+                ...item,
+                elementKind: 'video' as const,
+                source: { kind: 'asset' as const, id: 'image-source' },
+                sourceInUs: 0,
+              }
+            : item,
+        ),
+      },
+    },
+  };
+}
+
 describe('native edit command', () => {
+  it('prepares and applies an exact root-track dissolve and supports receipt replay and undo', async () => {
+    const beforeSeed = store.readHead(projectId)!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-dissolve-pair',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-dissolve-pair',
+      bundle: adjacentDissolveBundle(beforeSeed.bundle, 'image'),
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+
+    const prepared = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value.operation).toMatchObject({
+      kind: 'transition.addAtJunction',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      outgoingClipId: 'fade-out',
+      incomingClipId: 'fade-in',
+      transitionId: 'gl:fade',
+      durationUs: 400_000,
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    expect(saved.bundle.timeline).toEqual(before.bundle.timeline);
+    expect(saved.bundle.visual).toEqual({
+      ...before.bundle.visual,
+      transitions: [
+        {
+          id: `transition-${prepared.value.requestKey}-0`,
+          trackId: 'movie-track',
+          leftClipId: 'fade-out',
+          rightClipId: 'fade-in',
+          type: 'gl:fade',
+          durationUs: 400_000,
+        },
+      ],
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect(await invoke(['undo', planFile, '--apply'])).toMatchObject({ code: 0 });
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
+  it('accepts the saved Classic visual row for Desktop legacy stills without a creative row or deck', async () => {
+    const current = store.readHead(projectId)!;
+    const bundle = desktopLegacyStillDissolveBundle(current.bundle);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-desktop-legacy-still-dissolve',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-legacy-still-dissolve',
+      bundle,
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+
+    const result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.value.operation).toMatchObject({
+      kind: 'transition.addAtJunction',
+      outgoingClipId: 'fade-out',
+      incomingClipId: 'fade-in',
+      trackId: 'movie-track',
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it('accepts the canonical CLI image element bound directly to its published asset', async () => {
+    const current = store.readHead(projectId)!;
+    const pair = adjacentDissolveBundle(current.bundle, 'image');
+    const canonicalStill = {
+      ...pair,
+      visual: {
+        ...pair.visual,
+        universalTimeline: {
+          ...pair.visual.universalTimeline!,
+          items: pair.visual.universalTimeline!.items.map((item) =>
+            item.id === 'fade-in'
+              ? {
+                  ...item,
+                  elementKind: 'image' as const,
+                  source: { kind: 'asset' as const, id: 'image-source' },
+                }
+              : item,
+          ),
+        },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-cli-canonical-image-dissolve',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-cli-canonical-image-dissolve',
+      bundle: canonicalStill,
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(result.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it.each(['native-only', 'universal-only'] as const)(
+    'refuses an overlapping third clip present in the %s dissolve projection',
+    async (projection) => {
+      const current = store.readHead(projectId)!;
+      const pair = adjacentDissolveBundle(current.bundle, 'video');
+      const thirdClip = {
+        id: 'third-overlap',
+        kind: 'video' as const,
+        assetId: 'movie-source',
+        startUs: 4_900_000,
+        durationUs: 1_000_000,
+        sourceInUs: 0,
+      };
+      const bundle = {
+        ...pair,
+        timeline: {
+          ...pair.timeline,
+          compositions: {
+            ...pair.timeline.compositions,
+            root: {
+              ...pair.timeline.compositions.root!,
+              tracks: pair.timeline.compositions.root!.tracks.map((track) =>
+                track.id === 'movie-track' && projection === 'native-only'
+                  ? { ...track, clips: [...track.clips, thirdClip] }
+                  : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...pair.visual,
+          universalTimeline: {
+            ...pair.visual.universalTimeline!,
+            items:
+              projection === 'universal-only'
+                ? [
+                    ...pair.visual.universalTimeline!.items,
+                    {
+                      id: thirdClip.id,
+                      compositionId: 'root',
+                      trackId: 'movie-track',
+                      elementKind: 'video' as const,
+                      startUs: thirdClip.startUs,
+                      durationUs: thirdClip.durationUs,
+                      source: { kind: 'asset' as const, id: thirdClip.assetId },
+                      sourceInUs: thirdClip.sourceInUs,
+                      withinTrackOrder: 3,
+                    },
+                  ]
+                : pair.visual.universalTimeline!.items,
+          },
+        },
+      };
+      const seeded = store.commit({
+        projectId,
+        requestKey: 'seed-overlapping-dissolve-neighbor',
+        expectedRevision: baseRevision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-overlapping-dissolve-neighbor',
+        bundle,
+      });
+      baseRevision = seeded.resultingRevision;
+      const before = store.readHead(projectId)!;
+      const result = await invoke([
+        'prepare',
+        'transition.addAtJunction',
+        'fade-out',
+        'fade-in',
+        '--track',
+        'movie-track',
+        '--duration',
+        '0.4',
+      ]);
+      expect(result.code).toBe(2);
+      expect(result.value).toMatchObject({
+        type: 'error',
+        code: 'EDIT_TRANSITION_JUNCTION_INVALID',
+      });
+      expect(store.readHead(projectId)).toEqual(before);
+    },
+  );
+
+  it.each(['foreign-controller', 'wrong-media-kind'] as const)(
+    'refuses a Desktop still with a forged %s binding',
+    async (forgery) => {
+      const current = store.readHead(projectId)!;
+      const legacyStill = desktopLegacyStillDissolveBundle(current.bundle);
+      const visual = legacyStill.visual;
+      const forged = {
+        ...legacyStill,
+        visual: {
+          ...visual,
+          pluginData: {
+            ...visual.pluginData,
+            ...(forgery === 'foreign-controller'
+              ? { 'joy.clipObjects': { 'fade-in': 'foreign-image-controller' } }
+              : { 'joy.clipMediaKinds': { 'fade-in': 'video' } }),
+          },
+          ...(forgery === 'foreign-controller'
+            ? {
+                visualObjects: {
+                  ...visual.visualObjects,
+                  'foreign-image-controller': {
+                    ...visual.visualObjects['media-controller-fade-in']!,
+                    id: 'foreign-image-controller',
+                  },
+                },
+              }
+            : {}),
+        },
+      };
+      const seeded = store.commit({
+        projectId,
+        requestKey: 'seed-forged-desktop-still-binding',
+        expectedRevision: baseRevision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-forged-desktop-still-binding',
+        bundle: forged,
+      });
+      baseRevision = seeded.resultingRevision;
+      const before = store.readHead(projectId)!;
+      const result = await invoke([
+        'prepare',
+        'transition.addAtJunction',
+        'fade-out',
+        'fade-in',
+        '--track',
+        'movie-track',
+        '--duration',
+        '0.4',
+      ]);
+      expect(result.code).toBe(2);
+      expect(result.value).toMatchObject({
+        type: 'error',
+        code: 'EDIT_TRANSITION_SCOPE_MISMATCH',
+      });
+      expect(store.readHead(projectId)).toEqual(before);
+    },
+  );
+
+  it('refuses a locked deck row before preparing a dissolve', async () => {
+    const current = store.readHead(projectId)!;
+    const pair = adjacentDissolveBundle(current.bundle, 'video');
+    const targetTrack = pair.timeline.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!;
+    const deckRows = (pair.visual.timelineTrackDeck?.rows ?? []).filter(
+      (row) => row.compositionId !== 'root' || row.trackId !== 'movie-track',
+    );
+    const withLockedDeck = {
+      ...pair,
+      visual: {
+        ...pair.visual,
+        timelineTrackDeck: {
+          schemaVersion: 1 as const,
+          rows: [
+            ...deckRows,
+            {
+              compositionId: 'root',
+              trackId: 'movie-track',
+              family: 'visual' as const,
+              name: 'Movie',
+              order: targetTrack.order,
+              enabled: true,
+              locked: true,
+            },
+          ],
+        },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-locked-dissolve',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-locked-dissolve',
+      bundle: withLockedDeck,
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRACK_LOCKED' });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it('refuses a pair whose canonical binding is not the reviewed root junction', async () => {
+    const current = store.readHead(projectId)!;
+    const pair = adjacentDissolveBundle(current.bundle, 'video');
+    const staleCanonical = {
+      ...pair,
+      visual: {
+        ...pair.visual,
+        universalTimeline: {
+          ...pair.visual.universalTimeline!,
+          items: pair.visual.universalTimeline!.items.map((item) =>
+            item.id === 'fade-in' ? { ...item, startUs: item.startUs + 100_000 } : item,
+          ),
+        },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-stale-dissolve-binding',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-stale-dissolve-binding',
+      bundle: staleCanonical,
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRANSITION_SCOPE_MISMATCH' });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it('refuses non-frame duration, a gap, and a dissolve longer than half either clip', async () => {
+    const current = store.readHead(projectId)!;
+    const pair = adjacentDissolveBundle(current.bundle, 'video');
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-dissolve-bounds',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-dissolve-bounds',
+      bundle: pair,
+    });
+    baseRevision = seeded.resultingRevision;
+
+    let before = store.readHead(projectId)!;
+    let result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.41',
+    ]);
+    expect(result.value).toMatchObject({
+      type: 'error',
+      code: 'EDIT_TRANSITION_FRAME_ALIGNMENT_INVALID',
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    const gapBundle = {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: {
+            ...before.bundle.timeline.compositions.root!,
+            tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) =>
+                      clip.id === 'fade-in' ? { ...clip, startUs: clip.startUs + 100_000 } : clip,
+                    ),
+                  }
+                : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...before.bundle.visual,
+        universalTimeline: {
+          ...before.bundle.visual.universalTimeline!,
+          items: before.bundle.visual.universalTimeline!.items.map((item) =>
+            item.id === 'fade-in' ? { ...item, startUs: item.startUs + 100_000 } : item,
+          ),
+        },
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-dissolve-gap',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-dissolve-gap',
+      bundle: gapBundle,
+    }).resultingRevision;
+    before = store.readHead(projectId)!;
+    result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '0.4',
+    ]);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRANSITION_JUNCTION_INVALID' });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    const shortBundle = {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: {
+            ...before.bundle.timeline.compositions.root!,
+            tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) =>
+                      clip.id === 'fade-out'
+                        ? { ...clip, durationUs: 2_000_000 }
+                        : clip.id === 'fade-in'
+                          ? { ...clip, startUs: 4_000_000, durationUs: 2_000_000 }
+                          : clip,
+                    ),
+                  }
+                : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...before.bundle.visual,
+        universalTimeline: {
+          ...before.bundle.visual.universalTimeline!,
+          items: before.bundle.visual.universalTimeline!.items.map((item) =>
+            item.id === 'fade-out'
+              ? { ...item, durationUs: 2_000_000 }
+              : item.id === 'fade-in'
+                ? { ...item, startUs: 4_000_000, durationUs: 2_000_000 }
+                : item,
+          ),
+        },
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-dissolve-half-limit',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-dissolve-half-limit',
+      bundle: shortBundle,
+    }).resultingRevision;
+    before = store.readHead(projectId)!;
+    result = await invoke([
+      'prepare',
+      'transition.addAtJunction',
+      'fade-out',
+      'fade-in',
+      '--track',
+      'movie-track',
+      '--duration',
+      '1.2',
+    ]);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRANSITION_DURATION_INVALID' });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
   it('prepares and applies bounded clip color grade edits while preserving untouched grade channels', async () => {
     const initial = store.readHead(projectId)!;
     const renamed = bundleWithRenamedRootMovieClip(initial.bundle, 'grade-footage');

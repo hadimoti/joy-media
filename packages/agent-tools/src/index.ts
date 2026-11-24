@@ -292,6 +292,11 @@ export type {
   JoyCodePlanProvenanceV1,
   JoyCodePlanProposalV1,
 } from './joy-code-plan.js';
+export {
+  compileJoyCodeTransitionOperation,
+  type JoyCodeTransitionOperationInput,
+  type JoyCodeTransitionOperationResult,
+} from './joy-code-transition-operations.js';
 export type {
   AsyncJoyCodePlannerAdapter,
   JoyCodePlannerInputV1 as AsyncJoyCodePlannerInputV1,

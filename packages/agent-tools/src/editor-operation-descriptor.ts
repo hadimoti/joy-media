@@ -198,6 +198,11 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     args: '--clip <clip-id> --track <track-id> [--ripple]',
     coverage: 'Remove a scoped ordinary asset clip, optionally closing its gap on that track.',
   },
+  'transition.addAtJunction': {
+    args: '<outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds>',
+    coverage:
+      'The gl:fade dissolve between adjacent ordinary visual assets on the saved root track.',
+  },
   'timeline.trimClip': {
     args: '--clip <clip-id> --start <seconds> --end <seconds>',
     coverage: 'Ordinary timeline clips with absolute start and end times.',
