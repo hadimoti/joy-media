@@ -11,6 +11,7 @@ import { handleProjectCommand } from './commands/project-cmd.js';
 import { handleQcCommand } from './commands/qc-cmd.js';
 import { handleRenderCommand } from './commands/render-cmd.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
+import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
 import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
@@ -86,6 +87,9 @@ export interface CliFlags {
   maxOutputTokens?: string | undefined;
   kind?: string | undefined;
   library?: string | undefined;
+  composition?: string | undefined;
+  limit?: number | undefined;
+  cursor?: string | undefined;
 }
 
 /**
@@ -143,6 +147,9 @@ export const CLI_OPTIONS = {
   'max-output-tokens': { type: 'string' },
   kind: { type: 'string' },
   library: { type: 'string' },
+  composition: { type: 'string' },
+  limit: { type: 'string', numeric: true },
+  cursor: { type: 'string' },
 } as const satisfies Record<string, CliOptionSpec>;
 
 interface CommandHelp {
@@ -224,6 +231,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     summary: 'Direct scriptable timeline operations',
     usage: 'joy-media timeline <subcommand> --project <id> [options]',
     subcommands: [
+      ['query', 'Read a revision-bound page from a saved Desktop timeline'],
       ['add-clip', 'Add a clip (--track --asset --start --duration)'],
       ['split', 'Split a clip (--clip --at)'],
       ['trim', 'Trim a clip (--clip --start --end|--duration)'],
@@ -235,7 +243,17 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--start <s> --end <s> --at <s>', 'Timeline positions in seconds (>= 0)'],
       ['--duration <s>', 'Clip length in seconds (>= 0.001)'],
       ['--sqlite-path <path>', 'Project database'],
+      [
+        '--composition <id> --limit <1-200> --cursor <token>',
+        'Query a saved composition and advance its page',
+      ],
     ],
+  },
+  track: {
+    summary: 'Inspect the active rows of a saved Desktop project',
+    usage:
+      'joy-media track list --project <catalog-id> [--composition <id>] [--limit <1-200>] [--cursor <token>]',
+    subcommands: [['list', 'List row family, order, mute, visibility and lock state']],
   },
   worker: {
     summary: 'Local AI worker & GPU inference',
@@ -387,7 +405,10 @@ export function printHelp(): void {
     `    ${c('edit', 'cyan')} [prepare|apply|undo]                 Revision-checked local edit`,
   );
   console.log(
-    `    ${c('timeline', 'cyan')} [add-clip|split|trim|remove-clip] Direct scriptable timeline operations`,
+    `    ${c('timeline', 'cyan')} [query|add-clip|split|trim|remove-clip] Inspect or edit timelines`,
+  );
+  console.log(
+    `    ${c('track', 'cyan')} list --project <catalog-id>        Inspect saved timeline rows`,
   );
   console.log(
     `    ${c('worker', 'cyan')} [status|upscale|denoise]            Local AI worker & GPU inference`,
@@ -517,6 +538,9 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     maxOutputTokens: str('max-output-tokens'),
     kind: str('kind'),
     library: str('library'),
+    composition: str('composition'),
+    limit: parseIntFlag('limit', v.limit, { min: 1, max: 200 }),
+    cursor: str('cursor'),
   };
 }
 
@@ -713,7 +737,14 @@ async function dispatchParsed(
       case 'project':
         return await handleProjectCommand(subArgs, flags);
       case 'timeline':
+        if (subArgs[0] === 'query')
+          return handleSavedTimelineQuery('timeline', subArgs.slice(1), flags);
         return await handleTimelineCommand(subArgs, flags);
+      case 'track':
+        if (subArgs[0] === 'list')
+          return handleSavedTimelineQuery('track', subArgs.slice(1), flags);
+        reportUsageError('track', 'Use track list --project <catalog-id>', flags.json);
+        return 2;
       case 'worker':
         return await handleWorkerCommand(subArgs, flags);
       case 'render':

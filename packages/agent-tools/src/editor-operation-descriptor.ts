@@ -254,6 +254,16 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         example: 'joy-media project open <catalog-id> --json',
       },
       {
+        id: 'track.list',
+        availability: 'available',
+        example: 'joy-media track list --project <catalog-id> --format json',
+      },
+      {
+        id: 'timeline.query',
+        availability: 'available',
+        example: 'joy-media timeline query --project <catalog-id> --limit 50 --format json',
+      },
+      {
         id: 'assets.list.audio',
         availability: 'available',
         example: 'joy-media assets list --kind audio --json',

@@ -57,3 +57,9 @@ overwrite a file without `--replace`.
 
 Run `joy-media verify export "output.mp4" --format json` to independently
 decode that file and obtain its SHA-256 and video and audio stream data.
+
+Use `timeline query` and `track list` with an explicit saved project ID.
+Pass `--limit 1..200` and reuse the returned `nextCursor` as `--cursor`.
+Cursors bind to the same filters and saved revision. If the project changes,
+restart from the first page. Timeline windows use `--start` and `--end` in
+seconds. Returned time values are integer microseconds.

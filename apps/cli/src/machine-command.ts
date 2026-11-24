@@ -26,6 +26,8 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   render: ['plan', 'encode'],
+  track: ['list'],
+  timeline: ['query'],
   verify: ['export'],
 };
 const DEFAULT_ACTION: Readonly<Record<string, string>> = {
@@ -127,6 +129,9 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_NOT_APPLIED',
   'EDIT_PLAN_INVALID',
   'EDIT_UNDO_UNAVAILABLE',
+  'TRACK_NOT_FOUND',
+  'CLIP_NOT_FOUND',
+  'COMPOSITION_NOT_FOUND',
   'MISSING_MEDIA',
   'PROJECT_HEAD_NOT_FOUND',
   'PROJECT_HEAD_REQUEST_CONFLICT',
@@ -297,12 +302,21 @@ export async function runMachineCommand(
       throw failure('unsupported');
     }
     const commitRoute = command === 'edit apply' || command === 'edit undo';
+    const timelineRead = command === 'timeline query' || command === 'track list';
+    if (
+      [values.composition, values.limit, values.cursor].some(
+        (selection) => selection !== undefined,
+      ) &&
+      !timelineRead
+    ) {
+      throw failure('usage');
+    }
     if (values.input !== undefined && (!commitRoute || positionals.length !== 2)) {
       throw failure('usage');
     }
     if (
       values['expected-revision'] !== undefined &&
-      (entry !== 'edit' ||
+      ((entry !== 'edit' && !timelineRead) ||
         typeof values['expected-revision'] !== 'string' ||
         !REVISION.test(values['expected-revision']))
     ) {
