@@ -1,6 +1,10 @@
 /* global console */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import {
+  InvalidProjectHeadInputError,
+  readSavedProjectHead,
+} from '@joy-media/project-persistence/desktop';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES } from '../utils/flags.js';
@@ -41,10 +45,10 @@ export interface ProjectCommandFlags {
   sqlitePath?: string | undefined;
 }
 
-const SUBCOMMANDS = ['list', 'create', 'show', 'export', 'import'] as const;
+const SUBCOMMANDS = ['list', 'create', 'show', 'export', 'import', 'open'] as const;
 
 /**
- * `joy-media project <list|create|show|export|import>`.
+ * `joy-media project <list|create|show|export|import|open>`.
  *
  * Contract: exit 0 on success, 1 when the command could not be carried out
  * (project not found, unreadable database ...), 2 when the command line is
@@ -71,6 +75,8 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runExport(args, flags, json);
       case 'import':
         return runImport(args, flags, json);
+      case 'open':
+        return runOpen(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,
@@ -79,6 +85,51 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
   } catch (err) {
     return reportFailure(err, json, 'project');
   }
+}
+
+function runOpen(args: string[], flags: CliFlags, json: boolean): number {
+  const projectId = args[1];
+  if (projectId === undefined || args.length !== 2) {
+    throw usageFailure(
+      'Usage: joy-media project open <catalog-id> [--sqlite-path <path>] [--json].',
+    );
+  }
+  const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+  let head;
+  try {
+    head = readSavedProjectHead(databasePath, projectId);
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError) throw usageFailure(error.message);
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
+  }
+  if (head === undefined) {
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
+  }
+  const { timeline, visual, lookInstances, artifacts, graph } = head.bundle;
+  const tracks = Object.values(timeline.compositions).flatMap((composition) => composition.tracks);
+  const summary = {
+    version: 1,
+    kind: 'project-head',
+    projectId: head.projectId,
+    revision: head.revision,
+    title: visual.title,
+    counts: {
+      tracks: tracks.length,
+      clips: tracks.reduce((count, track) => count + track.clips.length, 0),
+      visualObjects: Object.keys(visual.visualObjects).length,
+      assets: Object.keys(visual.assets).length,
+      graphNodes: graph?.nodes.length ?? 0,
+      artifacts: Object.keys(artifacts?.artifacts ?? {}).length,
+      lookInstances: Object.keys(lookInstances.instances).length,
+    },
+  };
+  if (json) emitJson(summary);
+  else {
+    logStep('Project', summary.title);
+    logStep('Catalog ID', summary.projectId);
+    logStep('Saved revision', summary.revision);
+  }
+  return 0;
 }
 
 function runList(flags: CliFlags, json: boolean): number {

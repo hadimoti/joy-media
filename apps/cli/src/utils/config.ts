@@ -255,8 +255,8 @@ function withCredentialLock<T>(fn: () => T): T {
 }
 
 /** @throws ConfigFileError when the file exists but is corrupt. */
-export function loadCliConfig(): CliConfig {
-  return (readJsonObject(getCliConfigPath()) ?? {}) as CliConfig;
+export function loadCliConfig(filePath = getCliConfigPath()): CliConfig {
+  return (readJsonObject(filePath) ?? {}) as CliConfig;
 }
 
 export function saveCliConfig(config: CliConfig): void {
@@ -543,13 +543,14 @@ export class StoredKeyRemovalError extends Error {
   }
 }
 
-export function getDefaultSqlitePath(): string {
+export function getDefaultSqlitePath({ provision = true } = {}): string {
   if (process.env.JOY_MEDIA_SQLITE_PATH) {
     return process.env.JOY_MEDIA_SQLITE_PATH;
   }
   let cliCfg: CliConfig = {};
   try {
-    cliCfg = loadCliConfig();
+    const configPath = provision ? getCliConfigPath() : join(getJoyMediaHome(), 'cli-config.json');
+    cliCfg = loadCliConfig(configPath);
   } catch {
     // A corrupt cli-config.json must not break project commands; the agent
     // commands that write it report the problem instead.
@@ -562,6 +563,7 @@ export function getDefaultSqlitePath(): string {
     platform: process.platform,
     defaultHome: getJoyMediaHome(),
   });
+  if (!provision) return location.path;
   try {
     mkdirSync(dirname(location.path), { recursive: true, mode: PRIVATE_DIR_MODE });
   } catch {

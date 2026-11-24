@@ -5,6 +5,7 @@ export { SqliteProjectStore } from './sqlite-store.js';
 export {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
+  readSavedProjectHead,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from './project-head-store.js';

@@ -1,5 +1,6 @@
 /** Atomic SQLite head and idempotency-receipt storage for the desktop host. */
 import { createHash, randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import {
   validateArtifactContentRef,
@@ -177,15 +178,7 @@ export class SqliteProjectHeadStore {
 
   readHead(projectId: string): ProjectHead | undefined {
     validateProjectId(projectId);
-    const row = this.db
-      .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
-      .get(projectId) as unknown as HeadRow | undefined;
-    if (row === undefined) return undefined;
-    return {
-      projectId: row.project_id,
-      revision: row.revision,
-      bundle: JSON.parse(row.bundle_json) as ProjectDocumentBundle,
-    };
+    return readProjectHeadRow(this.db, projectId);
   }
 
   readReceipt(projectId: string, requestKey: string): ProjectHeadReceipt | undefined {
@@ -204,6 +197,45 @@ export class SqliteProjectHeadStore {
   close(): void {
     this.db.close();
   }
+}
+
+/** Read an existing database without provisioning a native store in a legacy profile. */
+export function readSavedProjectHead(filePath: string, projectId: string): ProjectHead | undefined {
+  validateProjectId(projectId);
+  if (statSync(filePath, { throwIfNoEntry: false }) === undefined) return undefined;
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const table = db
+      .prepare("SELECT name FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
+      .get();
+    return table === undefined ? undefined : readProjectHeadRow(db, projectId);
+  } finally {
+    db.close();
+  }
+}
+
+function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | undefined {
+  const row = db
+    .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+    .get(projectId) as unknown as HeadRow | undefined;
+  if (row === undefined) return undefined;
+  const bundle: unknown = JSON.parse(row.bundle_json);
+  if (validateBundle(bundle).length !== 0) throw new Error('Stored project bundle is invalid.');
+  if (
+    row.project_id !== projectId ||
+    typeof row.revision !== 'string' ||
+    row.revision.length === 0 ||
+    row.revision.length > 256 ||
+    !isWellFormedUnicode(row.revision)
+  ) {
+    throw new Error('Stored project head identity is invalid.');
+  }
+  return {
+    projectId: row.project_id,
+    revision: row.revision,
+    bundle: bundle as ProjectDocumentBundle,
+  };
 }
 
 function validateRequest(request: ProjectHeadCommitRequest): {

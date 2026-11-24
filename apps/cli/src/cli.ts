@@ -159,6 +159,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['list', 'List local projects (default)'],
       ['create <title...>', 'Create a project'],
       ['show <id|file.json>', 'Show tracks and clips'],
+      ['open <catalog-id>', 'Read the saved Desktop project revision and summary'],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
     ],
