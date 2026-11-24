@@ -62,6 +62,8 @@ export const IPC_CHANNELS = [
   'desktop.media.project.head.retire-approved',
   'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
+  'desktop.media.project.lifecycle.get',
+  'desktop.media.project.lifecycle.transition',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
   'desktop.media.mask.run',

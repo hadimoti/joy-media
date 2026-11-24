@@ -4,6 +4,8 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   ProjectHeadClient,
   createDesktopProjectHeadTransport,
+  readDesktopProjectLifecycle,
+  transitionDesktopProjectLifecycle,
   type PendingProjectHeadStore,
   type ProjectHeadTransport,
 } from './project-head-client.js';
@@ -58,6 +60,53 @@ function transport(put: ProjectHeadTransport['put']): ProjectHeadTransport {
 }
 
 describe('ProjectHeadClient', () => {
+  it('validates lifecycle scope and receipts using one generation/head snapshot', async () => {
+    const calls: unknown[] = [];
+    const bridge = {
+      async invoke(channel: string, payload?: unknown) {
+        calls.push({ channel, payload });
+        if (channel.endsWith('.get'))
+          return {
+            version: 1,
+            projectId: 'catalog-1',
+            kind: 'found',
+            state: 'active',
+            generation: 4,
+            headRevision: 'opaque-revision',
+          };
+        return {
+          version: 1,
+          kind: 'saved',
+          receipt: {
+            projectId: 'catalog-1',
+            action: 'trash',
+            state: 'trashed',
+            baseRevision: 'opaque-revision',
+            resultingRevision: 'opaque-revision',
+            replayed: false,
+          },
+        };
+      },
+    };
+    const snapshot = await readDesktopProjectLifecycle(bridge, 'catalog-1');
+    expect(snapshot).toEqual({
+      kind: 'found',
+      state: 'active',
+      revision: 'opaque-revision',
+      generation: 4,
+    });
+    expect(
+      await transitionDesktopProjectLifecycle(bridge, {
+        action: 'trash',
+        projectId: 'catalog-1',
+        expectedRevision: snapshot.kind === 'found' ? snapshot.revision : '',
+        expectedGeneration: snapshot.kind === 'found' ? snapshot.generation : -1,
+      }),
+    ).toEqual({ kind: 'saved', revision: 'opaque-revision', generation: 5 });
+    expect(calls).toHaveLength(2);
+    expect(await readDesktopProjectLifecycle(bridge, 'bad id')).toEqual({ kind: 'error' });
+  });
+
   it('stages exact request bytes and replays them after restart before accepting a newer head', async () => {
     const store = memoryStore();
     const sends: string[] = [];

@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import { PopupProvider, usePopupManager } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
-import { PROJECT_CATALOG_KEY } from './project-catalog.js';
+import {
+  PROJECT_CATALOG_KEY,
+  getCatalogProject,
+  trashCatalogProject,
+  type ProjectCatalogEntry,
+} from './project-catalog.js';
 import { ProjectLibrary } from './ProjectLibrary.js';
 
 (
@@ -49,9 +54,11 @@ function ManagerProbe() {
 function Screen({
   storage,
   showLibrary,
+  onTrash = noop,
 }: {
   readonly storage: BrowserKeyValueStore;
   readonly showLibrary: boolean;
+  readonly onTrash?: (entry: ProjectCatalogEntry) => void | Promise<void>;
 }) {
   return (
     <PopupProvider>
@@ -62,7 +69,7 @@ function Screen({
           onCreate={noop}
           onRename={noop}
           onDuplicate={noop}
-          onTrash={noop}
+          onTrash={onTrash}
           onRestore={noop}
           onPurge={noop}
         />
@@ -91,6 +98,102 @@ afterEach(async () => {
   container?.remove();
   root = undefined;
   container = undefined;
+  delete (window as Window & { joyDesktop?: unknown }).joyDesktop;
+});
+
+it('reconciles a native CLI trashed state into the Library without dropping catalog rows', async () => {
+  const storage = memoryStore();
+  const other = {
+    id: 'other-project',
+    title: 'Other',
+    createdAt: NOW,
+    updatedAt: NOW,
+    timelineProjectId: 'other-timeline',
+    visualProjectId: 'other-visual',
+  };
+  const catalog = JSON.parse(storage.getItem(PROJECT_CATALOG_KEY) ?? '{}') as {
+    version: number;
+    projects: Record<string, unknown>;
+  };
+  catalog.projects['other-project'] = other;
+  storage.setItem(PROJECT_CATALOG_KEY, JSON.stringify(catalog));
+  const invoked: string[] = [];
+  Object.defineProperty(window, 'joyDesktop', {
+    configurable: true,
+    value: {
+      channels: ['desktop.media.project.lifecycle.get'],
+      async invoke(channel: string, payload: { projectId: string }) {
+        invoked.push(`${channel}:${payload.projectId}`);
+        return {
+          version: 1,
+          projectId: payload.projectId,
+          kind: 'found',
+          state: payload.projectId === 'alpha' ? 'trashed' : 'active',
+          generation: payload.projectId === 'alpha' ? 3 : 0,
+          headRevision: `head-${payload.projectId}`,
+        };
+      },
+    },
+  });
+  await render(<Screen storage={storage} showLibrary />);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  expect(getCatalogProject(storage, 'alpha')?.trashedAt).toBeDefined();
+  expect(getCatalogProject(storage, 'other-project')).toEqual(other);
+  expect(invoked).toEqual([
+    'desktop.media.project.lifecycle.get:alpha',
+    'desktop.media.project.lifecycle.get:other-project',
+  ]);
+});
+
+it('ignores a delayed pre-trash active snapshot after a local lifecycle action starts', async () => {
+  const storage = memoryStore();
+  let resolveOld!: (value: unknown) => void;
+  let getCount = 0;
+  Object.defineProperty(window, 'joyDesktop', {
+    configurable: true,
+    value: {
+      channels: ['desktop.media.project.lifecycle.get'],
+      invoke(channel: string, payload: { projectId: string }) {
+        if (!channel.endsWith('.get')) throw new Error('unexpected lifecycle mutation');
+        getCount += 1;
+        if (getCount === 1) return new Promise((resolve) => (resolveOld = resolve));
+        return Promise.resolve({
+          version: 1,
+          projectId: payload.projectId,
+          kind: 'found',
+          state: 'trashed',
+          generation: 3,
+          headRevision: 'head-current',
+        });
+      },
+    },
+  });
+  await render(
+    <Screen storage={storage} showLibrary onTrash={() => trashCatalogProject(storage, 'alpha')} />,
+  );
+  await click(actionsTrigger());
+  const move = [
+    ...(container?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []),
+  ].find((button) => button.textContent?.includes('Move to Trash'));
+  if (move === undefined) throw new Error('missing Move to Trash action');
+  await click(move);
+  const confirm = [...(container?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
+    (button) => button.textContent?.includes('Move to Trash'),
+  );
+  if (confirm === undefined) throw new Error('missing Move to Trash confirmation');
+  await click(confirm);
+  await act(async () =>
+    resolveOld({
+      version: 1,
+      projectId: 'alpha',
+      kind: 'found',
+      state: 'active',
+      generation: 2,
+      headRevision: 'head-old',
+    }),
+  );
+  await flushMicrotasks();
+  expect(getCatalogProject(storage, 'alpha')?.trashedAt).toBeDefined();
 });
 
 function query<T extends Element>(selector: string): T | null {

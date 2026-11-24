@@ -1738,6 +1738,20 @@ test.describe('desktop.file-project-package', () => {
       await dialog.getByRole('textbox').fill(projectId);
       await dialog.getByRole('button', { name: 'Open', exact: true }).click();
       await expect(page.locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toBeVisible();
+      await page.getByRole('button', { name: 'Seek forward 1s', exact: true }).click();
+      await expect
+        .poll(() =>
+          page.evaluate(() =>
+            Array.from(document.querySelectorAll('video')).some(
+              (video) =>
+                video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+                video.videoWidth > 0 &&
+                video.currentTime >= 0.6 &&
+                video.getVideoPlaybackQuality().totalVideoFrames > 0,
+            ),
+          ),
+        )
+        .toBe(true);
       await page.getByRole('button', { name: 'File', exact: true }).click();
       await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
@@ -1758,6 +1772,81 @@ test.describe('desktop.file-project-package', () => {
       expect(runPackagedMachineCli(profile, ['timeline', 'query', ...scope])).toMatchObject({
         items: [],
       });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
+  test('shares Trash and Restore between the Projects Library and CLI without changing content', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-project-lifecycle-'));
+    const title = 'Cross-host Trash fixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<{ revision?: string }>;
+      await expect.poll(async () => (await readHead()).revision).toBeTruthy();
+      const openLibrary = async () => {
+        await page.getByRole('button', { name: 'File', exact: true }).click();
+        await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+        await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      };
+      await openLibrary();
+      const status = () =>
+        runPackagedMachineCli(profile, ['project', 'status', projectId]) as {
+          generation: number;
+          revision: string;
+          status: string;
+        };
+      const saved = status();
+      expect(saved).toMatchObject({ status: 'found', generation: 0 });
+      const transition = (action: 'trash' | 'restore', generation: number) =>
+        runPackagedMachineCli(profile, [
+          'project',
+          action,
+          projectId,
+          '--expected-revision',
+          saved.revision,
+          '--expected-generation',
+          String(generation),
+          '--idempotency-key',
+          `packaged-${action}-${generation}`,
+          '--apply',
+        ]);
+      const actions = () => page.getByRole('button', { name: `Project actions for ${title}` });
+      await actions().click();
+      await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+      await page.getByRole('button', { name: 'Move to Trash', exact: true }).click();
+      await expect(page.getByText('Project moved to Trash.', { exact: true })).toBeVisible();
+      expect(status()).toMatchObject({
+        status: 'trashed',
+        generation: 1,
+        revision: saved.revision,
+      });
+      transition('restore', 1);
+      await page.reload();
+      await expect(actions()).toBeVisible();
+      expect(status()).toEqual({ ...saved, generation: 2 });
+
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      transition('trash', 2);
+      await page.reload();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await expect(actions()).toHaveCount(0);
+      await page.getByRole('button', { name: /^Trash \(/ }).click();
+      await actions().click();
+      await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
+      await expect(page.getByText('Project restored.', { exact: true })).toBeVisible();
+      expect(status()).toEqual({ ...saved, generation: 4 });
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });

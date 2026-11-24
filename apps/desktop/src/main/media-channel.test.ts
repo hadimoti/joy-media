@@ -141,7 +141,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(35);
+    expect(MEDIA_CHANNELS).toHaveLength(37);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -1356,6 +1356,23 @@ describe('desktop.media channels', () => {
       operationDigest: 'lifecycle-trash',
     });
     expect(
+      reopened.handlers['desktop.media.project.lifecycle.get']({
+        version: 1,
+        projectId: maxProjectId,
+      }),
+    ).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        projectId: maxProjectId,
+        kind: 'found',
+        state: 'trashed',
+        generation: 1,
+        headRevision: saved.data.receipt.resultingRevision,
+        lifecycleRevision: saved.data.receipt.resultingRevision,
+      },
+    });
+    expect(
       reopened.handlers['desktop.media.project.head.put']({
         version: 1,
         projectId: maxProjectId,
@@ -1366,6 +1383,21 @@ describe('desktop.media channels', () => {
         bundle: { ...projectBundle, visual: { ...projectBundle.visual, title: 'Must not save' } },
       }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'trashed' } });
+    expect(
+      reopened.handlers['desktop.media.project.lifecycle.transition']({
+        version: 1,
+        action: 'restore',
+        projectId: maxProjectId,
+        requestKey: 'restore-from-ipc-test',
+        expectedRevision: saved.data.receipt.resultingRevision,
+        expectedGeneration: 1,
+        policyDigest: 'lifecycle-policy',
+        operationDigest: 'lifecycle-restore',
+      }),
+    ).toMatchObject({
+      ok: true,
+      data: { version: 1, kind: 'saved', receipt: { replayed: false } },
+    });
     const purge = reopened.handlers['desktop.media.project.head.purge'];
     const inspect = reopened.handlers['desktop.media.project.head.inspect'];
     expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
@@ -1393,10 +1425,27 @@ describe('desktop.media channels', () => {
         projectId: maxProjectId,
         expectedRevision: saved.data.receipt.resultingRevision,
       }),
-    ).toEqual({
+    ).toMatchObject({
       ok: true,
-      data: { version: 1, projectId: maxProjectId, kind: 'purged' },
+      data: { version: 1, projectId: maxProjectId, kind: 'stale-lifecycle' },
     });
+    reopened.db.projectHeads.transitionProjectLifecycle({
+      action: 'trash',
+      projectId: maxProjectId,
+      requestKey: 'trash-before-purge',
+      expectedRevision: saved.data.receipt.resultingRevision,
+      expectedGeneration: 2,
+      policyDigest: 'policy',
+      operationDigest: 'trash-before-purge',
+    });
+    expect(
+      purge({
+        version: 1,
+        projectId: maxProjectId,
+        expectedRevision: saved.data.receipt.resultingRevision,
+        expectedLifecycleGeneration: 3,
+      }),
+    ).toMatchObject({ ok: true, data: { version: 1, projectId: maxProjectId, kind: 'purged' } });
     expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
       ok: true,
       data: { version: 1, projectId: maxProjectId, kind: 'purged' },

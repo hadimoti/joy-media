@@ -5,8 +5,11 @@ import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
 import {
   listCatalogProjects,
   listTrashedCatalogProjects,
+  restoreCatalogProject,
+  trashCatalogProject,
   type ProjectCatalogEntry,
 } from './project-catalog.js';
+import { isProjectHeadProjectId, readDesktopProjectLifecycle } from './project-head-client.js';
 import { usePopupManager } from './popup-manager.js';
 import { promptDialog } from './app-dialogs.js';
 import { POPUP_IDS } from './popup-ids.js';
@@ -80,11 +83,45 @@ export function ProjectLibrary({
   readonly onPurge: (entry: ProjectCatalogEntry) => void | Promise<void>;
 }) {
   const [, setTick] = useState(0);
+  const lifecycleMutationEpoch = useRef(0);
+  const pendingLifecycleProjects = useRef(new Set<string>());
+  const [lifecycleRefreshCycle, setLifecycleRefreshCycle] = useState(0);
   const [draftTitle, setDraftTitle] = useState('');
   const [creating, setCreating] = useState(false);
   const [openingSaved, setOpeningSaved] = useState(false);
   const openSavedRequest = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => openSavedRequest.current?.abort(), []);
+  useEffect(() => {
+    const bridge = window.joyDesktop;
+    if (!bridge?.channels?.includes('desktop.media.project.lifecycle.get')) return;
+    let active = true;
+    const epoch = lifecycleMutationEpoch.current;
+    void (async () => {
+      let changed = false;
+      const entries = [...listCatalogProjects(storage), ...listTrashedCatalogProjects(storage)];
+      for (const entry of entries) {
+        if (!isProjectHeadProjectId(entry.id) || pendingLifecycleProjects.current.has(entry.id))
+          continue;
+        const state = await readDesktopProjectLifecycle(bridge, entry.id);
+        if (!active || lifecycleMutationEpoch.current !== epoch) return;
+        // Another row may have completed and triggered this pass while this
+        // project still has an in-flight operation based on an older snapshot.
+        if (pendingLifecycleProjects.current.has(entry.id)) continue;
+        if (state.kind !== 'found') continue;
+        if (state.state === 'trashed' && entry.trashedAt === undefined) {
+          trashCatalogProject(storage, entry.id);
+          changed = true;
+        } else if (state.state === 'active' && entry.trashedAt !== undefined) {
+          restoreCatalogProject(storage, entry.id);
+          changed = true;
+        }
+      }
+      if (active && changed) setTick((tick) => tick + 1);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [lifecycleRefreshCycle, storage]);
   const [createError, setCreateError] = useState<string | undefined>(undefined);
   const [formatId, setFormatId] = useState<NewProjectFormatId>(DEFAULT_NEW_PROJECT_FORMAT_ID);
   const [customWidth, setCustomWidth] = useState(String(CUSTOM_DEFAULT_CANVAS.width));
@@ -240,6 +277,12 @@ export function ProjectLibrary({
     action: ProjectAction,
     operation: () => ProjectOperationResult | Promise<ProjectOperationResult>,
   ): Promise<ProjectOperationResult | undefined> => {
+    const lifecycleAction = action === 'trash' || action === 'restore' || action === 'purge';
+    if (lifecycleAction) {
+      if (pendingLifecycleProjects.current.has(entry.id)) return undefined;
+      lifecycleMutationEpoch.current += 1;
+      pendingLifecycleProjects.current.add(entry.id);
+    }
     setBusyProjectId(entry.id);
     setNotice(undefined);
     try {
@@ -271,6 +314,13 @@ export function ProjectLibrary({
       return undefined;
     } finally {
       setBusyProjectId(null);
+      if (lifecycleAction) {
+        // Reject in-flight responses before releasing ownership, even when
+        // their continuations run before React cleans up the prior effect.
+        lifecycleMutationEpoch.current += 1;
+        pendingLifecycleProjects.current.delete(entry.id);
+        setLifecycleRefreshCycle((cycle) => cycle + 1);
+      }
     }
   };
 

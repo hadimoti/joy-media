@@ -18,6 +18,7 @@ import {
   ProjectHeadTrashedError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
+  ProjectLifecycleConflictError,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
   ProjectLifecycleUnsupportedError,
@@ -193,6 +194,45 @@ describe('SqliteProjectHeadStore', () => {
     } finally {
       first.close();
       reopened.close();
+    }
+  });
+
+  it('refuses trash purge when another writer restored the project after the lifecycle snapshot', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-purge-cas-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const peer = new SqliteProjectHeadStore(filePath);
+    const projectId = 'lifecycle-purge-race';
+    const saved = first.commit(request(projectId, bundle(), 'seed', null));
+    try {
+      first.transitionProjectLifecycle({
+        action: 'trash',
+        projectId,
+        requestKey: 'trash',
+        expectedRevision: saved.resultingRevision,
+        expectedGeneration: 0,
+        policyDigest: 'policy',
+        operationDigest: 'trash',
+      });
+      peer.transitionProjectLifecycle({
+        action: 'restore',
+        projectId,
+        requestKey: 'restore',
+        expectedRevision: saved.resultingRevision,
+        expectedGeneration: 1,
+        policyDigest: 'policy',
+        operationDigest: 'restore',
+      });
+      expect(() => first.purgeHead(projectId, saved.resultingRevision, 1)).toThrow(
+        ProjectLifecycleConflictError,
+      );
+      expect(first.readHead(projectId)?.revision).toBe(saved.resultingRevision);
+      expect(first.projectLifecycle(projectId)).toMatchObject({ state: 'active', generation: 2 });
+    } finally {
+      first.close();
+      peer.close();
     }
   });
 

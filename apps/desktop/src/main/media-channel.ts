@@ -32,6 +32,7 @@ import {
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   ProjectHeadTrashedError,
+  ProjectLifecycleConflictError,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import type {
@@ -92,6 +93,8 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.head.retire-approved',
   'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
+  'desktop.media.project.lifecycle.get',
+  'desktop.media.project.lifecycle.transition',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
   'desktop.media.mask.run',
@@ -121,7 +124,33 @@ export interface ProjectHeadPort {
   commitWithUndo?(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
   retireApproved?(request: ProjectHeadCommitRequest): ProjectHeadRetirementResult;
   readReceiptForRequest?(request: ProjectHeadCommitRequest): ProjectHeadRequestLookup;
-  purgeHead(projectId: string, expectedRevision: string | null): void;
+  purgeHead(
+    projectId: string,
+    expectedRevision: string | null,
+    expectedLifecycleGeneration?: number,
+  ): void;
+  projectLifecycle?(projectId: string): {
+    readonly kind: 'found' | 'missing' | 'purged';
+    readonly state?: string;
+    readonly generation?: number;
+    readonly headRevision?: string;
+  };
+  transitionProjectLifecycle?(request: {
+    readonly action: 'trash' | 'restore';
+    readonly projectId: string;
+    readonly requestKey: string;
+    readonly expectedRevision: string;
+    readonly expectedGeneration: number;
+    readonly policyDigest: string;
+    readonly operationDigest: string;
+  }): {
+    readonly projectId: string;
+    readonly action: 'trash' | 'restore';
+    readonly state: 'trashed' | 'active';
+    readonly baseRevision: string;
+    readonly resultingRevision: string;
+    readonly replayed: boolean;
+  };
 }
 
 export interface LocalAssetPort {
@@ -482,6 +511,59 @@ function asProjectHeadRead(
   if (!isPlainObject(payload) || payload['version'] !== 1) return undefined;
   const projectId = asProjectHeadProjectId(payload['projectId']);
   return projectId === undefined ? undefined : { version: 1, projectId };
+}
+
+function asProjectLifecycleTransition(payload: unknown):
+  | {
+      readonly version: 1;
+      readonly action: 'trash' | 'restore';
+      readonly projectId: string;
+      readonly requestKey: string;
+      readonly expectedRevision: string;
+      readonly expectedGeneration: number;
+      readonly policyDigest: string;
+      readonly operationDigest: string;
+    }
+  | undefined {
+  if (!isPlainObject(payload) || payload['version'] !== 1) return undefined;
+  const projectId = asProjectHeadProjectId(payload['projectId']);
+  const action = payload['action'];
+  const requestKey = asProjectHeadOpaque(payload['requestKey'], 256);
+  const expectedRevision = asProjectHeadOpaque(payload['expectedRevision'], 256);
+  const expectedGeneration = payload['expectedGeneration'];
+  const policyDigest = asProjectHeadOpaque(payload['policyDigest'], 256);
+  const operationDigest = asProjectHeadOpaque(payload['operationDigest'], 256);
+  if (
+    projectId === undefined ||
+    (action !== 'trash' && action !== 'restore') ||
+    requestKey === undefined ||
+    expectedRevision === undefined ||
+    !Number.isSafeInteger(expectedGeneration) ||
+    (expectedGeneration as number) < 0 ||
+    policyDigest === undefined ||
+    operationDigest === undefined ||
+    !hasExactKeys(payload, [
+      'version',
+      'action',
+      'projectId',
+      'requestKey',
+      'expectedRevision',
+      'expectedGeneration',
+      'policyDigest',
+      'operationDigest',
+    ])
+  )
+    return undefined;
+  return {
+    version: 1,
+    action,
+    projectId,
+    requestKey,
+    expectedRevision,
+    expectedGeneration: expectedGeneration as number,
+    policyDigest,
+    operationDigest,
+  };
 }
 
 function asProjectHeadWrite(
@@ -1332,9 +1414,19 @@ export function createMediaChannelHandlers(
         : asProjectHeadOpaque(payload['expectedRevision'], 256);
     if (expectedRevision === undefined)
       return { ok: false, error: 'Invalid project purge request' };
+    const lifecycleGeneration = payload['expectedLifecycleGeneration'];
+    if (
+      lifecycleGeneration !== undefined &&
+      (!Number.isSafeInteger(lifecycleGeneration) || (lifecycleGeneration as number) < 0)
+    )
+      return { ok: false, error: 'Invalid project purge request' };
     if (deps.projectHeads === undefined) return notAvailable();
     try {
-      deps.projectHeads.purgeHead(request.projectId, expectedRevision);
+      deps.projectHeads.purgeHead(
+        request.projectId,
+        expectedRevision,
+        lifecycleGeneration as number | undefined,
+      );
       return { ok: true, data: { ...request, kind: 'purged' } };
     } catch (error) {
       if (error instanceof StaleProjectHeadError) {
@@ -1345,7 +1437,47 @@ export function createMediaChannelHandlers(
       }
       if (error instanceof ProjectHeadPublicationInProgressError)
         return { ok: true, data: { ...request, kind: 'publication-in-progress' } };
+      if (error instanceof ProjectLifecycleConflictError)
+        return { ok: true, data: { ...request, kind: 'stale-lifecycle' } };
       return { ok: false, error: 'Project head could not be purged' };
+    }
+  };
+
+  const getProjectLifecycle = (payload: unknown): MediaResult => {
+    const request = asProjectHeadRead(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project lifecycle request' };
+    if (deps.projectHeads?.projectLifecycle === undefined) return notAvailable();
+    try {
+      const state = deps.projectHeads.projectLifecycle(request.projectId);
+      return { ok: true, data: { version: 1, projectId: request.projectId, ...state } };
+    } catch {
+      return { ok: false, error: 'Project lifecycle status could not be read' };
+    }
+  };
+
+  const transitionProjectLifecycle = (payload: unknown): MediaResult => {
+    const request = asProjectLifecycleTransition(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project lifecycle request' };
+    if (deps.projectHeads?.transitionProjectLifecycle === undefined) return notAvailable();
+    const { version: _version, ...transition } = request;
+    try {
+      const receipt = deps.projectHeads.transitionProjectLifecycle(transition);
+      return { ok: true, data: { version: 1, kind: 'saved', receipt } };
+    } catch (error) {
+      if (error instanceof StaleProjectHeadError)
+        return {
+          ok: true,
+          data: { version: 1, kind: 'stale', currentRevision: error.currentRevision },
+        };
+      if (error instanceof ProjectLifecycleConflictError)
+        return { ok: true, data: { version: 1, kind: 'stale-lifecycle' } };
+      if (error instanceof ProjectHeadRequestConflictError)
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      if (error instanceof ProjectHeadRequestRetiredError)
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      if (error instanceof InvalidProjectHeadInputError)
+        return { ok: false, error: 'Invalid project lifecycle request' };
+      return { ok: false, error: 'Project lifecycle transition could not be saved' };
     }
   };
 
@@ -1372,6 +1504,8 @@ export function createMediaChannelHandlers(
     'desktop.media.project.head.retire-approved': retireApprovedProjectHead,
     'desktop.media.project.head.receipt': readApprovedProjectHeadReceipt,
     'desktop.media.project.head.purge': purgeProjectHead,
+    'desktop.media.project.lifecycle.get': getProjectLifecycle,
+    'desktop.media.project.lifecycle.transition': transitionProjectLifecycle,
     'desktop.media.preview.frame': notAvailable,
     'desktop.media.render.enqueue': (payload) => submitJob('render.export', payload),
     // The technical quality check of one file (ADR-0045 layer 1). The report comes back in job status.

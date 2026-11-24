@@ -394,6 +394,18 @@ export class SqliteProjectHeadStore {
 
   projectLifecycle(projectId: string): ProjectLifecycleState {
     validateProjectId(projectId);
+    this.db.exec('BEGIN');
+    try {
+      const result = this.#projectLifecycleInTransaction(projectId);
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #projectLifecycleInTransaction(projectId: string): ProjectLifecycleState {
     const head = this.db
       .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
       .get(projectId);
@@ -759,7 +771,11 @@ export class SqliteProjectHeadStore {
   }
 
   /** Permanently remove one project and block replays, including a late initial save. */
-  purgeHead(projectId: string, expectedRevision: string | null): void {
+  purgeHead(
+    projectId: string,
+    expectedRevision: string | null,
+    expectedLifecycleGeneration?: number,
+  ): void {
     validateProjectId(projectId);
     if (expectedRevision !== null) validateBoundedString(expectedRevision, 'expectedRevision', 256);
     this.db.exec('BEGIN IMMEDIATE');
@@ -770,6 +786,18 @@ export class SqliteProjectHeadStore {
           .get(projectId);
         const currentRevision = (row?.['revision'] as string | undefined) ?? null;
         if (currentRevision !== expectedRevision) throw new StaleProjectHeadError(currentRevision);
+        const lifecycle = this.#readProjectLifecycleRow(projectId);
+        if (lifecycle !== undefined && lifecycle.schema_version !== 1)
+          throw new ProjectLifecycleUnsupportedError();
+        if (lifecycle !== undefined && lifecycle.state === 'trashed') {
+          if (
+            expectedLifecycleGeneration === undefined ||
+            expectedLifecycleGeneration !== lifecycle.generation
+          )
+            throw new ProjectLifecycleConflictError();
+        } else if (lifecycle !== undefined || expectedLifecycleGeneration !== undefined) {
+          throw new ProjectLifecycleConflictError();
+        }
         this.db
           .prepare('INSERT INTO project_head_tombstones (project_id) VALUES (?)')
           .run(projectId);

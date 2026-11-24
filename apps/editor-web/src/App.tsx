@@ -380,6 +380,11 @@ import {
   trashProject as trashProjectLifecycle,
 } from './project-lifecycle.js';
 import {
+  isProjectHeadProjectId,
+  readDesktopProjectLifecycle,
+  transitionDesktopProjectLifecycle,
+} from './project-head-client.js';
+import {
   createProjectPackage,
   createProjectPackageFromBundle,
   importProjectPackage,
@@ -1063,9 +1068,71 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     () => (activeProjectId === null ? undefined : getCatalogProject(storage, activeProjectId)),
     [activeProjectId, storage],
   );
+  const [startupLifecycleState, setStartupLifecycleState] = useState<
+    'ready' | 'checking' | 'blocked'
+  >(() => {
+    const bridge = window.joyDesktop;
+    return activeProjectId !== null &&
+      bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
+      isProjectHeadProjectId(activeProjectId)
+      ? 'checking'
+      : 'ready';
+  });
+
+  useEffect(() => {
+    const bridge = window.joyDesktop;
+    const projectId = activeProjectId;
+    if (
+      projectId === null ||
+      !bridge?.channels?.includes('desktop.media.project.lifecycle.get') ||
+      !isProjectHeadProjectId(projectId)
+    ) {
+      setStartupLifecycleState('ready');
+      return;
+    }
+    let current = true;
+    setStartupLifecycleState('checking');
+    void readDesktopProjectLifecycle(bridge, projectId).then((lifecycle) => {
+      if (!current) return;
+      const hasNativeWitness =
+        storage.getItem(`joy-media.project-head-binding.v1:${projectId}`) !== null;
+      if (lifecycle.kind === 'found' && lifecycle.state === 'trashed') {
+        void trashProjectLifecycle(storage, getCatalogProject(storage, projectId)!);
+        clearActiveProjectId(storage);
+        setActiveProjectId(null);
+        setStartupLifecycleState('ready');
+      } else if (
+        lifecycle.kind === 'purged' ||
+        lifecycle.kind === 'error' ||
+        (lifecycle.kind === 'missing' && hasNativeWitness)
+      ) {
+        clearActiveProjectId(storage);
+        setStartupLifecycleState('blocked');
+      } else {
+        setStartupLifecycleState('ready');
+      }
+    });
+    return () => {
+      current = false;
+    };
+  }, [activeProjectId, storage]);
 
   const openProject = useCallback(
-    (entry: ProjectCatalogEntry) => {
+    async (entry: ProjectCatalogEntry) => {
+      const bridge = window.joyDesktop;
+      if (
+        bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
+        isProjectHeadProjectId(entry.id)
+      ) {
+        const native = await readDesktopProjectLifecycle(bridge, entry.id);
+        if (native.kind === 'error' || native.kind === 'purged') return;
+        if (native.kind === 'found' && native.state === 'trashed') return;
+        if (
+          native.kind === 'missing' &&
+          storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
+        )
+          return;
+      }
       const now = new Date().toISOString();
       upsertCatalogProject(storage, { ...entry, updatedAt: now });
       saveActiveProjectId(storage, entry.id);
@@ -1084,6 +1151,22 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       writer.assertActive();
       if (!native.isProjectHeadProjectId(projectId))
         throw new Error('Enter a valid saved project ID.');
+      if (bridge.channels.includes('desktop.media.project.lifecycle.get')) {
+        const lifecycle = await native.readDesktopProjectLifecycle(bridge, projectId);
+        signal.throwIfAborted();
+        writer.assertActive();
+        if (lifecycle.kind === 'error' || lifecycle.kind === 'purged')
+          throw new Error('Could not verify that the saved project is available.');
+        if (lifecycle.kind === 'found' && lifecycle.state === 'trashed')
+          throw new Error('Restore this project from Trash before opening it.');
+        if (
+          lifecycle.kind === 'missing' &&
+          storage.getItem(`joy-media.project-head-binding.v1:${projectId}`) !== null
+        )
+          throw new Error(
+            'The native project is missing. Preserve its recovery data before repair.',
+          );
+      }
       const previous = getCatalogProject(storage, projectId);
       if (previous?.trashedAt !== undefined)
         throw new Error('Restore this project from Trash before opening it.');
@@ -1113,7 +1196,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       signal.throwIfAborted();
       writer.assertActive();
       adoption.adoptNativeEditorSessionDraft(storage, entry, head.bundle, writer);
-      openProject(entry);
+      const now = new Date().toISOString();
+      upsertCatalogProject(storage, { ...entry, updatedAt: now });
+      saveActiveProjectId(storage, entry.id);
+      setActiveProjectId(entry.id);
     },
     [openProject, storage, writer],
   );
@@ -1308,22 +1394,71 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     [resolveLibraryDraft, storage],
   );
   const trashProject = useCallback(
-    (entry: ProjectCatalogEntry) => trashProjectLifecycle(storage, entry),
+    async (entry: ProjectCatalogEntry) => {
+      const bridge = window.joyDesktop;
+      if (
+        bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
+        bridge.channels.includes('desktop.media.project.lifecycle.transition') &&
+        isProjectHeadProjectId(entry.id)
+      ) {
+        const native = await readDesktopProjectLifecycle(bridge, entry.id);
+        if (native.kind === 'error') throw new Error('Could not verify the saved project state.');
+        if (native.kind === 'purged')
+          throw new Error('This saved project was permanently deleted.');
+        if (
+          native.kind === 'missing' &&
+          storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
+        )
+          throw new Error('The native project is missing; its recovery data was preserved.');
+        if (native.kind === 'found' && native.state === 'active') {
+          const result = await transitionDesktopProjectLifecycle(bridge, {
+            action: 'trash',
+            projectId: entry.id,
+            expectedRevision: native.revision,
+            expectedGeneration: native.generation,
+          });
+          if (result.kind !== 'saved')
+            throw new Error('The saved project changed. Refresh the Library and try again.');
+        }
+      }
+      await trashProjectLifecycle(storage, entry);
+    },
     [storage],
   );
   const restoreProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
       const bridge = window.joyDesktop;
-      if (bridge?.channels?.includes('desktop.media.project.head.inspect')) {
-        const native = await import('./project-head-client.js');
-        if (native.isProjectHeadProjectId(entry.id)) {
-          const status = await native.inspectDesktopProjectHead(bridge, entry.id);
-          if (status.kind === 'purged') {
-            throw new Error(
-              'This project was permanently deleted. Import an editable backup to open a new copy.',
-            );
-          }
+      if (
+        bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
+        bridge.channels.includes('desktop.media.project.lifecycle.transition') &&
+        isProjectHeadProjectId(entry.id)
+      ) {
+        const native = await readDesktopProjectLifecycle(bridge, entry.id);
+        if (native.kind === 'error') throw new Error('Could not verify the saved project state.');
+        if (native.kind === 'purged')
+          throw new Error('This project was permanently deleted. Import an editable backup.');
+        if (
+          native.kind === 'missing' &&
+          storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
+        )
+          throw new Error('The native project is missing; its recovery data was preserved.');
+        if (native.kind === 'found' && native.state === 'trashed') {
+          const result = await transitionDesktopProjectLifecycle(bridge, {
+            action: 'restore',
+            projectId: entry.id,
+            expectedRevision: native.revision,
+            expectedGeneration: native.generation,
+          });
+          if (result.kind !== 'saved')
+            throw new Error('The saved project changed. Refresh the Library and try again.');
         }
+      } else if (bridge?.channels?.includes('desktop.media.project.head.inspect')) {
+        const native = await import('./project-head-client.js');
+        if (
+          native.isProjectHeadProjectId(entry.id) &&
+          (await native.inspectDesktopProjectHead(bridge, entry.id)).kind === 'purged'
+        )
+          throw new Error('This project was permanently deleted. Import an editable backup.');
       }
       await restoreProjectLifecycle(storage, entry);
     },
@@ -1339,13 +1474,30 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             throw new Error('This Desktop build cannot permanently delete the saved revision.');
           }
           writer.assertActive();
-          const head = await native.inspectDesktopProjectHead(bridge, entry.id);
+          const lifecycle = bridge.channels.includes('desktop.media.project.lifecycle.get')
+            ? await native.readDesktopProjectLifecycle(bridge, entry.id)
+            : undefined;
           writer.assertActive();
-          const result = (await bridge.invoke('desktop.media.project.head.purge', {
-            version: 1,
-            projectId: entry.id,
-            expectedRevision: head.kind === 'found' ? head.revision : null,
-          })) as { version?: number; projectId?: string; kind?: string } | null;
+          if (lifecycle?.kind === 'error')
+            throw new Error('Could not verify the saved project lifecycle.');
+          if (lifecycle?.kind === 'found' && lifecycle.state !== 'trashed')
+            throw new Error('Move the saved project to Trash before permanently deleting it.');
+          if (
+            lifecycle?.kind === 'missing' &&
+            storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
+          )
+            throw new Error('The native project is missing; its recovery data was preserved.');
+          const alreadyPurged = lifecycle?.kind === 'purged';
+          const result = alreadyPurged
+            ? { version: 1, projectId: entry.id, kind: 'purged' }
+            : ((await bridge.invoke('desktop.media.project.head.purge', {
+                version: 1,
+                projectId: entry.id,
+                expectedRevision: lifecycle?.kind === 'found' ? lifecycle.revision : null,
+                ...(lifecycle?.kind === 'found'
+                  ? { expectedLifecycleGeneration: lifecycle.generation }
+                  : {}),
+              })) as { version?: number; projectId?: string; kind?: string } | null);
           if (
             result?.version === 1 &&
             result.projectId === entry.id &&
@@ -1356,6 +1508,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             );
           }
           if (result?.version !== 1 || result.projectId !== entry.id || result.kind !== 'purged') {
+            if (result?.kind === 'stale-lifecycle')
+              throw new Error(
+                'The project was restored or changed. Refresh the Library before deleting.',
+              );
             throw new Error('Could not confirm deletion of the saved revision. Try again.');
           }
           const { APPROVED_PROJECT_HEAD_PENDING_DATABASE } =
@@ -1407,6 +1563,21 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         onPurge={purgeProject}
       />
     );
+  }
+
+  if (startupLifecycleState !== 'ready') {
+    if (startupLifecycleState === 'blocked') {
+      return (
+        <div role="alert" className="project-lifecycle-recovery">
+          The saved project state could not be verified. Its editor remains closed; return to the
+          Library and refresh or recover the saved project.
+          <button type="button" onClick={backToLibrary}>
+            Back to Library
+          </button>
+        </div>
+      );
+    }
+    return <div role="status">Checking saved project state…</div>;
   }
 
   const renderWorkspace = (

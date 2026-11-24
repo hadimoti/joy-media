@@ -87,6 +87,107 @@ export interface ProjectHeadIpcBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
 }
 
+export type DesktopProjectLifecycleRead =
+  | {
+      readonly kind: 'found';
+      readonly state: 'active' | 'trashed';
+      readonly revision: string;
+      readonly generation: number;
+    }
+  | { readonly kind: 'missing' | 'purged' }
+  | { readonly kind: 'error' };
+
+export type DesktopProjectLifecycleTransition =
+  | { readonly kind: 'saved'; readonly generation: number; readonly revision: string }
+  | { readonly kind: 'stale' | 'request-conflict' | 'error' };
+
+export async function readDesktopProjectLifecycle(
+  bridge: ProjectHeadIpcBridge,
+  projectId: string,
+): Promise<DesktopProjectLifecycleRead> {
+  if (!isProjectHeadProjectId(projectId)) return { kind: 'error' };
+  try {
+    const value: unknown = await bridge.invoke('desktop.media.project.lifecycle.get', {
+      version: 1,
+      projectId,
+    });
+    if (!isRecord(value) || value.version !== 1 || value.projectId !== projectId)
+      return { kind: 'error' };
+    if (value.kind === 'missing' || value.kind === 'purged') return { kind: value.kind };
+    if (
+      value.kind === 'found' &&
+      (value.state === 'active' || value.state === 'trashed') &&
+      isOpaqueString(value.headRevision, 256) &&
+      Number.isSafeInteger(value.generation) &&
+      (value.generation as number) >= 0
+    )
+      return {
+        kind: 'found',
+        state: value.state,
+        revision: value.headRevision,
+        generation: value.generation as number,
+      };
+  } catch {
+    return { kind: 'error' };
+  }
+  return { kind: 'error' };
+}
+
+export async function transitionDesktopProjectLifecycle(
+  bridge: ProjectHeadIpcBridge,
+  input: {
+    readonly action: 'trash' | 'restore';
+    readonly projectId: string;
+    readonly expectedRevision: string;
+    readonly expectedGeneration: number;
+  },
+): Promise<DesktopProjectLifecycleTransition> {
+  if (!isProjectHeadProjectId(input.projectId) || !isOpaqueString(input.expectedRevision, 256))
+    return { kind: 'error' };
+  const requestKey = crypto.randomUUID();
+  const scope = JSON.stringify({
+    version: 1,
+    action: input.action,
+    projectId: input.projectId,
+    expectedRevision: input.expectedRevision,
+    expectedGeneration: input.expectedGeneration,
+  });
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope));
+    const operationDigest = `desktop-library.${input.action}.v1:${[...new Uint8Array(digest)]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')}`;
+    const value: unknown = await bridge.invoke('desktop.media.project.lifecycle.transition', {
+      version: 1,
+      ...input,
+      requestKey,
+      policyDigest: 'joy-media.desktop-library-lifecycle.v1',
+      operationDigest,
+    });
+    if (!isRecord(value) || value.version !== 1) return { kind: 'error' };
+    if (value.kind === 'stale' || value.kind === 'stale-lifecycle') return { kind: 'stale' };
+    if (value.kind === 'request-conflict') return { kind: 'request-conflict' };
+    const receipt = value.receipt;
+    if (
+      value.kind === 'saved' &&
+      isRecord(receipt) &&
+      receipt.projectId === input.projectId &&
+      receipt.action === input.action &&
+      receipt.baseRevision === input.expectedRevision &&
+      receipt.resultingRevision === input.expectedRevision &&
+      typeof receipt.replayed === 'boolean'
+    )
+      return {
+        kind: 'saved',
+        revision: input.expectedRevision,
+        generation: input.expectedGeneration + 1,
+      };
+  } catch {
+    return { kind: 'error' };
+  }
+  return { kind: 'error' };
+}
+
 export async function inspectDesktopProjectHead(
   bridge: ProjectHeadIpcBridge,
   projectId: string,
