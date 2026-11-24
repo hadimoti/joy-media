@@ -927,6 +927,20 @@ export function AgentPanel({
     },
     [project.id, storage],
   );
+  const mirrorConfirmedSession = (record: JoyCodeProjectSessionContract) => {
+    try {
+      persistLocalSessionContract(record);
+    } catch (error) {
+      if (
+        nativeSessionHostRef.current === undefined ||
+        nativeLastCommittedRef.current !== JSON.stringify(record)
+      )
+        throw error;
+      setSessionPersistenceNotice(
+        'The native session was saved. The Browser copy could not be updated and is preserved.',
+      );
+    }
+  };
   const contractWithCurrentDraft = () => {
     const current = sessionContractRef.current;
     const active = current.sessions.find((entry) => entry.id === current.activeSessionId);
@@ -2300,7 +2314,6 @@ export function AgentPanel({
           ? current
           : restoreJoyCodeProjectSession(current, sessionId, now, makeSessionEventId());
       const next = activateJoyCodeProjectSession(restored, sessionId, now, makeSessionEventId());
-      persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
       if (
         generationProjectRef.current !== project.id ||
@@ -2322,7 +2335,6 @@ export function AgentPanel({
           entry.id === current.activeSessionId ? { ...entry, draft: latestDraft } : entry,
         ),
       };
-      persistLocalSessionContract(preservedForOldSession);
       if (JSON.stringify(preservedForOldSession) !== JSON.stringify(next))
         await commitNativeSessionContract(preservedForOldSession);
       if (
@@ -2331,6 +2343,7 @@ export function AgentPanel({
       )
         return;
       const committed = preservedForOldSession;
+      mirrorConfirmedSession(committed);
       sessionContractRef.current = committed;
       setSessionContract(committed);
       const selected = committed.sessions.find((entry) => entry.id === sessionId)!;
@@ -2368,13 +2381,13 @@ export function AgentPanel({
         now,
         makeSessionEventId(),
       );
-      persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
       if (
         generationProjectRef.current !== project.id ||
         sessionScopeEpochRef.current !== transitionEpoch
       )
         return;
+      mirrorConfirmedSession(next);
       sessionContractRef.current = next;
       setSessionContract(next);
       const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
@@ -2428,13 +2441,13 @@ export function AgentPanel({
       }
       if (next.activeSessionId !== previousActiveId)
         cancelActiveSessionRun('JOY run cancelled after changing the active session.');
-      persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
       if (
         generationProjectRef.current !== project.id ||
         sessionScopeEpochRef.current !== transitionEpoch
       )
         return;
+      mirrorConfirmedSession(next);
       if (next.activeSessionId !== previousActiveId) {
         const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
         conversationRef.current = selected.conversation;
@@ -2469,13 +2482,13 @@ export function AgentPanel({
         now,
         makeSessionEventId(),
       );
-      persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
       if (
         generationProjectRef.current !== project.id ||
         sessionScopeEpochRef.current !== transitionEpoch
       )
         return;
+      mirrorConfirmedSession(next);
       sessionContractRef.current = next;
       setSessionContract(next);
       setSessionRenameOpen(false);

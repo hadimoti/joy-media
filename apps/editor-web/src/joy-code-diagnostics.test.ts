@@ -4,6 +4,7 @@ import {
   serializeJoyCodeSessionSupportReport,
   type JoyCodeSessionSupportReport,
 } from './joy-code-diagnostics.js';
+import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 import { appendJoyCodeSessionEvent } from './joy-code-session-contract.js';
 import {
   createJoyCodeProjectSession,
@@ -125,6 +126,29 @@ describe('Joy Code support diagnostics projection', () => {
     expect(serialized).not.toMatch(
       /secret|private|raw prompt|draft prompt|API_KEY|Users|project\.json|asset-private|artifact-private|run-other/,
     );
+  });
+
+  it('keeps a legacy session run scoped without exporting its original identifier', () => {
+    const sessionId = 'Private conversation فارسی';
+    const projectId = 'project-safe';
+    const contract = createJoyCodeSessionProject(projectId, sessionId, '2026-11-24T10:00:00.000Z');
+    const report = projectJoyCodeSessionSupportReport(contract, sessionId, {
+      version: 1,
+      projectId,
+      conversationId: joyCodeRunConversationId(sessionId),
+      state: 'failed',
+      run: {
+        scope: { projectId, runId: 'run-legacy', epoch: 2, seq: 5 },
+        state: 'failed',
+        changeSetVersion: 1,
+        artifacts: [],
+        updatedAt: '2026-11-24T10:04:00.000Z',
+        display: 'A safe short summary',
+        errorCode: 'JOY_AGENT_TIMEOUT',
+      },
+    });
+    expect(report).toMatchObject({ run: { runId: 'run-legacy', errorCode: 'JOY_AGENT_TIMEOUT' } });
+    expect(serializeJoyCodeSessionSupportReport(report)).not.toContain(sessionId);
   });
 
   it('refuses a session from another scope and omits malformed lifecycle data', () => {

@@ -7,6 +7,7 @@ import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from './AgentPanel.js';
 import {
   createJoyCodeSessionProject,
+  joyCodeLocalSessionIndexKey,
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
 import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
@@ -248,6 +249,10 @@ describe('AgentPanel project sessions', () => {
     });
     expect(commits).toHaveLength(2);
     expect(sessionSelect().value).toBe(initialSessionId);
+    expect(JSON.parse(storage.getItem(joyCodeLocalSessionIndexKey(projectId))!)).toMatchObject({
+      activeSessionId: initialSessionId,
+      sessions: [{ id: initialSessionId }],
+    });
     expect(container?.textContent).toContain('Native session save conflicted or failed');
   });
 

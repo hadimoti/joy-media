@@ -6,6 +6,7 @@ import {
   isJoyAgentRunControllerSnapshot,
   type JoyAgentRunControllerSnapshot,
 } from './joy-agent/run-controller.js';
+import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 
 export interface JoyCodeSessionSupportEvent {
   readonly sequence: number;
@@ -122,7 +123,7 @@ export function projectJoyCodeSessionSupportReport(
   const run =
     isJoyAgentRunControllerSnapshot(runSnapshot) &&
     runSnapshot.projectId === value.projectId &&
-    runSnapshot.conversationId === session.id &&
+    runSnapshot.conversationId === joyCodeRunConversationId(session.id) &&
     runSnapshot.run !== undefined &&
     isSafeId(runSnapshot.run.scope.runId)
       ? runSnapshot.run

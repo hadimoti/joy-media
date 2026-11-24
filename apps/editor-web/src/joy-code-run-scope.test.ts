@@ -9,9 +9,11 @@ describe('Joy Code run scope IDs', () => {
   it('deterministically maps legacy Unicode and spaced IDs without changing their stored value', () => {
     const legacy = 'جلسه A 1';
     const mapped = joyCodeRunConversationId(legacy);
-    expect(mapped).toMatch(/^legacy-session-[a-f0-9]{32}$/);
+    expect(mapped).toMatch(/^legacy-session-[a-f0-9]{64}$/);
     expect(joyCodeRunConversationId(legacy)).toBe(mapped);
     expect(joyCodeRunConversationId('جلسه A 2')).not.toBe(mapped);
     expect(legacy).toBe('جلسه A 1');
+    expect(joyCodeRunConversationId(mapped)).not.toBe(mapped);
+    expect(joyCodeRunConversationId('\ud800')).not.toBe(joyCodeRunConversationId('�'));
   });
 });
