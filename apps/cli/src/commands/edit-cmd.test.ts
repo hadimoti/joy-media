@@ -995,6 +995,373 @@ describe('native edit command', () => {
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
     expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
     expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]).toEqual(original);
+    for (const [property, value] of [
+      ['scaleX', '1.5'],
+      ['rotationDeg', '30'],
+    ] as const) {
+      const plan = await invoke([
+        'prepare',
+        'transform.setProperty',
+        '--object',
+        objectId,
+        '--clip',
+        clipId,
+        '--track',
+        trackId,
+        '--property',
+        property,
+        '--value',
+        value,
+      ]);
+      expect(plan.code).toBe(0);
+      writeFileSync(planFile, JSON.stringify(plan.value));
+      expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+      expect(
+        store.readHead(projectId)?.bundle.visual.visualObjects[objectId]?.transform[property],
+      ).toBe(Number(value));
+      expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+      expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]).toEqual(original);
+    }
+    expect(
+      await invoke([
+        'prepare',
+        'transform.setProperty',
+        '--object',
+        objectId,
+        '--clip',
+        clipId,
+        '--track',
+        trackId,
+        '--property',
+        'scaleY',
+        '--value',
+        '0',
+      ]),
+    ).toMatchObject({ code: 2 });
+    const canonicalCases = [
+      {
+        property: 'scaleX',
+        bindingProperty: 'visual.transform.scale',
+        value: {
+          kind: 'vector' as const,
+          curve: {
+            scaleX: { keyframes: [{ timeUs: 0, value: 1, interpolation: 'linear' as const }] },
+            scaleY: { keyframes: [{ timeUs: 0, value: 1, interpolation: 'linear' as const }] },
+          },
+        },
+      },
+      {
+        property: 'rotationDeg',
+        bindingProperty: 'visual.transform.rotation',
+        value: {
+          kind: 'scalar' as const,
+          curve: { keyframes: [{ timeUs: 0, value: 0, interpolation: 'linear' as const }] },
+        },
+      },
+      {
+        property: 'x',
+        bindingProperty: 'visual.transform.position',
+        value: {
+          kind: 'vector' as const,
+          curve: {
+            x: { keyframes: [{ timeUs: 0, value: 0, interpolation: 'linear' as const }] },
+            y: { keyframes: [{ timeUs: 0, value: 0, interpolation: 'linear' as const }] },
+          },
+        },
+      },
+    ] as const;
+    for (const entry of canonicalCases) {
+      const current = store.readHead(projectId)!;
+      const binding = {
+        ownerKind: 'visual-object' as const,
+        ownerId: objectId,
+        propertyId: entry.bindingProperty,
+        timeDomain: 'composition' as const,
+      };
+      store.commit({
+        projectId,
+        requestKey: `canonical-${entry.property}`,
+        expectedRevision: current.revision,
+        policyDigest: 'fixture',
+        operationDigest: `canonical-${entry.property}`,
+        bundle: {
+          ...current.bundle,
+          visual: {
+            ...current.bundle.visual,
+            propertyAnimations: { [canonicalBindingKey(binding)]: { binding, value: entry.value } },
+          },
+        },
+      });
+      expect(
+        await invoke([
+          'prepare',
+          'transform.setProperty',
+          '--object',
+          objectId,
+          '--clip',
+          clipId,
+          '--track',
+          trackId,
+          '--property',
+          entry.property,
+          '--value',
+          entry.property === 'rotationDeg' ? '30' : '1.5',
+        ]),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    }
+    for (const property of ['scaleX', 'rotationDeg'] as const) {
+      const current = store.readHead(projectId)!;
+      const object = current.bundle.visual.visualObjects[objectId]!;
+      store.commit({
+        projectId,
+        requestKey: `legacy-${property}`,
+        expectedRevision: current.revision,
+        policyDigest: 'fixture',
+        operationDigest: `legacy-${property}`,
+        bundle: {
+          ...current.bundle,
+          visual: {
+            ...current.bundle.visual,
+            visualObjects: {
+              ...current.bundle.visual.visualObjects,
+              [objectId]: {
+                ...object,
+                animations: {
+                  [property]: {
+                    keyframes: [
+                      {
+                        timeUs: 0,
+                        value: property === 'rotationDeg' ? 0 : 1,
+                        interpolation: 'linear' as const,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      expect(
+        await invoke([
+          'prepare',
+          'transform.setProperty',
+          '--object',
+          objectId,
+          '--clip',
+          clipId,
+          '--track',
+          trackId,
+          '--property',
+          property,
+          '--value',
+          property === 'rotationDeg' ? '30' : '1.5',
+        ]),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    }
+    const current = store.readHead(projectId)!;
+    const object = current.bundle.visual.visualObjects[objectId]!;
+    const dependencyId = 'linked-scale-layer';
+    store.commit({
+      projectId,
+      requestKey: 'external-scale-dependency',
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'external-scale-dependency',
+      bundle: {
+        ...current.bundle,
+        visual: {
+          ...current.bundle.visual,
+          visualObjects: {
+            ...current.bundle.visual.visualObjects,
+            [objectId]: {
+              ...object,
+              expressions: { scaleY: `ref("${objectId}", "scaleX") * 2 + 1` },
+            },
+          },
+        },
+      },
+    });
+    const expressionHead = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'transform.setProperty',
+        '--object',
+        objectId,
+        '--clip',
+        clipId,
+        '--track',
+        trackId,
+        '--property',
+        'scaleX',
+        '--value',
+        '1.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(expressionHead);
+
+    const expressionObject = expressionHead.bundle.visual.visualObjects[objectId]!;
+    store.commit({
+      projectId,
+      requestKey: 'other-property-expression',
+      expectedRevision: expressionHead.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'other-property-expression',
+      bundle: {
+        ...expressionHead.bundle,
+        visual: {
+          ...expressionHead.bundle.visual,
+          visualObjects: {
+            ...expressionHead.bundle.visual.visualObjects,
+            [objectId]: {
+              ...expressionObject,
+              expressions: { y: 'time * 30' },
+            },
+          },
+        },
+      },
+    });
+    const beforeOtherPropertyEdit = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'transform.setProperty',
+        '--object',
+        objectId,
+        '--clip',
+        clipId,
+        '--track',
+        trackId,
+        '--property',
+        'scaleX',
+        '--value',
+        '1.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(beforeOtherPropertyEdit);
+  });
+
+  it('scans saved expression references without delimiter collisions or recursive graph walks', async () => {
+    const insertion = await invoke([
+      'prepare',
+      'text.insertTemplate',
+      'clean-title',
+      'HELLO',
+      '--start',
+      '2',
+      '--duration',
+      '2',
+      '--preset',
+      'center',
+    ]);
+    expect(insertion.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(insertion.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const originalObjectId = `text-clean-title-${insertion.value.requestKey}-0`;
+    const objectId = `${originalObjectId}::edge`;
+    const clipId = `clip-${originalObjectId}`;
+    const current = store.readHead(projectId)!;
+    const trackId = current.bundle.timeline.compositions.root!.tracks.find((track) =>
+      track.clips.some((clip) => clip.id === clipId),
+    )!.id;
+    const title = current.bundle.visual.visualObjects[originalObjectId]!;
+    const visualObjects = { ...current.bundle.visual.visualObjects };
+    delete visualObjects[originalObjectId];
+    visualObjects[objectId] = { ...title, id: objectId };
+    visualObjects['delimiter-reference'] = {
+      ...title,
+      id: 'delimiter-reference',
+      expressions: { x: `ref("${originalObjectId}", "edge::scaleX")` },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'malformed-expression-reference-key',
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'malformed-expression-reference-key',
+      bundle: {
+        ...current.bundle,
+        visual: {
+          ...current.bundle.visual,
+          visualObjects,
+          pluginData: {
+            ...current.bundle.visual.pluginData,
+            'joy.clipObjects': {
+              ...((current.bundle.visual.pluginData['joy.clipObjects'] as Record<string, string> | undefined) ?? {}),
+              [clipId]: objectId,
+            },
+          },
+          universalTimeline: {
+            ...current.bundle.visual.universalTimeline!,
+            items: current.bundle.visual.universalTimeline!.items.map((item) =>
+              item.id === clipId && item.source.kind === 'object'
+                ? { ...item, source: { kind: 'object' as const, id: objectId } }
+                : item,
+            ),
+          },
+        },
+      },
+    });
+    const malformedBefore = store.readHead(projectId)!;
+    const malformedKeyPlan = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      objectId,
+      '--clip',
+      clipId,
+      '--track',
+      trackId,
+      '--property',
+      'scaleX',
+      '--value',
+      '1.5',
+    ]);
+    expect(malformedKeyPlan.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(malformedBefore);
+
+    const afterMalformed = store.readHead(projectId)!;
+    const chainObjects = { ...afterMalformed.bundle.visual.visualObjects };
+    let previousId = 'unrelated-chain-0';
+    chainObjects[previousId] = { ...title, id: previousId };
+    for (let index = 1; index < 6000; index += 1) {
+      const chainId = `unrelated-chain-${index}`;
+      chainObjects[chainId] = {
+        ...title,
+        id: chainId,
+        expressions: { x: `ref("${previousId}", "x")` },
+      };
+      previousId = chainId;
+    }
+    store.commit({
+      projectId,
+      requestKey: 'long-unrelated-expression-chain',
+      expectedRevision: afterMalformed.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'long-unrelated-expression-chain',
+      bundle: {
+        ...afterMalformed.bundle,
+        visual: { ...afterMalformed.bundle.visual, visualObjects: chainObjects },
+      },
+    });
+    const longChainBefore = store.readHead(projectId)!;
+    const longChainPlan = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      objectId,
+      '--clip',
+      clipId,
+      '--track',
+      trackId,
+      '--property',
+      'scaleX',
+      '--value',
+      '1.5',
+    ]);
+    expect(longChainPlan.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(longChainBefore);
   });
 
   it('refuses static position when selected clip differs from canonical or shared object ownership', async () => {

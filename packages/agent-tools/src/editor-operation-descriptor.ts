@@ -239,8 +239,8 @@ const NATIVE_ONLY_CLI = [
   ],
   [
     'transform.setProperty',
-    '--object <id> --clip <id> --track <id> --property x|y --value <-100000..100000>',
-    'Set one static position coordinate on a uniquely bound root layer; animated, parented, or camera-scoped targets are refused.',
+    '--object <id> --clip <id> --track <id> --property x|y|scaleX|scaleY|rotationDeg --value <x/y:-100000..100000|scale:0.001..1000|rotation:-3600..3600>',
+    'Set one static x/y, scale, or rotation value on a uniquely bound root layer; animated, parented, or camera-scoped targets are refused.',
   ],
   [
     'caption.splitCue',

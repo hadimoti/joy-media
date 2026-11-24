@@ -27,21 +27,30 @@ export type ExpressionNode =
 
 /** Total node count in the tree (used for the size limit). */
 export function countNodes(node: ExpressionNode): number {
-  switch (node.kind) {
-    case 'number':
-    case 'boolean':
-    case 'string':
-    case 'identifier':
-      return 1;
-    case 'unary':
-      return 1 + countNodes(node.operand);
-    case 'binary':
-      return 1 + countNodes(node.left) + countNodes(node.right);
-    case 'ternary':
-      return (
-        1 + countNodes(node.condition) + countNodes(node.whenTrue) + countNodes(node.whenFalse)
-      );
-    case 'call':
-      return 1 + node.args.reduce((sum, arg) => sum + countNodes(arg), 0);
+  const pending: ExpressionNode[] = [node];
+  let count = 0;
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    count += 1;
+    switch (current.kind) {
+      case 'unary':
+        pending.push(current.operand);
+        break;
+      case 'binary':
+        pending.push(current.left, current.right);
+        break;
+      case 'ternary':
+        pending.push(current.condition, current.whenTrue, current.whenFalse);
+        break;
+      case 'call':
+        for (const argument of current.args) pending.push(argument);
+        break;
+      case 'number':
+      case 'boolean':
+      case 'string':
+      case 'identifier':
+        break;
+    }
   }
+  return count;
 }

@@ -95,6 +95,9 @@ importers:
       '@joy-media/captions-core':
         specifier: workspace:*
         version: link:../../packages/captions-core
+      '@joy-media/expression-core':
+        specifier: workspace:*
+        version: link:../../packages/expression-core
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../../packages/commands

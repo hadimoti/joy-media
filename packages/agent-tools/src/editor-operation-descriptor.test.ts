@@ -85,7 +85,7 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(descriptor.nativeOnlyCli.find(({ id }) => id === 'transform.setProperty')).toMatchObject(
       {
         id: 'transform.setProperty',
-        description: expect.stringContaining('static position'),
+        description: expect.stringContaining('static x/y, scale'),
         preparedCli: { prepare: expect.stringContaining('edit prepare transform.setProperty') },
       },
     );

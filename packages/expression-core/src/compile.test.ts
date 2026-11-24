@@ -32,6 +32,13 @@ describe('compileExpression', () => {
     expect(result.diagnostics[0]!.code).toBe('EXPRESSION_TOO_LARGE');
   });
 
+  it('counts a very wide flat expression iteratively and returns the size diagnostic', () => {
+    const flat = Array.from({ length: 10_001 }, () => '1').join(' + ');
+    const result = compileExpression(flat);
+    expect(result.compiled).toBeUndefined();
+    expect(result.diagnostics[0]!.code).toBe('EXPRESSION_TOO_LARGE');
+  });
+
   it('reports EXPRESSION_UNKNOWN_FUNCTION for a call outside the allowlist', () => {
     const result = compileExpression('fetch(1)');
     expect(result.compiled).toBeUndefined();

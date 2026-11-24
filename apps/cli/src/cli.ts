@@ -521,8 +521,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media edit <prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
       [
-        'prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y --value <px>',
-        'Prepare a scoped static layer position',
+        'prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y|scaleX|scaleY|rotationDeg --value <property-bounds>',
+        'Prepare a scoped static position, scale, or rotation',
       ],
       [
         'prepare motion.setKeyframe --object <id> --property opacity --at <seconds> --value <0..1>',

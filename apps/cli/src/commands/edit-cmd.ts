@@ -13,6 +13,7 @@ import {
   compileTextStyleEdit,
 } from '@joy-media/agent-tools';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
+import { compileExpression } from '@joy-media/expression-core';
 import {
   applyCaptionProjectCommand,
   mergeCaptionCueWithPrevious,
@@ -79,7 +80,7 @@ interface StaticPositionOperation {
   readonly objectId: string;
   readonly clipId: string;
   readonly trackId: string;
-  readonly propertyId: 'x' | 'y';
+  readonly propertyId: 'x' | 'y' | 'scaleX' | 'scaleY' | 'rotationDeg';
   readonly value: number;
 }
 
@@ -1256,17 +1257,39 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
       `Unlock track "${operation.trackId}" before positioning its object.`,
       2,
     );
+  const v2Channels =
+    operation.propertyId === 'x' || operation.propertyId === 'y'
+      ? [operation.propertyId, 'visual.transform.position']
+      : operation.propertyId === 'scaleX' || operation.propertyId === 'scaleY'
+        ? [operation.propertyId, 'visual.transform.scale']
+        : [operation.propertyId, 'visual.transform.rotation'];
   const animated = Object.values(visual.propertyAnimations ?? {}).some(
     (animation) =>
+      animation.binding.ownerKind === 'visual-object' &&
       animation.binding.ownerId === operation.objectId &&
-      ['x', 'y'].includes(animation.binding.propertyId),
+      v2Channels.includes(animation.binding.propertyId),
   );
-  if (
-    animated ||
-    object.expressions !== undefined ||
-    object.animations?.x !== undefined ||
-    object.animations?.y !== undefined
-  )
+  const legacyAnimated = v2Channels.some(
+    (channel) =>
+      object.animations?.[channel as keyof NonNullable<typeof object.animations>] !== undefined,
+  );
+  const expressionActive =
+    Object.values(object.expressions ?? {}).some(
+      (source) => typeof source === 'string' && source.length > 0,
+    ) ||
+    ((operation.propertyId === 'x' || operation.propertyId === 'y') &&
+      object.spatialPath !== undefined);
+  const externallyReferenced = Object.values(visual.visualObjects).some((candidate) =>
+    Object.values(candidate.expressions ?? {}).some((source) => {
+      if (typeof source !== 'string' || source.length === 0) return false;
+      const { compiled } = compileExpression(source);
+      return compiled?.references.some(
+        (reference) =>
+          reference.objectId === operation.objectId && reference.property === operation.propertyId,
+      ) ?? false;
+    }),
+  );
+  if (animated || legacyAnimated || expressionActive || externallyReferenced)
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
       'Static positioning cannot rewrite active transform animation or expressions.',
@@ -3791,6 +3814,16 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
   );
 }
 
+function isStaticTransformProperty(value: unknown): value is StaticPositionOperation['propertyId'] {
+  return (
+    value === 'x' ||
+    value === 'y' ||
+    value === 'scaleX' ||
+    value === 'scaleY' ||
+    value === 'rotationDeg'
+  );
+}
+
 function parseOperation(
   args: readonly string[],
   flags: CliFlags,
@@ -4043,14 +4076,18 @@ function parseOperation(
       isSafeIdentifier(objectId) &&
       isSafeIdentifier(clipId) &&
       isSafeIdentifier(trackId) &&
-      (propertyId === 'x' || propertyId === 'y') &&
+      isStaticTransformProperty(propertyId) &&
       value !== undefined &&
       Number.isFinite(value) &&
-      Math.abs(value) <= 100000
+      (propertyId === 'x' || propertyId === 'y'
+        ? Math.abs(value) <= 100000
+        : propertyId === 'scaleX' || propertyId === 'scaleY'
+          ? value >= 0.001 && value <= 1000
+          : Math.abs(value) <= 3600)
     )
       return { kind, objectId, clipId, trackId, propertyId, value };
     throw usageFailure(
-      'Usage: joy-media edit prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y --value <-100000..100000> --project <catalog-id>.',
+      'Usage: joy-media edit prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y|scaleX|scaleY|rotationDeg --value <property-bounds> --project <catalog-id>.',
     );
   }
   if (kind === 'motion.setKeyframe') {
@@ -4496,10 +4533,14 @@ function operationFromPlan(
     isSafeIdentifier(value.objectId) &&
     isSafeIdentifier(value.clipId) &&
     isSafeIdentifier(value.trackId) &&
-    (value.propertyId === 'x' || value.propertyId === 'y') &&
+    isStaticTransformProperty(value.propertyId) &&
     typeof value.value === 'number' &&
     Number.isFinite(value.value) &&
-    Math.abs(value.value) <= 100000
+    (value.propertyId === 'x' || value.propertyId === 'y'
+      ? Math.abs(value.value) <= 100000
+      : value.propertyId === 'scaleX' || value.propertyId === 'scaleY'
+        ? value.value >= 0.001 && value.value <= 1000
+        : Math.abs(value.value) <= 3600)
   )
     return {
       kind: value.kind,
