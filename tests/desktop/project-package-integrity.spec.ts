@@ -244,7 +244,7 @@ function readPackage(packagePath: string): PortablePackage {
 
 async function invokeProjectHead(
   page: Page,
-  action: 'get' | 'put',
+  action: 'get' | 'put' | 'commit-approved' | 'receipt' | 'retire-approved',
   payload: object,
 ): Promise<unknown> {
   return invokeDesktopChannel(page, `desktop.media.project.head.${action}`, payload);
@@ -1483,6 +1483,203 @@ test.describe('desktop.file-project-package', () => {
         },
       });
       expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(conversation);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps approved-head receipts and retirements terminal across a packaged restart', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-approved-head-'));
+    const projectTitle = 'ApprovedHeadFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      const projectId = await activeCatalogId(page);
+      const readHead = async () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<{
+          kind: string;
+          revision?: string;
+          bundle?: Record<string, unknown>;
+        }>;
+      const initial = await readHead();
+      expect(initial.kind).toBe('found');
+      if (initial.revision === undefined || initial.bundle === undefined)
+        throw new Error('Packaged project did not expose its complete native head');
+      const initialRevision = initial.revision;
+      const initialBundle = initial.bundle;
+      const approvedBundle = {
+        ...initialBundle,
+        visual: {
+          ...(initialBundle.visual as Record<string, unknown>),
+          title: 'Approved fixture winner',
+        },
+      };
+      const approvedRequest = {
+        version: 1,
+        projectId,
+        requestKey: 'e2e-approved-request',
+        expectedRevision: initialRevision,
+        policyDigest: 'e2e-policy-sha256',
+        operationDigest: 'e2e-operation-sha256',
+        bundle: approvedBundle,
+      };
+
+      const beforeRead = await readHead();
+      await expect(invokeProjectHead(page, 'receipt', approvedRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'missing',
+      });
+      await expect(readHead()).resolves.toEqual(beforeRead);
+
+      const committed = (await invokeProjectHead(page, 'commit-approved', approvedRequest)) as {
+        kind: string;
+        receipt?: Record<string, unknown>;
+      };
+      expect(committed.kind).toBe('saved');
+      if (committed.receipt === undefined) throw new Error('Approved commit omitted its receipt');
+      const approvedReceipt = committed.receipt;
+      await expect(invokeProjectHead(page, 'commit-approved', approvedRequest)).resolves.toEqual(
+        committed,
+      );
+      await expect(invokeProjectHead(page, 'receipt', approvedRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'found',
+        receipt: approvedReceipt,
+      });
+
+      const changedRequest = {
+        ...approvedRequest,
+        bundle: {
+          ...approvedBundle,
+          visual: {
+            ...(approvedBundle.visual as Record<string, unknown>),
+            title: 'Changed same-key input',
+          },
+        },
+      };
+      await expect(invokeProjectHead(page, 'receipt', changedRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'request-conflict',
+      });
+      await expect(invokeProjectHead(page, 'commit-approved', changedRequest)).resolves.toEqual({
+        kind: 'request-conflict',
+      });
+
+      const afterApproved = await readHead();
+      if (afterApproved.revision === undefined || afterApproved.bundle === undefined)
+        throw new Error('Approved project head disappeared');
+      const retiredRequest = {
+        ...approvedRequest,
+        requestKey: 'e2e-retired-request',
+        expectedRevision: afterApproved.revision,
+        operationDigest: 'e2e-retired-operation-sha256',
+        bundle: {
+          ...afterApproved.bundle,
+          visual: {
+            ...(afterApproved.bundle.visual as Record<string, unknown>),
+            title: 'Retired candidate',
+          },
+        },
+      };
+      await expect(invokeProjectHead(page, 'retire-approved', retiredRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'retired',
+      });
+      await expect(invokeProjectHead(page, 'receipt', retiredRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'retired',
+      });
+      const beforeLateCommit = await readHead();
+      if (beforeLateCommit.revision === undefined || beforeLateCommit.bundle === undefined)
+        throw new Error('Retired request changed or removed the native project head');
+      await expect(invokeProjectHead(page, 'commit-approved', retiredRequest)).resolves.toEqual({
+        kind: 'request-conflict',
+      });
+      await expect(readHead()).resolves.toEqual(beforeLateCommit);
+      await expect(
+        invokeProjectHead(page, 'retire-approved', {
+          ...retiredRequest,
+          bundle: approvedBundle,
+        }),
+      ).resolves.toEqual({ kind: 'request-conflict' });
+
+      const freshRequest = {
+        ...retiredRequest,
+        requestKey: 'e2e-fresh-approved-request',
+        expectedRevision: beforeLateCommit.revision,
+        operationDigest: 'e2e-fresh-operation-sha256',
+        bundle: {
+          ...beforeLateCommit.bundle,
+          visual: {
+            ...(beforeLateCommit.bundle?.visual as Record<string, unknown>),
+            title: 'Fresh approved winner',
+          },
+        },
+      };
+      const freshCommit = (await invokeProjectHead(page, 'commit-approved', freshRequest)) as {
+        kind: string;
+        receipt?: Record<string, unknown>;
+      };
+      expect(freshCommit.kind).toBe('saved');
+      expect(freshCommit.receipt).toMatchObject({
+        projectId,
+        baseRevision: beforeLateCommit.revision,
+      });
+      await expect(invokeProjectHead(page, 'receipt', freshRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'found',
+        receipt: freshCommit.receipt,
+      });
+
+      const beforeRestart = await readHead();
+      if (beforeRestart.revision === undefined || beforeRestart.bundle === undefined)
+        throw new Error('Fresh approved project head disappeared');
+      const externalBundle = {
+        ...beforeRestart.bundle,
+        visual: {
+          ...(beforeRestart.bundle.visual as Record<string, unknown>),
+          title: 'External newer winner',
+        },
+      };
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+      const externalReceipt = commitHeadInSeparateProcess(profile, {
+        projectId,
+        requestKey: 'e2e-external-newer-head',
+        expectedRevision: beforeRestart.revision,
+        policyDigest: 'e2e-policy-sha256',
+        operationDigest: 'e2e-external-operation-sha256',
+        bundle: externalBundle,
+      });
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await expect(invokeProjectHead(page, 'receipt', approvedRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'found',
+        receipt: approvedReceipt,
+      });
+      await expect(invokeProjectHead(page, 'receipt', retiredRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'retired',
+      });
+      await expect(invokeProjectHead(page, 'receipt', freshRequest)).resolves.toEqual({
+        version: 1,
+        kind: 'found',
+        receipt: freshCommit.receipt,
+      });
+      await expect(readHead()).resolves.toMatchObject({
+        kind: 'found',
+        revision: externalReceipt.resultingRevision,
+        bundle: externalBundle,
+      });
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
