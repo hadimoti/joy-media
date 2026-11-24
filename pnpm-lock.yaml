@@ -110,6 +110,9 @@ importers:
       '@joy-media/project-schema':
         specifier: workspace:*
         version: link:../../packages/project-schema
+      '@joy-media/property-system':
+        specifier: workspace:*
+        version: link:../../packages/property-system
       '@joy-media/provider-oauth':
         specifier: workspace:*
         version: link:../../packages/provider-oauth
@@ -123,6 +126,9 @@ importers:
         specifier: 7.0.92
         version: 7.0.92(zod@4.6.6)
     devDependencies:
+      '@joy-media/evaluator':
+        specifier: workspace:*
+        version: link:../../packages/evaluator
       '@types/node':
         specifier: ^22.16.0
         version: 22.20.1

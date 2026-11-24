@@ -57,6 +57,7 @@ describe('JOY editor operation discovery descriptor', () => {
     ).toEqual([
       'caption.setSegmentText',
       'caption.setSegmentTiming',
+      'motion.setKeyframe',
       'text.insertTemplate',
       'text.setContent',
       'timeline.insertExistingAsset',
@@ -145,6 +146,18 @@ describe('JOY editor operation discovery descriptor', () => {
         example: 'joy-media assets list --kind audio --json',
       },
     ]);
+  });
+
+  it('discovers the deterministic native opacity keyframe route', () => {
+    const operation = createJoyEditorOperationDescriptor().operations.find(
+      (entry) => entry.id === 'motion.setKeyframe',
+    );
+    expect(operation?.availability.deterministicCli).toBe('prepared-native');
+    expect(operation?.preparedCli?.prepare).toContain(
+      'edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1>',
+    );
+    expect(operation?.preparedCli?.apply).toContain('edit apply <plan.json>');
+    expect(operation?.preparedCli?.undo).toContain('edit undo <plan.json>');
   });
 
   it('discovers the deterministic native audio clip mix route with bounded controls', () => {

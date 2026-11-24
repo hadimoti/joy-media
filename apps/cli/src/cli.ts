@@ -80,6 +80,9 @@ export interface CliFlags {
   duration: number | undefined;
   end: number | undefined;
   at: number | undefined;
+  object?: string | undefined;
+  property?: string | undefined;
+  value?: number | undefined;
   scale: number | undefined;
   gain?: number | undefined;
   pan?: number | undefined;
@@ -154,6 +157,9 @@ export const CLI_OPTIONS = {
   duration: { type: 'string', numeric: true },
   end: { type: 'string', numeric: true },
   at: { type: 'string', numeric: true },
+  object: { type: 'string' },
+  property: { type: 'string' },
+  value: { type: 'string', numeric: true },
   scale: { type: 'string', numeric: true },
   gain: { type: 'string', numeric: true },
   pan: { type: 'string', numeric: true },
@@ -488,6 +494,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
     usage: 'joy-media edit <prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
+      [
+        'prepare motion.setKeyframe --object <id> --property opacity --at <seconds> --value <0..1>',
+        'Prepare a composition-time opacity keyframe',
+      ],
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       [
         'prepare timeline.splitClip --clip <id> --track <id> --at <seconds>',
@@ -682,6 +692,9 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     duration: parseFloatFlag('duration', v.duration, NUMERIC_RANGES.duration),
     end: parseFloatFlag('end', v.end, NUMERIC_RANGES.end),
     at: parseFloatFlag('at', v.at, NUMERIC_RANGES.at),
+    object: str('object'),
+    property: str('property'),
+    value: parseFloatFlag('value', v.value),
     scale: parseIntFlag('scale', v.scale, NUMERIC_RANGES.scale),
     pan: parseFloatFlag('pan', v.pan),
     mute: v.mute === true,

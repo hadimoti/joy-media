@@ -3,12 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import { evaluateUniversalObjectTransform } from '@joy-media/evaluator';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   createEmptyEditorProject,
   createIdentityColorGrade,
   emptyLookInstancesDocument,
   normalizeUniversalTimeline,
+  canonicalBindingKey,
+  normalizePropertyAnimations,
 } from '@joy-media/project-schema';
 import type { JoyProjectV1, ProjectAudioV1 } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -849,6 +852,299 @@ describe('native edit command', () => {
       trackId,
     };
   }
+
+  it('prepares and applies a native opacity keyframe while preserving neighboring keys and evaluator output', async () => {
+    const before = store.readHead(projectId)!;
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: 'title',
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const animation = {
+      binding,
+      value: {
+        kind: 'scalar' as const,
+        curve: {
+          keyframes: [
+            { timeUs: 0, value: 1, interpolation: 'linear' as const },
+            { timeUs: 2_000_000, value: 0.2, interpolation: 'linear' as const },
+          ],
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-opacity-animation',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-opacity-animation',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            title: {
+              ...before.bundle.visual.visualObjects.title!,
+              animations: {
+                opacity: animation.value.curve,
+              },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'motion.setKeyframe',
+      '--object',
+      'title',
+      '--property',
+      'opacity',
+      '--at',
+      '1',
+      '--value',
+      '0.4',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision: seeded.revision,
+      operation: {
+        kind: 'motion.setKeyframe',
+        objectId: 'title',
+        propertyId: 'opacity',
+        timeUs: 1_000_000,
+        value: 0.4,
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(seeded);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect(await invoke(['apply', planFile])).toMatchObject({ code: 2 });
+    expect(store.readHead(projectId)).toEqual(seeded);
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    const animations = normalizePropertyAnimations(
+      saved.bundle.visual.propertyAnimations,
+    ).animations;
+    const key = canonicalBindingKey(binding);
+    expect(animations[key]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: {
+        keyframes: [
+          { timeUs: 0, value: 1 },
+          { timeUs: 1_000_000, value: 0.4 },
+          { timeUs: 2_000_000, value: 0.2 },
+        ],
+      },
+    });
+    expect(
+      evaluateUniversalObjectTransform(
+        saved.bundle.visual.visualObjects.title!,
+        saved.bundle.visual.visualObjects,
+        1_500_000,
+        animations,
+      ).transform.opacity,
+    ).toBeCloseTo(0.3, 10);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...seeded,
+      revision: undone.value.receipt.resultingRevision,
+    });
+
+    const stable = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        'missing',
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+        '--value',
+        '0.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_TARGET_MISSING' } });
+    expect(store.readHead(projectId)).toEqual(stable);
+    expect(
+      await invoke([
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        'title',
+        '--property',
+        'scaleX',
+        '--at',
+        '1',
+        '--value',
+        '0.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(stable);
+    expect(
+      await invoke([
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        'title',
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+        '--value',
+        '1.2',
+      ]),
+    ).toMatchObject({ code: 2 });
+    expect(store.readHead(projectId)).toEqual(stable);
+    const parentedVisual = {
+      ...stable.bundle.visual,
+      visualObjects: {
+        ...stable.bundle.visual.visualObjects,
+        title: { ...stable.bundle.visual.visualObjects.title!, parentId: 'controller' },
+        controller: {
+          id: 'controller',
+          kind: 'null' as const,
+          transform: stable.bundle.visual.visualObjects.title!.transform,
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'parent-opacity-target',
+      expectedRevision: stable.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'parent-opacity-target',
+      bundle: { ...stable.bundle, visual: parentedVisual },
+    });
+    const parented = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        'title',
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+        '--value',
+        '0.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(parented);
+
+    const root = parented.bundle.timeline.compositions.root!;
+    const lockedVisual = {
+      ...parented.bundle.visual,
+      visualObjects: {
+        ...parented.bundle.visual.visualObjects,
+        title: stable.bundle.visual.visualObjects.title!,
+      },
+      universalTimeline: {
+        ...parented.bundle.visual.universalTimeline!,
+        items: [
+          ...parented.bundle.visual.universalTimeline!.items,
+          {
+            id: 'title-object-binding',
+            compositionId: 'root',
+            trackId: 'movie-track',
+            elementKind: 'text' as const,
+            startUs: 0,
+            durationUs: 10_000_000,
+            source: { kind: 'object' as const, id: 'title' },
+            withinTrackOrder: 1,
+          },
+        ],
+      },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'lock-opacity-target',
+      expectedRevision: parented.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'lock-opacity-target',
+      bundle: {
+        ...parented.bundle,
+        timeline: {
+          ...parented.bundle.timeline,
+          compositions: {
+            ...parented.bundle.timeline.compositions,
+            root: {
+              ...root,
+              tracks: root.tracks.map((track) => ({
+                ...track,
+                locked: track.id === 'movie-track',
+              })),
+            },
+          },
+        },
+        visual: lockedVisual,
+      },
+    });
+    const locked = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        'title',
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+        '--value',
+        '0.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(locked);
+  });
+
+  it('rejects a stale native opacity keyframe plan without changing the winning revision', async () => {
+    const before = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'motion.setKeyframe',
+      '--object',
+      'title',
+      '--property',
+      'opacity',
+      '--at',
+      '0.5',
+      '--value',
+      '0.25',
+    ]);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const winnerBundle = {
+      ...before.bundle,
+      visual: { ...before.bundle.visual, title: 'Winning project edit' },
+    };
+    const winner = store.commit({
+      projectId,
+      requestKey: 'native-opacity-winner',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'native-opacity-winner',
+      bundle: winnerBundle,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    expect(store.readHead(projectId)).toEqual({
+      projectId,
+      revision: winner.resultingRevision,
+      bundle: winnerBundle,
+    });
+  });
 
   it('prepares without a write, applies one deterministic edit, and replays its exact receipt after a later change', async () => {
     const preview = await invoke(['prepare', 'text.setContent', 'title', 'Approved title']);

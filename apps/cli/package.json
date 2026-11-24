@@ -23,12 +23,14 @@
     "@joy-media/agent-tools": "workspace:*",
     "@joy-media/captions-core": "workspace:*",
     "@joy-media/motion-core": "workspace:*",
+    "@joy-media/property-system": "workspace:*",
     "@joy-media/provider-oauth": "workspace:*",
     "@joy-media/provider-sdk": "workspace:*",
     "@joy-media/worker": "workspace:*",
     "ai": "7.0.92"
   },
   "devDependencies": {
+    "@joy-media/evaluator": "workspace:*",
     "@types/node": "^22.16.0",
     "typescript": "^5.8.0",
     "vitest": "^3.2.0"

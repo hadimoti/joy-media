@@ -9,12 +9,18 @@ import {
 import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
+import {
+  applyPropertyAnimationCommand,
+  readLegacyPropertyAnimation,
+} from '@joy-media/property-system';
 import type { SpikeCommand } from '@joy-media/commands';
 import type { ClipV1, ColorGradeV2, JsonValue, Track, TrackV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
   createIdentityColorGrade,
   normalizeUniversalTimeline,
+  canonicalBindingKey,
+  normalizePropertyAnimations,
   textDocumentFromString,
   universalTimelineForProject,
 } from '@joy-media/project-schema';
@@ -38,6 +44,14 @@ import {
 
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
 export const MAX_PLAN_BYTES = 8192;
+
+interface MotionSetKeyframeOperation {
+  readonly kind: 'motion.setKeyframe';
+  readonly objectId: string;
+  readonly propertyId: string;
+  readonly timeUs: number;
+  readonly value: number;
+}
 
 interface TextContentOperation {
   readonly kind: 'text.setContent';
@@ -158,6 +172,7 @@ interface CaptionTimingOperation {
 
 type EditOperation =
   | AudioMixOperation
+  | MotionSetKeyframeOperation
   | TextContentOperation
   | TextStyleOperation
   | ClipGradeOperation
@@ -373,6 +388,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         2,
       );
     }
+  }
+
+  if (operation.kind === 'motion.setKeyframe') {
+    return compileOpacityKeyframe(head, operation);
   }
 
   if (operation.kind === 'color.setClipGrade') {
@@ -818,6 +837,143 @@ function compileTitleInsertion(
     },
   };
   return { ...head.bundle, timeline, visual };
+}
+
+function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
+  const visual = head.bundle.visual;
+  const object = visual.visualObjects[operation.objectId];
+  if (object === undefined) {
+    throw new CommandFailure(
+      'EDIT_MOTION_TARGET_MISSING',
+      'The saved visual object is unavailable.',
+      2,
+    );
+  }
+  if (object.parentId !== undefined) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'Keyframes in this route require a root visual object.',
+      2,
+    );
+  }
+  if (object.kind === 'null' || object.kind === 'camera') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'Null and camera controllers are not rendered opacity targets.',
+      2,
+    );
+  }
+  if (operation.propertyId !== 'opacity') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'This native route supports the opacity property only.',
+      2,
+    );
+  }
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000 ||
+    !Number.isFinite(operation.value) ||
+    operation.value < 0 ||
+    operation.value > 1
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      'Opacity keyframes require a time from 0 to 86400 seconds and a value from 0 to 1.',
+      2,
+    );
+
+  const rootCompositionId = visual.rootCompositionId;
+  const objectItems = normalizeUniversalTimeline(visual).document.items.filter(
+    (item) => item.source.kind === 'object' && item.source.id === operation.objectId,
+  );
+  if (objectItems.some((item) => item.compositionId !== rootCompositionId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The visual object is used outside the root composition.',
+      2,
+    );
+  }
+  for (const item of objectItems) {
+    const timelineTrack = head.bundle.timeline.compositions[item.compositionId]?.tracks.find(
+      (track) => track.id === item.trackId,
+    );
+    const visualTrack = visual.compositions[item.compositionId]?.tracks.find(
+      (track) => track.id === item.trackId,
+    );
+    const deckRow = visual.timelineTrackDeck?.rows.find(
+      (row) => row.compositionId === item.compositionId && row.trackId === item.trackId,
+    );
+    if (timelineTrack?.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+      throw new CommandFailure(
+        'EDIT_TRACK_LOCKED',
+        `Unlock track "${item.trackId}" before editing its object opacity.`,
+        2,
+      );
+  }
+
+  const binding = {
+    ownerKind: 'visual-object' as const,
+    ownerId: operation.objectId,
+    propertyId: 'opacity',
+    timeDomain: 'composition' as const,
+  };
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  }
+  const key = canonicalBindingKey(binding);
+  const current = normalized.animations[key];
+  const hasExistingAnimation =
+    current !== undefined || readLegacyPropertyAnimation(visual, binding) !== undefined;
+  const command = !hasExistingAnimation
+    ? {
+        type: 'propertyAnimation.replace' as const,
+        payload: {
+          binding,
+          value: {
+            kind: 'scalar' as const,
+            curve: {
+              keyframes: [
+                {
+                  timeUs: operation.timeUs,
+                  value: operation.value,
+                  interpolation: 'linear' as const,
+                },
+              ],
+            },
+          },
+        },
+      }
+    : {
+        type: 'propertyAnimation.setKey' as const,
+        payload: {
+          binding,
+          key: {
+            kind: 'scalar' as const,
+            keyframe: {
+              timeUs: operation.timeUs,
+              value: operation.value,
+              interpolation: 'linear' as const,
+            },
+          },
+        },
+      };
+  try {
+    const result = applyPropertyAnimationCommand(visual, command);
+    return { ...head.bundle, visual: result.project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error ? error.message : 'The opacity animation could not be updated safely.',
+      2,
+    );
+  }
 }
 
 function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
@@ -2513,6 +2669,24 @@ function parseOperation(
       'Usage: joy-media edit prepare color.setClipGrade --clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] --project <catalog-id>.',
     );
   }
+  if (kind === 'motion.setKeyframe') {
+    const timeUs = secondsToMicroseconds(flags.at);
+    const objectId = flags.object;
+    const value = flags.value;
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(objectId) &&
+      typeof flags.property === 'string' &&
+      isSafeIdentifier(flags.property) &&
+      timeUs !== undefined &&
+      value !== undefined &&
+      Number.isFinite(value)
+    )
+      return { kind, objectId, propertyId: flags.property, timeUs, value };
+    throw usageFailure(
+      'Usage: joy-media edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1> --project <catalog-id>.',
+    );
+  }
   if (kind === 'text.setContent') {
     const operation = textContentOperation(kind, args[2], args[3]);
     if (args.length === 4 && operation !== undefined) return operation;
@@ -2726,7 +2900,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare motion.setKeyframe, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -2834,6 +3008,26 @@ function operationFromPlan(
       ...(value.gain === undefined ? {} : { gain: value.gain as number }),
       ...(value.saturation === undefined ? {} : { saturation: value.saturation as number }),
       ...(value.enabled === undefined ? {} : { enabled: value.enabled as boolean }),
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'motion.setKeyframe' &&
+    isSafeIdentifier(value.objectId) &&
+    isSafeIdentifier(value.propertyId) &&
+    isNonNegativeInteger(value.timeUs) &&
+    value.timeUs <= 86_400_000_000 &&
+    typeof value.value === 'number' &&
+    Number.isFinite(value.value) &&
+    value.value >= 0 &&
+    value.value <= 1
+  )
+    return {
+      kind: value.kind,
+      objectId: value.objectId,
+      propertyId: value.propertyId,
+      timeUs: value.timeUs,
+      value: value.value,
     };
 
   if (

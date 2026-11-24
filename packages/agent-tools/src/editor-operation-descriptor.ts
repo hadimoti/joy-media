@@ -172,6 +172,11 @@ interface PreparedCliArguments {
 }
 
 const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
+  'motion.setKeyframe': {
+    args: '--object <root-object-id> --property opacity --at <seconds> --value <0..1>',
+    coverage:
+      'One composition-time opacity key on a root visual object; other properties are unsupported.',
+  },
   'caption.setSegmentText': {
     args: '--clip <caption-clip-id> <segment-id> <text>',
     coverage: 'A text override on a segment in the saved caption clip.',
