@@ -102,6 +102,28 @@ describe('SqliteProjectStore', () => {
     second.close();
   });
 
+  it('refuses conditional snapshots that cannot become the next retained revision', () => {
+    const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(':memory:');
+    const project = emptySpikeProject();
+    const snapshot = (revision: number) => ({
+      payload: project,
+      checksum: `c${revision}`,
+      revision,
+      schemaVersion: project.schemaVersion,
+    });
+    try {
+      store.writeSnapshot(project.id, snapshot(2));
+      for (const revision of [1, 2, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(() =>
+          store.writeSnapshotIfCurrentRevision(project.id, 2, snapshot(revision), 1),
+        ).toThrow(RangeError);
+      }
+      expect(store.snapshots(project.id)).toEqual([snapshot(2)]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('lists project ids that have snapshots or transactions', () => {
     const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(':memory:');
     const persistence = new LocalProjectPersistence(store, adapter);

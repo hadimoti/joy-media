@@ -87,6 +87,10 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
       const actualRevision = existing.at(-1)?.revision ?? 0;
       if (actualRevision !== expectedCurrentRevision)
         return { written: false, actualRevision } as const;
+      if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision <= actualRevision)
+        throw new RangeError(
+          'The new snapshot revision must be a safe integer greater than the current revision.',
+        );
       const kept = retainNewestSnapshots(existing, snapshot, retainSnapshots);
       this.replaceSnapshots(projectId, kept);
       return { written: true, actualRevision: snapshot.revision } as const;
