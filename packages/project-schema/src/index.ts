@@ -290,6 +290,13 @@ export {
   universalTimelineForProject,
 } from './universal-timeline.js';
 export { mixedElementTimelineFixture } from './universal-timeline-fixture.js';
+export {
+  addClassicCaptionTimelinePlacement,
+  CLASSIC_CAPTION_ASSET_ID,
+  CLASSIC_CAPTION_KIND_MAP_KEY,
+  CLASSIC_CLIP_OBJECT_MAP_KEY,
+} from './caption-timeline-placement.js';
+export type { ClassicCaptionTimelinePlacement } from './caption-timeline-placement.js';
 
 export type { DualLensFlags, FlagSource } from './dual-lens-flag.js';
 export {

@@ -150,6 +150,12 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
   const root = visual.compositions[visual.rootCompositionId]!;
   const visualWithExistingCaption = {
     ...visual,
+    pluginData: {
+      ...visual.pluginData,
+      'test.unrelated': { keep: 'exact' },
+      'joy.timelineElementKinds': { 'preexisting-clip': 'video' },
+      'joy.clipObjects': { 'preexisting-clip': 'preexisting-object' },
+    },
     captionDocuments: { [existingCaptionDocument.id]: existingCaptionDocument },
     compositions: {
       ...visual.compositions,
@@ -235,12 +241,18 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       startUs: 100_000,
       endUs: 1_250_000,
     });
-    expect(saved.bundle.timeline).toEqual(timeline);
     expect(saved.bundle.lookInstances).toEqual(emptyLookInstancesDocument(projectId));
     expect(saved.bundle.visual.title).toBe('Import fixture');
     expect(saved.bundle.visual.captionDocuments[existingCaptionDocument.id]).toEqual(
       existingCaptionDocument,
     );
+    expect(saved.bundle.visual.pluginData['test.unrelated']).toEqual({ keep: 'exact' });
+    expect(saved.bundle.visual.pluginData['joy.timelineElementKinds']).toMatchObject({
+      'preexisting-clip': 'video',
+    });
+    expect(saved.bundle.visual.pluginData['joy.clipObjects']).toMatchObject({
+      'preexisting-clip': 'preexisting-object',
+    });
     expect(captionTrack.clips.find((clip) => clip.id === 'existing-caption-clip')).toMatchObject({
       startUs: 20_000_000,
       durationUs: 1_000_000,
@@ -252,6 +264,57 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(
       importedDocument.segments[0]!.wordIds.map((id) => importedDocument.words[id]!.text),
     ).toEqual(['سلام', 'دنیا']);
+    const timelineRoot =
+      saved.bundle.timeline.compositions[saved.bundle.timeline.rootCompositionId]!;
+    const legacyCaptionTrack = timelineRoot.tracks.find((track) =>
+      track.clips.some((clip) => clip.id === imported.id),
+    );
+    expect(legacyCaptionTrack).toMatchObject({
+      kind: 'video',
+      family: 'visual',
+      name: 'Captions',
+      enabled: true,
+      locked: false,
+    });
+    const legacyCaptionClip = legacyCaptionTrack?.clips.find((clip) => clip.id === imported.id);
+    expect(legacyCaptionClip).toMatchObject({
+      kind: 'video',
+      id: imported.id,
+      startUs: 2_000_000,
+      durationUs: 1_250_000,
+      assetId: 'joy-caption-layer',
+      sourceInUs: 0,
+    });
+    const objectMap = saved.bundle.visual.pluginData['joy.clipObjects'] as Record<string, unknown>;
+    const elementKinds = saved.bundle.visual.pluginData['joy.timelineElementKinds'] as Record<
+      string,
+      unknown
+    >;
+    const controllerId = objectMap[imported.id];
+    expect(typeof controllerId).toBe('string');
+    expect(elementKinds[imported.id]).toBe('caption');
+    expect(saved.bundle.visual.visualObjects[controllerId as string]).toMatchObject({
+      kind: 'null',
+      assetId: 'joy-caption-layer',
+    });
+    expect(saved.bundle.visual.assets['joy-caption-layer']).toMatchObject({
+      kind: 'other',
+      displayName: 'CC Captions',
+    });
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: imported.id,
+        compositionId: timelineRoot.id,
+        trackId: legacyCaptionTrack?.id,
+        elementKind: 'caption',
+        startUs: 2_000_000,
+        durationUs: 1_250_000,
+        source: { kind: 'caption', id: importedDocument.id },
+      }),
+    );
+    expect(timelineRoot.tracks.filter((track) => track.id !== legacyCaptionTrack?.id)).toEqual(
+      timeline.compositions[timeline.rootCompositionId]!.tracks,
+    );
     const query = await sandbox.run([
       'timeline',
       'query',

@@ -1,8 +1,6 @@
 import type { CommandTransaction } from '@joy-media/commands';
-import type { JoyProjectV1, SpikeProject, VisualObjectV1 } from '@joy-media/project-schema';
-import { bindClipToObject } from './sticker-bindings.js';
-import { withTimelineElementKinds } from './timeline-element-kind.js';
-import { upsertUniversalTimelineBinding } from './universal-placement.js';
+import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import { addClassicCaptionTimelinePlacement } from '@joy-media/project-schema';
 
 export interface CaptionLayerInsertion {
   readonly label: string;
@@ -30,37 +28,11 @@ export function buildCaptionLayerInsertion({
   const durationUs = Math.max(1_000_000, timelineComposition.durationUs);
   const clipId = `caption-${token}`;
   const documentId = `captions-${token}`;
-  const objectId = `caption-controller-${token}`;
-  const assetId = 'joy-caption-layer';
   const label = 'Add CC captions layer';
-  const order =
-    timelineComposition.tracks.reduce((max, track) => Math.max(max, track.order), -1) + 1;
-  const controller: VisualObjectV1 = {
-    id: objectId,
-    kind: 'null',
-    assetId,
-    transform: {
-      x: 0,
-      y: 0,
-      scaleX: 1,
-      scaleY: 1,
-      rotationDeg: 0,
-      opacity: 1,
-      crop: { left: 0, top: 0, right: 0, bottom: 0 },
-    },
-  };
+  const classicTrackId = `Captions-${token}`;
   const withCaptions: JoyProjectV1 = {
     ...project,
     updatedAt: new Date().toISOString(),
-    assets: {
-      ...project.assets,
-      [assetId]: project.assets[assetId] ?? {
-        id: assetId,
-        kind: 'other',
-        displayName: 'CC Captions',
-      },
-    },
-    visualObjects: { ...project.visualObjects, [objectId]: controller },
     captionDocuments: {
       ...project.captionDocuments,
       [documentId]: {
@@ -100,25 +72,21 @@ export function buildCaptionLayerInsertion({
       },
     },
   };
-  const nextProject = upsertUniversalTimelineBinding(
-    withTimelineElementKinds(bindClipToObject(withCaptions, clipId, objectId), {
-      [clipId]: 'caption',
-    }),
-    {
-      id: clipId,
-      compositionId: timelineComposition.id,
-      trackId: `Captions-${token}`,
-      elementKind: 'caption',
-      startUs: 0,
-      durationUs,
-      source: { kind: 'caption', id: documentId },
-    },
-  );
+  const placement = addClassicCaptionTimelinePlacement({
+    timeline,
+    project: withCaptions,
+    clipId,
+    documentId,
+    controllerId: `caption-controller-${token}`,
+    trackId: classicTrackId,
+    startUs: 0,
+    durationUs,
+  });
   return {
     label,
     clipId,
     documentId,
-    project: nextProject,
+    project: placement.project,
     timeline: {
       label,
       commands: [
@@ -126,30 +94,15 @@ export function buildCaptionLayerInsertion({
           type: 'timeline.addTrack',
           payload: {
             compositionId: timelineComposition.id,
-            track: {
-              id: `Captions-${token}`,
-              kind: 'video',
-              family: 'visual',
-              name: 'Captions',
-              order,
-              enabled: true,
-              clips: [],
-            },
+            track: { ...placement.track, clips: [] },
           },
         },
         {
           type: 'timeline.insertClip',
           payload: {
             compositionId: timelineComposition.id,
-            trackId: `Captions-${token}`,
-            clip: {
-              id: clipId,
-              kind: 'video',
-              assetId,
-              startUs: 0,
-              durationUs,
-              sourceInUs: 0,
-            },
+            trackId: classicTrackId,
+            clip: placement.clip,
           },
         },
       ],

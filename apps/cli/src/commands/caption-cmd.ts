@@ -3,7 +3,10 @@ import { linkSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseSrt, parseWebVtt, formatSrt, formatWebVtt } from '@joy-media/captions-core';
-import { normalizeUniversalTimeline } from '@joy-media/project-schema';
+import {
+  addClassicCaptionTimelinePlacement,
+  normalizeUniversalTimeline,
+} from '@joy-media/project-schema';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
@@ -298,59 +301,55 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
         'This import key is already used by different caption data.',
       );
 
-    const withinTrackOrder =
-      universalTimeline.items.reduce(
-        (highest, item) =>
-          item.compositionId === root.id && item.trackId === track.id
-            ? Math.max(highest, item.withinTrackOrder)
-            : highest,
-        -1,
-      ) + 1;
-    const bundle = {
-      ...head.bundle,
-      visual: {
-        ...visual,
-        captionDocuments: { ...visual.captionDocuments, [documentId]: parsed.document },
-        universalTimeline: {
-          ...universalTimeline,
-          items: [
-            ...universalTimeline.items,
-            {
-              id: clipId,
-              compositionId: root.id,
-              trackId: track.id,
-              elementKind: 'caption' as const,
-              source: { kind: 'caption' as const, id: documentId },
-              startUs,
-              durationUs,
-              withinTrackOrder,
-            },
-          ],
-        },
-        compositions: {
-          ...visual.compositions,
-          [root.id]: {
-            ...root,
-            tracks: root.tracks.map((candidate) =>
-              candidate.id === track.id
-                ? {
-                    ...candidate,
-                    clips: [
-                      ...candidate.clips,
-                      {
-                        kind: 'caption' as const,
-                        id: clipId,
-                        startUs,
-                        durationUs,
-                        captionDocumentId: documentId,
-                      },
-                    ],
-                  }
-                : candidate,
-            ),
-          },
+    const visualWithCaption: typeof visual = {
+      ...visual,
+      captionDocuments: { ...visual.captionDocuments, [documentId]: parsed.document },
+      compositions: {
+        ...visual.compositions,
+        [root.id]: {
+          ...root,
+          tracks: root.tracks.map((candidate) =>
+            candidate.id === track.id
+              ? {
+                  ...candidate,
+                  clips: [
+                    ...candidate.clips,
+                    {
+                      kind: 'caption' as const,
+                      id: clipId,
+                      startUs,
+                      durationUs,
+                      captionDocumentId: documentId,
+                    },
+                  ],
+                }
+              : candidate,
+          ),
         },
       },
+    };
+    let placement: ReturnType<typeof addClassicCaptionTimelinePlacement>;
+    try {
+      placement = addClassicCaptionTimelinePlacement({
+        timeline: head.bundle.timeline,
+        project: visualWithCaption,
+        clipId,
+        documentId,
+        controllerId: `caption-controller-${suffix}`,
+        trackId: `Captions-${suffix}`,
+        startUs,
+        durationUs,
+      });
+    } catch {
+      throw new CommandFailure(
+        'CAPTION_IMPORT_TOPOLOGY_UNSUPPORTED',
+        'Import could not create a safe Classic caption lane for this project.',
+      );
+    }
+    const bundle = {
+      ...head.bundle,
+      timeline: placement.timeline,
+      visual: placement.project,
     };
     flags.machine?.signal.throwIfAborted();
     const receipt = store.commitWithUndo({ ...identity, bundle });
