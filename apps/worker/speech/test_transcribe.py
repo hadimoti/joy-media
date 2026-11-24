@@ -79,6 +79,55 @@ class TestTranscribeRunner(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    @patch("apps.worker.speech.transcribe.probe_duration_s", return_value=10.0)
+    @patch("apps.worker.speech.transcribe.decode_window_wav", return_value=True)
+    def test_long_persian_sentence_keeps_measured_word_timing_and_only_supplied_confidence(
+        self, _decode, _probe
+    ):
+        words = [
+            MockWord(text, start=index * 0.5, end=index * 0.5 + 0.42, probability=None)
+            for index, text in enumerate(
+                [
+                    "این",
+                    "یک",
+                    "گفتار",
+                    "فارسی",
+                    "بلند",
+                    "است",
+                    "که",
+                    "برای",
+                    "آزمایش",
+                    "می",
+                    "باشد",
+                    "و",
+                    "ادامه",
+                    "خواهد",
+                    "داشت",
+                    "امروز",
+                    "با",
+                    "زمان‌بندی",
+                    "کلمه‌ای.",
+                ]
+            )
+        ]
+        words[-1].probability = 0.87
+        model = MagicMock()
+        model.transcribe.return_value = ([MockSegment(words)], MagicMock())
+
+        with patch.object(runner, "WhisperModel", MagicMock(return_value=model)):
+            runner.transcribe(dict(self.base_request, language="fa-IR"), self.output_dir)
+
+        output = json.loads((self.output_dir / "transcript.json").read_text(encoding="utf-8"))
+        self.assertEqual(output["language"], "fa-IR")
+        self.assertEqual([word["text"] for word in output["words"]], [word.word for word in words])
+        self.assertEqual(output["words"][0]["startUs"], 0)
+        self.assertEqual(output["words"][-1]["startUs"], 9_000_000)
+        self.assertEqual(output["words"][-1]["endUs"], 9_420_000)
+        self.assertNotIn("confidence", output["words"][0])
+        self.assertEqual(output["words"][-1]["confidence"], 0.87)
+        model.transcribe.assert_called_once()
+        self.assertTrue(model.transcribe.call_args.kwargs["word_timestamps"])
+
     @patch("apps.worker.speech.transcribe.probe_duration_s")
     @patch("apps.worker.speech.transcribe.decode_window_wav")
     def test_chunk_offset_and_overlap(self, mock_decode, mock_probe):

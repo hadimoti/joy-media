@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CaptionDocumentV1, CaptionWordV1 } from '@joy-media/project-schema';
+import { segmentDisplayText } from '@joy-media/captions-core';
 import { placeTranscriptOnTimeline } from './caption-transcript-timing.js';
 import { buildSpeechCaptionCues } from './speech-caption-cues.js';
 
@@ -34,6 +35,96 @@ function graphemeCount(text: string): number {
 }
 
 describe('buildSpeechCaptionCues', () => {
+  it.each([
+    {
+      language: 'en-US',
+      tokens: [
+        'This',
+        'long',
+        'English',
+        'sentence',
+        'keeps',
+        'its',
+        'measured',
+        'word',
+        'timings',
+        'while',
+        'the',
+        'caption',
+        'builder',
+        'makes',
+        'shorter',
+        'editable',
+        'cues',
+        'for',
+        'reading',
+        'comfortably.',
+      ],
+    },
+    {
+      language: 'fa-IR',
+      tokens: [
+        'این',
+        'یک',
+        'گفتار',
+        'فارسی',
+        'بلند',
+        'است',
+        'که',
+        'برای',
+        'آزمایش',
+        'می',
+        'باشد',
+        'و',
+        'ادامه',
+        'خواهد',
+        'داشت',
+        'امروز',
+        'با',
+        'زمان‌بندی',
+        'کلمه‌ای.',
+      ],
+    },
+  ])(
+    'splits long $language speech into readable cues without changing measured source words',
+    ({ language, tokens }) => {
+      const words = tokens.map((text, index) =>
+        word(`long-${index + 1}`, text, index * 500_000, index * 500_000 + 420_000),
+      );
+      const source = documentOf(words, language);
+      const originalWords = source.words;
+
+      const result = buildSpeechCaptionCues(source);
+
+      expect(result.segments.length).toBeGreaterThan(1);
+      expect(result.segments.some((segment) => segment.textOverride?.includes('\n'))).toBe(true);
+      expect(result.words).toBe(originalWords);
+      expect(Object.values(result.words).every((sourceWord) => !('confidence' in sourceWord))).toBe(
+        true,
+      );
+      expect(result.segments.flatMap(({ wordIds }) => wordIds)).toEqual(words.map(({ id }) => id));
+      for (const segment of result.segments) {
+        const first = result.words[segment.wordIds[0]!]!;
+        const last = result.words[segment.wordIds.at(-1)!]!;
+        expect(segment.startUs).toBe(first.startUs);
+        expect(segment.endUs).toBe(last.endUs);
+        expect(segmentDisplayText(result, segment).split('\n').length).toBeLessThanOrEqual(2);
+        expect(
+          segmentDisplayText(result, segment)
+            .split('\n')
+            .every((line) => graphemeCount(line) <= 42),
+        ).toBe(true);
+      }
+      if (language === 'fa-IR') {
+        const halfSpaceCue = result.segments.find((segment) => segment.wordIds.includes('long-10'));
+        expect(halfSpaceCue?.wordIds).toContain('long-11');
+        expect(segmentDisplayText(result, halfSpaceCue!)).toContain('می\u200cباشد');
+        expect(result.words['long-10']?.text).toBe('می');
+        expect(result.words['long-11']?.text).toBe('باشد');
+      }
+    },
+  );
+
   it('wraps English into no more than two lines of 42 graphemes', () => {
     const source = documentOf([
       word('w1', 'This', 0, 300_000),

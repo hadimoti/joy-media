@@ -3,8 +3,172 @@ import { ProviderUnavailableError } from '@joy-media/provider-sdk';
 import type { BrowserControlPlaneClient } from './control-plane-client.js';
 import { transcribeReferenceCaption } from './local-transcription.js';
 import { DesktopSpeechError } from './local-media-client.js';
+import { buildSpeechCaptionCues } from './speech-caption-cues.js';
+import { placeTranscriptOnTimeline } from './caption-transcript-timing.js';
+
+const LONG_SPEECH = {
+  'en-US': [
+    'This',
+    'long',
+    'English',
+    'sentence',
+    'keeps',
+    'its',
+    'measured',
+    'word',
+    'timings',
+    'while',
+    'the',
+    'caption',
+    'builder',
+    'makes',
+    'shorter',
+    'editable',
+    'cues',
+    'for',
+    'reading',
+    'comfortably.',
+  ],
+  'fa-IR': [
+    'این',
+    'یک',
+    'گفتار',
+    'فارسی',
+    'بلند',
+    'است',
+    'که',
+    'برای',
+    'آزمایش',
+    'می',
+    'باشد',
+    'و',
+    'ادامه',
+    'خواهد',
+    'داشت',
+    'امروز',
+    'با',
+    'زمان‌بندی',
+    'کلمه‌ای.',
+  ],
+} as const;
 
 describe('transcribeReferenceCaption (live + fixture fallback)', () => {
+  it.each(['en-US', 'fa-IR'] as const)(
+    'turns the segment-wide %s worker result into measured editable cues',
+    async (language) => {
+      const words = LONG_SPEECH[language].map((text, index) => ({
+        text,
+        startUs: index * 500_000,
+        endUs: index * 500_000 + 420_000,
+      }));
+      const loadMedia = vi.fn(async () => ({
+        media: new Blob(['local speech']),
+        mediaType: 'audio/wav',
+      }));
+      const client = {
+        async runLocalTranscription() {
+          return {
+            language,
+            words,
+            speakers: [],
+            provenance: {
+              providerId: 'local',
+              modelId: 'faster-whisper-large-v3-turbo',
+              createdAt: '2026-11-23T00:00:00.000Z',
+            },
+          };
+        },
+      } as unknown as BrowserControlPlaneClient;
+
+      const transcript = await transcribeReferenceCaption(`caption-${language}`, language, client, {
+        workerRequest: {
+          projectId: 'project-1',
+          assetId: 'asset-1',
+          request: { schemaVersion: 1, language, modelId: 'faster-whisper-large-v3-turbo' },
+        },
+        loadMedia,
+      });
+      expect(transcript.segments).toHaveLength(1);
+
+      const placed = placeTranscriptOnTimeline(transcript, {
+        offsetUs: 2_000_000,
+        sourceInUs: 0,
+        durationUs: 6_000_000,
+        playbackRate: 2,
+      });
+      const document = buildSpeechCaptionCues(placed);
+
+      expect(document.segments.length).toBeGreaterThan(1);
+      expect(document.words).toBe(placed.words);
+      expect(Object.values(document.words).every((word) => !('confidence' in word))).toBe(true);
+      expect(document.segments.flatMap(({ wordIds }) => wordIds)).toEqual(
+        Object.keys(placed.words),
+      );
+      for (const segment of document.segments) {
+        const first = document.words[segment.wordIds[0]!]!;
+        const last = document.words[segment.wordIds.at(-1)!]!;
+        expect(segment.startUs).toBe(first.startUs);
+        expect(segment.endUs).toBe(last.endUs);
+      }
+      expect(loadMedia).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['en-US', 'fa-IR'] as const)(
+    'turns the segment-wide %s loopback fallback result into measured editable cues',
+    async (language) => {
+      const words = LONG_SPEECH[language].map((text, index) => ({
+        text,
+        startUs: index * 500_000,
+        endUs: index * 500_000 + 420_000,
+      }));
+      const client = {
+        async runLocalTranscription() {
+          throw new DesktopSpeechError('SETUP_REQUIRED', 'Worker speech is not set up');
+        },
+        async transcribeSpeech() {
+          return {
+            language,
+            words,
+            speakers: [],
+            provenance: {
+              providerId: 'local',
+              modelId: 'faster-whisper-large-v3-turbo',
+              createdAt: '2026-11-23T00:00:00.000Z',
+            },
+          };
+        },
+      } as unknown as BrowserControlPlaneClient;
+      const transcript = await transcribeReferenceCaption(`caption-${language}`, language, client, {
+        workerRequest: {
+          projectId: 'project-1',
+          assetId: 'asset-1',
+          request: { schemaVersion: 1, language, modelId: 'faster-whisper-large-v3-turbo' },
+        },
+        loadMedia: async () => ({ media: new Blob(['local speech']), mediaType: 'audio/wav' }),
+      });
+
+      expect(transcript.segments).toHaveLength(1);
+      const placed = placeTranscriptOnTimeline(transcript, {
+        offsetUs: 2_000_000,
+        sourceInUs: 0,
+        durationUs: 6_000_000,
+        playbackRate: 2,
+      });
+      const document = buildSpeechCaptionCues(placed);
+
+      expect(document.segments.length).toBeGreaterThan(1);
+      expect(Object.values(document.words).map(({ text }) => text)).toEqual(LONG_SPEECH[language]);
+      expect(Object.values(document.words).every((word) => !('confidence' in word))).toBe(true);
+      for (const segment of document.segments) {
+        const first = document.words[segment.wordIds[0]!]!;
+        const last = document.words[segment.wordIds.at(-1)!]!;
+        expect(segment.startUs).toBe(first.startUs);
+        expect(segment.endUs).toBe(last.endUs);
+      }
+    },
+  );
+
   it('uses the live API result when transcription succeeds', async () => {
     const client = {
       async transcribeSpeech() {

@@ -141,7 +141,7 @@ Choose **Export MP4** in the editor header. Check the selected output preset and
 - A missing Asset Library file is requested again at each refresh.
 - MiniMax video uses the current request format, but real video generation is not confirmed as available with the tested Go plan; a real request returned a balance/rate-limit response. MiniMax image generation did complete in a real run.
 - The Monitor's right-click menu does not yet have **Bring forward** or **Send backward**. Reorder tracks in the Timeline to change stacking. **Esc** does not cancel a title edit on the Monitor yet.
-- Generated speech captions currently use one cue per spoken part. Shortening long cues and repairing Persian half-spaces are not yet supported.
+- Generated speech captions use timed words to build editable cues at pauses and sentence endings, and when a cue exceeds about two lines or six seconds. Persian display repair is conservative: it joins only the recognized `می` / `نمی` + `باشد` pairs with a half-space, while preserving the original word records and times. A local Whisper reply without timed words is refused rather than assigned guessed word boundaries. Review recognition and timing before delivery.
 - A Chatterbox reference voice must be a clip on the Timeline; an Asset Library-only file cannot be selected yet.
 - The Persian Chatterbox voice is non-commercial under CC BY-NC 4.0.
 

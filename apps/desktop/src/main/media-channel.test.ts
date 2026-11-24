@@ -762,6 +762,29 @@ describe('desktop.media channels', () => {
     }
   });
 
+  it('does not infer word boundaries from a segment-wide transcript interval', async () => {
+    const server = await listenWhisperServer((_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({
+          text: 'می باشد و ادامه دارد',
+          segments: [{ text: 'می باشد و ادامه دارد', start: 1.25, end: 8.5 }],
+        }),
+      );
+    });
+    try {
+      const address = server.address();
+      if (address === null || typeof address === 'string')
+        throw new Error('Missing test server address');
+      const { handlers } = setup(undefined, { endpoint: `http://127.0.0.1:${address.port}/v1` });
+      await expect(
+        handlers['desktop.media.speech.transcribe'](validWhisperPayload()),
+      ).rejects.toMatchObject({ message: 'The local Whisper reply has no timed words.' });
+    } finally {
+      await closeWhisperServer(server);
+    }
+  });
+
   it('validates catalog removal ids and passes valid ids through to the library', async () => {
     const removeEntry = vi.fn(async () => ({ removed: true }));
     const library: AssetLibraryPort = {

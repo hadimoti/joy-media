@@ -86,7 +86,7 @@ For step-by-step workflows, see the [v1.1.2 designer guide](docs/USER-GUIDE-v1.1
 - **MiniMax video.** The video steps are tested against test servers only. A real video request reached MiniMax and was answered with "no balance or rate limited", because the Go plan credits do not cover pay-as-you-go video. A picture from MiniMax was made and placed on the timeline for real.
 - **Monitor menu.** The right-click menu on the Monitor has no Bring forward or Send backward yet. To change which layer is on top, move its track in the Timeline. Both items, and pressing Esc to cancel a title edit on the Monitor, are planned for a later version; for now Esc keeps the edit.
 - **MiniMax.** MiniMax models think before they answer. A very long thought can still use up the room, and then the chat gives no answer. The app now says so.
-- **Subtitle cues.** Each subtitle cue is one whole spoken part, so a long sentence stays one long cue. Cutting cues to a short length, and repairing Persian half-spaces, are not done yet.
+- **Subtitle cues.** Speech transcripts with timed words are grouped into editable cues at pauses and sentence endings, and when a cue grows beyond about two lines or six seconds. Persian display repair inserts a half-space only for the recognized `می` / `نمی` + `باشد` pairs; source words, measured word times and provider-supplied confidence stay unchanged. A local Whisper reply without timed words is refused instead of receiving guessed word boundaries. Review recognition and cue timing before delivery.
 - **Reference voice.** A reference voice must be a clip on the timeline. A file that is only in the Asset Library cannot be picked yet.
 - **Persian voice licence.** The Persian voice model is for non-commercial use only (CC-BY-NC-4.0).
 
