@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { linkSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { parseSrt, parseWebVtt, formatSrt, formatWebVtt } from '@joy-media/captions-core';
+import {
+  parseSrt,
+  parseWebVtt,
+  formatSrt,
+  formatWebVtt,
+  segmentDisplayText,
+} from '@joy-media/captions-core';
 import {
   addClassicCaptionTimelinePlacement,
   normalizeUniversalTimeline,
@@ -27,6 +33,7 @@ import {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+const MAX_CUE_QUERY_COUNT = 500;
 const MAX_IMPORT_DURATION_US = 3 * 60 * 60 * 1_000_000;
 const IMPORT_POLICY_DIGEST = createHash('sha256')
   .update('joy-caption-file-import-v1')
@@ -35,6 +42,7 @@ const IMPORT_POLICY_DIGEST = createHash('sha256')
 /** Interchanges saved caption documents using the Desktop parsers and formatters. */
 export async function handleCaptionCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
+    if (args[0] === 'cues') return queryCaptionCues(args.slice(1), flags);
     if (args[0] === 'import') return await importCaptionFile(args.slice(1), flags);
     if (args[0] === 'undo') return undoCaptionImport(args.slice(1), flags);
     const { project, clip, output: requestedOutput } = flags;
@@ -146,9 +154,126 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
       return 1;
     }
-    const action = args[0] === 'import' || args[0] === 'undo' ? args[0] : 'export';
+    const action =
+      args[0] === 'import' || args[0] === 'undo' || args[0] === 'cues' ? args[0] : 'export';
     return reportFailure(error, flags.json, `caption ${action}`);
   }
+}
+
+function queryCaptionCues(args: string[], flags: CliFlags): number {
+  const { project, clip } = flags;
+  if (
+    args.length !== 0 ||
+    project === undefined ||
+    !ID.test(project) ||
+    clip === undefined ||
+    !ID.test(clip) ||
+    flags.apply ||
+    flags.output !== undefined ||
+    flags.replace ||
+    flags.limit !== undefined ||
+    flags.cursor !== undefined ||
+    flags.track !== undefined ||
+    flags.composition !== undefined ||
+    flags.start !== undefined ||
+    flags.end !== undefined
+  ) {
+    throw usageFailure(
+      'Use caption cues --project <id> --clip <caption-clip-id> [--expected-revision <revision>].',
+    );
+  }
+
+  const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+  let head;
+  try {
+    head = readSavedProjectHead(database, project);
+  } catch {
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
+  }
+  if (head === undefined)
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+  if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision)
+    throw new StaleProjectHeadError(head.revision);
+
+  const visual = head.bundle.visual;
+  const matches = Object.values(visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((item) => item.kind === 'caption' && item.id === clip)
+        .map((item) => ({ composition, track, clip: item })),
+    ),
+  );
+  if (matches.length !== 1)
+    throw new CommandFailure(
+      matches.length === 0 ? 'CAPTION_CLIP_NOT_FOUND' : 'CAPTION_CLIP_AMBIGUOUS',
+      matches.length === 0
+        ? 'No saved caption clip matches that ID.'
+        : 'Choose one unambiguous saved caption clip ID.',
+    );
+  const target = matches[0]!.clip;
+  if (target.kind !== 'caption' || matches[0]!.track.kind !== 'caption')
+    throw new CommandFailure(
+      'CAPTION_SCOPE_INVALID',
+      'The selected clip is not on a caption track.',
+    );
+  const documentReferences = Object.values(visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.filter(
+        (item) => item.kind === 'caption' && item.captionDocumentId === target.captionDocumentId,
+      ),
+    ),
+  );
+  if (documentReferences.length !== 1)
+    throw new CommandFailure(
+      'CAPTION_DOCUMENT_AMBIGUOUS',
+      'The selected caption document is shared by more than one clip.',
+    );
+  const document = visual.captionDocuments[target.captionDocumentId];
+  if (document === undefined || document.id !== target.captionDocumentId)
+    throw new CommandFailure('CAPTION_DOCUMENT_NOT_FOUND', 'The caption document is unavailable.');
+  if (document.segments.length > MAX_CUE_QUERY_COUNT)
+    throw new CommandFailure(
+      'CAPTION_CUE_LIMIT',
+      `The caption document exceeds the ${MAX_CUE_QUERY_COUNT}-cue inspection limit.`,
+    );
+  const cues = document.segments.map((segment) => {
+    if (
+      !Number.isSafeInteger(segment.startUs) ||
+      !Number.isSafeInteger(segment.endUs) ||
+      segment.startUs < 0 ||
+      segment.startUs >= segment.endUs ||
+      segment.endUs > target.durationUs
+    )
+      throw new CommandFailure(
+        'CAPTION_CUE_TIMING_INVALID',
+        `Cue "${segment.id}" has invalid clip-relative timing.`,
+      );
+    return {
+      id: segment.id,
+      startUs: segment.startUs,
+      endUs: segment.endUs,
+      text: segmentDisplayText(document, segment),
+    };
+  });
+  if (flags.json)
+    emitJson({
+      version: 1,
+      kind: 'caption-cues',
+      projectId: project,
+      baseRevision: head.revision,
+      compositionId: matches[0]!.composition.id,
+      clipId: target.id,
+      documentId: document.id,
+      timeBase: 'clip-relative',
+      timeUnit: 'microseconds',
+      cueCount: cues.length,
+      cues,
+    });
+  else {
+    for (const cue of cues) logSuccess(`${cue.id} ${cue.startUs}–${cue.endUs} μs ${cue.text}`);
+    logSuccess(`${cues.length} cues · clip-relative · revision ${head.revision}`);
+  }
+  return 0;
 }
 
 async function importCaptionFile(args: string[], flags: CliFlags): Promise<number> {

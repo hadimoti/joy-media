@@ -7,6 +7,7 @@ import {
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { parseSrt } from '@joy-media/captions-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseStudioEditArguments, type CliFlags } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
@@ -151,6 +152,68 @@ function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Pro
 }
 
 describe('joy-media studio', () => {
+  it('lists stable caption cue IDs and relative timing through the cues query', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-cues-'));
+    const database = join(profile, 'projects.sqlite3');
+    const saved = bundle();
+    const document = parseSrt('1\n00:00:00,250 --> 00:00:00,900\nسلام 🙂\n', {
+      documentId: 'studio-cues-doc',
+      language: 'fa-IR',
+    }).document;
+    const visual = saved.visual;
+    const root = visual.compositions[visual.rootCompositionId]!;
+    const seedStore = new SqliteProjectHeadStore(database);
+    const receipt = seedStore.commit({
+      projectId,
+      requestKey: 'seed-cues',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-cues',
+      bundle: {
+        ...saved,
+        visual: {
+          ...visual,
+          captionDocuments: { [document.id]: document },
+          compositions: {
+            ...visual.compositions,
+            [root.id]: {
+              ...root,
+              tracks: [
+                ...root.tracks,
+                {
+                  id: 'studio-caption-track',
+                  kind: 'caption',
+                  name: 'Captions',
+                  order: root.tracks.length,
+                  enabled: true,
+                  locked: false,
+                  clips: [
+                    {
+                      kind: 'caption',
+                      id: 'cue-clip',
+                      startUs: 2_000_000,
+                      durationUs: 1_000_000,
+                      captionDocumentId: document.id,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    seedStore.close();
+    const io = streams('cues cue-clip\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, '');
+    expect(output).toContain(`Savedcaptioncues·cue-clip·revision${receipt.resultingRevision}`);
+    expect(output).toContain(`${document.segments[0]!.id}250000–900000μsسلام🙂`);
+    expect(output).toContain('1cues·clip-relativemicroseconds');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
   it('inspects the saved timeline and track statuses through the interactive local query', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-'));
     const database = join(profile, 'projects.sqlite3');

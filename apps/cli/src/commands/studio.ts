@@ -10,6 +10,7 @@ import {
 import type { CliFlags, parseStudioEditArguments } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { handleAssetsImport } from './assets-import.js';
+import { handleCaptionCommand } from './caption-cmd.js';
 import { handleEditCommand } from './edit-cmd.js';
 import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
@@ -24,6 +25,7 @@ const ACTIONS = [
   'timeline',
   'tracks',
   'graph',
+  'cues',
   'edit',
   'apply',
   'discard',
@@ -199,8 +201,35 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
+        continue;
+      }
+      if (action === 'cues') {
+        const tokens = studioEditTokens(value.replace(/^cues\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 1) {
+          say('Use cues with at most one caption clip ID.');
+          continue;
+        }
+        const clipId = tokens[0] ?? (await ask('Caption clip ID: '))?.trim();
+        if (clipId === undefined || clipId.length === 0) {
+          say('No caption clip selected.');
+          continue;
+        }
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = await captureConsoleAsync(() =>
+          handleCaptionCommand(['cues'], {
+            ...baseFlags,
+            clip: clipId,
+            json: true,
+            expectedRevision: queryHead.revision,
+          }),
+        );
+        showCaptionCues(result, say);
         continue;
       }
       if (action === 'edit') {
@@ -795,6 +824,7 @@ function resolveAction(
   const normalized = value.toLowerCase();
   if (/^edit\s/u.test(normalized)) return 'edit';
   if (/^graph\s/u.test(normalized)) return 'graph';
+  if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (normalized === '/history') {
     say(history.length ? `Recent: ${history.slice(-8).join(' · ')}` : 'No actions yet.');
     return 'help';
@@ -935,6 +965,49 @@ function fit(value: string, width: number): string {
   return points.length > width
     ? points.slice(0, width).join('')
     : value + ' '.repeat(width - points.length);
+}
+
+function showCaptionCues(
+  result: { readonly code: number; readonly output: string },
+  say: (value: string) => void,
+): void {
+  if (result.code !== 0) {
+    const message = safeMessage(result.output);
+    say(`Could not inspect caption cues: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.output);
+  } catch {
+    say('The caption cue result was malformed; no project data was changed.');
+    return;
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.kind !== 'caption-cues' ||
+    !Array.isArray(parsed.cues) ||
+    typeof parsed.baseRevision !== 'string' ||
+    typeof parsed.clipId !== 'string'
+  ) {
+    say('The caption cue result was incomplete; no project data was changed.');
+    return;
+  }
+  say(`Saved caption cues · ${parsed.clipId} · revision ${parsed.baseRevision}`);
+  for (const cue of parsed.cues) {
+    if (
+      !isRecord(cue) ||
+      typeof cue.id !== 'string' ||
+      typeof cue.startUs !== 'number' ||
+      typeof cue.endUs !== 'number' ||
+      typeof cue.text !== 'string'
+    ) {
+      say('A caption cue was incomplete; no project data was changed.');
+      return;
+    }
+    say(`${cue.id} ${cue.startUs}–${cue.endUs} μs ${cue.text}`);
+  }
+  say(`${parsed.cues.length} cues · clip-relative microseconds`);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

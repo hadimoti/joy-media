@@ -29,7 +29,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
-  caption: ['export', 'import', 'undo'],
+  caption: ['cues', 'export', 'import', 'undo'],
   monitor: ['frame'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],

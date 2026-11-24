@@ -133,6 +133,138 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
   }
 });
 
+it('lists bounded saved cue IDs and clip-relative text through the normal process route', async () => {
+  const projectId = 'caption-cues-project';
+  const database = sandbox.path('caption-cues.sqlite3');
+  const source = '1\n00:00:00,400 --> 00:00:01,240\nحالا می‌رویم\n';
+  const captionDocument = parseSrt(source, {
+    documentId: 'cues-doc',
+    language: 'fa-IR',
+  }).document;
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId,
+    title: 'Cue query fixture',
+    width: 640,
+    height: 360,
+    fps: 30,
+    now: '2026-11-24T10:00:00.000Z',
+  });
+  const root = visual.compositions[visual.rootCompositionId]!;
+  const savedVisual = {
+    ...visual,
+    captionDocuments: { [captionDocument.id]: captionDocument },
+    compositions: {
+      ...visual.compositions,
+      [root.id]: {
+        ...root,
+        tracks: root.tracks.map((track) =>
+          track.kind === 'caption'
+            ? {
+                ...track,
+                clips: [
+                  {
+                    kind: 'caption' as const,
+                    id: 'cue-clip',
+                    startUs: 2_000_000,
+                    durationUs: 1_500_000,
+                    captionDocumentId: captionDocument.id,
+                  },
+                ],
+              }
+            : track,
+        ),
+      },
+    },
+  };
+  const store = new SqliteProjectHeadStore(database);
+  try {
+    const saved = store.commit({
+      projectId,
+      expectedRevision: null,
+      requestKey: 'seed-cues',
+      policyDigest: 'fixture',
+      operationDigest: 'fixture',
+      bundle: {
+        timeline,
+        visual: savedVisual,
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const result = await sandbox.run([
+      'caption',
+      'cues',
+      '--project',
+      projectId,
+      '--clip',
+      'cue-clip',
+      '--expected-revision',
+      saved.resultingRevision,
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(result.code, result.all).toBe(0);
+    expect(result.json()).toMatchObject({
+      result: {
+        kind: 'caption-cues',
+        baseRevision: saved.resultingRevision,
+        clipId: 'cue-clip',
+        documentId: 'cues-doc',
+        timeBase: 'clip-relative',
+        timeUnit: 'microseconds',
+        cueCount: 1,
+        cues: [
+          {
+            id: captionDocument.segments[0]!.id,
+            startUs: 400_000,
+            endUs: 1_240_000,
+            text: 'حالا می‌رویم',
+          },
+        ],
+      },
+    });
+    const stale = await sandbox.run([
+      'caption',
+      'cues',
+      '--project',
+      projectId,
+      '--clip',
+      'cue-clip',
+      '--expected-revision',
+      'stale',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(stale.code).toBe(1);
+    expect(stale.json()).toMatchObject({ error: { code: 'STALE_REVISION' } });
+    const missing = await sandbox.run([
+      'caption',
+      'cues',
+      '--project',
+      projectId,
+      '--clip',
+      'missing-clip',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(missing.code).toBe(1);
+    expect(missing.json()).toMatchObject({ error: { code: 'CAPTION_CLIP_NOT_FOUND' } });
+    expect(store.readHead(projectId)?.revision).toBe(saved.resultingRevision);
+  } finally {
+    store.close();
+  }
+});
+
+it('rejects an unscoped cue query before creating a local profile', async () => {
+  const before = readdirSync(sandbox.home).sort();
+  const result = await sandbox.run(['caption', 'cues', '--clip', 'some-clip', '--format=json']);
+  expect(result.code).toBe(2);
+  expect(result.json()).toMatchObject({ error: { code: 'USAGE' } });
+  expect(readdirSync(sandbox.home).sort()).toEqual(before);
+});
+
 it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrelated project data', async () => {
   const projectId = 'caption-import-project';
   const database = sandbox.path('import.sqlite3');
