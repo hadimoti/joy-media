@@ -1,0 +1,201 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCli } from '../cli.js';
+import { createDefaultProject } from '../utils/project-loader.js';
+
+const projectId = 'studio-fixture';
+
+function studioBundle(): ProjectDocumentBundle {
+  return {
+    timeline: {
+      schemaVersion: 0,
+      id: projectId,
+      rootCompositionId: 'root',
+      compositions: {
+        root: {
+          id: 'root',
+          name: 'Root',
+          width: 1920,
+          height: 1080,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 1_000_000,
+          tracks: [],
+        },
+      },
+    },
+    visual: {
+      ...createDefaultProject('Studio fixture'),
+      id: projectId,
+      visualObjects: {
+        title: {
+          id: 'title',
+          kind: 'text',
+          text: 'Opening title',
+          transform: {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+    },
+    lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+  };
+}
+
+describe('native edit command', () => {
+  let profile: string;
+  let database: string;
+  let planFile: string;
+  let store: SqliteProjectHeadStore;
+  let baseRevision: string;
+
+  beforeEach(() => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-native-edit-fixture-'));
+    database = join(profile, 'studio cut.sqlite3');
+    planFile = join(profile, 'approved plan.json');
+    vi.stubEnv('JOY_MEDIA_HOME', profile);
+    vi.stubEnv('JOY_MEDIA_SQLITE_PATH', database);
+    store = new SqliteProjectHeadStore(database);
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'base',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'base',
+      bundle: studioBundle(),
+    }).resultingRevision;
+  });
+
+  afterEach(() => {
+    store?.close();
+    vi.unstubAllEnvs();
+    rmSync(profile, { recursive: true, force: true });
+  });
+
+  async function invoke(args: string[]) {
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      const code = await runCli(['edit', ...args, '--project', projectId, '--json']);
+      expect(stdout).toHaveBeenCalledTimes(1);
+      return { code, value: JSON.parse(String(stdout.mock.calls[0]?.[0])) };
+    } finally {
+      stdout.mockRestore();
+    }
+  }
+
+  it('prepares without a write, applies one deterministic edit, and replays its exact receipt after a later change', async () => {
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'Approved title']);
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      version: 1,
+      kind: 'prepared-edit',
+      projectId,
+      baseRevision,
+      operation: { kind: 'text.setContent', objectId: 'title', content: 'Approved title' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect(await invoke(['apply', planFile])).toMatchObject({ code: 2 });
+    expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(applied.value).toMatchObject({
+      version: 1,
+      kind: 'edit-receipt',
+      receipt: { projectId, baseRevision },
+    });
+    const saved = store.readHead(projectId)!;
+    expect(saved.revision).toBe(applied.value.receipt.resultingRevision);
+    expect(saved.bundle.visual.visualObjects['title']).toMatchObject({
+      text: 'Approved title',
+      textDocument: { version: 1, blocks: [{ runs: [{ text: 'Approved title' }] }] },
+    });
+    const later = store.commit({
+      projectId,
+      requestKey: 'later',
+      expectedRevision: saved.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'later',
+      bundle: { ...saved.bundle, visual: { ...saved.bundle.visual, title: 'Later project name' } },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
+  });
+
+  it('rejects changed plan bytes and a stale project without changing the winner', async () => {
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'Uncommitted title']);
+    expect(preview.code).toBe(0);
+    const tampered = {
+      ...preview.value,
+      operation: { ...preview.value.operation, content: 'Changed intent' },
+    };
+    writeFileSync(planFile, JSON.stringify(tampered));
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_PLAN_INVALID' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const winnerBundle = studioBundle();
+    const winner = store.commit({
+      projectId,
+      requestKey: 'winner',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'winner',
+      bundle: winnerBundle,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    expect(store.readHead(projectId)).toEqual({
+      projectId,
+      revision: winner.resultingRevision,
+      bundle: winnerBundle,
+    });
+  });
+
+  it('does not commit or issue a receipt for an edit too large to reopen in Desktop', async () => {
+    const bundle = studioBundle();
+    const headDto = {
+      version: 1,
+      kind: 'found',
+      projectId,
+      revision: baseRevision,
+      bundle: { ...bundle, visual: { ...bundle.visual, pluginData: { padding: '' } } },
+    };
+    const padding = 32 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(headDto), 'utf8') - 128;
+    const padded = {
+      ...bundle,
+      visual: { ...bundle.visual, pluginData: { padding: 'a'.repeat(padding) } },
+    };
+    const previous = store.commit({
+      projectId,
+      requestKey: 'padded',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'padded',
+      bundle: padded,
+    });
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'x'.repeat(500)]);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_INVALID_INPUT' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(previous.resultingRevision);
+    expect(store.readReceipt(projectId, preview.value.requestKey)).toBeUndefined();
+  });
+});

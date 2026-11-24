@@ -27,6 +27,7 @@ import type {
 import type { AssetLibraryPort } from '../store/asset-library.js';
 import {
   InvalidProjectHeadInputError,
+  MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadRequestConflictError,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
@@ -1161,7 +1162,7 @@ export function createMediaChannelHandlers(
         };
       }
       const data = { version: 1, kind: 'found', ...head } as const;
-      if (Buffer.byteLength(JSON.stringify(data), 'utf8') > MAX_DOCUMENT_JSON_BYTES) {
+      if (Buffer.byteLength(JSON.stringify(data), 'utf8') > MAX_PROJECT_HEAD_RESPONSE_BYTES) {
         return { ok: false, error: 'Project head exceeds the supported size limit' };
       }
       return { ok: true, data };

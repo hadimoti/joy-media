@@ -5,6 +5,7 @@ import { handleOperationsCommand } from './commands/operations-cmd.js';
 import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
+import { handleEditCommand } from './commands/edit-cmd.js';
 import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
 import { handleQcCommand } from './commands/qc-cmd.js';
@@ -276,6 +277,19 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       'Read-only discovery. Registered editor operations produce approval previews; this command does not execute or apply them.',
     ],
   },
+  edit: {
+    summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
+    usage: 'joy-media edit <prepare|apply> --project <catalog-id> [options]',
+    subcommands: [
+      ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
+      ['apply <plan.json> --apply', 'Approve and apply a checked plan'],
+    ],
+    options: [
+      ['--project <catalog-id>', 'Select the saved native project explicitly'],
+      ['--sqlite-path <path>', 'Use the selected local project profile'],
+      ['--json', 'Emit the versioned apply receipt or structured error'],
+    ],
+  },
   help: {
     summary: 'Show help for the CLI or one command',
     usage: 'joy-media help [command]',
@@ -299,6 +313,9 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
+  );
+  console.log(
+    `    ${c('edit', 'cyan')} [prepare|apply]                      Revision-checked local edit`,
   );
   console.log(
     `    ${c('timeline', 'cyan')} [add-clip|split|trim|remove-clip] Direct scriptable timeline operations`,
@@ -564,6 +581,8 @@ async function dispatch(argv: string[]): Promise<number> {
         return await handleAssetsCommand(subArgs, flags);
       case 'operations':
         return await handleOperationsCommand(subArgs, flags);
+      case 'edit':
+        return handleEditCommand(subArgs, flags);
       case 'project':
         return await handleProjectCommand(subArgs, flags);
       case 'timeline':

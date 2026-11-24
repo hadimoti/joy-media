@@ -1,6 +1,6 @@
 import type { SpikeProject, JoyProjectV1 } from '@joy-media/project-schema';
 import { textDocumentFromString } from '@joy-media/project-schema';
-import type { JoyCodePlanOperationV1 } from '@joy-media/agent-tools';
+import { compileTextContentEdit, type JoyCodePlanOperationV1 } from '@joy-media/agent-tools';
 import { textTemplateById } from './text-template-catalog.js';
 import {
   prepareTextTemplateInsertion,
@@ -102,6 +102,18 @@ export function compileJoyCodeTextOperation(
     };
   }
 
+  if (operation.kind === 'text.setContent') {
+    const result = compileTextContentEdit(input.visualProject, operation);
+    if (!result.ok) return result;
+    return {
+      ok: true,
+      inserted: { clipId: '', objectId: operation.objectId },
+      timeline: { label: 'Set text content', commands: [] },
+      document: result.document,
+      label: 'Set text content',
+      affectedIds: [operation.objectId],
+    };
+  }
   const object = input.visualProject.visualObjects[operation.objectId];
   if (object === undefined || object.kind !== 'text')
     return {
@@ -111,35 +123,6 @@ export function compileJoyCodeTextOperation(
         message: `text object "${operation.objectId}" does not exist`,
       },
     };
-  if (operation.kind === 'text.setContent') {
-    if (operation.content.trim().length === 0 || operation.content.length > 500)
-      return {
-        ok: false,
-        error: {
-          code: 'JOY_CODE_TEXT_CONTENT_INVALID',
-          message: 'text content must be non-empty and at most 500 characters',
-        },
-      };
-    const document: JoyProjectV1 = {
-      ...input.visualProject,
-      visualObjects: {
-        ...input.visualProject.visualObjects,
-        [operation.objectId]: {
-          ...object,
-          text: operation.content,
-          textDocument: textDocumentFromString(operation.content, `${operation.objectId}-block`),
-        },
-      },
-    };
-    return {
-      ok: true,
-      inserted: { clipId: '', objectId: operation.objectId },
-      timeline: { label: 'Set text content', commands: [] },
-      document,
-      label: 'Set text content',
-      affectedIds: [operation.objectId],
-    };
-  }
   const template = textTemplateById(operation.templateId);
   if (template === undefined)
     return {

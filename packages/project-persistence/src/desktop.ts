@@ -4,6 +4,7 @@ export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
 export {
   InvalidProjectHeadInputError,
+  MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadRequestConflictError,
   readSavedProjectHead,
   SqliteProjectHeadStore,

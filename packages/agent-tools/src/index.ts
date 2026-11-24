@@ -426,3 +426,4 @@ export {
   createAsyncCreativeBrief,
   createAsyncCreativeBriefWithOptions,
 } from './async-creative-brief.js';
+export { compileTextContentEdit, type TextContentEditResult } from './editor-text-content.js';

@@ -1,4 +1,5 @@
 /** Atomic SQLite head and idempotency-receipt storage for the desktop host. */
+import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,6 +13,8 @@ import {
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
+
+export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
 
 export interface ProjectHeadCommitRequest {
   readonly projectId: string;
@@ -243,6 +246,28 @@ export class SqliteProjectHeadStore {
     return row === undefined ? undefined : receiptFromRow(row);
   }
 
+  /** Reconcile a trusted deterministic operation even when its starting head has advanced. */
+  readOperationReceipt(
+    request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+  ): ProjectHeadReceipt | undefined {
+    validateRequestIdentity(request);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+              operation_digest_hash, resulting_revision
+       FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+      )
+      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+    if (row === undefined) return undefined;
+    if (
+      row.base_revision !== request.expectedRevision ||
+      row.policy_digest_hash !== hash(request.policyDigest) ||
+      row.operation_digest_hash !== hash(request.operationDigest)
+    )
+      throw new ProjectHeadRequestConflictError();
+    return receiptFromRow(row);
+  }
+
   close(): void {
     this.db.close();
   }
@@ -302,16 +327,7 @@ function validateRequest(request: ProjectHeadCommitRequest): {
   readonly serializedBundle: string;
   readonly inputDigest: string;
 } {
-  if (typeof request !== 'object' || request === null) {
-    throw new InvalidProjectHeadInputError('Commit request must be an object.');
-  }
-  validateProjectId(request.projectId);
-  validateBoundedString(request.requestKey, 'requestKey', 256);
-  if (request.expectedRevision !== null) {
-    validateBoundedString(request.expectedRevision, 'expectedRevision', 256);
-  }
-  validateBoundedString(request.policyDigest, 'policyDigest', 256);
-  validateBoundedString(request.operationDigest, 'operationDigest', 256);
+  validateRequestIdentity(request);
 
   let serializedBundle: string;
   try {
@@ -321,6 +337,22 @@ function validateRequest(request: ProjectHeadCommitRequest): {
   }
   if (serializedBundle === undefined) {
     throw new InvalidProjectHeadInputError('Project bundle must be a JSON object.');
+  }
+  const responseWithoutBundle = JSON.stringify({
+    version: 1,
+    kind: 'found',
+    projectId: request.projectId,
+    revision: 'revision-00000000-0000-0000-0000-000000000000',
+    bundle: null,
+  });
+  const responseBytes =
+    Buffer.byteLength(responseWithoutBundle, 'utf8') -
+    'null'.length +
+    Buffer.byteLength(serializedBundle, 'utf8');
+  if (responseBytes > MAX_PROJECT_HEAD_RESPONSE_BYTES) {
+    throw new InvalidProjectHeadInputError(
+      'Project bundle exceeds the Desktop project-head size limit.',
+    );
   }
   let diagnostics: readonly string[];
   try {
@@ -333,6 +365,19 @@ function validateRequest(request: ProjectHeadCommitRequest): {
   }
   const inputDigest = createHash('sha256').update(serializedBundle, 'utf8').digest('hex');
   return { serializedBundle, inputDigest };
+}
+
+function validateRequestIdentity(request: Omit<ProjectHeadCommitRequest, 'bundle'>): void {
+  if (typeof request !== 'object' || request === null) {
+    throw new InvalidProjectHeadInputError('Project head request must be an object.');
+  }
+  validateProjectId(request.projectId);
+  validateBoundedString(request.requestKey, 'requestKey', 256);
+  if (request.expectedRevision !== null) {
+    validateBoundedString(request.expectedRevision, 'expectedRevision', 256);
+  }
+  validateBoundedString(request.policyDigest, 'policyDigest', 256);
+  validateBoundedString(request.operationDigest, 'operationDigest', 256);
 }
 
 function validateBundle(value: unknown): readonly string[] {
