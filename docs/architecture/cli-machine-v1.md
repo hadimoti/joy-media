@@ -79,8 +79,12 @@ and reports `verified`, `missing`, `changed`, `unregistered`, `unavailable`
 or `not-file-backed`. This check reads the same native original location as
 the packaged renderer and leaves the project unchanged.
 
-Use `assets relink <content-id> <file.wav> --project <catalog-id> --format json`
-to restore a previously imported PCM WAV with matching bytes. Relink preserves
+Use `assets import <file.wav|file.png> --project <catalog-id> --format json`. PNG
+import accepts static, non-interlaced, 8-bit RGB and RGBA within the documented
+32 MiB file and 64 MiB decoded scanline limits.
+
+Use `assets relink <content-id> <file.wav|file.png> --project <catalog-id> --format json`
+to restore a previously imported PCM WAV or PNG with matching bytes. Relink preserves
 the saved asset ID, display name and project revision. A different source
 digest is refused before it can replace the original.
 

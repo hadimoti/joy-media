@@ -27,6 +27,11 @@ import {
   usageFailure,
 } from '../utils/project-loader.js';
 
+import { MAX_PNG_INPUT_BYTES, probePng, PngProbeError, type PngDescriptor } from './probe-png.js';
+
+type ImportedDescriptor = PcmWaveDescriptor | PngDescriptor;
+type ImportedKind = 'audio' | 'image';
+
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024;
 const MAX_WAVE_HEADER_BYTES = 1024 * 1024;
 const STREAM_CHUNK_BYTES = 1024 * 1024;
@@ -48,10 +53,10 @@ interface LocalAssetRow {
 interface AssetCatalogEntry {
   readonly id: string;
   readonly projectId: string;
-  readonly kind: 'audio';
+  readonly kind: ImportedKind;
   readonly sha256: string;
   readonly bytes: number;
-  readonly descriptor: PcmWaveDescriptor;
+  readonly descriptor: ImportedDescriptor;
   readonly tags: readonly string[];
   readonly createdAt: number;
   readonly cloudBacked: false;
@@ -184,12 +189,15 @@ async function copyAndHashSource(
 ): Promise<{
   readonly sha256: string;
   readonly bytes: number;
-  readonly descriptor: PcmWaveDescriptor;
+  readonly descriptor: ImportedDescriptor;
+  readonly kind: ImportedKind;
 }> {
   const fileExtension = extname(sourcePath).toLowerCase();
-  if (fileExtension !== '.wav') {
-    throw failure('ASSET_MEDIA_UNSUPPORTED', 'Only PCM WAV media is supported by assets import.');
+  if (fileExtension !== '.wav' && fileExtension !== '.png') {
+    throw failure('ASSET_MEDIA_UNSUPPORTED', 'Select PCM WAV audio or a supported PNG image.');
   }
+  const kind = fileExtension === '.wav' ? 'audio' : 'image';
+  const sizeLimit = kind === 'audio' ? MAX_IMPORT_BYTES : MAX_PNG_INPUT_BYTES;
 
   let source;
   let destination;
@@ -203,13 +211,13 @@ async function copyAndHashSource(
   try {
     const initial = (await source.stat({ bigint: true })) as BigFileStats & { isFile(): boolean };
     if (!initial.isFile()) throw failure('ASSET_MEDIA_INVALID', 'Select a regular media file.');
-    if (initial.size < 1n || initial.size > BigInt(MAX_IMPORT_BYTES)) {
+    if (initial.size < 1n || initial.size > BigInt(sizeLimit)) {
       throw failure(
         'ASSET_MEDIA_INVALID',
         'The selected media file is outside the supported size limit.',
       );
     }
-    const descriptor = await readPcmWaveDescriptor(source, initial.size);
+    const audio = kind === 'audio' ? await readPcmWaveDescriptor(source, initial.size) : undefined;
     destination = await open(temporaryPath, 'wx');
     const hash = createHash('sha256');
     let bytes = 0;
@@ -221,7 +229,7 @@ async function copyAndHashSource(
     for await (const input of stream) {
       const chunk = Buffer.isBuffer(input) ? input : Buffer.from(input);
       bytes += chunk.byteLength;
-      if (bytes > Number(initial.size) || bytes > MAX_IMPORT_BYTES) {
+      if (bytes > Number(initial.size) || bytes > sizeLimit) {
         throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
       }
       hash.update(chunk);
@@ -249,9 +257,15 @@ async function copyAndHashSource(
     ) {
       throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
     }
-    return { sha256: hash.digest('hex'), bytes, descriptor };
+    const descriptor = audio ?? probePng(await readFile(temporaryPath));
+    return { sha256: hash.digest('hex'), bytes, kind, descriptor };
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
+    if (error instanceof PngProbeError)
+      throw failure(
+        error.kind === 'invalid' ? 'ASSET_MEDIA_INVALID' : 'ASSET_MEDIA_UNSUPPORTED',
+        error.message,
+      );
     if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR'))
       throw failure('ASSET_NOT_FOUND', 'The selected media file could not be found.');
     throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
@@ -511,8 +525,8 @@ async function addToDesktopAssetLibrary(
         'The Desktop asset catalog has duplicate content IDs.',
       );
 
-    const folder = join(libraryDirectory, 'audio');
-    const relativePath = `audio/${asset.id}`;
+    const folder = join(libraryDirectory, asset.kind);
+    const relativePath = `${asset.kind}/${asset.id}`;
     const storedAsset = join(folder, asset.id);
     await mkdir(folder, { recursive: true });
     try {
@@ -673,8 +687,8 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     ) {
       throw usageFailure(
         relink
-          ? 'Usage: joy-media assets relink <content-id> <local.wav> --project <catalog-id>.'
-          : 'Usage: joy-media assets import <local.wav> --project <catalog-id> [--sqlite-path <path>] [--json].',
+          ? 'Usage: joy-media assets relink <content-id> <local.wav|local.png> --project <catalog-id>.'
+          : 'Usage: joy-media assets import <local.wav|local.png> --project <catalog-id> [--sqlite-path <path>] [--json].',
       );
     }
     const projectId = flags.project.trim();
@@ -720,7 +734,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     if (relink) {
       if (
         assetId !== targetAssetId ||
-        intendedAsset?.kind !== 'audio' ||
+        intendedAsset?.kind !== copied.kind ||
         intendedAsset.sha256 !== copied.sha256 ||
         intendedAsset.bytes !== copied.bytes
       ) {
@@ -755,25 +769,25 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
         );
       return 0;
     }
-    const displayName = basename(sourcePath).slice(0, 255) || 'Audio file';
+    const displayName = basename(sourcePath).slice(0, 255) || 'Media file';
     const createdAt = Date.now();
     const localEntry: AssetCatalogEntry = {
       id: assetId,
       projectId: '',
-      kind: 'audio',
+      kind: copied.kind,
       sha256: copied.sha256,
       bytes: copied.bytes,
       descriptor: copied.descriptor,
       tags: [],
       createdAt,
       cloudBacked: false,
-      relativePath: `audio/${assetId}`,
+      relativePath: `${copied.kind}/${assetId}`,
       displayName,
       sortName: displayName.toLowerCase(),
     };
     const projectAsset: AssetRecordV1 = {
       id: assetId,
-      kind: 'audio',
+      kind: copied.kind,
       displayName,
       sha256: copied.sha256,
       bytes: copied.bytes,
@@ -887,7 +901,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       kind: 'asset-imported',
       projectId,
       assetId,
-      mediaKind: 'audio',
+      mediaKind: copied.kind,
       displayName,
       sha256: copied.sha256,
       bytes: copied.bytes,

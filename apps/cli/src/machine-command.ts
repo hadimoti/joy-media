@@ -100,6 +100,18 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     retryable: false,
     remediation: 'Resolve the source in the saved project and retry.',
   },
+  asset_media_invalid: {
+    code: 'ASSET_MEDIA_INVALID',
+    message: 'The selected media failed validation.',
+    retryable: false,
+    remediation: 'Check that the source is complete and within the import limits.',
+  },
+  asset_media_unsupported: {
+    code: 'ASSET_MEDIA_UNSUPPORTED',
+    message: 'This source format is outside the supported import modes.',
+    retryable: false,
+    remediation: 'Use PCM WAV or a static non-interlaced 8-bit RGB or RGBA PNG.',
+  },
   decode_failed: {
     code: 'DECODE_FAILED',
     message: 'The output failed full media verification.',
@@ -139,6 +151,8 @@ const SPECIFIC_FAILURES = new Set([
   'ASSET_ORIGINAL_UNAVAILABLE',
   'ASSET_ORIGINAL_CORRUPT',
   'EDIT_NOT_APPLIED',
+  'EDIT_ASSET_UNAVAILABLE',
+  'EDIT_MEDIA_TRACK_MISMATCH',
   'EDIT_PLAN_INVALID',
   'EDIT_UNDO_UNAVAILABLE',
   'TRACK_NOT_FOUND',

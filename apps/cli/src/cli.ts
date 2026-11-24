@@ -358,14 +358,17 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media assets <list|show|path|import|inspect> [options]',
     subcommands: [
       [
-        'relink <id> <file.wav> --project <catalog-id>',
+        'relink <id> <file.wav|file.png> --project <catalog-id>',
         'Restore an attached original from matching bytes',
       ],
       ['inspect <id> --project <catalog-id>', 'Check the saved asset and its bound original bytes'],
       ['list', 'List assets in the local library'],
       ['show <id>', 'Show an asset record'],
       ['path <id>', 'Print an asset path'],
-      ['import <local.wav>', 'Import PCM WAV into a saved Desktop project'],
+      [
+        'import <local.wav|local.png>',
+        'Import PCM WAV or a supported PNG into a saved Desktop project',
+      ],
     ],
     options: [
       ['--kind <image|audio|video>', 'Filter assets by media kind'],

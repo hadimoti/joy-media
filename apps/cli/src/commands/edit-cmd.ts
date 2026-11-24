@@ -4,7 +4,7 @@ import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
-import type { ClipV1 } from '@joy-media/project-schema';
+import type { ClipV1, Track, TrackV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
   textDocumentFromString,
@@ -471,18 +471,25 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   }
 
   const asset = head.bundle.visual.assets[operation.assetId];
-  if (asset === undefined || asset.kind !== 'audio')
+  if (asset === undefined || (asset.kind !== 'audio' && asset.kind !== 'image'))
     throw new CommandFailure(
-      'EDIT_AUDIO_ASSET_UNAVAILABLE',
-      'The selected project asset is not a registered audio asset.',
+      'EDIT_ASSET_UNAVAILABLE',
+      'The selected project asset is neither registered audio nor a supported still image.',
       2,
     );
+  const family = asset.kind === 'audio' ? 'audio' : 'visual';
   const composition = head.bundle.timeline.compositions[operation.compositionId];
   const targetTrack = composition?.tracks.find((track) => track.id === operation.targetTrackId);
-  if (composition === undefined || targetTrack?.family !== 'audio')
+  if (
+    composition === undefined ||
+    targetTrack === undefined ||
+    (targetTrack.family ?? 'visual') !== family
+  )
     throw new CommandFailure(
-      'EDIT_AUDIO_TRACK_UNAVAILABLE',
-      'The selected target is not an audio track in the project composition.',
+      'EDIT_MEDIA_TRACK_MISMATCH',
+      asset.kind === 'audio'
+        ? 'Audio requires an audio timeline track.'
+        : 'A still image requires a visual timeline track.',
       2,
     );
   assertTimelineTrackEditable(head, operation.compositionId, operation.targetTrackId);
@@ -493,7 +500,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   )
     throw new CommandFailure(
       'EDIT_RANGE_INVALID',
-      'The audio placement must fit within the composition and source asset duration.',
+      'The media placement must fit within the composition and source asset duration.',
       2,
     );
   const commands: SpikeCommand[] = [
@@ -502,7 +509,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       payload: {
         compositionId: operation.compositionId,
         trackId: operation.targetTrackId,
-        expectedFamily: 'audio',
+        expectedFamily: family,
         clip: {
           id: operation.clipId,
           kind: 'video',
@@ -514,11 +521,11 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       },
     },
   ];
-  const timeline = applyEditTransaction(head, `Place audio ${operation.assetId}`, commands);
+  const timeline = applyEditTransaction(head, `Place media ${operation.assetId}`, commands);
   return {
     ...head.bundle,
     timeline,
-    visual: addVisualAudioClip(head.bundle.visual, operation),
+    visual: addMediaPlacement(head.bundle.visual, operation, asset.kind, targetTrack),
   };
 }
 
@@ -865,21 +872,42 @@ function updateVisualClipTiming(
   };
 }
 
-function addVisualAudioClip(
+function addMediaPlacement(
   visual: ProjectHead['bundle']['visual'],
   operation: TimelineInsertAssetOperation,
+  mediaKind: 'audio' | 'image',
+  targetTrack: Track,
 ) {
+  const family = mediaKind === 'audio' ? 'audio' : 'visual';
+  const trackKind = mediaKind === 'audio' ? 'audio' : 'video';
   const composition = visual.compositions[operation.compositionId];
   if (composition === undefined)
     throw new CommandFailure(
       'EDIT_COMPOSITION_MISMATCH',
-      'The audio timeline composition is missing.',
+      'The media timeline composition is missing.',
       2,
     );
   const existingTrack = composition.tracks.find((track) => track.id === operation.targetTrackId);
-  const trackOrder =
-    existingTrack?.order ??
-    composition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+  if (
+    existingTrack !== undefined &&
+    (existingTrack.family ?? (existingTrack.kind === 'audio' ? 'audio' : 'visual')) !== family
+  )
+    throw new CommandFailure(
+      'EDIT_MEDIA_TRACK_MISMATCH',
+      'The saved timeline and render track disagree.',
+      2,
+    );
+  if (
+    existingTrack !== undefined &&
+    existingTrack.kind !== trackKind &&
+    (existingTrack.kind !== 'video' || family !== 'audio')
+  )
+    throw new CommandFailure(
+      'EDIT_MEDIA_TRACK_MISMATCH',
+      'The saved render track cannot carry this media.',
+      2,
+    );
+  const trackOrder = existingTrack?.order ?? targetTrack.order;
   const clip = {
     id: operation.clipId,
     kind: 'video' as const,
@@ -888,18 +916,18 @@ function addVisualAudioClip(
     durationUs: operation.durationUs,
     sourceInUs: 0,
   };
-  const tracks =
+  const tracks: readonly TrackV1[] =
     existingTrack === undefined
       ? [
           ...composition.tracks,
           {
             id: operation.targetTrackId,
-            kind: 'audio' as const,
-            family: 'audio' as const,
-            name: 'Audio',
+            kind: trackKind,
+            family,
+            name: targetTrack.name ?? (family === 'audio' ? 'Audio' : 'Visual'),
             order: trackOrder,
-            enabled: true,
-            locked: false,
+            enabled: targetTrack.enabled,
+            locked: targetTrack.locked ?? false,
             clips: [clip],
           },
         ]
@@ -907,8 +935,8 @@ function addVisualAudioClip(
           track.id === operation.targetTrackId
             ? {
                 ...track,
-                kind: 'audio' as const,
-                family: 'audio' as const,
+                kind: trackKind,
+                family,
                 clips: [...track.clips, clip],
               }
             : track,
@@ -940,18 +968,22 @@ function addVisualAudioClip(
     },
     pluginData: {
       ...visual.pluginData,
-      ['joy.timelineElementKinds']: { ...elementKinds, [operation.clipId]: 'audio' },
+      ['joy.timelineElementKinds']: { ...elementKinds, [operation.clipId]: mediaKind },
     },
-    audio: {
-      clips: {
-        ...audio.clips,
-        [operation.clipId]: audio.clips[operation.clipId] ?? audioClip,
-      },
-      buses: audio.buses.some((bus) => bus.id === 'master')
-        ? audio.buses
-        : [...audio.buses, masterBus],
-      effects: audio.effects,
-    },
+    ...(mediaKind !== 'audio'
+      ? {}
+      : {
+          audio: {
+            clips: {
+              ...audio.clips,
+              [operation.clipId]: audio.clips[operation.clipId] ?? audioClip,
+            },
+            buses: audio.buses.some((bus) => bus.id === 'master')
+              ? audio.buses
+              : [...audio.buses, masterBus],
+            effects: audio.effects,
+          },
+        }),
     universalTimeline: {
       ...normalized,
       items: [
@@ -960,7 +992,7 @@ function addVisualAudioClip(
           id: operation.clipId,
           compositionId: composition.id,
           trackId: operation.targetTrackId,
-          elementKind: 'audio' as const,
+          elementKind: mediaKind,
           startUs: operation.startUs,
           durationUs: operation.durationUs,
           source: { kind: 'asset' as const, id: operation.assetId },
@@ -1267,7 +1299,7 @@ function parseOperation(
       args.length === 2 &&
       isSafeIdentifier(flags.asset) &&
       isSafeIdentifier(flags.track) &&
-      targetTrack?.family === 'audio' &&
+      targetTrack !== undefined &&
       startUs !== undefined &&
       durationUs !== undefined
     )
