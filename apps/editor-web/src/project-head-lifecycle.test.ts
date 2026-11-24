@@ -320,6 +320,38 @@ describe('DesktopProjectHeadLifecycle', () => {
     expect(client.saves).toHaveLength(0);
   });
 
+  it('reports native-newer for an unchanged local copy of the witnessed prior head', async () => {
+    const project = entry();
+    const prior = bundle(project, 'Initial');
+    const newerHead = bundle(project, 'Remote');
+    const client = new FakeClient();
+    client.head = found(project.id, 'revision-newer', newerHead);
+    const storage = new MemoryStorage();
+    const witnessKey = `${PROJECT_HEAD_BINDING_KEY_PREFIX}${project.id}`;
+    const witness = JSON.stringify({
+      version: 1,
+      projectId: project.id,
+      revision: 'revision-prior',
+      bundleSha256: 'a'.repeat(64),
+    });
+    storage.setItem(witnessKey, witness);
+    const { controller } = lifecycle(client, storage);
+    await expect(controller.open(project, () => prior)).resolves.toEqual({
+      kind: 'native-newer',
+      projectId: project.id,
+      previousRevision: 'revision-prior',
+      headRevision: 'revision-newer',
+      headBundle: newerHead,
+      localBundle: prior,
+    });
+    expect(storage.getItem(witnessKey)).toBe(witness);
+    expect(client.saves).toHaveLength(0);
+    await expect(controller.save(newerHead, () => true)).resolves.toEqual({
+      kind: 'blocked',
+      reason: 'not-open',
+    });
+  });
+
   it('replays an accepted pending request before resolving a newer local draft', async () => {
     const project = entry();
     const committed = bundle(project, 'Initial');

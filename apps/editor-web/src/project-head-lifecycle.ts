@@ -54,6 +54,14 @@ export type ProjectHeadLifecycleOpenResult =
       readonly localBundle: ProjectDocumentBundle;
     }
   | {
+      readonly kind: 'native-newer';
+      readonly projectId: string;
+      readonly previousRevision: string;
+      readonly headRevision: string;
+      readonly headBundle: ProjectDocumentBundle;
+      readonly localBundle: ProjectDocumentBundle;
+    }
+  | {
       readonly kind: 'conflict';
       readonly projectId: string;
       readonly headRevision: string;
@@ -458,6 +466,24 @@ export class ProjectHeadLifecycle {
         projectId,
         baseRevision: head.revision,
         headRevision: head.revision,
+        localBundle,
+      };
+    }
+
+    if (
+      witnessState === 'valid' &&
+      witness !== undefined &&
+      witness.revision !== head.revision &&
+      localBundle !== undefined &&
+      localHash === witness.bundleSha256
+    ) {
+      this.#active.mode = 'recovery';
+      return {
+        kind: 'native-newer',
+        projectId,
+        previousRevision: witness.revision,
+        headRevision: head.revision,
+        headBundle: head.bundle,
         localBundle,
       };
     }

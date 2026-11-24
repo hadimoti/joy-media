@@ -160,6 +160,8 @@ export interface EditorSessionSeed {
   readonly graph?: WorkflowGraphV2;
   readonly artifacts?: ArtifactStore;
   readonly lookInstances?: LookInstancesDocument;
+  /** Keep absent optional logs absent even when Dual Lens is enabled globally. */
+  readonly preserveOptionalAbsence?: boolean;
 }
 
 /**
@@ -398,7 +400,8 @@ export class EditorSession {
     const graph = recoverOptionalDocument(
       this.#graphPersistence,
       emptyGraphDocument,
-      this.graphEnabled || initialSeed.graph !== undefined,
+      initialSeed.graph !== undefined ||
+        (!initialSeed.preserveOptionalAbsence && this.graphEnabled),
       !this.graphEnabled && initialSeed.graph === undefined,
       'Workflow graph',
     );
@@ -419,7 +422,8 @@ export class EditorSession {
     const artifacts = recoverOptionalDocument(
       this.#artifactPersistence,
       emptyArtifactDocument,
-      this.graphEnabled || initialSeed.artifacts !== undefined,
+      initialSeed.artifacts !== undefined ||
+        (!initialSeed.preserveOptionalAbsence && this.graphEnabled),
       !this.graphEnabled && initialSeed.artifacts === undefined,
       'Creative artifacts',
     );
