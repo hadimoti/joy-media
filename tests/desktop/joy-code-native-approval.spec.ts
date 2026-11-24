@@ -444,6 +444,11 @@ test.describe('packaged Desktop JOY Code native approval', () => {
 
   for (const { status, message, diagnostic } of [
     { status: 401, message: /sign-in has expired/iu, diagnostic: 'JOY_AGENT_AUTH_FAILED' },
+    {
+      status: 402,
+      message: /model account is out of credit/iu,
+      diagnostic: 'JOY_AGENT_BILLING_REQUIRED',
+    },
     { status: 429, message: /usage limit reached/iu, diagnostic: 'JOY_AGENT_RATE_LIMITED' },
     {
       status: 503,
