@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { platform } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSandbox, describeRun, hasAnsi, type Sandbox } from './harness.js';
@@ -427,10 +428,7 @@ describe('showing one project', () => {
 });
 
 describe('exporting and importing', () => {
-  it('in-place export refuses to replace a file changed since its input read', async () => {
-    const id = await createProject(sb, 'Original export');
-    await exportAndValidate(sb, id, 'edit.json');
-    const source = sb.path('edit.json');
+  async function expectStaleExportConflict(input: string, output: string, source: string) {
     const edited = readFileSync(source, 'utf8').replaceAll('Original export', 'Changed export');
     const hook = sb.path('change-source.mjs');
     writeFileSync(
@@ -438,29 +436,61 @@ describe('exporting and importing', () => {
       `
         import fs from 'node:fs';
         import { syncBuiltinESMExports } from 'node:module';
-        import { resolve } from 'node:path';
         const read = fs.readFileSync;
+        const source = fs.realpathSync.native(${JSON.stringify(source)});
         let changed = false;
         fs.readFileSync = function(path, ...args) {
           const value = read(path, ...args);
-          if (!changed && typeof path === 'string' && resolve(path) === ${JSON.stringify(source)}) {
+          if (!changed && typeof path === 'string' && fs.realpathSync.native(path) === source) {
             changed = true;
-            fs.writeFileSync(path, ${JSON.stringify(edited)});
+            fs.writeFileSync(source, ${JSON.stringify(edited)});
           }
           return value;
         };
         syncBuiltinESMExports();
       `,
     );
-    const result = await sb.run(
-      ['project', 'export', 'edit.json', '--output', './edit.json', '--json'],
-      {
-        env: { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` },
-      },
-    );
+    const result = await sb.run(['project', 'export', input, '--output', output, '--json'], {
+      env: { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` },
+    });
     expect(jsonError(result, 1).code).toBe('REVISION_CONFLICT');
     expect(readFileSync(source, 'utf8')).toBe(edited);
+  }
+
+  it('in-place export refuses to replace a file changed since its input read', async () => {
+    const id = await createProject(sb, 'Original export');
+    await exportAndValidate(sb, id, 'edit.json');
+    await expectStaleExportConflict('edit.json', './edit.json', sb.path('edit.json'));
   });
+
+  it('treats export from a symlink to its target as in-place', async ({ skip }) => {
+    const id = await createProject(sb, 'Original export');
+    await exportAndValidate(sb, id, 'edit.json');
+    const target = sb.path('edit.json');
+    try {
+      symlinkSync(target, sb.path('alias.json'), 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM' || code === 'EACCES') skip('File symlinks are unavailable');
+      throw error;
+    }
+    await expectStaleExportConflict('alias.json', 'edit.json', target);
+  });
+
+  it.skipIf(platform === 'win32')(
+    'resolves symlink parent traversal before selecting the lock',
+    async () => {
+      const id = await createProject(sb, 'Original export');
+      mkdirSync(sb.path('other/sub'), { recursive: true });
+      symlinkSync(sb.path('other/sub'), sb.path('alias'), 'dir');
+      await exportAndValidate(sb, id, 'other/edit.json');
+      await expectStaleExportConflict(
+        'alias/../edit.json',
+        'other/edit.json',
+        sb.path('other/edit.json'),
+      );
+    },
+  );
 
   it('allows an unchanged in-place export', async () => {
     const id = await createProject(sb, 'In-place');

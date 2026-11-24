@@ -26,7 +26,8 @@ import { logError } from './logger.js';
 export { getDefaultSqlitePath };
 
 export type ProjectRevision = { readonly path: string; readonly revision: number } & (
-  { readonly source: 'sqlite' } | { readonly source: 'file'; readonly contentHash: string }
+  | { readonly source: 'sqlite' }
+  | { readonly source: 'file'; readonly resolvedPath: string; readonly contentHash: string }
 );
 
 export type ProjectLoadResult = ProjectRevision & { readonly project: JoyProjectV1 };
@@ -150,11 +151,11 @@ const heldLocks = new Set<string>();
 
 /** Resolve directory aliases without following a final file symlink that a rename would replace. */
 function projectFilePath(path: string): string {
-  const absolute = resolve(path);
   try {
-    return join(realpathSync(dirname(absolute)), basename(absolute));
+    // Preserve the OS traversal of symlinks followed by '..' in the original parent.
+    return join(realpathSync.native(dirname(path)), basename(path));
   } catch {
-    return absolute;
+    return resolve(path);
   }
 }
 
@@ -474,12 +475,15 @@ export function extractProject(parsed: unknown, label: string): JoyProjectV1 {
 
 /** Read and parse a JSON file, with failures that name the file. */
 export function readProjectJson(path: string): unknown {
-  return parseProjectJson(path, readProjectFile(path));
+  return parseProjectJson(
+    path,
+    readProjectFile(path, () => readFileSync(path)),
+  );
 }
 
-function readProjectFile(path: string): Buffer {
+function readProjectFile<T>(path: string, read: () => T): T {
   try {
-    return readFileSync(path);
+    return read();
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new CommandFailure('PROJECT_NOT_FOUND', `Project file not found: ${path}`);
@@ -508,7 +512,10 @@ export function loadProject(identifier: string, sqlitePath?: string): ProjectLoa
   const location = locateProject(identifier, sqlitePath);
 
   if (location.source === 'file') {
-    const bytes = readProjectFile(location.path);
+    const { bytes, resolvedPath } = readProjectFile(location.path, () => {
+      const resolvedPath = realpathSync.native(location.path);
+      return { bytes: readFileSync(resolvedPath), resolvedPath };
+    });
     const parsed = parseProjectJson(location.path, bytes);
     const revision =
       isRecord(parsed) && Number.isInteger(parsed.revision) && (parsed.revision as number) >= 0
@@ -519,6 +526,7 @@ export function loadProject(identifier: string, sqlitePath?: string): ProjectLoa
       revision,
       source: 'file',
       path: location.path,
+      resolvedPath,
       contentHash: projectFileHash(bytes),
     };
   }
@@ -585,15 +593,17 @@ export function latestRevision(projectId: string, sqlitePath?: string): number {
 /** Recheck a file witness immediately before an in-place replacement. Caller holds the lock. */
 export function assertProjectFileUnchanged(
   target: Extract<ProjectRevision, { source: 'file' }>,
+  destination: string,
 ): void {
   const conflict = () =>
     new CommandFailure(
       'REVISION_CONFLICT',
       `Project file ${target.path} changed after revision ${target.revision} was read; nothing was written. Reopen the file and retry.`,
     );
+  if (!sameProjectFilePath(target.resolvedPath, destination)) throw conflict();
   let current: Buffer;
   try {
-    current = readProjectFile(target.path);
+    current = readProjectFile(destination, () => readFileSync(destination));
   } catch (err) {
     if (err instanceof CommandFailure && err.code === 'PROJECT_NOT_FOUND') throw conflict();
     throw err;
@@ -624,7 +634,9 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
         2,
       );
       try {
-        writeFileAtomic(target.path, contents, () => assertProjectFileUnchanged(target));
+        writeFileAtomic(target.path, contents, () =>
+          assertProjectFileUnchanged(target, target.path),
+        );
       } catch (err) {
         if (err instanceof CommandFailure) throw err;
         throw new CommandFailure('IO_ERROR', `Cannot write ${target.path}: ${errorMessage(err)}`);
@@ -632,6 +644,7 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
       return {
         source: 'file',
         path: target.path,
+        resolvedPath: target.resolvedPath,
         revision: nextRevision,
         contentHash: projectFileHash(contents),
       };
