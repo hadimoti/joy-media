@@ -28,7 +28,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
-  caption: ['export', 'import'],
+  caption: ['export', 'import', 'undo'],
   monitor: ['frame'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
@@ -167,6 +167,8 @@ const SPECIFIC_FAILURES = new Set([
   'CAPTION_IMPORT_TOPOLOGY_UNSUPPORTED',
   'CAPTION_IMPORT_OVERLAP',
   'CAPTION_IMPORT_ID_COLLISION',
+  'CAPTION_IMPORT_NOT_FOUND',
+  'CAPTION_UNDO_UNAVAILABLE',
   'COMPOSITION_MISSING',
   'FRAME_INVALID',
   'FRAME_TIME_INVALID',
@@ -180,6 +182,19 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_ASSET_UNAVAILABLE',
   'EDIT_MEDIA_TRACK_MISMATCH',
   'EDIT_PLAN_INVALID',
+  'EDIT_RANGE_INVALID',
+  'EDIT_REMOVE_COMMAND_MISMATCH',
+  'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
+  'EDIT_REMOVE_MEDIA_MISMATCH',
+  'EDIT_REMOVE_SCOPE_MISMATCH',
+  'EDIT_REMOVE_UNSUPPORTED',
+  'EDIT_SPLIT_COMMAND_MISMATCH',
+  'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+  'EDIT_SPLIT_ID_COLLISION',
+  'EDIT_SPLIT_MEDIA_MISMATCH',
+  'EDIT_SPLIT_SCOPE_MISMATCH',
+  'EDIT_SPLIT_UNSUPPORTED',
+  'EDIT_TRACK_LOCKED',
   'EDIT_UNDO_UNAVAILABLE',
   'TRACK_NOT_FOUND',
   'CLIP_NOT_FOUND',
@@ -364,8 +379,8 @@ export async function runMachineCommand(
     ) {
       throw failure('unsupported');
     }
-    const commitRoute =
-      command === 'edit apply' || command === 'edit undo' || command === 'caption import';
+    const editCommit = command === 'edit apply' || command === 'edit undo';
+    const commitRoute = editCommit || command === 'caption import' || command === 'caption undo';
     const timelineRead = command === 'timeline query' || command === 'track list';
     const pagedRead =
       timelineRead ||
@@ -380,7 +395,7 @@ export async function runMachineCommand(
     ) {
       throw failure('usage');
     }
-    if (values.input !== undefined && (!commitRoute || positionals.length !== 2)) {
+    if (values.input !== undefined && (!editCommit || positionals.length !== 2)) {
       throw failure('usage');
     }
     if (
@@ -388,8 +403,7 @@ export async function runMachineCommand(
       ((entry !== 'edit' &&
         !timelineRead &&
         !assetRevision &&
-        command !== 'caption export' &&
-        command !== 'caption import' &&
+        entry !== 'caption' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
         command !== 'job start') ||

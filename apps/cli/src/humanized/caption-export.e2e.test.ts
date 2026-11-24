@@ -450,6 +450,24 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     });
     expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
 
+    const staleUndo = await sandbox.run([
+      'caption',
+      'undo',
+      '--project',
+      projectId,
+      '--expected-revision',
+      saved.revision,
+      '--idempotency-key',
+      'import-1',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(staleUndo.code).toBe(1);
+    expect(staleUndo.json()).toMatchObject({ error: { code: 'STALE_REVISION' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
     const stale = await sandbox.run([
       'caption',
       'import',
@@ -672,6 +690,59 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       result: { kind: 'caption-imported', cueCount: 1, durationUs: 500_000 },
     });
     expect(store.readHead(projectId)?.bundle.visual.pluginData['joy.captions.burnIn']).toBe(false);
+    const vttRevision = store.readHead(projectId)!.revision;
+    const undoArgs = [
+      'caption',
+      'undo',
+      '--project',
+      projectId,
+      '--expected-revision',
+      vttRevision,
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ];
+    const deniedUndo = await sandbox.run([...undoArgs, '--idempotency-key', 'import-vtt']);
+    expect(deniedUndo.json()).toMatchObject({ error: { code: 'APPROVAL_REQUIRED' } });
+    const differentPolicy = await sandbox.run([
+      ...undoArgs,
+      '--idempotency-key',
+      'disable-caption-burn-in',
+      '--apply',
+    ]);
+    expect(differentPolicy.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_NOT_FOUND' } });
+    expect(store.readHead(projectId)?.revision).toBe(vttRevision);
+    const approvedUndo = [
+      ...undoArgs,
+      '--idempotency-key',
+      'import-vtt',
+      '--request-id',
+      'replay-caption-undo',
+      '--apply',
+    ];
+    const undone = await sandbox.run(approvedUndo);
+    expect(undone.code, undone.all).toBe(0);
+    expect(undone.json()).toMatchObject({
+      result: {
+        kind: 'caption-import-undone',
+        receipt: { projectId, baseRevision: vttRevision },
+      },
+    });
+    const restored = store.readHead(projectId)!;
+    expect(restored.revision).not.toBe(vttRevision);
+    expect(restored.bundle).toEqual({
+      ...beforeExplicitFalse.bundle,
+      visual: {
+        ...beforeExplicitFalse.bundle.visual,
+        pluginData: {
+          ...beforeExplicitFalse.bundle.visual.pluginData,
+          'joy.captions.burnIn': false,
+        },
+      },
+    });
+    const exactReplay = await sandbox.run(approvedUndo);
+    expect(exactReplay.code).toBe(0);
+    expect(exactReplay.json()).toEqual(undone.json());
   } finally {
     store.close();
   }

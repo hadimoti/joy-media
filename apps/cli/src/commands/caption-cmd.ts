@@ -28,12 +28,15 @@ import {
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 const MAX_IMPORT_DURATION_US = 3 * 60 * 60 * 1_000_000;
-const IMPORT_POLICY = 'joy-caption-file-import-v1';
+const IMPORT_POLICY_DIGEST = createHash('sha256')
+  .update('joy-caption-file-import-v1')
+  .digest('hex');
 
 /** Interchanges saved caption documents using the Desktop parsers and formatters. */
 export async function handleCaptionCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
     if (args[0] === 'import') return await importCaptionFile(args.slice(1), flags);
+    if (args[0] === 'undo') return undoCaptionImport(args.slice(1), flags);
     const { project, clip, output: requestedOutput } = flags;
     const extension = extname(requestedOutput ?? '').toLowerCase();
     if (
@@ -143,11 +146,8 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
       return 1;
     }
-    return reportFailure(
-      error,
-      flags.json,
-      args[0] === 'import' ? 'caption import' : 'caption export',
-    );
+    const action = args[0] === 'import' || args[0] === 'undo' ? args[0] : 'export';
+    return reportFailure(error, flags.json, `caption ${action}`);
   }
 }
 
@@ -236,13 +236,18 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
   const head = readSavedProjectHead(database, projectId);
   if (head === undefined)
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
-  const policyDigest = createHash('sha256').update(IMPORT_POLICY).digest('hex');
   const operationDigest = createHash('sha256')
     .update(
       JSON.stringify({ version: 1, projectId, startUs, format: extension.slice(1), inputDigest }),
     )
     .digest('hex');
-  const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
+  const identity = {
+    projectId,
+    requestKey,
+    expectedRevision,
+    policyDigest: IMPORT_POLICY_DIGEST,
+    operationDigest,
+  };
   const resultMetadata = {
     version: 1,
     kind: 'caption-imported',
@@ -388,5 +393,81 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
     throw error;
   } finally {
     store?.close();
+  }
+}
+
+function undoCaptionImport(args: string[], flags: CliFlags): number {
+  const { project: projectId, idempotencyKey, expectedRevision } = flags;
+  if (
+    args.length !== 0 ||
+    projectId === undefined ||
+    !ID.test(projectId) ||
+    idempotencyKey === undefined ||
+    !ID.test(idempotencyKey) ||
+    expectedRevision === undefined ||
+    expectedRevision.length === 0 ||
+    flags.start !== undefined ||
+    flags.clip !== undefined ||
+    flags.output !== undefined ||
+    flags.replace ||
+    !flags.apply
+  )
+    throw usageFailure(
+      'Use caption undo --project <id> --expected-revision <import-result-rev> --idempotency-key <import-key> --apply.',
+    );
+
+  const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+  const head = readSavedProjectHead(database, projectId);
+  if (head === undefined)
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+  const store = new SqliteProjectHeadStore(database);
+  try {
+    const imported = store.readReceipt(projectId, idempotencyKey, IMPORT_POLICY_DIGEST);
+    if (imported === undefined)
+      throw new CommandFailure(
+        'CAPTION_IMPORT_NOT_FOUND',
+        'No committed caption import matches this project and key.',
+      );
+    if (imported.resultingRevision !== expectedRevision)
+      throw new StaleProjectHeadError(head.revision);
+    const identity = {
+      projectId,
+      requestKey: `caption-undo:${createHash('sha256').update(idempotencyKey).digest('hex')}`,
+      expectedRevision,
+      policyDigest: 'joy-caption-file-import-undo-v1',
+      operationDigest: createHash('sha256').update(JSON.stringify(imported)).digest('hex'),
+    };
+    let receipt = store.readOperationReceipt(identity);
+    if (receipt === undefined) {
+      if (head.revision !== expectedRevision) throw new StaleProjectHeadError(head.revision);
+      const inverse = store.readUndoHead(projectId, expectedRevision);
+      if (inverse !== undefined && inverse.revision === imported.baseRevision) {
+        flags.machine?.signal.throwIfAborted();
+        receipt = store.commit({ ...identity, bundle: inverse.bundle });
+      } else {
+        receipt = store.readOperationReceipt(identity);
+        if (receipt === undefined) {
+          const current = store.inspectHead(projectId);
+          if (current.kind !== 'found' || current.revision !== expectedRevision)
+            throw new StaleProjectHeadError(current.kind === 'found' ? current.revision : null);
+          throw new CommandFailure(
+            'CAPTION_UNDO_UNAVAILABLE',
+            'The saved caption import has no matching undo snapshot.',
+          );
+        }
+      }
+    }
+    if (flags.json) emitJson({ version: 1, kind: 'caption-import-undone', receipt });
+    else logSuccess(`Caption import undone at revision ${receipt.resultingRevision}.`);
+    return 0;
+  } catch (error) {
+    if (
+      error instanceof ProjectHeadRequestConflictError ||
+      error instanceof InvalidProjectHeadInputError
+    )
+      throw new CommandFailure(error.code, error.message);
+    throw error;
+  } finally {
+    store.close();
   }
 }

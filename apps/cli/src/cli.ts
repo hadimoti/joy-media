@@ -408,7 +408,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   caption: {
     summary: 'Import or export saved subtitle cues as SRT or WebVTT',
-    usage: 'joy-media caption <import|export> [options]',
+    usage: 'joy-media caption <import|export|undo> [options]',
     subcommands: [
       [
         'export --project <id> --clip <id> --output <file.srt|file.vtt>',
@@ -417,6 +417,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       [
         'import <file.srt|file.vtt> --project <id> --start <sec> --expected-revision <rev> --idempotency-key <key> --apply',
         'Import captions through saved-head CAS',
+      ],
+      [
+        'undo --project <id> --expected-revision <import-result-rev> --idempotency-key <import-key> --apply',
+        'Restore the exact revision before the current caption import',
       ],
     ],
   },

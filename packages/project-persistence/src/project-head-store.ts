@@ -413,7 +413,11 @@ export class SqliteProjectHeadStore {
     }
   }
 
-  readReceipt(projectId: string, requestKey: string): ProjectHeadReceipt | undefined {
+  readReceipt(
+    projectId: string,
+    requestKey: string,
+    expectedPolicyDigest?: string,
+  ): ProjectHeadReceipt | undefined {
     validateProjectId(projectId);
     validateBoundedString(requestKey, 'requestKey', 256);
     const row = this.db
@@ -423,7 +427,12 @@ export class SqliteProjectHeadStore {
          FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
       )
       .get(projectId, hash(requestKey)) as unknown as ReceiptRow | undefined;
-    return row === undefined ? undefined : receiptFromRow(row);
+    if (
+      row === undefined ||
+      (expectedPolicyDigest !== undefined && row.policy_digest_hash !== hash(expectedPolicyDigest))
+    )
+      return undefined;
+    return receiptFromRow(row);
   }
 
   /** Read-only confirmation of one frozen request, including the normalized bundle digest. */
