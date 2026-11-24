@@ -17,6 +17,32 @@ test.describe('built-in JOY Agent live presence', () => {
     await dialog.getByRole('button', { name: 'Done' }).click();
   });
 
+  test('keeps the session picker aligned with its action buttons', async ({ page }) => {
+    const controls = page.getByRole('group', { name: 'Joy Code sessions' });
+    const picker = controls.getByRole('combobox', { name: 'Project session' });
+    const actions = controls.getByRole('button');
+    await expect(picker).toBeVisible();
+    await expect(actions).toHaveCount(5);
+
+    await controls.evaluate((group) => {
+      group.style.inlineSize = '660px';
+    });
+    const pickerBox = (await picker.boundingBox())!;
+    const rowCenter = pickerBox.y + pickerBox.height / 2;
+    for (const action of await actions.all()) {
+      const box = (await action.boundingBox())!;
+      expect(Math.abs(box.y + box.height / 2 - rowCenter)).toBeLessThan(1);
+    }
+
+    await controls.evaluate((group) => {
+      group.style.inlineSize = '240px';
+    });
+    const wrapFits = await controls.evaluate((group) => group.scrollWidth <= group.clientWidth + 1);
+    expect(wrapFits).toBe(true);
+    await picker.focus();
+    await expect(picker).toBeFocused();
+  });
+
   test('shows the semantic target and opens the proposal from the approval entry', async ({
     page,
   }) => {

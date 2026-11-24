@@ -9640,6 +9640,11 @@ label {
   padding: 0.15rem 0.1rem 0.45rem;
   flex-shrink: 0;
 }
+.joy-code-session-controls > select {
+  min-inline-size: 0;
+  max-inline-size: min(100%, 14rem);
+  text-overflow: ellipsis;
+}
 .joy-code-processing-slot {
   display: grid;
   place-items: center;

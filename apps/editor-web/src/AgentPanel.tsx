@@ -5205,22 +5205,23 @@ export function AgentPanel({
           aria-busy={liveAgentBusy}
           data-agent-phase={liveAgentPhase}
         >
-          <div className="joy-code-capabilities" role="group" aria-label="Joy Code sessions">
-            <label>
-              Session
-              <select
-                aria-label="Project session"
-                value={sessionContract.activeSessionId}
-                disabled={sessionTransition}
-                onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
-              >
-                {sessionContract.sessions.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title ?? `Session ${item.id.slice(0, 8)}`}
-                  </option>
-                ))}
-              </select>
-            </label>
+          <div
+            className="joy-code-capabilities joy-code-session-controls"
+            role="group"
+            aria-label="Joy Code sessions"
+          >
+            <select
+              aria-label="Project session"
+              value={sessionContract.activeSessionId}
+              disabled={sessionTransition}
+              onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
+            >
+              {sessionContract.sessions.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.title ?? `Session ${item.id.slice(0, 8)}`}
+                </option>
+              ))}
+            </select>
             <button type="button" disabled={sessionTransition} onClick={createJoyCodeSession}>
               New session
             </button>
