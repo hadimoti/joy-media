@@ -69,6 +69,16 @@ export function loadJoyCodeConversation(
   storage: JoyCodeHistoryStorage,
   projectId: string,
 ): JoyCodeConversation | undefined {
+  const raw = storage.getItem(joyCodeConversationKey(projectId));
+  if (raw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isJoyCodeConversation(parsed)) return normalizeConversation(parsed);
+    } catch {
+      // A malformed current record falls back to the recoverable legacy data.
+    }
+  }
+
   const sessionStore = readSessionStore(storage, projectId);
   if (sessionStore !== undefined) {
     const active = sessionStore.sessions.find(
@@ -77,31 +87,15 @@ export function loadJoyCodeConversation(
     if (active !== undefined) return active.conversation;
   }
 
-  const raw = storage.getItem(joyCodeConversationKey(projectId));
-  if (raw !== null) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (isJoyCodeConversation(parsed)) {
-        const conversation = normalizeConversation(parsed);
-        migrateConversation(storage, projectId, conversation);
-        return conversation;
-      }
-    } catch {
-      // A malformed current record falls back to the recoverable legacy data.
-    }
-  }
-
   const latestLegacyThread = loadJoyCodeThreads(storage, projectId)[0];
   if (latestLegacyThread === undefined) return undefined;
-  const conversation = normalizeConversation({
+  return normalizeConversation({
     version: 1,
     id: latestLegacyThread.id,
     status: latestLegacyThread.status,
     messages: latestLegacyThread.messages,
     updatedAt: latestLegacyThread.updatedAt,
   });
-  migrateConversation(storage, projectId, conversation);
-  return conversation;
 }
 
 export function saveJoyCodeConversation(
@@ -110,6 +104,10 @@ export function saveJoyCodeConversation(
   conversation: JoyCodeConversation,
 ): void {
   const normalized = normalizeConversation(conversation);
+  // The readable v1 record is authoritative for this single-active-session UI.
+  // Do not advance the mirror unless that durable write succeeds.
+  storage.setItem(joyCodeConversationKey(projectId), JSON.stringify(normalized));
+
   const v2Raw = storage.getItem(joyCodeSessionStoreKey(projectId));
   const existing = v2Raw === null ? undefined : parseSessionStore(v2Raw, projectId);
   // Unknown or damaged v2 data is recoverable user data. Never replace it.
@@ -135,10 +133,9 @@ export function saveJoyCodeConversation(
       });
       storage.setItem(joyCodeSessionStoreKey(projectId), JSON.stringify(bounded));
     } catch {
-      // The editor remains usable and the old readable conversation is saved below.
+      // The v1 conversation is durable; the v2 mirror can retry on a later save.
     }
   }
-  storage.setItem(joyCodeConversationKey(projectId), JSON.stringify(normalized));
 }
 
 /** Delete only the record whose embedded and key scopes both match this project. */
@@ -168,33 +165,6 @@ export function removeJoyCodeConversationData(
 ): void {
   storage.removeItem?.(joyCodeConversationKey(projectId));
   removeJoyCodeSessionStore(storage, projectId);
-}
-
-function migrateConversation(
-  storage: JoyCodeHistoryStorage,
-  projectId: string,
-  conversation: JoyCodeConversation,
-): void {
-  const key = joyCodeSessionStoreKey(projectId);
-  // Existing valid, malformed, or future-version records are never migrated over.
-  if (storage.getItem(key) !== null) return;
-  const sessions = legacySessions(storage, projectId, conversation);
-  const activeSessionId = deterministicSessionId(projectId, conversation.id);
-  try {
-    storage.setItem(
-      key,
-      JSON.stringify(
-        boundSessionStore({
-          version: 2,
-          projectId,
-          activeSessionId,
-          sessions,
-        }),
-      ),
-    );
-  } catch {
-    // Keep the legacy source readable; migration retries on a later load.
-  }
 }
 
 function legacySessions(

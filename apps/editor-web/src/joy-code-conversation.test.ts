@@ -178,18 +178,76 @@ describe('Joy Code project conversation', () => {
     expect(loadJoyCodeConversation(storage, 'project-b')).toBeUndefined();
   });
 
-  it('keeps the in-memory conversation available when v2 storage is full', () => {
-    const initial = createJoyCodeConversation('v1-thread-id', '2026-11-15T10:00:00.000Z');
-    const entries = new Map([[joyCodeConversationKey('project-a'), JSON.stringify(initial)]]);
+  it('rejects a v2 header whose active session reference is dangling', () => {
+    const storage = memoryStorage({
+      'joy-media.joy-code-sessions.v2:project-a': JSON.stringify({
+        version: 2,
+        projectId: 'project-a',
+        activeSessionId: 'missing',
+        sessions: [],
+      }),
+    });
+    expect(loadJoyCodeConversation(storage, 'project-a')).toBeUndefined();
+  });
+
+  it('reloads the newest v1 conversation when the v2 mirror write is denied', () => {
+    const projectId = 'project-a';
+    const initial = createJoyCodeConversation('thread-a', '2026-11-15T10:00:00.000Z');
+    const entries = new Map<string, string>();
     const storage = {
       getItem: (key: string) => entries.get(key) ?? null,
-      setItem: () => {
-        throw new Error('quota exceeded');
+      setItem: (key: string, value: string) => {
+        if (key.startsWith('joy-media.joy-code-sessions.v2:')) {
+          if (!entries.has(key)) entries.set(key, value);
+          else throw new Error('quota exceeded');
+        } else entries.set(key, value);
+      },
+    };
+    saveJoyCodeConversation(storage, projectId, initial);
+    const v2Before = entries.get('joy-media.joy-code-sessions.v2:project-a');
+    const updated = addJoyCodeConversationMessage(initial, {
+      id: 'message-new',
+      role: 'user',
+      body: 'Keep this edit',
+      // Same timestamp demonstrates that load does not infer mirror freshness.
+      createdAt: initial.updatedAt,
+    });
+
+    saveJoyCodeConversation(storage, projectId, updated);
+
+    expect(entries.get('joy-media.joy-code-sessions.v2:project-a')).toBe(v2Before);
+    expect(loadJoyCodeConversation(storage, projectId)).toEqual(updated);
+  });
+
+  it('does not write migration data from the load path or update v2 when the v1 write fails', () => {
+    const projectId = 'project-a';
+    const initial = createJoyCodeConversation('thread-a', '2026-11-15T10:00:00.000Z');
+    const v2 = JSON.stringify({
+      version: 2,
+      projectId,
+      activeSessionId: 'active',
+      sessions: [
+        {
+          id: 'active',
+          createdAt: initial.updatedAt,
+          updatedAt: initial.updatedAt,
+          conversation: initial,
+        },
+      ],
+    });
+    const entries = new Map<string, string>([['joy-media.joy-code-sessions.v2:project-a', v2]]);
+    const storage = {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (key === joyCodeConversationKey(projectId)) throw new Error('quota exceeded');
+        entries.set(key, value);
       },
     };
 
-    expect(loadJoyCodeConversation(storage, 'project-a')).toEqual(initial);
-    expect(entries.get(joyCodeConversationKey('project-a'))).toBe(JSON.stringify(initial));
+    expect(loadJoyCodeConversation(storage, projectId)).toEqual(initial);
+    expect(entries.has(joyCodeConversationKey(projectId))).toBe(false);
+    expect(() => saveJoyCodeConversation(storage, projectId, initial)).toThrow('quota exceeded');
+    expect(entries.get('joy-media.joy-code-sessions.v2:project-a')).toBe(v2);
   });
 
   it('migrates legacy threads once, retaining their IDs and deduplicating the active thread', () => {
@@ -218,7 +276,9 @@ describe('Joy Code project conversation', () => {
       [joyCodeConversationKey(projectId)]: JSON.stringify(active),
     });
 
-    loadJoyCodeConversation(storage, projectId);
+    const loaded = loadJoyCodeConversation(storage, projectId);
+    expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).toBeNull();
+    saveJoyCodeConversation(storage, projectId, loaded!);
     const migrated = JSON.parse(storage.getItem('joy-media.joy-code-sessions.v2:project-a')!);
     loadJoyCodeConversation(storage, projectId);
 
