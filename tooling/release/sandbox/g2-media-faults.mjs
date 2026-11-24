@@ -24,12 +24,13 @@ const env = {
   JOY_MEDIA_TEST_RENDER_ELECTRON: createRequire(join(desktop, 'package.json'))('electron'),
 };
 delete env.ELECTRON_RUN_AS_NODE;
-function render(label) {
+function render(label, { before = [], status = 1, code = 'renderer_failed' } = {}) {
   const output = join(evidence, label + '.mp4');
   assert.equal(existsSync(output), false);
   const result = spawnSync(
     process.execPath,
     [
+      ...before,
       join(root, 'apps', 'cli', 'dist', 'joy-media-bundle.mjs'),
       'render',
       'encode',
@@ -45,9 +46,8 @@ function render(label) {
   );
   assert.equal(result.error, undefined, String(result.error));
   const report = JSON.parse(result.stdout);
-  assert.equal(result.status, 1, JSON.stringify(report));
-  assert.equal(report.code, 'renderer_failed');
-  assert.match(report.message, /audio source is missing/);
+  assert.equal(result.status, status, JSON.stringify(report));
+  assert.equal(report.code, code);
   assert.equal(existsSync(output), false);
   assert.deepEqual(
     readdirSync(evidence)
@@ -79,4 +79,28 @@ assert.equal(
   createHash('sha256').update(readFileSync(original)).digest('hex'),
   golden.import.sha256,
 );
-console.log(JSON.stringify({ version: 1, missing, changed, originalRestored: true }));
+assert.match(missing.message, /audio source is missing/);
+assert.match(changed.message, /audio source is missing/);
+const interruption = join(evidence, 'interrupt-worker.cjs');
+writeFileSync(
+  interruption,
+  [
+    "const child = require('node:child_process');",
+    'const spawn = child.spawn;',
+    'child.spawn = (file, args, options) => {',
+    '  const launched = spawn(file, args, options);',
+    "  if (args.some((arg) => arg.startsWith('--joy-media-render-request='))) {",
+    "    setTimeout(() => process.emit('SIGINT', 'SIGINT'), 250);",
+    '  }',
+    '  return launched;',
+    '};',
+    "require('node:module').syncBuiltinESMExports();",
+  ].join('\n'),
+  { flag: 'wx' },
+);
+const cancelled = render('cancelled-output', {
+  before: ['--require', interruption],
+  status: 130,
+  code: 'cancelled',
+});
+console.log(JSON.stringify({ version: 1, missing, changed, cancelled, originalRestored: true }));
