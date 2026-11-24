@@ -18,6 +18,7 @@ const unpackedPackage = resolve(process.env.JOY_MEDIA_TEST_WORKING_DIRECTORY ?? 
 const apiBaseUrl = `http://127.0.0.1:${process.env.JOY_MEDIA_E2E_API_PORT ?? '4174'}`;
 const desktopRequire = createRequire(resolve(desktopRoot, 'package.json'));
 const electronExecutable = desktopRequire('electron') as string;
+const installedExecutable = process.env.JOY_MEDIA_TEST_EXECUTABLE;
 
 interface NativeHead {
   readonly version: 1;
@@ -110,14 +111,18 @@ async function startLocalStub(profile: string): Promise<LocalStub> {
 }
 
 async function launchPackagedEditor(profile: string): Promise<ElectronApplication> {
-  if (!existsSync(join(unpackedPackage, 'package.json')))
+  if (installedExecutable === undefined && !existsSync(join(unpackedPackage, 'package.json')))
     throw new Error(`Missing unpacked Desktop package at ${unpackedPackage}.`);
   for (const name of ['downloads', 'temp', 'appdata', 'localappdata'])
     mkdirSync(join(profile, name), { recursive: true });
   return electron.launch({
-    executablePath: electronExecutable,
+    executablePath: installedExecutable ?? electronExecutable,
     cwd: unpackedPackage,
-    args: ['.', '--joy-media-test-mode', `--user-data-dir=${profile}`],
+    args: [
+      ...(installedExecutable === undefined ? ['.'] : []),
+      '--joy-media-test-mode',
+      `--user-data-dir=${profile}`,
+    ],
     env: {
       ...process.env,
       NODE_ENV: 'production',
@@ -131,7 +136,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
   });
 }
 
-async function openEditorPage(app: ElectronApplication): Promise<Page> {
+async function openEditorPage(app: ElectronApplication, resumesProject = false): Promise<Page> {
   const page = await app.firstWindow();
   await page.waitForLoadState('domcontentloaded');
   expect(page.url()).toMatch(/^joy-media-app:\/\/renderer\//u);
@@ -140,7 +145,9 @@ async function openEditorPage(app: ElectronApplication): Promise<Page> {
     'joy-media-e2e-token',
   );
   await page.reload();
-  await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+  if (resumesProject)
+    await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+  else await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
   return page;
 }
 
@@ -181,6 +188,103 @@ async function configureLocalModel(page: Page, baseUrl: string): Promise<void> {
 }
 
 test.describe('packaged Desktop JOY Code native approval', () => {
+  test('persists named project sessions and separate drafts in the native store after restart', async () => {
+    test.setTimeout(160_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-native-sessions-'));
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      const firstProject = `JoyCodeSessions${Date.now()}`;
+      await createProject(page, firstProject);
+      await openJoyCode(page);
+      const readStore = () =>
+        page.evaluate(async () => {
+          const active = JSON.parse(
+            localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+          ) as { projectId?: string } | null;
+          if (active?.projectId === undefined) return undefined;
+          const head = (await window.joyDesktop!.invoke('desktop.media.project.head.get', {
+            version: 1,
+            projectId: active.projectId,
+          })) as { revision?: string };
+          if (head.revision === undefined) return undefined;
+          return window.joyDesktop!.invoke('desktop.joy-code.project.read', {
+            schemaVersion: 1,
+            projectId: active.projectId,
+            expectedProjectRevision: head.revision,
+          }) as Promise<{
+            status: string;
+            record?: {
+              activeSessionId: string;
+              sessions: {
+                id: string;
+                title?: string;
+                draft?: string;
+              }[];
+            };
+          }>;
+        });
+      const sessionPicker = () => page.getByLabel('Project session');
+      const composer = () => page.getByLabel('Message Joy Code');
+      await expect.poll(async () => (await readStore())?.status).toBe('ready');
+      const firstSession = await sessionPicker().inputValue();
+      await composer().fill('First session draft.');
+      await expect
+        .poll(
+          async () =>
+            (await readStore())?.record?.sessions.find((entry) => entry.id === firstSession)?.draft,
+        )
+        .toBe('First session draft.');
+
+      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      await expect(sessionPicker()).not.toHaveValue(firstSession);
+      const secondSession = await sessionPicker().inputValue();
+      const sessions = page.getByRole('group', { name: 'Joy Code sessions' });
+      await sessions.getByRole('button', { name: 'Rename', exact: true }).click();
+      const rename = page.getByRole('dialog', { name: 'Session name' });
+      await rename.getByLabel('Session name').fill('Review delivery');
+      await rename.getByRole('button', { name: 'Save name' }).click();
+      await expect(sessionPicker().locator('option:checked')).toHaveText('Review delivery');
+      await expect(composer()).toHaveValue('');
+      await composer().fill('Second session draft.');
+      await expect
+        .poll(async () =>
+          (await readStore())?.record?.sessions.find((entry) => entry.id === secondSession),
+        )
+        .toMatchObject({ title: 'Review delivery', draft: 'Second session draft.' });
+
+      await sessionPicker().selectOption(firstSession);
+      await expect(composer()).toHaveValue('First session draft.');
+      await sessionPicker().selectOption(secondSession);
+      await expect(composer()).toHaveValue('Second session draft.');
+
+      await app.close();
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app, true);
+      await openJoyCode(page);
+      await expect(sessionPicker().locator('option:checked')).toHaveText('Review delivery');
+      await expect(composer()).toHaveValue('Second session draft.');
+      await expect
+        .poll(async () => (await readStore())?.record?.activeSessionId)
+        .toBe(secondSession);
+
+      await page
+        .getByRole('navigation', { name: 'Application menu' })
+        .getByRole('button', { name: 'File', exact: true })
+        .click();
+      await page.getByRole('menuitem', { name: /Projects Library/ }).click();
+      await createProject(page, `Other${firstProject}`);
+      await openJoyCode(page);
+      await expect(composer()).toHaveValue('');
+      await expect(sessionPicker().getByRole('option', { name: 'Review delivery' })).toHaveCount(0);
+      await expect.poll(async () => (await readStore())?.record?.sessions.length).toBe(1);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('approves a local synthetic proposal through the real native project-head route', async () => {
     test.setTimeout(240_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-native-approval-'));

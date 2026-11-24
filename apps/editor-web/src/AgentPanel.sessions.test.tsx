@@ -5,6 +5,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from './AgentPanel.js';
+import {
+  createJoyCodeSessionProject,
+  updateJoyCodeSessionDraft,
+} from './joy-code-session-project.js';
 import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -154,6 +158,40 @@ describe('AgentPanel project sessions', () => {
     expect(messageBox().value).toBe('keep this draft');
     expect(container?.textContent).toContain('Native sessions are unavailable');
     expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(legacyRaw);
+  });
+
+  it('adopts a previously native conversation with no project index revision', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const sessionId = 'native-unindexed';
+    const record = updateJoyCodeSessionDraft(
+      createJoyCodeSessionProject(projectId, sessionId, '2026-11-24T10:00:00.000Z'),
+      'recover this draft',
+    );
+    let adopted: unknown;
+    mount(storage, async () => ({
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId,
+          projectRevision: 'head-1',
+          indexRevision: null,
+          record,
+        };
+      },
+      async commitProject(request) {
+        expect(request.expectedIndexRevision).toBeNull();
+        adopted = request.record;
+        return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
+      },
+    }));
+    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
+    expect(sessionSelect().value).toBe(sessionId);
+    expect(messageBox().value).toBe('recover this draft');
+    expect(adopted).toMatchObject({ activeSessionId: sessionId });
   });
 
   it('does not switch the active session when the native index CAS is stale', async () => {

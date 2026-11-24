@@ -965,7 +965,7 @@ export function AgentPanel({
         if (
           response.status !== 'ready' ||
           response.projectId !== host.catalogProjectId ||
-          typeof response.indexRevision !== 'string' ||
+          (response.indexRevision !== null && typeof response.indexRevision !== 'string') ||
           !isJoyCodeProjectSessionContract(response.record, host.catalogProjectId)
         )
           throw new Error('native session record could not be verified');
@@ -994,7 +994,8 @@ export function AgentPanel({
         }
         nativeIndexRevisionRef.current = response.indexRevision;
         nativeSessionReadCompleteRef.current = true;
-        nativeLastCommittedRef.current = JSON.stringify(browserRecord);
+        if (response.indexRevision !== null)
+          nativeLastCommittedRef.current = JSON.stringify(browserRecord);
         setNativeReadyVersion((value) => value + 1);
         sessionContractRef.current = browserRecord;
         setSessionContract(browserRecord);
@@ -2207,6 +2208,9 @@ export function AgentPanel({
       setConversationState(active?.conversation ?? initialJoyCodeConversation(storage, project.id));
       return;
     }
+    // Wait for native hydration before persisting the initial local session.
+    if (nativeProjectSessionHostFactory !== undefined && !nativeSessionReadCompleteRef.current)
+      return;
     try {
       persistLocalSessionContract(sessionContract);
       if (nativeProjectSessionHostFactory === undefined)
@@ -2217,6 +2221,7 @@ export function AgentPanel({
   }, [
     conversation,
     nativeProjectSessionHostFactory,
+    nativeReadyVersion,
     persistLocalSessionContract,
     project.id,
     sessionContract,
