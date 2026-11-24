@@ -14,6 +14,12 @@ describe('originOfPageUrl', () => {
     expect(isAllowedEditorOrigin('http://localhost:5173')).toBe(true);
   });
 
+  it('limits a packaged-only check to the packaged renderer', () => {
+    expect(isAllowedEditorOrigin('joy-media-app://renderer', true)).toBe(true);
+    expect(isAllowedEditorOrigin('http://localhost:5173', true)).toBe(false);
+    expect(isAllowedEditorOrigin('http://127.0.0.1:5173', true)).toBe(false);
+  });
+
   it('gives an origin no allowed editor origin matches for a page on another host', () => {
     const origin = originOfPageUrl('https://joyst.ir/app');
 

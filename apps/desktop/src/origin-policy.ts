@@ -1,11 +1,13 @@
 // Local-only: the packaged renderer and the dev server are the only editor origins.
 // No remote origin is trusted (PLAN-v4 §4a; ADR-0043).
+const PACKAGED_EDITOR_ORIGIN = 'joy-media-app://renderer';
 export const ALLOWED_EDITOR_ORIGINS = [
-  'joy-media-app://renderer',
+  PACKAGED_EDITOR_ORIGIN,
   'http://localhost:5173',
   'http://127.0.0.1:5173',
 ] as const;
-export function isAllowedEditorOrigin(origin: string): boolean {
+export function isAllowedEditorOrigin(origin: string, packagedOnly = false): boolean {
+  if (packagedOnly) return origin === PACKAGED_EDITOR_ORIGIN;
   return (ALLOWED_EDITOR_ORIGINS as readonly string[]).includes(origin);
 }
 export function assertAllowedEditorOrigin(origin: string): void {

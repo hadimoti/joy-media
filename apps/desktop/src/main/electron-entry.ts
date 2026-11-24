@@ -432,7 +432,11 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
-    if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin)) {
+    const packagedProjectHead =
+      !isDev &&
+      typeof request?.channel === 'string' &&
+      request.channel.startsWith('desktop.media.project.head.');
+    if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, packagedProjectHead)) {
       console.error(`[joy-desktop] refused IPC from ${senderOrigin ?? 'an unreadable frame'}`);
       return { ok: false, error: 'Blocked IPC request' };
     }
