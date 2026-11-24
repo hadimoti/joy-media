@@ -27,17 +27,22 @@ async function exitWithCode(code: number, codeOverride?: NodeJS.Signals): Promis
     const reason = codeOverride ? ` (signal: ${codeOverride})` : '';
     logError(`Process exiting with code ${code}${reason}.`);
   }
-  // Give async logs a chance to flush before exiting. The safety timer is
-  // intentionally NOT unref'd, otherwise an idle loop exits early and drops
-  // the exit code.
-  let flushTimeout: NodeJS.Timeout | undefined;
-  await Promise.race([
-    Promise.all([flushStream(process.stdout), flushStream(process.stderr)]),
-    new Promise<void>((resolve) => {
-      flushTimeout = setTimeout(resolve, 250);
-    }),
-  ]);
-  if (flushTimeout) clearTimeout(flushTimeout);
+  const drained = Promise.all([flushStream(process.stdout), flushStream(process.stderr)]);
+  if (versionedOutput) {
+    // A machine result is bounded, but its reader can take longer than a
+    // human diagnostic. Drain the terminal record or let a broken pipe settle.
+    await drained;
+  } else {
+    // Preserve the bounded shutdown time of the legacy CLI.
+    let flushTimeout: NodeJS.Timeout | undefined;
+    await Promise.race([
+      drained,
+      new Promise<void>((resolve) => {
+        flushTimeout = setTimeout(resolve, 250);
+      }),
+    ]);
+    if (flushTimeout) clearTimeout(flushTimeout);
+  }
   if (process.platform !== 'win32') process.exit(code);
 }
 

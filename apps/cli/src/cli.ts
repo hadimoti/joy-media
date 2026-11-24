@@ -669,14 +669,6 @@ async function dispatchParsed(
   setMachineOutput(values.json === true);
   const [command, ...subArgs] = positionals;
 
-  if (command === 'agent') {
-    try {
-      migrateLegacyProviders();
-    } catch (err) {
-      if (!(err instanceof ConfigFileError)) throw err;
-    }
-  }
-
   if (parsed.version) {
     if (values.json === true) printJson({ name: 'joy-media', version: CLI_VERSION });
     else console.log(`JOY Media CLI v${CLI_VERSION}`);
@@ -725,6 +717,11 @@ async function dispatchParsed(
   try {
     switch (command) {
       case 'agent':
+        try {
+          migrateLegacyProviders();
+        } catch (err) {
+          if (!(err instanceof ConfigFileError)) throw err;
+        }
         return await handleAgentCommand(subArgs, flags);
       case 'assets':
         return await handleAssetsCommand(subArgs, flags);

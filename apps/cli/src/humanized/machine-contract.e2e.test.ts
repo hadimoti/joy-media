@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
@@ -194,6 +195,44 @@ describe('versioned machine interface at the normal process entry point', () => 
     },
   );
 
+  it.each(['json', 'ndjson'])(
+    'keeps a large %s terminal record intact when the parent is slow',
+    async (format) => {
+      const displayName = 'A'.repeat(2_000_000);
+      writeFileSync(sandbox.path('asset.dat'), 'x');
+      writeFileSync(
+        sandbox.path('catalog.json'),
+        JSON.stringify({
+          assets: [
+            {
+              id: 'fixture-asset',
+              kind: 'audio',
+              bytes: 1,
+              displayName,
+              relativePath: 'asset.dat',
+            },
+          ],
+        }),
+      );
+      const result = await spawnCli(
+        sandbox,
+        ['assets', 'list', '--library', sandbox.cwd, '--format', format],
+        {
+          timeoutMs: 8000,
+          onSpawn(child) {
+            child.stdout.pause();
+            setTimeout(() => child.stdout.resume(), 1100);
+          },
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      const terminal = JSON.parse(result.stdout.trim().split('\n').at(-1)!);
+      expect(terminal.ok).toBe(true);
+      expect(terminal.result[0].displayName).toBe(displayName);
+    },
+  );
+
   it('keeps the command exit code when the stdout reader closes the pipe', async () => {
     const result = await spawnCli(sandbox, ['operations', '--format=ndjson'], {
       closeStdoutImmediately: true,
@@ -201,6 +240,28 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
     expect(result.code).toBe(0);
     expect(result.stderr).toBe('');
+  });
+
+  it('keeps agent help and version read-only even beside a legacy credential file', async () => {
+    mkdirSync(sandbox.joyDir, { recursive: true });
+    const path = join(sandbox.joyDir, 'ai-providers.json');
+    const original = JSON.stringify({
+      synthetic: {
+        baseUrl: 'http://127.0.0.1:9',
+        model: 'local-fixture',
+        apiKey: 'synthetic-private-key',
+      },
+    });
+    writeFileSync(path, original);
+    const before = readdirSync(sandbox.joyDir);
+    for (const flag of ['--help', '--version']) {
+      const result = await sandbox.run(['agent', flag, '--format=json']);
+      expect(result.code, result.all).toBe(0);
+      expect(result.json()).toMatchObject({ ok: true });
+      expect(result.all).not.toContain('synthetic-private-key');
+    }
+    expect(readdirSync(sandbox.joyDir)).toEqual(before);
+    expect(readFileSync(path, 'utf8')).toBe(original);
   });
 
   it('keeps usage envelopes and diagnostics safe and never starts an implicit provider request', async () => {
