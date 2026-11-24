@@ -31,6 +31,7 @@ import type { CliFlags } from '../cli.js';
 import { FlagValidationError, parseIntFlag } from '../utils/flags.js';
 import {
   c,
+  emitStructuredCliValue,
   logError,
   logInfo,
   logStep,
@@ -256,6 +257,7 @@ export async function handleRenderCommand(args: string[], flags: CliFlags): Prom
       concurrency,
       json,
       allowMissing: flags.allowMissing === true,
+      signal: flags.machine?.signal,
     });
 
     return result.exitCode;
@@ -274,6 +276,7 @@ export async function handleRenderCommand(args: string[], flags: CliFlags): Prom
 }
 
 export interface RunHeadlessRenderInput {
+  readonly signal?: AbortSignal | undefined;
   readonly project: ReturnType<typeof createDefaultProject>;
   readonly preset: RenderPresetSpec['id'];
   readonly outDir: string;
@@ -621,7 +624,7 @@ export function safeFileStem(id: string): string {
 export async function runHeadlessRender(
   input: RunHeadlessRenderInput,
 ): Promise<RenderCommandResult> {
-  const { project, preset, outDir, concurrency, json } = input;
+  const { project, preset, outDir, concurrency, json, signal } = input;
   const showProgress = !json && (input.progress ?? Boolean(process.stdout.isTTY));
   const presetSpec = RENDER_PRESETS[preset];
   const startedAt = Date.now();
@@ -794,11 +797,12 @@ export async function runHeadlessRender(
   let nextClip = 0;
   const workerCount = Math.min(concurrency, totalClips);
   const workers: Array<Promise<void>> = [];
-  const stopWatchingSignals = announceCancellation(json, plan.projectId);
+  const stopWatchingSignals = announceCancellation(json && signal === undefined, plan.projectId);
   for (let w = 0; w < workerCount; w += 1) {
     workers.push(
       (async () => {
         for (;;) {
+          signal?.throwIfAborted();
           const next = allClips[nextClip];
           nextClip += 1;
           if (!next) break;
@@ -818,6 +822,7 @@ export async function runHeadlessRender(
             if (framesSinceYield >= FRAMES_PER_SLICE) {
               framesSinceYield = 0;
               await yieldToEventLoop();
+              signal?.throwIfAborted();
             }
           }
           emitJson(
@@ -844,6 +849,7 @@ export async function runHeadlessRender(
   }
 
   const durationMs = Date.now() - startedAt;
+  signal?.throwIfAborted();
   const artifactPath = join(outDir, manifestName);
 
   const manifest = {
@@ -962,7 +968,7 @@ function failCommand(
 
 function emitJson(event: RenderEvent, json: boolean): void {
   if (!json) return;
-  process.stdout.write(`${JSON.stringify(event)}\n`);
+  if (!emitStructuredCliValue(event)) process.stdout.write(`${JSON.stringify(event)}\n`);
 }
 
 /**

@@ -1,0 +1,429 @@
+import { randomUUID } from 'node:crypto';
+import type { CliFlags } from './cli.js';
+import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
+import type { ParsedCommandLine } from './utils/flags.js';
+import { withStructuredCliOutput } from './utils/logger.js';
+
+const OPTIONS = new Set([
+  '--format',
+  '--non-interactive',
+  '--request-id',
+  '--diagnostics',
+  '--input',
+  '--expected-revision',
+  '--dry-run',
+]);
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const REVISION = /^[A-Za-z0-9._:-]{1,256}$/u;
+const MAX_INPUT_BYTES = MAX_PLAN_BYTES + 2048;
+const INPUT_TIMEOUT_MS = 30_000;
+const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
+
+export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  project: ['list', 'create', 'show', 'open', 'export', 'import'],
+  assets: ['list', 'show', 'path', 'import'],
+  edit: ['prepare', 'apply', 'undo'],
+  operations: [''],
+  render: ['plan', 'encode'],
+};
+const DEFAULT_ACTION: Readonly<Record<string, string>> = {
+  project: 'list',
+  assets: 'list',
+  render: 'plan',
+};
+
+type MachineError = {
+  readonly code: string;
+  readonly message: string;
+  readonly retryable: boolean;
+  readonly remediation: string;
+  readonly currentRevision?: string | null;
+  readonly review?: { readonly command: 'edit prepare' };
+};
+
+class MachineFailure extends Error {
+  constructor(
+    readonly detail: MachineError,
+    readonly exitCode = 2,
+  ) {
+    super(detail.message);
+  }
+}
+
+const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
+  usage: {
+    code: 'USAGE',
+    message: 'The request has invalid or missing arguments.',
+    retryable: false,
+    remediation: 'Use --help --format json to inspect the command.',
+  },
+  unsupported: {
+    code: 'UNSUPPORTED',
+    message: 'This command is unavailable in the machine interface.',
+    retryable: false,
+    remediation: 'Use operations --format json to discover model-free routes.',
+  },
+  unknown_command: {
+    code: 'UNKNOWN_COMMAND',
+    message: 'The command is unknown.',
+    retryable: false,
+    remediation: 'Use --help --format json to inspect available commands.',
+  },
+  approval_required: {
+    code: 'APPROVAL_REQUIRED',
+    message: 'The edit requires explicit approval.',
+    retryable: false,
+    remediation: 'Review the prepared edit and pass --apply to approve it.',
+    review: { command: 'edit prepare' },
+  },
+  cancelled: {
+    code: 'CANCELLED',
+    message: 'The request was interrupted.',
+    retryable: true,
+    remediation: 'Inspect the project or output before retrying with the same intent.',
+  },
+  project_head_stale: {
+    code: 'STALE_REVISION',
+    message: 'The reviewed project revision is stale.',
+    retryable: false,
+    remediation: 'Open the current saved revision and prepare a new preview.',
+  },
+  stale_source: {
+    code: 'STALE_SOURCE',
+    message: 'A required media source has changed.',
+    retryable: false,
+    remediation: 'Resolve the source in the saved project and retry.',
+  },
+  decode_failed: {
+    code: 'DECODE_FAILED',
+    message: 'The output failed full media verification.',
+    retryable: false,
+    remediation: 'Inspect the input media and encoding support before retrying.',
+  },
+  input_invalid: {
+    code: 'INVALID_INPUT',
+    message: 'The plan input must be bounded UTF-8 JSON.',
+    retryable: false,
+    remediation: 'Supply a prepared edit as a regular file or a closed input pipe.',
+  },
+  input_timeout: {
+    code: 'INPUT_TIMEOUT',
+    message: 'The input pipe did not finish in time.',
+    retryable: true,
+    remediation: 'Close the producer pipe after writing the complete plan.',
+  },
+  output_limit: {
+    code: 'OUTPUT_LIMIT',
+    message: 'The result exceeded the machine document size limit.',
+    retryable: false,
+    remediation: 'Request a smaller result.',
+  },
+};
+
+const SPECIFIC_FAILURES = new Set([
+  'ASSET_NOT_FOUND',
+  'EDIT_NOT_APPLIED',
+  'EDIT_PLAN_INVALID',
+  'EDIT_UNDO_UNAVAILABLE',
+  'MISSING_MEDIA',
+  'PROJECT_HEAD_NOT_FOUND',
+  'PROJECT_HEAD_REQUEST_CONFLICT',
+  'PROJECT_MISSING',
+  'PROJECT_NOT_FOUND',
+  'ARTIFACT_CHANGED',
+  'ARTIFACT_MISSING',
+  'ENCODER_UNAVAILABLE',
+  'INVALID_OUTPUT',
+  'OUTPUT_EXISTS',
+  'REQUEST_CONFLICT',
+  'MEDIA_CHANGED',
+  'MEDIA_MISSING',
+]);
+
+function failure(key: keyof typeof FAILURE_DETAILS, exitCode = 2): MachineFailure {
+  return new MachineFailure(FAILURE_DETAILS[key]!, exitCode);
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function errorDetail(value: unknown, code: number): MachineError {
+  const details = record(value);
+  const raw =
+    typeof details?.code === 'string' ? details.code.toLowerCase().replace(/-/gu, '_') : '';
+  const key = raw === 'usage_error' ? 'usage' : raw;
+  const known = Object.hasOwn(FAILURE_DETAILS, key) ? FAILURE_DETAILS[key] : undefined;
+  if (known !== undefined) {
+    const revision = details?.currentRevision;
+    return known.code === 'STALE_REVISION' &&
+      (revision === null || (typeof revision === 'string' && REVISION.test(revision)))
+      ? { ...known, currentRevision: revision }
+      : known;
+  }
+  if (SPECIFIC_FAILURES.has(key.toUpperCase())) {
+    return {
+      code: key.toUpperCase(),
+      message: 'The saved project, plan, or media failed validation.',
+      retryable: false,
+      remediation: 'Check the supplied project, reviewed plan and available files.',
+    };
+  }
+  return code === 2
+    ? FAILURE_DETAILS.usage!
+    : {
+        code: 'COMMAND_FAILED',
+        message: 'The command could not finish.',
+        retryable: false,
+        remediation: 'Inspect the local project and retry after resolving the problem.',
+      };
+}
+
+export function usesMachineContract(argv: readonly string[]): boolean {
+  for (const argument of argv) {
+    if (argument === '--') break;
+    if (OPTIONS.has(argument.split('=', 1)[0]!)) return true;
+  }
+  return false;
+}
+
+// The process entry point gives an active machine request first opportunity to cancel.
+let cancelActiveRequest: ((signal: NodeJS.Signals) => void) | undefined;
+export function signalMachineCommand(signal: NodeJS.Signals): boolean {
+  if (cancelActiveRequest === undefined) return false;
+  cancelActiveRequest(signal);
+  return true;
+}
+
+export async function runMachineCommand(
+  parsed: ParsedCommandLine,
+  commands: readonly string[],
+  dispatch: (
+    parsed: ParsedCommandLine,
+    machine: NonNullable<CliFlags['machine']>,
+  ) => Promise<number>,
+): Promise<number> {
+  const { values, positionals } = parsed;
+  const [entry, requestedAction] = positionals;
+  const action =
+    requestedAction ??
+    (entry !== undefined && Object.hasOwn(DEFAULT_ACTION, entry) ? DEFAULT_ACTION[entry]! : '');
+  const route =
+    entry !== undefined && Object.hasOwn(MACHINE_COMMAND_ROUTES, entry)
+      ? MACHINE_COMMAND_ROUTES[entry]
+      : undefined;
+  const knownAction = route?.includes(action) === true;
+  const command = parsed.version
+    ? 'version'
+    : parsed.help || entry === undefined || entry === 'help'
+      ? 'help'
+      : route === undefined
+        ? 'unknown'
+        : knownAction && action !== ''
+          ? `${entry} ${action}`
+          : entry!;
+  const requestId =
+    typeof values['request-id'] === 'string' && REQUEST_ID.test(values['request-id'])
+      ? values['request-id']
+      : randomUUID();
+  const projectId =
+    typeof values.project === 'string' && ID.test(values.project) ? values.project : undefined;
+  const streaming = values.format === 'ndjson';
+  const controller = new AbortController();
+  const frame = { schemaVersion: 1, requestId, command };
+  let sequence = 0;
+  const stream = (type: string, detail: Record<string, unknown> = {}) => {
+    if (!process.stdout.destroyed) {
+      process.stdout.write(
+        JSON.stringify({ ...frame, sequence: ++sequence, type, ...detail }) + '\n',
+      );
+    }
+  };
+  const writeTerminal = (payload: Record<string, unknown>) => {
+    if (streaming) {
+      stream(
+        payload.ok
+          ? 'completed'
+          : payload.exitCode === 130 || payload.exitCode === 143
+            ? 'cancelled'
+            : 'failed',
+        payload,
+      );
+    } else if (!process.stdout.destroyed) {
+      process.stdout.write(JSON.stringify({ ...frame, ...payload }) + '\n');
+    }
+  };
+  const fail = ({ detail, exitCode }: MachineFailure): number => {
+    if (streaming && detail.code === 'APPROVAL_REQUIRED') {
+      stream('approval_required', { review: detail.review });
+    }
+    writeTerminal({ ok: false, exitCode, projectId, error: detail, warnings: [] });
+    if (values.diagnostics === true) process.stderr.write(`JOY ${requestId}: ${detail.code}\n`);
+    return exitCode;
+  };
+  if (streaming) stream('started', { projectId });
+  const cancel = (signal: NodeJS.Signals) => {
+    controller.abort(failure('cancelled', signal === 'SIGTERM' ? 143 : 130));
+  };
+  cancelActiveRequest = cancel;
+  try {
+    const help = command === 'help' || command === 'version';
+    if (
+      (parsed.error && !parsed.help && !parsed.version) ||
+      (values.format !== undefined && values.format !== 'json' && !streaming) ||
+      (values['request-id'] !== undefined && values['request-id'] !== requestId)
+    ) {
+      throw failure('usage');
+    }
+    // Help and version can be queried for provider routes without dispatching them.
+    if (!help && entry !== undefined && !commands.includes(entry)) throw failure('unknown_command');
+    if (!help && !knownAction) throw failure('unsupported');
+    if (
+      ['api-key', 'provider', 'model', 'base-url', 'url', 'oauth', 'accept-public-endpoint'].some(
+        (name) => values[name] !== undefined,
+      )
+    ) {
+      throw failure('unsupported');
+    }
+    const commitRoute = command === 'edit apply' || command === 'edit undo';
+    if (values.input !== undefined && (!commitRoute || positionals.length !== 2)) {
+      throw failure('usage');
+    }
+    if (
+      values['expected-revision'] !== undefined &&
+      (entry !== 'edit' ||
+        typeof values['expected-revision'] !== 'string' ||
+        !REVISION.test(values['expected-revision']))
+    ) {
+      throw failure('usage');
+    }
+    if (values['dry-run'] === true && (command !== 'edit apply' || values.apply === true)) {
+      throw failure('usage');
+    }
+    if (commitRoute && values.apply !== true && values['dry-run'] !== true) {
+      throw failure('approval_required', 1);
+    }
+    let editPlan: unknown;
+    if (typeof values.input === 'string') {
+      editPlan = await readPlanInput(values.input, controller.signal);
+    }
+    controller.signal.throwIfAborted();
+    let result: unknown;
+    let lastProgress = 0;
+    const exitCode = await withStructuredCliOutput(
+      {
+        diagnostics: false,
+        emit(value) {
+          const event = record(value);
+          if (
+            entry === 'render' &&
+            ['start', 'track', 'clip', 'encoding'].includes(String(event?.type))
+          ) {
+            const now = Date.now();
+            if (streaming && now - lastProgress >= 100 && !process.stdout.writableNeedDrain) {
+              stream('progress', { stage: event?.type });
+              lastProgress = now;
+            }
+          } else {
+            result = value;
+          }
+        },
+      },
+      () =>
+        dispatch(
+          { ...parsed, values: { ...values, json: true } },
+          { editPlan, signal: controller.signal },
+        ),
+    );
+    if (exitCode !== 0) {
+      if (controller.signal.aborted) throw controller.signal.reason;
+      const detail = errorDetail(result, exitCode);
+      return fail(
+        new MachineFailure(
+          detail,
+          detail.code === 'USAGE' || detail.code === 'UNKNOWN_COMMAND' ? 2 : exitCode,
+        ),
+      );
+    }
+    if (result === undefined) {
+      return fail(new MachineFailure(errorDetail(undefined, 1), 1));
+    }
+    const resultInfo = record(result);
+    const receipt = record(resultInfo?.receipt);
+    const base = resultInfo?.baseRevision ?? receipt?.baseRevision;
+    const baseRevision = typeof base === 'string' && REVISION.test(base) ? base : undefined;
+    const resultProject = projectId ?? resultInfo?.projectId ?? receipt?.projectId;
+    const payload = {
+      ok: true,
+      exitCode: 0,
+      projectId:
+        typeof resultProject === 'string' && ID.test(resultProject) ? resultProject : undefined,
+      baseRevision,
+      result,
+      warnings: [],
+    };
+    if (Buffer.byteLength(JSON.stringify(payload)) > MAX_OUTPUT_BYTES)
+      throw failure('output_limit', 1);
+    writeTerminal(payload);
+    return 0;
+  } catch (error) {
+    return fail(
+      error instanceof MachineFailure ? error : new MachineFailure(errorDetail(undefined, 1), 1),
+    );
+  } finally {
+    if (cancelActiveRequest === cancel) cancelActiveRequest = undefined;
+  }
+}
+
+async function readPlanInput(input: string, signal: AbortSignal): Promise<unknown> {
+  try {
+    const bytes =
+      input === '-' ? await readStdin(signal) : readBoundedEditPlanFile(input, MAX_INPUT_BYTES);
+    const value: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    const envelope = record(value);
+    // The nested edit is checked by the same digest and project validation as a legacy plan.
+    if (
+      envelope?.schemaVersion === 1 &&
+      envelope.ok === true &&
+      envelope.command === 'edit prepare' &&
+      record(envelope.result) !== undefined
+    ) {
+      return envelope.result;
+    }
+    if (record(value) === undefined) throw failure('input_invalid');
+    return value;
+  } catch (error) {
+    throw error instanceof MachineFailure ? error : failure('input_invalid');
+  }
+}
+
+function readStdin(signal: AbortSignal): Promise<Buffer> {
+  const stdin = process.stdin;
+  if (stdin.isTTY) return Promise.reject(failure('input_invalid'));
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    const finish = (error?: unknown) => {
+      clearTimeout(timer);
+      stdin.off('data', onData).off('end', onEnd).off('error', finish);
+      signal.removeEventListener('abort', onAbort);
+      stdin.pause();
+      if (error !== undefined) reject(error);
+      else resolve(Buffer.concat(chunks, length));
+    };
+    const onData = (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > MAX_INPUT_BYTES) finish(failure('input_invalid'));
+      else chunks.push(chunk);
+    };
+    const onEnd = () => finish();
+    const onAbort = () => finish(signal.reason);
+    const timer = setTimeout(() => finish(failure('input_timeout', 1)), INPUT_TIMEOUT_MS);
+    stdin.on('data', onData).once('end', onEnd).once('error', finish);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}

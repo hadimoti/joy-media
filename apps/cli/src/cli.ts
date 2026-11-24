@@ -14,6 +14,7 @@ import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
 import {
   type CliOptionSpec,
+  type ParsedCommandLine,
   NUMERIC_RANGES,
   UsageError,
   parseCommandLine,
@@ -21,13 +22,28 @@ import {
   parseIntFlag,
   suggest,
 } from './utils/flags.js';
-import { c, logError, printBanner, printJson, setMachineOutput } from './utils/logger.js';
+import {
+  c,
+  emitStructuredCliValue,
+  logError,
+  printBanner,
+  printJson,
+  setMachineOutput,
+} from './utils/logger.js';
+import {
+  MACHINE_COMMAND_ROUTES,
+  usesMachineContract,
+  runMachineCommand,
+} from './machine-command.js';
 import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
 
 import { handleRenderEncodeCommand } from './commands/render-encode.js';
 
 export interface CliFlags {
+  machine?: { readonly editPlan?: unknown; readonly signal: AbortSignal };
+  expectedRevision?: string | undefined;
+  dryRun?: boolean | undefined;
   replace?: boolean | undefined;
   native?: boolean | undefined;
   idempotencyKey?: string | undefined;
@@ -79,6 +95,13 @@ export const CLI_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
   json: { type: 'boolean' },
+  format: { type: 'string' },
+  'non-interactive': { type: 'boolean' },
+  'request-id': { type: 'string' },
+  diagnostics: { type: 'boolean' },
+  input: { type: 'string' },
+  'expected-revision': { type: 'string' },
+  'dry-run': { type: 'boolean' },
   project: { type: 'string', short: 'p' },
   apply: { type: 'boolean' },
   replace: { type: 'boolean' },
@@ -363,6 +386,7 @@ export function printHelp(): void {
   );
   console.log(`  ${c('Global options:', 'bold')}`);
   console.log(`    --json           Machine output: stdout carries only JSON, logs go to stderr`);
+  console.log(`    --format json|ndjson    Versioned non-interactive output`);
   console.log(`    --help, -h       Show help (also: joy-media <command> --help)`);
   console.log(`    --version, -v    Print the CLI version\n`);
   console.log(`  ${c('Exit codes:', 'bold')} 0 ok · 1 failure · 2 usage error · 130 interrupted\n`);
@@ -487,7 +511,8 @@ function reportUsageError(command: string | undefined, message: string, json: bo
     // `render --json` and `benchmark --json` are NDJSON streams even when
     // validation fails before they start. Keep the terminal failure
     // machine-readable on stdout, as one line.
-    console.log(JSON.stringify({ type: 'error', code: 'usage_error', message: detail }));
+    const failure = { type: 'error', code: 'usage_error', message: detail };
+    if (!emitStructuredCliValue(failure)) console.log(JSON.stringify(failure));
   } else {
     printJson({ code: 'usage_error', error: detail });
   }
@@ -508,7 +533,7 @@ function reportUnknownCommand(command: string, json: boolean): number {
 }
 
 /** `--json --help`: the same facts as the text help, as one document. */
-function printHelpJson(command: string | undefined): void {
+function printHelpJson(command: string | undefined, versioned = false): void {
   const entry = (name: string, help: CommandHelp) => ({
     name,
     summary: help.summary,
@@ -518,7 +543,17 @@ function printHelpJson(command: string | undefined): void {
     notes: help.notes ?? [],
   });
   if (command !== undefined && Object.hasOwn(COMMAND_HELP, command)) {
-    printJson(entry(command, COMMAND_HELP[command] as CommandHelp));
+    const help = entry(command, COMMAND_HELP[command] as CommandHelp);
+    printJson(
+      versioned
+        ? {
+            ...help,
+            machineActions: Object.hasOwn(MACHINE_COMMAND_ROUTES, command)
+              ? MACHINE_COMMAND_ROUTES[command]
+              : [],
+          }
+        : help,
+    );
     return;
   }
   printJson({
@@ -527,6 +562,28 @@ function printHelpJson(command: string | undefined): void {
     usage: 'joy-media <command> [subcommand] [options]',
     exitCodes: { '0': 'ok', '1': 'failure', '2': 'usage error', '130': 'interrupted' },
     commands: Object.entries(COMMAND_HELP).map(([name, help]) => entry(name, help)),
+    ...(versioned && {
+      machine: {
+        schemaVersion: 1,
+        formats: ['json', 'ndjson'],
+        routes: MACHINE_COMMAND_ROUTES,
+        exitCodes: {
+          '0': 'success',
+          '1': 'command failure',
+          '2': 'invalid invocation',
+          '130': 'SIGINT',
+          '143': 'SIGTERM',
+        },
+        options: [
+          '--non-interactive',
+          '--request-id',
+          '--diagnostics',
+          '--input',
+          '--dry-run',
+          '--expected-revision',
+        ],
+      },
+    }),
   });
 }
 
@@ -548,6 +605,16 @@ async function dispatch(argv: string[]): Promise<number> {
     return 2;
   }
 
+  if (usesMachineContract(argv)) {
+    return runMachineCommand(parsed, COMMANDS, dispatchParsed);
+  }
+  return dispatchParsed(parsed);
+}
+
+async function dispatchParsed(
+  parsed: ParsedCommandLine,
+  machine?: CliFlags['machine'],
+): Promise<number> {
   const { values, positionals } = parsed;
   setMachineOutput(values.json === true);
   const [command, ...subArgs] = positionals;
@@ -569,7 +636,7 @@ async function dispatch(argv: string[]): Promise<number> {
   if (parsed.help) {
     // `help project --help` -> project's help; `help --help` -> help's own help.
     const target = command === 'help' ? (subArgs[0] ?? 'help') : command;
-    if (values.json === true) printHelpJson(target);
+    if (values.json === true) printHelpJson(target, machine !== undefined);
     else if (target === undefined || !printCommandHelp(target)) printHelp();
     return 0;
   }
@@ -580,7 +647,7 @@ async function dispatch(argv: string[]): Promise<number> {
   }
 
   if (command === undefined) {
-    if (values.json === true) printHelpJson(undefined);
+    if (values.json === true) printHelpJson(undefined, machine !== undefined);
     else printHelp();
     return 0;
   }
@@ -588,10 +655,16 @@ async function dispatch(argv: string[]): Promise<number> {
   let flags: CliFlags;
   try {
     flags = parseFlags(values);
+    if (machine !== undefined) {
+      flags.machine = machine;
+      flags.expectedRevision =
+        typeof values['expected-revision'] === 'string' ? values['expected-revision'] : undefined;
+      flags.dryRun = values['dry-run'] === true;
+    }
   } catch (err) {
     if (err instanceof UsageError) {
       reportUsageError(command, err.message, values.json === true);
-      if (process.env.JOY_CLI_DEBUG) {
+      if (machine === undefined && process.env.JOY_CLI_DEBUG) {
         console.error(err.stack);
       }
       return 2;
@@ -633,7 +706,7 @@ async function dispatch(argv: string[]): Promise<number> {
           if (target !== undefined && !Object.hasOwn(COMMAND_HELP, target)) {
             return reportUnknownCommand(target, true);
           }
-          printHelpJson(target);
+          printHelpJson(target, machine !== undefined);
           return 0;
         }
         if (target === undefined) {

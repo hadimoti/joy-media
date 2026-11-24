@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit } from '@joy-media/agent-tools';
 import type { SpikeCommand } from '@joy-media/commands';
@@ -28,7 +28,7 @@ import {
 } from '../utils/project-loader.js';
 
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
-const MAX_PLAN_BYTES = 8192;
+export const MAX_PLAN_BYTES = 8192;
 
 interface TextContentOperation {
   readonly kind: 'text.setContent';
@@ -111,6 +111,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
           );
         }
         const head = readHead(database, projectId);
+        requireRevision(head, flags.expectedRevision);
         const requestKey = randomUUID();
         compileEdit(head, operation, requestKey);
         const intent: EditIntent = {
@@ -127,6 +128,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       }
       if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
       const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
       const requestKey = randomUUID();
       const operation = parseOperation(args, flags, head, requestKey);
       compileEdit(head, operation, requestKey);
@@ -145,12 +147,35 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
     const action = args[0];
     if (
       (action === 'apply' || action === 'undo') &&
-      args.length === 2 &&
-      args[1] !== undefined &&
-      flags.apply
+      ((args.length === 2 && args[1] !== undefined) ||
+        (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
+      (flags.apply || flags.dryRun)
     ) {
-      const plan = loadPlan(args[1], projectId);
-      const receipt = commitEdit(database, plan, action);
+      const plan =
+        args[1] === undefined
+          ? validatePlan(flags.machine?.editPlan, projectId)
+          : loadPlan(args[1], projectId);
+      if (flags.dryRun) {
+        const head = readHead(database, projectId);
+        requireRevision(head, flags.expectedRevision);
+        if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+        compileEdit(head, plan.operation, plan.requestKey);
+        emitJson({
+          kind: 'edit-validation',
+          projectId,
+          baseRevision: head.revision,
+          operationDigest: plan.operationDigest,
+          approval: 'required',
+        });
+        return 0;
+      }
+      const receipt = commitEdit(
+        database,
+        plan,
+        action,
+        flags.expectedRevision,
+        flags.machine !== undefined,
+      );
       if (flags.json) emitJson({ version: 1, kind: 'edit-receipt', receipt });
       else logStep('Saved revision', receipt.resultingRevision);
       return 0;
@@ -159,7 +184,17 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       'Use edit prepare, or edit apply/undo <plan.json> --project <catalog-id> --apply.',
     );
   } catch (error) {
+    if (flags.machine !== undefined && error instanceof StaleProjectHeadError) {
+      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+      return 1;
+    }
     return reportFailure(error, flags.json, 'edit');
+  }
+}
+
+function requireRevision(head: ProjectHead, revision: string | undefined): void {
+  if (revision !== undefined && head.revision !== revision) {
+    throw new StaleProjectHeadError(head.revision);
   }
 }
 
@@ -689,6 +724,8 @@ function commitEdit(
   database: string,
   plan: PreparedEdit,
   action: 'apply' | 'undo',
+  expectedRevision: string | undefined,
+  machine: boolean,
 ): ProjectHeadReceipt {
   const head = readHead(database, plan.projectId);
   const identity = {
@@ -714,6 +751,9 @@ function commitEdit(
           .update(`undo:${identity.operationDigest}`)
           .digest('hex'),
       };
+      if (expectedRevision !== undefined && expectedRevision !== undo.expectedRevision) {
+        throw new StaleProjectHeadError(head.revision);
+      }
       const previousUndo = store.readOperationReceipt(undo);
       if (previousUndo !== undefined) return previousUndo;
       if (head.revision !== undo.expectedRevision) throw new StaleProjectHeadError(head.revision);
@@ -732,6 +772,9 @@ function commitEdit(
       }
       return store.commit({ ...undo, bundle: inverse.bundle });
     }
+    if (expectedRevision !== undefined && expectedRevision !== plan.baseRevision) {
+      throw new StaleProjectHeadError(head.revision);
+    }
     if (existing !== undefined) return existing;
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
     return store.commitWithUndo({
@@ -740,6 +783,7 @@ function commitEdit(
     });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
+    if (error instanceof StaleProjectHeadError && machine) throw error;
     if (
       error instanceof StaleProjectHeadError ||
       error instanceof ProjectHeadRequestConflictError ||
@@ -756,30 +800,38 @@ function digest(intent: EditIntent): string {
   return createHash('sha256').update(JSON.stringify(intent)).digest('hex');
 }
 
+export function readBoundedEditPlanFile(path: string, maxBytes = MAX_PLAN_BYTES): Uint8Array {
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Missing plan file');
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error('Plan is not a regular file');
+    const bytes = new Uint8Array(maxBytes + 1);
+    let length = 0;
+    while (length < bytes.byteLength) {
+      const read = readSync(descriptor, bytes, length, bytes.byteLength - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length > maxBytes) throw new Error('Plan exceeds its size limit');
+    return bytes.subarray(0, length);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 function loadPlan(path: string, projectId: string): PreparedEdit {
   let value: unknown;
   try {
-    if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('Missing plan file');
-    const descriptor = openSync(path, 'r');
-    try {
-      if (!fstatSync(descriptor).isFile()) throw new Error('Plan is not a regular file');
-      const bytes = new Uint8Array(MAX_PLAN_BYTES + 1);
-      let length = 0;
-      while (length < bytes.byteLength) {
-        const read = readSync(descriptor, bytes, length, bytes.byteLength - length, null);
-        if (read === 0) break;
-        length += read;
-      }
-      if (length > MAX_PLAN_BYTES) throw new Error('Plan exceeds its size limit');
-      value = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)),
-      );
-    } finally {
-      closeSync(descriptor);
-    }
+    value = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(readBoundedEditPlanFile(path)),
+    );
   } catch {
     throw new CommandFailure('EDIT_PLAN_INVALID', 'Could not read a bounded UTF-8 edit plan.', 2);
   }
+  return validatePlan(value, projectId);
+}
+
+function validatePlan(value: unknown, projectId: string): PreparedEdit {
   if (
     isRecord(value) &&
     Object.keys(value).length === 8 &&

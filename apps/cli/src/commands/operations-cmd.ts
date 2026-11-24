@@ -1,19 +1,22 @@
 /* global console */
 import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
 import type { CliFlags } from '../cli.js';
+import { emitStructuredCliValue } from '../utils/logger.js';
 
 /** Read-only machine and human entry point for the versioned operation descriptor. */
 export async function handleOperationsCommand(args: string[], flags: CliFlags): Promise<number> {
   if (args.length > 0) {
     const message = 'Usage: joy-media operations [--json]';
-    if (flags.json) console.log(JSON.stringify({ type: 'error', code: 'usage_error', message }));
-    else console.error(message);
+    if (flags.json) {
+      const error = { type: 'error', code: 'usage_error', message };
+      if (!emitStructuredCliValue(error)) console.log(JSON.stringify(error));
+    } else console.error(message);
     return 2;
   }
 
   const descriptor = createJoyEditorOperationDescriptor();
   if (flags.json) {
-    console.log(JSON.stringify(descriptor));
+    if (!emitStructuredCliValue(descriptor)) console.log(JSON.stringify(descriptor));
     return 0;
   }
 

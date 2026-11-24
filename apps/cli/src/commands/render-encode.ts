@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
-import { logError, logSuccess, printJson } from '../utils/logger.js';
+import { emitStructuredCliValue, logError, logSuccess, printJson } from '../utils/logger.js';
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -77,6 +77,8 @@ export async function handleRenderEncodeCommand(args: string[], flags: CliFlags)
 }
 
 async function encodeCommand(args: string[], flags: CliFlags) {
+  const signal = flags.machine?.signal;
+  signal?.throwIfAborted();
   const projectId = flags.project;
   const userOutput = flags.output;
   const preset = (flags.preset ?? 'mp4').toLowerCase();
@@ -148,6 +150,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
                 'The existing output does not match this render key.',
               );
         }
+        signal?.throwIfAborted();
         await publish(staged, output, prior.originalDestination);
       }
       if (intactStaging)
@@ -187,7 +190,8 @@ async function encodeCommand(args: string[], flags: CliFlags) {
       }),
       { flag: 'wx' },
     );
-    const exit = await runRenderer(runtime, requestPath);
+    emitStructuredCliValue({ type: 'encoding' });
+    const exit = await runRenderer(runtime, requestPath, signal);
     const result = await readResult(join(directory, 'result.json'), exit);
     const staged = join(directory, 'encoded.mp4');
     if (
@@ -201,6 +205,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
         'The encoded bytes did not match the verified result.',
       );
     }
+    signal?.throwIfAborted();
     if (receiptPath !== undefined) {
       await mkdir(receiptDirectory, { recursive: true });
       const candidate = await mkdtemp(join(receiptDirectory, '.receipt-'));
@@ -216,6 +221,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
           }),
           { flag: 'wx' },
         );
+        signal?.throwIfAborted();
         await link(draft, receiptPath).catch(() => {
           throw new RenderEncodeError(
             'request_conflict',
@@ -436,7 +442,12 @@ function resolveRuntime(): Runtime {
   );
 }
 
-async function runRenderer(runtime: Runtime, requestPath: string): Promise<number | null> {
+async function runRenderer(
+  runtime: Runtime,
+  requestPath: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  signal?.throwIfAborted();
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
   delete env['ELECTRON_RUN_AS_NODE'];
   const child = spawn(
@@ -455,8 +466,12 @@ async function runRenderer(runtime: Runtime, requestPath: string): Promise<numbe
   };
   let stopped = false;
   const timer = setTimeout(interrupt, 5 * 60_000);
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  if (signal === undefined) {
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+  } else {
+    signal.addEventListener('abort', interrupt, { once: true });
+  }
   try {
     const status = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject);
@@ -469,5 +484,6 @@ async function runRenderer(runtime: Runtime, requestPath: string): Promise<numbe
     clearTimeout(timer);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
+    signal?.removeEventListener('abort', interrupt);
   }
 }

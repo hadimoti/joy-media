@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:joy-media:cli:machine:v1",
+  "title": "JOY Media CLI machine response v1",
+  "type": "object",
+  "required": ["schemaVersion", "requestId", "command"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "requestId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
+    "command": { "type": "string", "minLength": 1 },
+    "projectId": { "type": "string", "minLength": 1 },
+    "baseRevision": { "type": "string", "minLength": 1 },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "type": {
+      "enum": ["started", "progress", "approval_required", "completed", "failed", "cancelled"]
+    },
+    "stage": { "type": "string" },
+    "review": { "$ref": "#/$defs/review" },
+    "ok": { "type": "boolean" },
+    "exitCode": { "enum": [0, 1, 2, 130, 143] },
+    "result": true,
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "error": { "$ref": "#/$defs/error" }
+  },
+  "oneOf": [
+    {
+      "not": { "anyOf": [{ "required": ["type"] }, { "required": ["sequence"] }] },
+      "$ref": "#/$defs/terminal"
+    },
+    {
+      "required": ["sequence", "type"],
+      "properties": { "type": { "enum": ["started", "progress", "approval_required"] } },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "progress" } } },
+          "then": { "required": ["stage"] }
+        },
+        {
+          "if": { "properties": { "type": { "const": "approval_required" } } },
+          "then": { "required": ["review"] }
+        }
+      ]
+    },
+    {
+      "required": ["sequence", "type"],
+      "properties": { "type": { "const": "completed" }, "ok": { "const": true } },
+      "$ref": "#/$defs/terminal"
+    },
+    {
+      "required": ["sequence", "type"],
+      "properties": { "type": { "const": "failed" }, "exitCode": { "enum": [1, 2] } },
+      "$ref": "#/$defs/terminal"
+    },
+    {
+      "required": ["sequence", "type"],
+      "properties": { "type": { "const": "cancelled" }, "exitCode": { "enum": [130, 143] } },
+      "$ref": "#/$defs/terminal"
+    }
+  ],
+  "$defs": {
+    "review": {
+      "type": "object",
+      "required": ["command"],
+      "properties": { "command": { "const": "edit prepare" } }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message", "retryable", "remediation"],
+      "properties": {
+        "code": { "type": "string", "pattern": "^[A-Z][A-Z_0-9]*$" },
+        "message": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "remediation": { "type": "string" },
+        "currentRevision": { "type": ["string", "null"] },
+        "review": { "$ref": "#/$defs/review" }
+      }
+    },
+    "terminal": {
+      "required": ["ok", "exitCode", "warnings"],
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": {
+        "required": ["result"],
+        "properties": { "exitCode": { "const": 0 } },
+        "not": { "required": ["error"] }
+      },
+      "else": {
+        "required": ["error"],
+        "properties": { "exitCode": { "enum": [1, 2, 130, 143] } },
+        "not": { "required": ["result"] }
+      }
+    }
+  }
+}

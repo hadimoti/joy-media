@@ -1,0 +1,56 @@
+# JOY Media CLI machine interface v1
+
+Use `joy-media --help --format json` to discover the versioned routes. Use
+`--format json` for one UTF-8 document or `--format ndjson` for one record per
+line. `--non-interactive` selects JSON by default. Existing calls with only
+`--json` retain their command-specific output and exit codes.
+
+Each response includes `schemaVersion`, `requestId`, and `command`. Pass
+`--request-id` to correlate a request with your own logs. JOY generates an ID
+when omitted. NDJSON starts with `started`, may emit `progress` and
+`approval_required`, and ends with one `completed`, `failed`, or `cancelled`
+record. Sequence starts at 1 and increases by 1 per emitted record. Progress
+can be coalesced when the consumer is slow. The terminal record contains the
+result or a safe error, matching the JSON response. Consumers may ignore new
+fields. See the [v1 response schema](cli-machine-v1.schema.json).
+
+| Exit status | Meaning                                                         |
+| ----------- | --------------------------------------------------------------- |
+| 0           | Command completed                                               |
+| 1           | Command failed, a precondition changed, or approval is required |
+| 2           | Invalid invocation or a route outside the versioned interface   |
+| 130         | SIGINT interrupted the request                                  |
+| 143         | SIGTERM interrupted the request                                 |
+
+Stdout is reserved for the contract. `--diagnostics` emits a correlation ID
+and safe failure code on stderr. Machine errors carry a stable code, a safe
+message, retryability, and remediation. `STALE_REVISION` includes
+`currentRevision` when available. `APPROVAL_REQUIRED` supplies the review
+command. Requested successful results can contain local paths and text.
+
+Create a saved Desktop project with
+`joy-media project create "Demo" --native --format json` and take
+`result.projectId` and `result.revision` from the response. Supply the exact
+ID to every saved-project edit. Use `JOY_MEDIA_HOME` to select an isolated
+profile, or use `--sqlite-path` to select only the project database.
+
+```text
+joy-media edit prepare text.insertTemplate clean-title "Opening" --start 0.2 --duration 1 --project PROJECT --expected-revision REVISION --format json
+joy-media edit apply --input "reviewed plan.json" --project PROJECT --dry-run --format json
+joy-media edit apply --input "reviewed plan.json" --project PROJECT --expected-revision REVISION --apply --format ndjson
+joy-media edit undo --input "reviewed plan.json" --project PROJECT --expected-revision APPLIED_REVISION --apply --format json
+```
+
+Save the prepare response or its `result` as the reviewed plan. `--input -`
+reads one bounded UTF-8 plan from a redirected pipe. A UTF-8 BOM is accepted.
+The producer must close its pipe within 30 seconds. Input cannot exceed 10
+KiB. The project and operation digest must match the reviewed plan. Dry run
+checks a proposed apply without saving a revision. An apply or undo requires
+`--apply`. If a caller loses the response, the original approved plan
+and revision may be resubmitted for the exact receipt.
+
+`render plan` writes a manifest and reports `mediaProduced: false`.
+`render encode --project PROJECT --output "output.mp4" --idempotency-key KEY`
+encodes, fully decodes, and publishes an MP4 from the installed or portable
+Windows package. It uses the exact saved project revision and refuses to
+overwrite a file without `--replace`.

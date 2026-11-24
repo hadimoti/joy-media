@@ -3,8 +3,10 @@
 import './process-warnings.js';
 import { runCli, formatError, handleUnhandledError } from './cli.js';
 import { logError } from './utils/logger.js';
+import { signalMachineCommand, usesMachineContract } from './machine-command.js';
 
 let exiting = false;
+let versionedOutput = false;
 
 /** Conventional shell exit status for a process stopped by a signal (128 + signo). */
 export const SIGNAL_EXIT_CODES: Readonly<Partial<Record<NodeJS.Signals, number>>> = {
@@ -21,7 +23,7 @@ async function exitWithCode(code: number, codeOverride?: NodeJS.Signals): Promis
   // Record the code first: if anything below lets the event loop drain, Node
   // still exits with the right status instead of falling back to 0.
   process.exitCode = code;
-  if (code !== 0 && process.env.JOY_CLI_DEBUG) {
+  if (!versionedOutput && code !== 0 && process.env.JOY_CLI_DEBUG) {
     const reason = codeOverride ? ` (signal: ${codeOverride})` : '';
     logError(`Process exiting with code ${code}${reason}.`);
   }
@@ -78,6 +80,7 @@ function installStreamErrorHandlers(): void {
 function installSignalHandlers(): void {
   const onSignal = (sig: NodeJS.Signals): void => {
     const code = SIGNAL_EXIT_CODES[sig] ?? 130;
+    if (!exiting && signalMachineCommand(sig)) return;
     // A second signal while shutting down exits immediately.
     if (exiting) {
       process.exit(code);
@@ -116,6 +119,7 @@ export function trackLongRunning<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  versionedOutput = usesMachineContract(argv);
   installStreamErrorHandlers();
   installSignalHandlers();
   try {

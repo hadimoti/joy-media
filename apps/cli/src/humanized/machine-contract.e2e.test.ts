@@ -1,0 +1,253 @@
+import { existsSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createSandbox, type Sandbox } from './harness.js';
+import { spawnCli } from './cli-helpers.js';
+
+type Head = { projectId: string; revision: string };
+
+describe('versioned machine interface at the normal process entry point', () => {
+  let sandbox: Sandbox;
+  beforeEach(() => {
+    sandbox = createSandbox('machine-contract');
+  });
+  afterEach(() => {
+    sandbox.cleanup();
+  });
+
+  async function makeProject(): Promise<Head> {
+    const response = await sandbox.run([
+      'project',
+      'create',
+      'طرح synthetic',
+      '--native',
+      '--width',
+      '640',
+      '--height',
+      '360',
+      '--non-interactive',
+      '--request-id',
+      'create.1',
+    ]);
+    expect(response.code, response.all).toBe(0);
+    expect(response.stderr).toBe('');
+    const document = response.json<{ result: Head }>();
+    expect(document).toMatchObject({
+      schemaVersion: 1,
+      requestId: 'create.1',
+      command: 'project create',
+      ok: true,
+      exitCode: 0,
+      result: { kind: 'project-created', title: 'طرح synthetic' },
+      warnings: [],
+    });
+    return document.result;
+  }
+
+  it('reviews, applies and undoes a BOM-enabled proposal without a model or implicit write', async () => {
+    const { projectId, revision } = await makeProject();
+    const prepare = [
+      '--format',
+      'json',
+      'edit',
+      'prepare',
+      'text.insertTemplate',
+      'clean-title',
+      'سلام synthetic',
+      '--project',
+      projectId,
+      '--start',
+      '0.2',
+      '--duration',
+      '1',
+      '--expected-revision',
+      revision,
+    ];
+    const preview = await sandbox.run(prepare, { entry: 'bundle' });
+    expect(preview.code, preview.all).toBe(0);
+    expect(preview.json()).toMatchObject({
+      command: 'edit prepare',
+      projectId,
+      baseRevision: revision,
+      ok: true,
+      result: { kind: 'prepared-edit', projectId, baseRevision: revision },
+    });
+    const path = sandbox.path('approved plan with spaces.json');
+    writeFileSync(path, '\uFEFF' + preview.stdout);
+    const denied = await sandbox.run([
+      'edit',
+      'apply',
+      '--project',
+      projectId,
+      '--input',
+      path,
+      '--format=ndjson',
+      '--request-id',
+      'approval.1',
+    ]);
+    expect(denied.code, denied.all).toBe(1);
+    expect(denied.stderr).toBe('');
+    expect(denied.ndjson()).toMatchObject([
+      { schemaVersion: 1, requestId: 'approval.1', sequence: 1, type: 'started', projectId },
+      {
+        schemaVersion: 1,
+        requestId: 'approval.1',
+        sequence: 2,
+        type: 'approval_required',
+        review: { command: 'edit prepare' },
+      },
+      {
+        schemaVersion: 1,
+        requestId: 'approval.1',
+        sequence: 3,
+        type: 'failed',
+        exitCode: 1,
+        ok: false,
+        error: { code: 'APPROVAL_REQUIRED', retryable: false },
+      },
+    ]);
+    const dryRun = await sandbox.run([
+      'edit',
+      'apply',
+      '--input',
+      path,
+      '--project',
+      projectId,
+      '--dry-run',
+    ]);
+    expect(dryRun.code, dryRun.all).toBe(0);
+    expect(dryRun.json()).toMatchObject({
+      result: { kind: 'edit-validation', baseRevision: revision },
+    });
+    const approved = await sandbox.run(
+      [
+        'edit',
+        'apply',
+        '--project',
+        projectId,
+        '--input=-',
+        '--apply',
+        '--format=ndjson',
+        '--expected-revision',
+        revision,
+      ],
+      { input: '\uFEFF' + preview.stdout },
+    );
+    expect(approved.code, approved.all).toBe(0);
+    const records = approved.ndjson<{ result?: { receipt: { resultingRevision: string } } }>();
+    expect(records).toMatchObject([
+      { sequence: 1, type: 'started' },
+      { sequence: 2, type: 'completed', ok: true, projectId, baseRevision: revision },
+    ]);
+    const resulting = records[1]?.result?.receipt.resultingRevision;
+    expect(resulting).toBeTruthy();
+    const stale = await sandbox.run(prepare);
+    expect(stale.code, stale.all).toBe(1);
+    expect(stale.json()).toMatchObject({
+      error: { code: 'STALE_REVISION', currentRevision: resulting },
+    });
+    const undo = await sandbox.run([
+      'edit',
+      'undo',
+      '--input',
+      path,
+      '--project',
+      projectId,
+      '--apply',
+      '--expected-revision',
+      resulting!,
+      '--format',
+      'json',
+    ]);
+    expect(undo.code, undo.all).toBe(0);
+    expect(undo.json()).toMatchObject({
+      baseRevision: resulting,
+      result: { kind: 'edit-receipt' },
+    });
+  });
+
+  it.runIf(process.platform !== 'win32').each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const)(
+    'emits one cancelled record for %s while waiting on the input pipe',
+    async (signal, code) => {
+      const result = await spawnCli(
+        sandbox,
+        ['edit', 'apply', '--project', 'synthetic', '--input=-', '--apply', '--format=ndjson'],
+        {
+          keepStdinOpen: true,
+          timeoutMs: 4000,
+          onSpawn: (child) => child.stdout.once('data', () => child.kill(signal)),
+        },
+      );
+      expect(result.code, result.stderr).toBe(code);
+      expect(result.stderr).toBe('');
+      expect(
+        result.stdout
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line)),
+      ).toMatchObject([
+        { sequence: 1, type: 'started' },
+        { sequence: 2, type: 'cancelled', exitCode: code, error: { code: 'CANCELLED' } },
+      ]);
+    },
+  );
+
+  it('keeps the command exit code when the stdout reader closes the pipe', async () => {
+    const result = await spawnCli(sandbox, ['operations', '--format=ndjson'], {
+      closeStdoutImmediately: true,
+      timeoutMs: 4000,
+    });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+  });
+
+  it('keeps usage envelopes and diagnostics safe and never starts an implicit provider request', async () => {
+    const sentinel = 'synthetic-secret-private-file-and-prompt';
+    const unknown = await sandbox.run([sentinel, '--format', 'ndjson']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.all).not.toContain(sentinel);
+    expect(unknown.ndjson()).toMatchObject([
+      { sequence: 1, type: 'started' },
+      { sequence: 2, type: 'failed', error: { code: 'UNKNOWN_COMMAND' } },
+    ]);
+    const remote = await sandbox.run([
+      'agent',
+      'run',
+      sentinel,
+      '--api-key',
+      sentinel,
+      '--non-interactive',
+      '--diagnostics',
+      '--request-id',
+      'redacted.1',
+    ]);
+    expect(remote.code).toBe(2);
+    expect(remote.all).not.toContain(sentinel);
+    expect(remote.stderr.trim()).toBe('JOY redacted.1: UNSUPPORTED');
+    expect(remote.json()).toMatchObject({ error: { code: 'UNSUPPORTED' } });
+    expect(existsSync(sandbox.path('credentials.json'))).toBe(false);
+    const malformed = await sandbox.run(['--format=xml', '--bad-option', sentinel]);
+    expect(malformed.code).toBe(2);
+    expect(malformed.all).not.toContain(sentinel);
+    const apply = ['edit', 'apply', '--apply', '--project', 'unknown', '--input=-'];
+    for (const input of ['{', 'x'.repeat(11_000), 'null']) {
+      const rejected = await sandbox.run(apply, { input });
+      expect(rejected.code).toBe(2);
+      expect(rejected.json()).toMatchObject({ error: { code: 'INVALID_INPUT' } });
+    }
+    const versionedHelp = await sandbox.run(['--help', '--format=json']);
+    expect(versionedHelp.json()).toMatchObject({
+      result: {
+        machine: {
+          schemaVersion: 1,
+          routes: { edit: ['prepare', 'apply', 'undo'] },
+        },
+      },
+    });
+    const legacy = await sandbox.run([sentinel, '--json']);
+    expect(legacy.code).toBe(1);
+    expect(legacy.json()).toMatchObject({ code: 'unknown_command' });
+  });
+});

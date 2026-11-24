@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CliFlags } from '../cli.js';
+import { cliDiagnosticsEnabled, emitStructuredCliValue } from '../utils/logger.js';
 import { handleAssetsImport } from './assets-import.js';
 
 interface AssetEntry {
@@ -51,8 +52,10 @@ export function createAssetLibraryFileCheck(
 }
 
 function reportError(code: string, message: string, json: boolean): void {
-  if (json) console.log(JSON.stringify({ code, error: message }));
-  else console.error(message);
+  if (json) {
+    const report = { code, error: message };
+    if (!emitStructuredCliValue(report)) console.log(JSON.stringify(report));
+  } else console.error(message);
 }
 
 function readCatalog(libraryDirectory: string): AssetCatalog | undefined {
@@ -240,19 +243,17 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
       try {
         safeEntries.push({ entry, absolutePath: getAbsoluteAssetPath(libraryDirectory, entry) });
       } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error));
+        if (cliDiagnosticsEnabled())
+          console.error(error instanceof Error ? error.message : String(error));
       }
     }
     if (json) {
-      console.log(
-        JSON.stringify(
-          safeEntries.map(({ entry, absolutePath }) => ({
-            ...entry,
-            absolutePath,
-            fileExists: existsSync(absolutePath),
-          })),
-        ),
-      );
+      const shown = safeEntries.map(({ entry, absolutePath }) => ({
+        ...entry,
+        absolutePath,
+        fileExists: existsSync(absolutePath),
+      }));
+      if (!emitStructuredCliValue(shown)) console.log(JSON.stringify(shown));
     } else {
       for (const { entry } of safeEntries) {
         console.log(`${entry.id} ${entry.kind} ${entry.bytes} ${entry.displayName}`);
@@ -272,13 +273,14 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
     return 1;
   }
   if (action === 'path') {
-    console.log(absolutePath);
+    if (!emitStructuredCliValue({ absolutePath })) console.log(absolutePath);
     return 0;
   }
 
   const shownEntry = { ...entry, absolutePath, fileExists: existsSync(absolutePath) };
-  if (json) console.log(JSON.stringify(shownEntry));
-  else {
+  if (json) {
+    if (!emitStructuredCliValue(shownEntry)) console.log(JSON.stringify(shownEntry));
+  } else {
     for (const [key, value] of Object.entries(shownEntry)) {
       console.log(`${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`);
     }

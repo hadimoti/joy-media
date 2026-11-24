@@ -1,4 +1,5 @@
 /* global console, process */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { CLI_VERSION } from '../version.js';
 
 export const colors = {
@@ -25,6 +26,30 @@ export const colors = {
 // ---------------------------------------------------------------------------
 
 let machineOutput = false;
+interface StructuredOutput {
+  readonly emit: (record: unknown) => void;
+  readonly diagnostics: boolean;
+}
+const structuredOutput = new AsyncLocalStorage<StructuredOutput>();
+
+export function withStructuredCliOutput<T>(
+  output: StructuredOutput,
+  run: () => Promise<T>,
+): Promise<T> {
+  return structuredOutput.run(output, run);
+}
+
+/** Returns whether the opted-in contract consumed a legacy JSON value. */
+export function emitStructuredCliValue(value: unknown): boolean {
+  const output = structuredOutput.getStore();
+  if (output === undefined) return false;
+  output.emit(value);
+  return true;
+}
+
+export function cliDiagnosticsEnabled(): boolean {
+  return structuredOutput.getStore()?.diagnostics ?? true;
+}
 
 /**
  * Machine output mode (set by the dispatcher when `--json` is passed).
@@ -40,7 +65,7 @@ export function setMachineOutput(enabled: boolean): void {
 }
 
 export function isMachineOutput(): boolean {
-  return machineOutput;
+  return machineOutput || structuredOutput.getStore() !== undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -54,7 +79,7 @@ export function isMachineOutput(): boolean {
  * Machine output mode never gets colour.
  */
 export function colorEnabled(stream: { isTTY?: boolean } | undefined): boolean {
-  if (machineOutput) return false;
+  if (isMachineOutput()) return false;
   const env = process.env;
   const force = env.FORCE_COLOR;
   if (force !== undefined) return !(force === '0' || force.toLowerCase() === 'false');
@@ -89,7 +114,8 @@ function forStream(text: string, stream: { isTTY?: boolean }): string {
 
 /** Human-readable output: stdout normally, stderr in machine output mode. */
 function human(line: string): void {
-  if (machineOutput) {
+  if (!cliDiagnosticsEnabled()) return;
+  if (isMachineOutput()) {
     console.error(forStream(line, process.stderr));
   } else {
     console.log(forStream(line, process.stdout));
@@ -97,7 +123,7 @@ function human(line: string): void {
 }
 
 function humanStream(): { isTTY?: boolean } {
-  return machineOutput ? process.stderr : process.stdout;
+  return isMachineOutput() ? process.stderr : process.stdout;
 }
 
 // ---------------------------------------------------------------------------
@@ -105,7 +131,7 @@ function humanStream(): { isTTY?: boolean } {
 // ---------------------------------------------------------------------------
 
 export function printBanner(): void {
-  if (machineOutput) return;
+  if (isMachineOutput()) return;
   console.log(
     `${c('  ██████╗  ██████╗ ██╗   ██╗', 'magenta')}` +
       `  ${c('JOY MEDIA CLI', 'bold')}` +
@@ -123,7 +149,7 @@ export function printBanner(): void {
 
 /** Print one JSON document on stdout (the only thing stdout carries in machine mode). */
 export function printJson(value: unknown): void {
-  console.log(JSON.stringify(value, null, 2));
+  if (!emitStructuredCliValue(value)) console.log(JSON.stringify(value, null, 2));
 }
 
 /** Print a plain human line (stdout, or stderr in machine output mode). */
@@ -144,7 +170,8 @@ export function logWarn(msg: string): void {
 }
 
 export function logError(msg: string): void {
-  console.error(forStream(`${paint('✖', 'red', process.stderr)} ${msg}`, process.stderr));
+  if (cliDiagnosticsEnabled())
+    console.error(forStream(`${paint('✖', 'red', process.stderr)} ${msg}`, process.stderr));
 }
 
 export function logStep(label: string, detail: string): void {

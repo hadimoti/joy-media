@@ -21,7 +21,7 @@ import { SqliteProjectStore } from '@joy-media/project-persistence/desktop';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { FlagValidationError } from './flags.js';
 import { getDefaultSqlitePath } from './config.js';
-import { logError } from './logger.js';
+import { emitStructuredCliValue, logError } from './logger.js';
 
 export { getDefaultSqlitePath };
 
@@ -82,7 +82,7 @@ export function errorMessage(err: unknown): string {
 
 /** Print ONE compact JSON document on stdout (the `--json` contract). */
 export function emitJson(doc: unknown): void {
-  process.stdout.write(`${JSON.stringify(doc)}\n`);
+  if (!emitStructuredCliValue(doc)) process.stdout.write(`${JSON.stringify(doc)}\n`);
 }
 
 /**
