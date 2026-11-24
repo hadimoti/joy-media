@@ -311,11 +311,15 @@ function runImport(args: string[], flags: CliFlags, json: boolean): number {
   const { rev, replaced } = withExclusiveLock(dbPath, () => {
     const head = latestRevision(project.id, dbPath);
     return {
-      rev: saveProject(project, {
-        source: 'sqlite',
-        path: dbPath,
-        revision: Math.max(head, fileRevision),
-      }).revision,
+      rev: saveProject(
+        project,
+        {
+          source: 'sqlite',
+          path: dbPath,
+          revision: head,
+        },
+        { revisionFloor: fileRevision },
+      ).revision,
       replaced: head > 0,
     };
   });

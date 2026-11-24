@@ -616,6 +616,41 @@ describe('exporting and importing', () => {
     }
   });
 
+  it('imports an export revision ahead of an empty or older SQLite head', async () => {
+    const id = await createProject(sb, 'Revision floor');
+    expectOk(await sb.run(['project', 'export', id, '--output', 'base.json']));
+    const highRevisionExport = JSON.parse(readFileSync(sb.path('base.json'), 'utf8')) as {
+      revision: number;
+    };
+    highRevisionExport.revision = 40;
+    writeFileSync(sb.path('high.json'), JSON.stringify(highRevisionExport));
+
+    const empty = createSandbox('project-import-high-empty');
+    const older = createSandbox('project-import-high-older');
+    try {
+      const emptyImport = singleJson<{ revision: number }>(
+        expectOk(await empty.run(['project', 'import', sb.path('high.json'), '--json'])),
+      );
+      expect(emptyImport.revision).toBe(41);
+      expect((await showProject(empty, id)).revision).toBe(41);
+
+      const lowRevisionExport = { ...highRevisionExport, revision: 8 };
+      writeFileSync(sb.path('low.json'), JSON.stringify(lowRevisionExport));
+      const firstImport = singleJson<{ revision: number }>(
+        expectOk(await older.run(['project', 'import', sb.path('low.json'), '--json'])),
+      );
+      expect(firstImport.revision).toBe(9);
+      const nextImport = singleJson<{ revision: number }>(
+        expectOk(await older.run(['project', 'import', sb.path('high.json'), '--json'])),
+      );
+      expect(nextImport.revision).toBe(41);
+      expect((await showProject(older, id)).revision).toBe(41);
+    } finally {
+      empty.cleanup();
+      older.cleanup();
+    }
+  });
+
   it('importing an OLDER export over newer work makes the import the newest revision and keeps history', async () => {
     const id = await createProject(sb, 'Rewind');
     expectOk(await sb.run(['project', 'export', id, '--output', 'old.json']));

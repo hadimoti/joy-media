@@ -29,6 +29,10 @@ interface TransactionRow {
   readonly checksum: string;
 }
 
+export type ConditionalSnapshotWriteResult =
+  | { readonly written: true; readonly actualRevision: number }
+  | { readonly written: false; readonly actualRevision: number };
+
 /** Atomic desktop SQLite adapter for snapshot/log persistence. Safe to open on `:memory:` for tests. */
 export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   private readonly db: DatabaseSync;
@@ -61,21 +65,31 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   }
 
   writeSnapshot(projectId: string, snapshot: StoredSnapshot<P>, retainSnapshots?: number): void {
-    const kept = retainNewestSnapshots(this.snapshots(projectId), snapshot, retainSnapshots);
     this.transaction(() => {
-      this.db.prepare('DELETE FROM snapshots WHERE project_id = ?').run(projectId);
-      const insert = this.db.prepare(
-        'INSERT INTO snapshots (project_id, revision, schema_version, payload, checksum) VALUES (?, ?, ?, ?, ?)',
-      );
-      for (const entry of kept) {
-        insert.run(
-          projectId,
-          entry.revision,
-          entry.schemaVersion,
-          JSON.stringify(entry.payload),
-          entry.checksum,
-        );
-      }
+      const kept = retainNewestSnapshots(this.snapshots(projectId), snapshot, retainSnapshots);
+      this.replaceSnapshots(projectId, kept);
+    });
+  }
+
+  /**
+   * Atomically appends a snapshot only when the DB head still matches the
+   * revision observed by the caller. The head check, retention read and write
+   * all run under the same BEGIN IMMEDIATE transaction.
+   */
+  writeSnapshotIfCurrentRevision(
+    projectId: string,
+    expectedCurrentRevision: number,
+    snapshot: StoredSnapshot<P>,
+    retainSnapshots?: number,
+  ): ConditionalSnapshotWriteResult {
+    return this.transaction(() => {
+      const existing = this.snapshots(projectId);
+      const actualRevision = existing.at(-1)?.revision ?? 0;
+      if (actualRevision !== expectedCurrentRevision)
+        return { written: false, actualRevision } as const;
+      const kept = retainNewestSnapshots(existing, snapshot, retainSnapshots);
+      this.replaceSnapshots(projectId, kept);
+      return { written: true, actualRevision: snapshot.revision } as const;
     });
   }
 
@@ -140,11 +154,28 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
     this.db.close();
   }
 
-  private transaction(run: () => void): void {
+  private replaceSnapshots(projectId: string, snapshots: readonly StoredSnapshot<P>[]): void {
+    this.db.prepare('DELETE FROM snapshots WHERE project_id = ?').run(projectId);
+    const insert = this.db.prepare(
+      'INSERT INTO snapshots (project_id, revision, schema_version, payload, checksum) VALUES (?, ?, ?, ?, ?)',
+    );
+    for (const entry of snapshots) {
+      insert.run(
+        projectId,
+        entry.revision,
+        entry.schemaVersion,
+        JSON.stringify(entry.payload),
+        entry.checksum,
+      );
+    }
+  }
+
+  private transaction<T>(run: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      run();
+      const result = run();
       this.db.exec('COMMIT');
+      return result;
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

@@ -71,6 +71,37 @@ describe('SqliteProjectStore', () => {
     expect(persistence.recover(initial.id).project).toEqual(project);
   });
 
+  it('compares the current revision across SQLite handles and refuses stale resurrection', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-media-sqlite-cas-'));
+    const filePath = join(directory, 'project-store.sqlite3');
+    const initial = emptySpikeProject();
+    const first = new SqliteProjectStore<SpikeProject, CommandTransaction>(filePath);
+    const second = new SqliteProjectStore<SpikeProject, CommandTransaction>(filePath);
+    const snapshot = (revision: number) => ({
+      payload: initial,
+      checksum: `c${revision}`,
+      revision,
+      schemaVersion: initial.schemaVersion,
+    });
+
+    first.writeSnapshot(initial.id, snapshot(1));
+    first.writeSnapshot(initial.id, snapshot(2));
+    expect(second.writeSnapshotIfCurrentRevision(initial.id, 1, snapshot(3))).toEqual({
+      written: false,
+      actualRevision: 2,
+    });
+    expect(second.snapshots(initial.id).map((entry) => entry.revision)).toEqual([1, 2]);
+
+    first.deleteProject(initial.id);
+    expect(second.writeSnapshotIfCurrentRevision(initial.id, 2, snapshot(3))).toEqual({
+      written: false,
+      actualRevision: 0,
+    });
+    expect(second.snapshots(initial.id)).toEqual([]);
+    first.close();
+    second.close();
+  });
+
   it('lists project ids that have snapshots or transactions', () => {
     const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(':memory:');
     const persistence = new LocalProjectPersistence(store, adapter);

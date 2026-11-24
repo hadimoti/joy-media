@@ -616,8 +616,20 @@ export function assertProjectFileUnchanged(
   if (projectFileHash(current) !== target.contentHash) throw conflict();
 }
 
-export function saveProject(project: JoyProjectV1, target: ProjectRevision): ProjectRevision {
-  const nextRevision = target.revision + 1;
+export interface SaveProjectOptions {
+  /** Optional imported revision floor; the DB compare revision stays in target.revision. */
+  readonly revisionFloor?: number;
+}
+
+export function saveProject(
+  project: JoyProjectV1,
+  target: ProjectRevision,
+  options: SaveProjectOptions = {},
+): ProjectRevision {
+  const nextRevision =
+    target.source === 'sqlite'
+      ? Math.max(target.revision, options.revisionFloor ?? target.revision) + 1
+      : target.revision + 1;
   const updatedProject = {
     ...project,
     updatedAt: new Date().toISOString(),
@@ -658,19 +670,9 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
     withDatabase(target.path, () => {
       const store = new SqliteProjectStore<JoyProjectV1, unknown>(target.path);
       try {
-        // Compare-and-swap: the caller read `target.revision`; if somebody else has
-        // saved since, writing now would silently throw their work away.
-        const head = store.snapshots(project.id).at(-1)?.revision ?? 0;
-        if (head > target.revision) {
-          throw new CommandFailure(
-            'REVISION_CONFLICT',
-            target.revision === 0
-              ? `A project with id "${project.id}" already exists (revision ${head}); nothing was written.`
-              : `Project "${project.id}" changed (now at revision ${head}) after it was read at revision ${target.revision}; nothing was written. Re-run the command.`,
-          );
-        }
-        store.writeSnapshot(
+        const result = store.writeSnapshotIfCurrentRevision(
           project.id,
+          target.revision,
           {
             revision: nextRevision,
             schemaVersion: 1,
@@ -679,6 +681,15 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
           },
           10,
         );
+        if (!result.written) {
+          const head = result.actualRevision;
+          throw new CommandFailure(
+            'REVISION_CONFLICT',
+            target.revision === 0
+              ? `A project with id "${project.id}" already exists (revision ${head}); nothing was written.`
+              : `Project "${project.id}" changed (now at revision ${head}) after it was read at revision ${target.revision}; nothing was written. Re-run the command.`,
+          );
+        }
         return { source: 'sqlite', path: target.path, revision: nextRevision };
       } finally {
         store.close();
