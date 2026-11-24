@@ -105,9 +105,16 @@ describe('commitApprovedJoyCodeNativeEdit', () => {
   it('submits the frozen staged request, then applies and verifies the exact Browser projection', async () => {
     const state = setup();
     const submit = vi.fn(async (request: ProjectHeadWriteRequest) => savedResult(request));
-    const result = await commitApprovedJoyCodeNativeEdit(options(state, { submit }));
+    const onBrowserProjected = vi.fn((revisionId: string) => {
+      expect(revisionId).not.toBe(state.authority.revision);
+      expect(state.session.projectRevisionId).toBe(revisionId);
+    });
+    const result = await commitApprovedJoyCodeNativeEdit(
+      options(state, { submit, onBrowserProjected }),
+    );
 
     expect(result.kind).toBe('applied');
+    expect(onBrowserProjected).toHaveBeenCalledExactlyOnceWith(state.session.projectRevisionId);
     expect(submit).toHaveBeenCalledOnce();
     const request = submit.mock.calls[0]?.[0];
     expect(request).toMatchObject({

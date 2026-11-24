@@ -876,6 +876,13 @@ export function AgentPanel({
   /** The request each failure card's "Try again" re-runs, saved when the failure happens. */
   const [retryTargets] = useState(createJoyCodeRetryTargets);
   const activeComposerHostLeaseRef = useRef<JoyAgentComposerHostLease | undefined>(undefined);
+  const projectedApprovalRef = useRef<
+    | {
+        readonly changeSetId: string;
+        readonly revision: string;
+      }
+    | undefined
+  >(undefined);
   const sessionScopeRef = useRef({
     projectId: project.id,
     session,
@@ -1600,6 +1607,12 @@ export function AgentPanel({
       agentPreviewStore?.clear();
     const changeSetId = modelChangeSetIdRef.current;
     const prepared = changeSetId === undefined ? undefined : preparedChanges.getView(changeSetId);
+    if (
+      projectedApprovalRef.current !== undefined &&
+      changeSetId === projectedApprovalRef.current.changeSetId &&
+      session.projectRevisionId === projectedApprovalRef.current.revision
+    )
+      return;
     if (
       changeSetId !== undefined &&
       prepared !== undefined &&
@@ -3525,6 +3538,15 @@ export function AgentPanel({
     source: 'agent-menu-stop' | 'composer-stop' = 'composer-stop',
   ) {
     if (!isExpectedJoyAgentRun(expectedRunId, pending?.runId ?? activeRunId)) return;
+    const current = runController.getSnapshot().run;
+    if (
+      nativeApprovalRequired &&
+      current?.scope.runId === expectedRunId &&
+      current.state === 'committing'
+    ) {
+      appendMessage(activeThread.id, 'assistant', 'Waiting for the saved result of this approval.');
+      return;
+    }
     if (pending !== undefined) {
       pending.qcRepair?.resolve(false);
       auditRef.current.record({
@@ -4074,6 +4096,8 @@ export function AgentPanel({
     const prepared = modelView;
     if (prepared === undefined) return;
     const sourceRunId = sourceRunIdForPreparedPlan(prepared.planId);
+    const current = runController.getSnapshot().run;
+    if (current?.scope.runId === sourceRunId && current.state === 'committing') return;
     const recipeCancelled = cancelRecipeInvocation(
       sourceRunId,
       'JOY preview rejected. No edits were applied.',
@@ -4172,13 +4196,18 @@ export function AgentPanel({
             host.assertNativeBinding(source, native, bundle),
           submit: (request) => host.submit(request, canDispatch),
           confirmCurrentNativeHead: (receipt) => host.confirmCurrentNativeHead(receipt),
+          onBrowserProjected: (revision) => {
+            if (!isRunCurrent() || session.projectRevisionId !== revision) return;
+            projectedApprovalRef.current = { changeSetId, revision };
+            sessionScopeRef.current = { projectId: project.id, session, revision };
+          },
         });
         if (committed.kind === 'applied') {
           const accepted = await nativeApproval.acceptProjectedHead(
             committed.request.bundle,
             committed.receipt.resultingRevision,
           );
-          if (!accepted) {
+          if (!accepted || session.projectRevisionId !== committed.browser.revisionId) {
             recordNativeOutcome(
               `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
             );
@@ -4245,6 +4274,8 @@ export function AgentPanel({
       appendFailure(activeThread.id, joyCodeKeyForThrown(error), joyCodeCodeOfThrown(error));
       return;
     } finally {
+      if (projectedApprovalRef.current?.changeSetId === changeSetId)
+        projectedApprovalRef.current = undefined;
       releaseApprovedWrite?.();
     }
     const applied = outcome.result;
@@ -5106,7 +5137,11 @@ export function AgentPanel({
                       <CheckIcon /> Approve &amp; apply
                     </button>
                   )}
-                  <button type="button" onClick={rejectModelDraft}>
+                  <button
+                    type="button"
+                    onClick={rejectModelDraft}
+                    disabled={runLifecycle.run?.state === 'committing'}
+                  >
                     <CloseIcon /> Reject
                   </button>
                 </div>

@@ -35,6 +35,8 @@ export interface CommitApprovedJoyCodeNativeEditOptions {
   readonly submit: (request: ProjectHeadWriteRequest) => Promise<ProjectHeadSaveResult>;
   /** Read-only fence: true only when native still names this receipt's resulting revision. */
   readonly confirmCurrentNativeHead: (receipt: ProjectHeadReceipt) => Promise<boolean>;
+  /** Marks this exact Browser revision before any later UI readback can yield. */
+  readonly onBrowserProjected?: (revisionId: string) => void;
 }
 
 export type CommitApprovedJoyCodeNativeEditResult =
@@ -192,6 +194,7 @@ export async function commitApprovedJoyCodeNativeEdit(
       canonicalJson(projectedBundle) !== canonicalJson(staged.change.bundle)
     )
       return { kind: 'projection-pending', receipt, reason: 'browser-projection' };
+    options.onBrowserProjected?.(browser.revisionId);
     return { kind: 'applied', request, receipt, browser };
   } catch {
     return { kind: 'projection-pending', receipt, reason: 'browser-projection' };
