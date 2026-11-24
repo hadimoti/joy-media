@@ -54,7 +54,16 @@ describe('JOY editor operation discovery descriptor', () => {
       descriptor.operations
         .filter(({ preparedCli }) => preparedCli !== undefined)
         .map(({ id }) => id),
-    ).toEqual(['text.setContent']);
+    ).toEqual([
+      'text.insertTemplate',
+      'text.setContent',
+      'timeline.insertExistingAsset',
+      'timeline.moveClip',
+      'timeline.trimClip',
+    ]);
+    expect(descriptor.deliveryCli.find(({ id }) => id === 'render.encode-mp4')?.example).toContain(
+      'render encode --project <catalog-id>',
+    );
     expect(setContent?.resultSchema.oneOf).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -81,7 +90,7 @@ describe('JOY editor operation discovery descriptor', () => {
           objectId: 'title-1',
           content: 'Summer highlights',
         },
-        note: 'Editor approval preview; not a headless CLI write.',
+        note: 'The editor example is a preview. A saved project can prepare the same change in the deterministic CLI.',
       },
       {
         operation: {

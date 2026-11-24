@@ -29,6 +29,7 @@ export interface JoyEditorOperationDescriptor {
     readonly planVersion: 1;
     readonly scope: 'saved-native-project';
     readonly prepare: string;
+    readonly coverage?: string;
     readonly apply: string;
     readonly undo: string;
   };
@@ -53,6 +54,11 @@ export interface JoyEditorOperationDescriptorContract {
     readonly id: string;
     readonly availability: 'available';
     readonly example: string;
+  }[];
+  readonly deliveryCli: readonly {
+    readonly id: string;
+    readonly example: string;
+    readonly use: string;
   }[];
   readonly examples: readonly {
     readonly operation: Readonly<Record<string, unknown>>;
@@ -155,8 +161,30 @@ function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<strin
   return units;
 }
 
+const PREPARED_CLI: Readonly<
+  Record<string, { readonly args: string; readonly coverage?: string }>
+> = {
+  'text.setContent': { args: '<object-id> <text>' },
+  'text.insertTemplate': {
+    args: 'clean-title <text> --start <seconds> --duration <seconds> --preset center',
+    coverage: 'The clean-title template with an explicit placement and timing.',
+  },
+  'timeline.trimClip': {
+    args: '--clip <clip-id> --start <seconds> --end <seconds>',
+    coverage: 'Ordinary timeline clips with absolute start and end times.',
+  },
+  'timeline.moveClip': {
+    args: '--clip <clip-id> --start <seconds>',
+    coverage: 'Move within the current lane.',
+  },
+  'timeline.insertExistingAsset': {
+    args: '--asset <asset-id> --track <track-id> --start <seconds> --duration <seconds>',
+    coverage: 'A registered audio asset on an existing audio lane.',
+  },
+};
+
 function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {
-  const preparedText = definition.kind === 'text.setContent';
+  const prepared = PREPARED_CLI[definition.kind];
   return {
     id: definition.kind,
     domain: definition.domain,
@@ -172,20 +200,20 @@ function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOpera
     availability: {
       editor: definition.evidence.status === 'verified' ? 'approval-preview' : 'not-supported',
       joyCodeCli: 'not-supported',
-      deterministicCli: preparedText ? 'prepared-native' : 'not-supported',
+      deterministicCli: prepared === undefined ? 'not-supported' : 'prepared-native',
     },
-    ...(preparedText
-      ? {
+    ...(prepared === undefined
+      ? {}
+      : {
           preparedCli: {
             planVersion: 1 as const,
             scope: 'saved-native-project' as const,
-            prepare:
-              'joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id> --json',
+            prepare: `joy-media edit prepare ${definition.kind} ${prepared.args} --project <catalog-id> --json`,
+            ...(prepared.coverage === undefined ? {} : { coverage: prepared.coverage }),
             apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
             undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
           },
-        }
-      : {}),
+        }),
   };
 }
 
@@ -231,6 +259,29 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         example: 'joy-media assets list --kind audio --json',
       },
     ],
+    deliveryCli: [
+      {
+        id: 'project.create-native',
+        example: 'joy-media project create "My Project" --native --json',
+        use: 'Create a saved Desktop project.',
+      },
+      {
+        id: 'assets.import-pcm-wav',
+        example: 'joy-media assets import <file.wav> --project <catalog-id> --json',
+        use: 'Import local PCM WAV bytes.',
+      },
+      {
+        id: 'render.encode-mp4',
+        example:
+          'joy-media render encode --project <catalog-id> --preset mp4 --output <file.mp4> --json',
+        use: 'Encode and fully decode H.264/AAC on the packaged Windows renderer.',
+      },
+      {
+        id: 'render.plan',
+        example: 'joy-media render plan --project <legacy-id> --out <directory> --json',
+        use: 'Write the legacy plan manifest.',
+      },
+    ],
     examples: [
       {
         operation: {
@@ -240,7 +291,7 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
           objectId: 'title-1',
           content: 'Summer highlights',
         },
-        note: 'Editor approval preview; not a headless CLI write.',
+        note: 'The editor example is a preview. A saved project can prepare the same change in the deterministic CLI.',
       },
       {
         operation: {

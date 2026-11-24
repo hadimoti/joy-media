@@ -326,7 +326,7 @@ export function printHelp(): void {
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
   console.log(
-    `    ${c('project', 'cyan')} [list|create|show|export|import]   Local SQLite project management`,
+    `    ${c('project', 'cyan')} [list|create|show|open|export|import]   Local projects and saved Desktop revisions`,
   );
   console.log(
     `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
@@ -344,7 +344,7 @@ export function printHelp(): void {
     `    ${c('worker', 'cyan')} [status|upscale|denoise]            Local AI worker & GPU inference`,
   );
   console.log(
-    `    ${c('render', 'cyan')} [--project --preset --out --concurrency --json]  Headless batch render`,
+    `    ${c('render', 'cyan')} [plan|encode] [options]             Render plan or verified local MP4`,
   );
   console.log(
     `    ${c('qc', 'cyan')} <file> [--json]                          Technical quality check of one media file`,

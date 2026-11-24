@@ -24,6 +24,8 @@ export async function handleOperationsCommand(args: string[], flags: CliFlags): 
       `${operation.id} [${operation.domain}] editor=${operation.availability.editor}, Joy Code CLI=${operation.availability.joyCodeCli}, deterministic CLI=${operation.availability.deterministicCli}`,
     );
   }
+  console.log('Model-free project delivery:');
+  for (const route of descriptor.deliveryCli) console.log(`  ${route.id}  ${route.example}`);
   console.log('Read-only CLI context:');
   for (const surface of descriptor.readOnlyCli) {
     console.log(`  ${surface.id}: ${surface.example}`);
