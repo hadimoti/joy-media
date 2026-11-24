@@ -2,7 +2,6 @@ import { applyAudioCommand } from '@joy-media/commands';
 import type { AudioState } from '@joy-media/commands';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { ProjectAudioV1 } from '@joy-media/project-schema';
-import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 import type { ProjectHead } from '@joy-media/project-persistence/desktop';
 
 export interface AudioMixOperation {
@@ -25,11 +24,32 @@ export class AudioMixEditError extends Error {
   }
 }
 
+export function isAudioMixClipIdAmbiguous(head: ProjectHead, clipId: string): boolean {
+  return (
+    Object.values(head.bundle.timeline.compositions).reduce(
+      (total, composition) =>
+        total +
+        composition.tracks.reduce(
+          (trackTotal, track) =>
+            trackTotal + track.clips.filter((clip) => clip.id === clipId).length,
+          0,
+        ),
+      0,
+    ) > 1
+  );
+}
+
 /** Compile one ordinary saved audio-bearing asset clip through the shared audio command authority. */
 export function compileAudioMixEdit(
   head: ProjectHead,
   operation: AudioMixOperation,
 ): ProjectDocumentBundle {
+  if (isAudioMixClipIdAmbiguous(head, operation.clipId))
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP',
+      'The clip ID is used more than once in this project and cannot identify one audio graph row.',
+    );
+
   if (operation.gain === undefined && operation.pan === undefined && operation.mute === undefined)
     throw new AudioMixEditError('EDIT_AUDIO_MIX_EMPTY', 'Specify gain, pan, or mute.');
   if (
@@ -93,37 +113,29 @@ export function compileAudioMixEdit(
       'EDIT_AUDIO_MIX_UNSUPPORTED_TARGET',
       'The target must be a saved audio asset or video clip with an audio source.',
     );
+  const existing = head.bundle.visual.audio;
+  const detachedAudioRow =
+    timelineTrack.family === 'audio' && existing?.clips[operation.clipId] !== undefined;
+  const expectedElementKind =
+    timelineTrack.family === 'audio' || asset.kind === 'audio' ? 'audio' : 'video';
   const binding = head.bundle.visual.universalTimeline?.items.filter(
     (item) => item.id === operation.clipId,
   );
-  if (
-    binding?.length !== 1 ||
-    binding[0]?.compositionId !== operation.compositionId ||
-    binding[0]?.trackId !== operation.trackId ||
-    binding[0]?.source.kind !== 'asset' ||
-    binding[0]?.source.id !== timelineClip.assetId ||
-    binding[0]?.startUs !== timelineClip.startUs ||
-    binding[0]?.durationUs !== timelineClip.durationUs ||
-    (binding[0]?.sourceInUs ?? 0) !== (timelineClip.sourceInUs ?? 0) ||
-    binding[0]?.elementKind !== (asset.kind === 'audio' ? 'audio' : 'video')
-  )
+  const canonicalBinding = binding?.length === 1 ? binding[0] : undefined;
+  const bindingMatches =
+    canonicalBinding !== undefined &&
+    canonicalBinding.compositionId === operation.compositionId &&
+    canonicalBinding.trackId === operation.trackId &&
+    canonicalBinding.source.kind === 'asset' &&
+    canonicalBinding.source.id === timelineClip.assetId &&
+    canonicalBinding.startUs === timelineClip.startUs &&
+    canonicalBinding.durationUs === timelineClip.durationUs &&
+    (canonicalBinding.sourceInUs ?? 0) === (timelineClip.sourceInUs ?? 0) &&
+    canonicalBinding.elementKind === expectedElementKind;
+  if (!bindingMatches && !((binding === undefined || binding.length === 0) && detachedAudioRow))
     throw new AudioMixEditError(
       'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
       'The canonical editor binding does not match this saved native audio-bearing clip.',
-    );
-  const normalized = normalizeUniversalTimeline(head.bundle.visual);
-  const normalizedBinding = normalized.items.find(
-    (item) =>
-      item.id === operation.clipId &&
-      item.compositionId === operation.compositionId &&
-      item.trackId === operation.trackId,
-  );
-  if (normalizedBinding === undefined || normalizedBinding.trackLocked)
-    throw new AudioMixEditError(
-      normalizedBinding === undefined ? 'EDIT_AUDIO_MIX_SCOPE_MISMATCH' : 'EDIT_TRACK_LOCKED',
-      normalizedBinding === undefined
-        ? 'The editor binding is not available on a writable saved track.'
-        : `Unlock track "${operation.trackId}" before editing it.`,
     );
   if (
     visualClip !== undefined &&
@@ -139,7 +151,6 @@ export function compileAudioMixEdit(
       'The optional creative clip disagrees with the saved native target.',
     );
 
-  const existing = head.bundle.visual.audio;
   const state: AudioState = {
     clips: {
       ...(existing?.clips ?? {}),
@@ -150,9 +161,9 @@ export function compileAudioMixEdit(
         solo: false,
       },
     },
-    buses: existing?.buses.length
-      ? existing.buses
-      : [{ id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] }],
+    buses: existing?.buses ?? [
+      { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+    ],
     effects: (existing?.effects ?? []) as AudioState['effects'],
   };
   let next = state;

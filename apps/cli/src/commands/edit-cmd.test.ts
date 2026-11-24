@@ -1,9 +1,15 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { AudioState } from '@joy-media/commands';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { normalizeUniversalTimeline } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  normalizeUniversalTimeline,
+} from '@joy-media/project-schema';
+import type { JoyProjectV1, ProjectAudioV1 } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
@@ -285,15 +291,263 @@ describe('native edit command', () => {
     rmSync(profile, { recursive: true, force: true });
   });
 
-  async function invoke(args: string[]) {
+  async function invoke(args: string[], targetProject = projectId) {
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     try {
-      const code = await runCli(['edit', ...args, '--project', projectId, '--json']);
+      const code = await runCli(['edit', ...args, '--project', targetProject, '--json']);
       expect(stdout).toHaveBeenCalledTimes(1);
       return { code, value: JSON.parse(String(stdout.mock.calls[0]?.[0])) };
     } finally {
       stdout.mockRestore();
     }
+  }
+
+  function makeAudioTargetIdsUnique(): void {
+    const before = store.readHead(projectId)!;
+    const timeline = {
+      ...before.bundle.timeline,
+      compositions: {
+        ...before.bundle.timeline.compositions,
+        other: {
+          ...before.bundle.timeline.compositions.other!,
+          tracks: before.bundle.timeline.compositions.other!.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === 'movie' ? { ...clip, id: 'other-movie' } : clip,
+            ),
+          })),
+        },
+      },
+    };
+    const visual = {
+      ...before.bundle.visual,
+      compositions: {
+        ...before.bundle.visual.compositions,
+        other: {
+          ...before.bundle.visual.compositions.other!,
+          tracks: before.bundle.visual.compositions.other!.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === 'movie' ? { ...clip, id: 'other-movie' } : clip,
+            ),
+          })),
+        },
+      },
+      ...(before.bundle.visual.universalTimeline === undefined
+        ? {}
+        : {
+            universalTimeline: {
+              ...before.bundle.visual.universalTimeline,
+              items: before.bundle.visual.universalTimeline.items.map((item) =>
+                item.id === 'other-movie-binding' ? { ...item, id: 'other-movie' } : item,
+              ),
+            },
+          }),
+    };
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'dedupe-audio-fixture',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'dedupe-audio-fixture',
+      bundle: { ...before.bundle, timeline, visual },
+    });
+    baseRevision = receipt.resultingRevision;
+  }
+
+  function seedDesktopAudioMixProject(
+    targetProject: string,
+    options: {
+      readonly withDeck?: boolean;
+      readonly lock?: boolean;
+      readonly emptyBuses?: boolean;
+      readonly detached?: 'actual' | 'indexed';
+    } = {},
+  ) {
+    const documents = createEmptyEditorProject({
+      projectId: targetProject,
+      title: 'Native audio mix',
+      width: 640,
+      height: 360,
+      fps: 30,
+      now: '2026-11-24T00:00:00.000Z',
+    });
+    const clip = {
+      id: 'desktop-footage',
+      kind: 'video' as const,
+      assetId: 'desktop-asset',
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 1_000_000,
+    };
+    const placedTrack = 'track-0';
+    const detachedTrackId = 'track-1';
+    const detachedClipId = `${clip.id}-detached-audio`;
+    let timeline = {
+      ...documents.timeline,
+      compositions: {
+        ...documents.timeline.compositions,
+        root: {
+          ...documents.timeline.compositions.root!,
+          tracks: documents.timeline.compositions.root!.tracks.map((track) =>
+            track.id === placedTrack ? { ...track, clips: [clip] } : track,
+          ),
+        },
+      },
+    };
+    let visual: JoyProjectV1 = {
+      ...documents.visual,
+      assets: {
+        ...documents.visual.assets,
+        [clip.assetId]: {
+          id: clip.assetId,
+          kind: 'video' as const,
+          displayName: 'Desktop media',
+          descriptor: {
+            mimeType: 'video/mp4',
+            width: 640,
+            height: 360,
+            durationUs: 10_000_000,
+          },
+        },
+      },
+      universalTimeline: {
+        schemaVersion: 1 as const,
+        items: [
+          {
+            id: clip.id,
+            compositionId: 'root',
+            trackId: placedTrack,
+            elementKind: 'video' as const,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            source: { kind: 'asset' as const, id: clip.assetId },
+            sourceInUs: clip.sourceInUs,
+            withinTrackOrder: 0,
+          },
+        ],
+      },
+    };
+    let audio: AudioState = {
+      clips: {
+        [clip.id]: {
+          gain: 0.6,
+          pan: 0.2,
+          mute: true,
+          solo: false,
+          fadeInUs: 100_000,
+          fadeOutUs: 200_000,
+        },
+      },
+      buses: options.emptyBuses
+        ? []
+        : [
+            {
+              id: 'mixer-master',
+              name: 'Authored Master',
+              gain: 0.55,
+              pan: -0.1,
+              mute: true,
+              solo: false,
+              inputs: [],
+            },
+          ],
+      effects: [{ id: 'test-eq', targetId: clip.id, effect: { kind: 'eq', bands: [] } }],
+    };
+    visual = { ...visual, audio: audio as unknown as ProjectAudioV1 };
+    let target = clip.id;
+    let trackId = placedTrack;
+    if (options.detached !== undefined) {
+      target = detachedClipId;
+      trackId = detachedTrackId;
+      const detachedClip = { ...clip, id: detachedClipId };
+      timeline = {
+        ...timeline,
+        compositions: {
+          ...timeline.compositions,
+          root: {
+            ...timeline.compositions.root!,
+            tracks: timeline.compositions.root!.tracks.map((track) =>
+              track.id === trackId ? { ...track, clips: [detachedClip] } : track,
+            ),
+          },
+        },
+      };
+      audio = {
+        ...audio,
+        clips: {
+          ...audio.clips,
+          [clip.id]: { ...audio.clips[clip.id]!, mute: true },
+          [target]: { ...audio.clips[clip.id]!, mute: false },
+        },
+        effects: [
+          ...audio.effects,
+          ...audio.effects
+            .filter((effect) => effect.targetId === clip.id)
+            .map((effect) => ({ ...effect, id: `${effect.id}-${target}`, targetId: target })),
+        ],
+      };
+      visual = {
+        ...visual,
+        audio: audio as unknown as ProjectAudioV1,
+        ...(options.detached === 'indexed'
+          ? {
+              universalTimeline: {
+                ...visual.universalTimeline!,
+                items: [
+                  ...visual.universalTimeline!.items,
+                  {
+                    id: target,
+                    compositionId: 'root',
+                    trackId,
+                    elementKind: 'audio' as const,
+                    startUs: detachedClip.startUs,
+                    durationUs: detachedClip.durationUs,
+                    source: { kind: 'asset' as const, id: detachedClip.assetId },
+                    sourceInUs: detachedClip.sourceInUs,
+                    withinTrackOrder: 0,
+                  },
+                ],
+              },
+            }
+          : {}),
+      };
+    }
+    if (options.withDeck === true) {
+      const track = timeline.compositions.root!.tracks.find(
+        (candidate) => candidate.id === trackId,
+      )!;
+      visual = {
+        ...visual,
+        timelineTrackDeck: {
+          schemaVersion: 1,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId,
+              family: track.family ?? 'visual',
+              name: track.name ?? track.id,
+              order: track.order,
+              enabled: track.enabled,
+              locked: options.lock ?? false,
+            },
+          ],
+        },
+      };
+    }
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-desktop-audio-mix',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-audio-mix',
+      bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(targetProject) },
+    });
+    return {
+      before: store.readHead(targetProject)!,
+      target,
+      trackId,
+    };
   }
 
   it('prepares without a write, applies one deterministic edit, and replays its exact receipt after a later change', async () => {
@@ -2129,6 +2383,7 @@ describe('native edit command', () => {
   });
 
   it('prepares and commits a bounded audio mix edit for a saved video clip, then replays and undoes it', async () => {
+    makeAudioTargetIdsUnique();
     const prepared = await invoke([
       'prepare',
       'audio.mixClip',
@@ -2169,7 +2424,153 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.bundle.visual.audio).toBeUndefined();
   });
 
+  it('mixes a real Desktop clip with exact replay and Undo while preserving authored mixer data', async () => {
+    const targetProject = 'desktop-mix-exact';
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject, {
+      withDeck: true,
+    });
+    const prepared = await invoke(
+      [
+        'prepare',
+        'audio.mixClip',
+        '--clip',
+        target,
+        '--track',
+        trackId,
+        '--gain',
+        '0.4',
+        '--pan',
+        '-0.5',
+        '--unmute',
+      ],
+      targetProject,
+    );
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(targetProject)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(targetProject)!;
+    const originalAudio = before.bundle.visual.audio!;
+    expect(after.bundle).toEqual({
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        audio: {
+          ...originalAudio,
+          clips: {
+            ...originalAudio.clips,
+            [target]: { ...originalAudio.clips[target], gain: 0.4, pan: -0.5, mute: false },
+          },
+        },
+      },
+    });
+    expect(after.bundle.visual.audio?.clips[target]).toMatchObject({
+      fadeInUs: 100_000,
+      fadeOutUs: 200_000,
+    });
+    expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+    expect(store.readHead(targetProject)).toEqual(after);
+    const undone = await invoke(['undo', planFile, '--apply'], targetProject);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(before.bundle);
+    expect(await invoke(['undo', planFile, '--apply'], targetProject)).toEqual(undone);
+  });
+
+  it('accepts a native Desktop video row without a visual track twin or deck record', async () => {
+    const targetProject = 'desktop-mix-default-row';
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject);
+    expect(
+      before.bundle.visual.timelineTrackDeck?.rows.some((row) => row.trackId === trackId) ?? false,
+    ).toBe(false);
+    const prepared = await invoke(
+      ['prepare', 'audio.mixClip', '--clip', target, '--track', trackId, '--gain', '0.4'],
+      targetProject,
+    );
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle.visual.audio?.clips[target]?.gain).toBe(0.4);
+  });
+
+  it('honors an explicitly locked Desktop Deck audio row', async () => {
+    const targetProject = 'desktop-mix-locked-row';
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject, {
+      withDeck: true,
+      lock: true,
+    });
+    expect(
+      await invoke(
+        ['prepare', 'audio.mixClip', '--clip', target, '--track', trackId, '--gain', '0.4'],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(targetProject)).toEqual(before);
+  });
+
+  it('preserves an explicitly empty Desktop mixer bus graph', async () => {
+    const targetProject = 'desktop-mix-empty-bus';
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject, {
+      withDeck: true,
+      emptyBuses: true,
+    });
+    expect(before.bundle.visual.audio?.buses).toEqual([]);
+    const prepared = await invoke(
+      ['prepare', 'audio.mixClip', '--clip', target, '--track', trackId, '--gain', '0.4'],
+      targetProject,
+    );
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle.visual.audio?.buses).toEqual([]);
+  });
+
+  it.each(['actual', 'indexed'] as const)(
+    'mixes a Desktop-detached audio clip on its audio row (%s)',
+    async (detached) => {
+      const targetProject = `desktop-mix-detached-${detached}`;
+      const { before, target, trackId } = seedDesktopAudioMixProject(targetProject, {
+        withDeck: true,
+        detached,
+      });
+      expect(
+        before.bundle.timeline.compositions.root!.tracks.find((track) => track.id === trackId)
+          ?.family,
+      ).toBe('audio');
+      const prepared = await invoke(
+        ['prepare', 'audio.mixClip', '--clip', target, '--track', trackId, '--mute'],
+        targetProject,
+      );
+      expect(prepared.code).toBe(0);
+      writeFileSync(planFile, JSON.stringify(prepared.value));
+      expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+      const after = store.readHead(targetProject)!;
+      expect(after.bundle.visual.audio?.clips[target]?.mute).toBe(true);
+      expect(after.bundle.visual.audio?.clips['desktop-footage']).toEqual(
+        before.bundle.visual.audio?.clips['desktop-footage'],
+      );
+    },
+  );
+
+  it('refuses a duplicate clip ID across compositions before changing the shared audio row', async () => {
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'audio.mixClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--gain',
+        '0.25',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
   it('refuses invalid clip mix ranges and locked tracks without writing', async () => {
+    makeAudioTargetIdsUnique();
     expect(
       await invoke([
         'prepare',
@@ -2224,13 +2625,14 @@ describe('native edit command', () => {
   });
 
   it('refuses a matching non-root clip with a typed unsupported-scope result', async () => {
+    makeAudioTargetIdsUnique();
     const before = store.readHead(projectId);
     expect(
       await invoke([
         'prepare',
         'audio.mixClip',
         '--clip',
-        'movie',
+        'other-movie',
         '--track',
         'other-movie-track',
         '--mute',
@@ -2240,6 +2642,7 @@ describe('native edit command', () => {
   });
 
   it('updates one clip while preserving the existing audio graph and unrelated project data', async () => {
+    makeAudioTargetIdsUnique();
     const initial = store.readHead(projectId)!;
     const audio = {
       clips: {
@@ -2304,6 +2707,7 @@ describe('native edit command', () => {
   });
 
   it('supports normal native clips with canonical bindings and no creative clip twin', async () => {
+    makeAudioTargetIdsUnique();
     const initial = store.readHead(projectId)!;
     const visualRoot = initial.bundle.visual.compositions.root!;
     const seeded = store.commit({

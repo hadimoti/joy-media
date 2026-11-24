@@ -1,7 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
-import { AudioMixEditError, compileAudioMixEdit } from './audio-mix-edit.js';
+import {
+  AudioMixEditError,
+  compileAudioMixEdit,
+  isAudioMixClipIdAmbiguous,
+} from './audio-mix-edit.js';
 import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
@@ -2245,6 +2249,12 @@ function parseOperation(
     );
   }
   if (kind === 'audio.mixClip') {
+    if (isSafeIdentifier(flags.clip) && isAudioMixClipIdAmbiguous(head, flags.clip))
+      throw new CommandFailure(
+        'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP',
+        'The clip ID is used more than once in this project and cannot identify one audio graph row.',
+        2,
+      );
     const target = findTimelineClip(head, flags.clip, flags.track);
     const mute = flags.mute === true ? true : flags.unmute === true ? false : undefined;
     if (

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
@@ -124,6 +125,109 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(schema.code, schema.all).toBe(0);
     expect(schema.json()).toMatchObject({ command: 'schema', result: expected });
     expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
+
+  it('returns the audio mix range code through the real machine process route', async () => {
+    const { projectId } = await makeProject();
+    const store = new SqliteProjectHeadStore(
+      join(sandbox.home, 'AppData', 'Roaming', '@joy-media', 'desktop', 'joy-media.sqlite3'),
+    );
+    let trackId = 'track-0';
+    try {
+      const head = store.readHead(projectId)!;
+      const root = head.bundle.timeline.compositions.root!;
+      const track = root.tracks[0]!;
+      trackId = track.id;
+      const clipId = 'machine-audio-mix-clip';
+      const assetId = 'machine-audio-mix-source';
+      const clip = {
+        id: clipId,
+        kind: 'video' as const,
+        assetId,
+        startUs: 0,
+        durationUs: 2_000_000,
+        sourceInUs: 0,
+      };
+      const item = {
+        id: clipId,
+        compositionId: root.id,
+        trackId: track.id,
+        elementKind: 'video' as const,
+        startUs: clip.startUs,
+        durationUs: clip.durationUs,
+        source: { kind: 'asset' as const, id: assetId },
+        sourceInUs: 0,
+        withinTrackOrder: 0,
+      };
+      store.commit({
+        projectId,
+        requestKey: 'seed-machine-audio-mix',
+        expectedRevision: head.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-machine-audio-mix',
+        bundle: {
+          ...head.bundle,
+          timeline: {
+            ...head.bundle.timeline,
+            compositions: {
+              ...head.bundle.timeline.compositions,
+              root: {
+                ...root,
+                tracks: root.tracks.map((entry) =>
+                  entry.id === track.id ? { ...entry, clips: [...entry.clips, clip] } : entry,
+                ),
+              },
+            },
+          },
+          visual: {
+            ...head.bundle.visual,
+            assets: {
+              ...head.bundle.visual.assets,
+              [assetId]: {
+                id: assetId,
+                kind: 'video',
+                displayName: 'Synthetic audio-bearing video',
+                descriptor: {
+                  mimeType: 'video/mp4',
+                  width: 640,
+                  height: 360,
+                  durationUs: 2_000_000,
+                },
+              },
+            },
+            universalTimeline: {
+              schemaVersion: 1,
+              items: [...(head.bundle.visual.universalTimeline?.items ?? []), item],
+            },
+          },
+        },
+      });
+    } finally {
+      store.close();
+    }
+    const result = await sandbox.run([
+      'edit',
+      'prepare',
+      'audio.mixClip',
+      '--clip',
+      'machine-audio-mix-clip',
+      '--track',
+      trackId,
+      '--gain',
+      '9',
+      '--project',
+      projectId,
+      '--format=json',
+      '--request-id',
+      'audio-mix-invalid-range',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit prepare',
+      error: { code: 'EDIT_AUDIO_MIX_RANGE_INVALID' },
+      exitCode: 2,
+    });
   });
 
   it('reports bundled editor catalogs without provisioning a local profile', async () => {
