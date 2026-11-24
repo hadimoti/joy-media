@@ -714,6 +714,21 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
   };
 }
 
+export function parseStudioEditArguments(
+  args: readonly string[],
+  optionNames: readonly string[],
+): { readonly positionals: string[]; readonly flags: CliFlags } {
+  const options: Record<string, CliOptionSpec> = {};
+  for (const name of optionNames) {
+    if (Object.hasOwn(CLI_OPTIONS, name)) {
+      options[name] = CLI_OPTIONS[name as keyof typeof CLI_OPTIONS];
+    }
+  }
+  const parsed = parseCommandLine(args, options);
+  if (parsed.error) throw parsed.error;
+  return { positionals: parsed.positionals, flags: parseFlags(parsed.values) };
+}
+
 /** `<message>. Run "joy-media <command> --help" for usage.` */
 function withUsageHint(message: string, command: string | undefined): string {
   const known = command !== undefined && Object.hasOwn(COMMAND_HELP, command);
@@ -909,7 +924,7 @@ async function dispatchParsed(
       case 'edit':
         return handleEditCommand(subArgs, flags);
       case 'studio':
-        return await handleStudioCommand(subArgs, flags);
+        return await handleStudioCommand(subArgs, flags, parseStudioEditArguments);
       case 'project':
         return await handleProjectCommand(subArgs, flags);
       case 'timeline':

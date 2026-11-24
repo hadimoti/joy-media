@@ -2,11 +2,12 @@ import * as readline from 'node:readline/promises';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
 import {
   listSavedProjectHeads,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
-import type { CliFlags } from '../cli.js';
+import type { CliFlags, parseStudioEditArguments } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { handleAssetsImport } from './assets-import.js';
 import { handleEditCommand } from './edit-cmd.js';
@@ -21,6 +22,7 @@ const ACTIONS = [
   'place',
   'timeline',
   'tracks',
+  'edit',
   'apply',
   'discard',
   'undo',
@@ -36,10 +38,18 @@ export interface StudioIo {
   readonly output: NodeJS.WritableStream & { isTTY?: boolean; columns?: number };
 }
 
+interface StudioPreparedPlan {
+  readonly path: string;
+  readonly reference: string;
+  readonly baseRevision: string;
+  readonly summary: string;
+}
+
 /** Model-free interactive local editor. All writes go through the native edit/render authorities. */
 export async function handleStudioCommand(
   args: string[],
   flags: CliFlags,
+  parseEditArguments: typeof parseStudioEditArguments,
   io: StudioIo = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
   let projectId = flags.project;
@@ -65,20 +75,38 @@ export async function handleStudioCommand(
   }
 
   const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  const terminalWidth = Math.max(40, Math.min(120, io.output.columns ?? 80));
+  const contract = createJoyEditorOperationDescriptor();
+  const preparedOperations = [...contract.operations, ...contract.nativeOnlyCli].flatMap(
+    ({ id, preparedCli }) => {
+      if (!preparedCli) return [];
+      const usage = preparedCli.prepare
+        .slice(`joy-media edit prepare ${id} `.length)
+        .replace(/ --project <catalog-id> --json$/u, '');
+      return [{ id, usage }];
+    },
+  );
   const rl = readline.createInterface({
     input: io.input,
     output: io.output,
     terminal: true,
     historySize: 64,
     completer: (line) => {
+      const editPrefix = /^edit\s+(\S*)$/iu.exec(line.trimStart())?.[1];
+      if (editPrefix !== undefined) {
+        return [
+          preparedOperations
+            .filter(({ id }) => id.toLowerCase().startsWith(editPrefix.toLowerCase()))
+            .map(({ id }) => `edit ${id}`),
+          line,
+        ];
+      }
       const matches = [...ACTIONS, '/help', '/history', '/search', '/quit'].filter((action) =>
         action.startsWith(line.trim().toLowerCase()),
       );
       return [matches, line];
     },
   });
-  const width = () => terminalWidth;
+  const width = () => Math.max(40, Math.min(120, io.output.columns ?? 80));
   const say = (value: string) => {
     if (value.startsWith('┌') || value.startsWith('│') || value.startsWith('└')) {
       io.output.write(`${value}\n`);
@@ -125,17 +153,17 @@ export async function handleStudioCommand(
     }
     return next;
   };
-  let activePlan:
-    | {
-        readonly path: string;
-        readonly reference: string;
-        readonly baseRevision: string;
-        readonly summary: string;
-      }
-    | undefined;
+  let activePlan: StudioPreparedPlan | undefined;
+  let undoPlan: StudioPreparedPlan | undefined;
   const importedAssetIds: string[] = [];
-  let lastApplied = false;
   const planDirectories: string[] = [];
+  const savePlan = async (plan: object): Promise<string> => {
+    const directory = await mkdtemp(join(tmpdir(), 'joy-studio-'));
+    planDirectories.push(directory);
+    const path = join(directory, 'plan.json');
+    await writeFile(path, JSON.stringify(plan), { encoding: 'utf8', flag: 'wx' });
+    return path;
+  };
   const history: string[] = [];
   try {
     projectId ??= await pickStudioProject(database, ask, say);
@@ -169,8 +197,97 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
+        continue;
+      }
+      if (action === 'edit') {
+        const tokens = studioEditTokens(value.replace(/^edit\s*/iu, ''));
+        if (tokens === undefined) {
+          say('Close the quote before preparing the edit.');
+          continue;
+        }
+        const [operationId, ...operands] = tokens;
+        if (operationId === undefined) {
+          say('Use edit followed by one of these local operations.');
+          for (const { id, usage } of preparedOperations) say(`${id} ${usage}`);
+          continue;
+        }
+        const operation = preparedOperations.find(
+          ({ id }) => id.toLowerCase() === operationId.toLowerCase(),
+        );
+        if (operation === undefined) {
+          say('Unknown native operation. Type edit for supported operations.');
+          continue;
+        }
+        if (operands.length === 0) {
+          say(`edit ${operation.id} ${operation.usage}`);
+          continue;
+        }
+        if (activePlan) {
+          say('Finish the reviewed plan with apply or discard before preparing another edit.');
+          continue;
+        }
+        const current = readSavedProjectHead(database, projectId);
+        if (current === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        let parsedEdit: ReturnType<typeof parseStudioEditArguments>;
+        try {
+          const optionNames = Array.from(
+            operation.usage.matchAll(/--([a-z][a-z-]*)/gu),
+            (match) => match[1]!,
+          );
+          parsedEdit = parseEditArguments(operands, optionNames);
+        } catch (error) {
+          say(
+            `Could not prepare edit: ${error instanceof Error ? error.message : 'Invalid arguments.'}`,
+          );
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleEditCommand(['prepare', operation.id, ...parsedEdit.positionals], {
+            ...parsedEdit.flags,
+            project: projectId,
+            sqlitePath: database,
+            expectedRevision: current.revision,
+            apply: false,
+            json: true,
+          }),
+        );
+        if (result.code !== 0) {
+          say(`Could not prepare edit: ${safeMessage(result.output)}`);
+          continue;
+        }
+        let plan: unknown;
+        try {
+          plan = JSON.parse(result.output);
+        } catch {
+          say('The edit plan could not be read. Prepare it again.');
+          continue;
+        }
+        if (
+          !isRecord(plan) ||
+          !isRecord(plan.operation) ||
+          typeof plan.requestKey !== 'string' ||
+          typeof plan.operationDigest !== 'string' ||
+          plan.baseRevision !== current.revision
+        ) {
+          say('The edit plan was incomplete. Prepare it again.');
+          continue;
+        }
+        activePlan = {
+          path: await savePlan(plan),
+          reference: plan.requestKey,
+          baseRevision: current.revision,
+          summary: operation.id,
+        };
+        say(`Reviewed plan ${plan.requestKey} · ${operation.id} · base ${current.revision}`);
+        for (const [field, value] of Object.entries(plan.operation)) {
+          if (field !== 'kind') say(`${field} ${JSON.stringify(value)}`);
+        }
+        say('Use apply to approve this exact edit or discard to remove the plan.');
         continue;
       }
       if (action === 'timeline') {
@@ -265,11 +382,7 @@ export async function handleStudioCommand(
           say('The prepared title plan was missing its durable reference; no change was made.');
           continue;
         }
-        const tmp = await mkdtemp(join(tmpdir(), 'joy-studio-'));
-        planDirectories.push(tmp);
-        const path = join(tmp, 'plan.json');
-        const json = JSON.stringify(parsed);
-        await writeFile(path, json, { encoding: 'utf8', flag: 'wx' });
+        const path = await savePlan(parsed);
         activePlan = {
           path,
           reference: parsed.requestKey,
@@ -284,7 +397,7 @@ export async function handleStudioCommand(
           .toLowerCase();
         if (choice !== 'apply') {
           if (choice === 'discard') {
-            await rm(tmp, { recursive: true, force: true });
+            await rm(join(path, '..'), { recursive: true, force: true });
             activePlan = undefined;
             say('Plan discarded; project unchanged.');
             continue;
@@ -299,13 +412,14 @@ export async function handleStudioCommand(
           say(`Save failed; selection retained for retry: ${applied.output}`);
           continue;
         }
-        lastApplied = true;
+        undoPlan = activePlan;
+        activePlan = undefined;
         head = readSavedProjectHead(database, projectId) ?? head;
         say(`Saved revision: ${head.revision}. ${applied.output || 'Native project updated.'}`);
         continue;
       }
       if (action === 'import') {
-        if (activePlan && !lastApplied) {
+        if (activePlan) {
           say('Finish the reviewed plan with apply or discard before importing another asset.');
           continue;
         }
@@ -358,7 +472,7 @@ export async function handleStudioCommand(
         continue;
       }
       if (action === 'place') {
-        if (activePlan && !lastApplied) {
+        if (activePlan) {
           say('Finish the reviewed plan with apply or discard before preparing another placement.');
           continue;
         }
@@ -463,17 +577,13 @@ export async function handleStudioCommand(
           say(`Could not prepare placement: ${safeMessage(prepared.output)}`);
           continue;
         }
-        const tmp = await mkdtemp(join(tmpdir(), 'joy-studio-'));
-        planDirectories.push(tmp);
-        const path = join(tmp, 'plan.json');
-        await writeFile(path, JSON.stringify(parsed), { encoding: 'utf8', flag: 'wx' });
+        const path = await savePlan(parsed);
         activePlan = {
           path,
           reference: parsed.requestKey,
           baseRevision: parsed.baseRevision,
           summary: `place ${selectedAsset.kind} ${selectedAsset.displayName} on ${track.name} at ${start}s for ${duration}s`,
         };
-        lastApplied = false;
         say(
           `Reviewed plan ${parsed.requestKey}: ${activePlan.summary}. Native base ${placementHead.revision}.`,
         );
@@ -483,7 +593,7 @@ export async function handleStudioCommand(
         continue;
       }
       if (action === 'apply') {
-        if (!activePlan || lastApplied) {
+        if (!activePlan) {
           say('There is no pending Studio plan to apply.');
           continue;
         }
@@ -507,13 +617,14 @@ export async function handleStudioCommand(
           say(`Save failed; the same reviewed plan remains available: ${applied.output}`);
           continue;
         }
-        lastApplied = true;
+        undoPlan = activePlan;
+        activePlan = undefined;
         head = readSavedProjectHead(database, projectId) ?? head;
         say(`Saved revision: ${head.revision}.`);
         continue;
       }
       if (action === 'discard') {
-        if (!activePlan || lastApplied) {
+        if (!activePlan) {
           say('There is no pending Studio plan to discard.');
           continue;
         }
@@ -523,8 +634,13 @@ export async function handleStudioCommand(
         continue;
       }
       if (action === 'undo') {
-        if (!activePlan || !lastApplied) {
-          say('There is no Studio title available to undo.');
+        if (activePlan) {
+          say('Discard the pending plan before undoing the last applied edit.');
+          continue;
+        }
+        const applied = undoPlan;
+        if (applied === undefined) {
+          say('There is no Studio edit available to undo.');
           continue;
         }
         const choice = (await ask('Undo the last Studio change? Type undo or keep: '))
@@ -534,21 +650,20 @@ export async function handleStudioCommand(
           say('Kept current project.');
           continue;
         }
-        say(`Undoing reviewed request ${activePlan.reference}.`);
+        say(`Undoing reviewed request ${applied.reference}.`);
         const current = readSavedProjectHead(database, projectId);
         if (current === undefined || current.revision !== head.revision) {
           say('The saved project changed after this Studio edit; undo is unavailable.');
           continue;
         }
         const result = captureConsole(() =>
-          handleEditCommand(['undo', activePlan!.path], { ...baseFlags, apply: true }),
+          handleEditCommand(['undo', applied.path], { ...baseFlags, apply: true }),
         );
         if (result.code !== 0) {
           say(`Undo failed; selection retained: ${result.output}`);
           continue;
         }
-        lastApplied = false;
-        activePlan = undefined;
+        undoPlan = undefined;
         head = readSavedProjectHead(database, projectId) ?? head;
         say(
           `Undo saved at revision ${head.revision}. ${result.output || 'The previous project state was restored.'}`,
@@ -663,6 +778,7 @@ function resolveAction(
   history: readonly string[],
 ): Action | undefined {
   const normalized = value.toLowerCase();
+  if (/^edit\s/u.test(normalized)) return 'edit';
   if (normalized === '/history') {
     say(history.length ? `Recent: ${history.slice(-8).join(' · ')}` : 'No actions yet.');
     return 'help';
@@ -681,6 +797,30 @@ function resolveAction(
     q: 'quit',
   };
   return aliases[normalized] ?? ACTIONS.find((action) => action === normalized);
+}
+
+function studioEditTokens(line: string): string[] | undefined {
+  const tokens: string[] = [];
+  let token: string | undefined;
+  let quote: '"' | "'" | undefined;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (quote !== undefined) {
+      if (char === quote) quote = undefined;
+      else if (char === '\\' && (line[index + 1] === quote || line[index + 1] === '\\')) {
+        token = (token ?? '') + line[++index];
+      } else token = (token ?? '') + char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      token ??= '';
+    } else if (/\s/u.test(char)) {
+      if (token !== undefined) tokens.push(token);
+      token = undefined;
+    } else token = (token ?? '') + char;
+  }
+  if (quote !== undefined) return undefined;
+  if (token !== undefined) tokens.push(token);
+  return tokens;
 }
 
 function showSavedQuery(

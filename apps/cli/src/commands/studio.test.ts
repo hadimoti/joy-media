@@ -8,10 +8,10 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CliFlags } from '../cli.js';
+import { parseStudioEditArguments, type CliFlags } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
 import * as monitor from './monitor-frame.js';
-import { handleStudioCommand } from './studio.js';
+import { handleStudioCommand as runStudio, type StudioIo } from './studio.js';
 import * as render from './render-encode.js';
 
 const projectId = 'tty-studio-fixture';
@@ -146,6 +146,10 @@ function streams(lines: string | undefined, tty: boolean) {
   return { input, output, text: () => chunks.join('') };
 }
 
+function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Promise<number> {
+  return runStudio(args, flags, parseStudioEditArguments, io);
+}
+
 describe('joy-media studio', () => {
   it('inspects the saved timeline and track statuses through the interactive local query', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-'));
@@ -190,6 +194,71 @@ describe('joy-media studio', () => {
     expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
     expect(io.text()).toMatch(/Could not inspect saved timeline: No\s+track matches the query\./u);
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
+  it('discovers a prepared native edit, shows the quoted Unicode intent and uses exact Apply and Undo', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-prepared-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const initial = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    const original = store.readHead(projectId)!;
+    store.close();
+    const io = streams(undefined, true);
+    const running = handleStudioCommand([], flags(database), io);
+    io.input.write('edit\nedit timeline.addTrack audio "Voz سلام" --track comments\n');
+    await vi.waitFor(() => expect(io.text()).toContain('Reviewed plan'));
+    const printed = io.text().replace(/\s+/gu, ' ');
+    expect(printed).toContain('timeline.addTrack <visual|audio> <name> --track <new-track-id>');
+    expect(printed).toContain('name "Voz سلام"');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(initial.resultingRevision);
+    io.input.write('apply\napply\n');
+    await vi.waitFor(() => {
+      expect(
+        readSavedProjectHead(database, projectId)?.bundle.timeline.compositions.root?.tracks.at(-1),
+      ).toMatchObject({ id: 'comments', family: 'audio', name: 'Voz سلام' });
+    });
+    io.input.end(
+      'edit timeline.addTrack visual "Discard me" --track discarded\ndiscard\nundo\nundo\nquit\n',
+    );
+    expect(await running, io.text()).toBe(0);
+    expect(io.text()).toContain('Plan discarded; project unchanged.');
+    expect(io.text()).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(original.bundle);
+  });
+
+  it('rejects project and approval flags and malformed quotes from the Studio edit line', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-edit-scope-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const original = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(
+      'edit timeline.addTrack audio Narration --track comments --project another\n' +
+        'edit timeline.addTrack audio Narration --track comments --apply\n' +
+        'edit timeline.addTrack audio "Unfinished\napply\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('Unknown option --project');
+    expect(output).toContain('Unknown option --apply');
+    expect(output).toContain('Close the quote');
+    expect(output).toContain('There is no pending Studio plan to apply.');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(original.resultingRevision);
   });
 
   it('refuses piped execution without changing the local project', async () => {
