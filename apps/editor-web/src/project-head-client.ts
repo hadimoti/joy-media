@@ -72,6 +72,9 @@ export type ProjectHeadReceiptConfirmation = (
   request: ProjectHeadWriteRequest,
   receipt: ProjectHeadReceipt,
 ) => boolean | Promise<boolean>;
+export type ProjectHeadReplayPreflight = (
+  request: ProjectHeadWriteRequest,
+) => boolean | Promise<boolean>;
 
 export interface ProjectHeadClientOptions {
   readonly transport: ProjectHeadTransport;
@@ -226,6 +229,7 @@ export class ProjectHeadClient {
     projectId: string,
     shouldDispatch: ProjectHeadDispatchGuard = () => true,
     confirmReceipt?: ProjectHeadReceiptConfirmation,
+    beforeReplay?: ProjectHeadReplayPreflight,
   ): Promise<ProjectHeadDetailedOutcome> {
     if (!isProjectHeadProjectId(projectId)) {
       return Promise.resolve({ result: { kind: 'local-error' } });
@@ -241,6 +245,13 @@ export class ProjectHeadClient {
       if (!isStoredRequest(bytes, projectId))
         return { result: { kind: 'pending', reason: 'invalid-response' } };
       const request = JSON.parse(bytes) as ProjectHeadWriteRequest;
+      if (beforeReplay !== undefined) {
+        try {
+          if (!(await beforeReplay(request))) return { request, result: { kind: 'cancelled' } };
+        } catch {
+          return { request, result: { kind: 'cancelled' } };
+        }
+      }
       return {
         request,
         result: await this.#send(projectId, bytes, shouldDispatch, confirmReceipt),

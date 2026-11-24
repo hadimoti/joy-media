@@ -5,6 +5,7 @@ import type {
   ProjectHeadDetailedOutcome,
   ProjectHeadDispatchGuard,
   ProjectHeadReceiptConfirmation,
+  ProjectHeadReplayPreflight,
   ProjectHeadReadResult,
   ProjectHeadSaveResult,
   ProjectHeadWriteRequest,
@@ -32,6 +33,7 @@ export interface ProjectHeadLifecycleClient {
     projectId: string,
     shouldDispatch?: ProjectHeadDispatchGuard,
     confirmReceipt?: ProjectHeadReceiptConfirmation,
+    beforeReplay?: ProjectHeadReplayPreflight,
   ): Promise<ProjectHeadDetailedOutcome>;
 }
 
@@ -100,6 +102,11 @@ interface ProjectHeadWitness {
   readonly bundleSha256: string;
 }
 
+type ProjectHeadWitnessRead =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'valid'; readonly witness: ProjectHeadWitness };
+
 interface ActiveBinding {
   readonly entry: ProjectCatalogEntry;
   readonly generation: number;
@@ -135,6 +142,69 @@ export class ProjectHeadLifecycle {
 
     // Settle any exact prior write before consulting current native authority.
     let pending: ProjectHeadDetailedOutcome;
+    let replayBlockReason:
+      | 'head-read'
+      | 'invalid-head'
+      | 'marker-storage'
+      | 'head-missing-with-witness'
+      | 'legacy-authority-unconfirmed'
+      | undefined;
+    const replayPreflight: ProjectHeadReplayPreflight = async (request) => {
+      if (!this.#requestIsInScope(entry, request, generation, isWriterCurrent)) {
+        replayBlockReason = 'invalid-head';
+        return false;
+      }
+      if (request.expectedRevision !== null) return true;
+      let current: ProjectHeadReadResult;
+      try {
+        current = await this.options.client.get(projectId);
+      } catch {
+        replayBlockReason = 'head-read';
+        return false;
+      }
+      if (!this.#writerIsCurrent(generation, isWriterCurrent)) return false;
+      if (current.kind === 'found') {
+        if (
+          current.projectId !== projectId ||
+          !isProjectHeadBundle(current.bundle) ||
+          !bundleMatchesCatalog(entry, current.bundle) ||
+          !isRevision(current.revision)
+        ) {
+          replayBlockReason = 'invalid-head';
+          return false;
+        }
+        return true;
+      }
+      if (current.kind === 'error') {
+        replayBlockReason = 'head-read';
+        return false;
+      }
+      let marker: ProjectHeadWitnessRead;
+      try {
+        marker = this.#readWitness(projectId);
+      } catch {
+        replayBlockReason = 'marker-storage';
+        return false;
+      }
+      if (marker.kind !== 'absent') {
+        replayBlockReason = 'head-missing-with-witness';
+        return false;
+      }
+      let allowed = false;
+      try {
+        allowed =
+          this.options.canPromoteLegacy !== undefined &&
+          (await this.options.canPromoteLegacy(entry, request.bundle));
+      } catch {
+        allowed = false;
+      }
+      if (!this.#writerIsCurrent(generation, isWriterCurrent)) return false;
+      if (!allowed) {
+        replayBlockReason = 'legacy-authority-unconfirmed';
+        return false;
+      }
+      return this.#writerIsCurrent(generation, isWriterCurrent);
+    };
     try {
       pending = await this.options.client.resumePendingWithRequest(
         projectId,
@@ -155,6 +225,7 @@ export class ProjectHeadLifecycle {
           });
           return true;
         },
+        replayPreflight,
       );
     } catch {
       return { kind: 'error', projectId, reason: 'head-read' };
@@ -162,6 +233,15 @@ export class ProjectHeadLifecycle {
     if (!this.#writerIsCurrent(generation, isWriterCurrent))
       return this.#cancelled(projectId, generation);
     if (pending.result.kind !== 'nothing-pending') {
+      if (pending.result.kind === 'cancelled' && replayBlockReason !== undefined) {
+        this.#active.mode = 'recovery';
+        if (
+          replayBlockReason === 'head-missing-with-witness' ||
+          replayBlockReason === 'legacy-authority-unconfirmed'
+        )
+          return { kind: 'legacy-recovery', projectId, reason: replayBlockReason };
+        return { kind: 'error', projectId, reason: replayBlockReason };
+      }
       if (pending.result.kind === 'stale' && pending.request !== undefined) {
         if (
           !isProjectHeadBundle(pending.request.bundle) ||
@@ -611,13 +691,7 @@ export class ProjectHeadLifecycle {
     return { kind: 'promoted', projectId, revision: outcome.result.receipt.resultingRevision };
   }
 
-  #readWitness(projectId: string):
-    | { readonly kind: 'absent' }
-    | { readonly kind: 'invalid' }
-    | {
-        readonly kind: 'valid';
-        readonly witness: ProjectHeadWitness;
-      } {
+  #readWitness(projectId: string): ProjectHeadWitnessRead {
     const raw = this.options.storage.getItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${projectId}`);
     if (raw === null) return { kind: 'absent' };
     if (new TextEncoder().encode(raw).byteLength > MAX_BINDING_MARKER_BYTES)

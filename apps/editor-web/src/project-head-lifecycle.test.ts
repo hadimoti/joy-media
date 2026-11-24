@@ -12,6 +12,7 @@ import type {
   ProjectHeadDispatchGuard,
   ProjectHeadReadResult,
   ProjectHeadReceiptConfirmation,
+  ProjectHeadReplayPreflight,
   ProjectHeadSaveResult,
   ProjectHeadWriteRequest,
 } from './project-head-client.js';
@@ -126,8 +127,15 @@ class FakeClient implements ProjectHeadLifecycleClient {
     _projectId: string,
     shouldDispatch: ProjectHeadDispatchGuard = () => true,
     confirmReceipt?: ProjectHeadReceiptConfirmation,
+    beforeReplay?: ProjectHeadReplayPreflight,
   ) {
     this.events.push('resume');
+    if (
+      this.pending.request !== undefined &&
+      beforeReplay !== undefined &&
+      !(await beforeReplay(this.pending.request))
+    )
+      return { request: this.pending.request, result: { kind: 'cancelled' as const } };
     if (this.pending.request !== undefined && !shouldDispatch(this.pending.request))
       return { request: this.pending.request, result: { kind: 'cancelled' as const } };
     if (
@@ -332,7 +340,37 @@ describe('DesktopProjectHeadLifecycle', () => {
       baseRevision: 'revision-1',
       headRevision: 'revision-1',
     });
+    expect(client.events).toEqual(['resume', 'get', 'get']);
+  });
+
+  it('does not replay an uncommitted null-base request after legacy authority changes', async () => {
+    const project = entry();
+    const staged = bundle(project, 'Staged first version');
+    const currentLegacy = bundle(project, 'Newer legacy version');
+    const client = new FakeClient();
+    const request = client.request({
+      projectId: project.id,
+      expectedRevision: null,
+      bundle: staged,
+      policyDigest: 'policy-v1',
+      operationDigest: 'editor-save-v1',
+    });
+    client.pending = { request, result: { kind: 'pending', reason: 'transport' } };
+    client.head = missing(project.id);
+    const approved: ProjectDocumentBundle[] = [];
+    const { controller } = lifecycle(client, new MemoryStorage(), (_entry, candidate) => {
+      approved.push(candidate);
+      return JSON.stringify(candidate) === JSON.stringify(currentLegacy);
+    });
+    await expect(controller.open(project, () => currentLegacy)).resolves.toEqual({
+      kind: 'legacy-recovery',
+      projectId: project.id,
+      reason: 'legacy-authority-unconfirmed',
+    });
+    expect(approved).toEqual([staged]);
     expect(client.events).toEqual(['resume', 'get']);
+    expect(client.pending.request).toEqual(request);
+    expect(client.saves).toHaveLength(0);
   });
 
   it('opens both current and local recovery payloads after a pending CAS becomes stale', async () => {
@@ -473,8 +511,8 @@ describe('DesktopProjectHeadLifecycle', () => {
     client.head = found(project.id, 'saved-revision', bundle(project, 'Staged'));
     const { controller } = lifecycle(client);
     await expect(controller.open(project, () => bundle(project, 'Staged'))).resolves.toMatchObject({
-      kind: 'pending',
-      result: { kind: 'cancelled' },
+      kind: 'error',
+      reason: 'invalid-head',
     });
     expect(client.events).toEqual(['resume']);
     expect(client.saves).toHaveLength(0);

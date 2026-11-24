@@ -278,6 +278,43 @@ describe('ProjectHeadClient', () => {
     expect(sends).toBe(0);
   });
 
+  it('preserves exact pending bytes when replay preflight declines authority', async () => {
+    const store = memoryStore();
+    const first = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        throw new Error('offline');
+      }),
+      createRequestKey: () => 'request-preflight',
+    });
+    await first.save({
+      projectId: 'catalog-preflight',
+      expectedRevision: null,
+      bundle: bundle('Frozen legacy'),
+      policyDigest: 'policy-v1',
+      operationDigest: 'op-v1',
+    });
+    const original = store.values.get('catalog-preflight');
+    let sends = 0;
+    const restarted = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        sends += 1;
+        return {};
+      }),
+    });
+    const outcome = await restarted.resumePendingWithRequest(
+      'catalog-preflight',
+      () => true,
+      undefined,
+      async (request) => request.expectedRevision !== null,
+    );
+    expect(outcome.result).toEqual({ kind: 'cancelled' });
+    expect(outcome.request?.requestKey).toBe('request-preflight');
+    expect(store.values.get('catalog-preflight')).toBe(original);
+    expect(sends).toBe(0);
+  });
+
   it('queues writes per project in call order and freezes each bundle before awaiting', async () => {
     const store = memoryStore();
     const order: string[] = [];
