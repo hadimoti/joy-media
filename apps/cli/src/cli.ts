@@ -40,6 +40,7 @@ import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
 
 import { handleRenderEncodeCommand } from './commands/render-encode.js';
+import { handleStudioCommand } from './commands/studio.js';
 
 export interface CliFlags {
   machine?: { readonly editPlan?: unknown; readonly signal: AbortSignal };
@@ -153,6 +154,18 @@ interface CommandHelp {
 }
 
 const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
+  studio: {
+    summary: 'Model-free interactive local project editor',
+    usage: 'joy-media studio --project <catalog-id>',
+    subcommands: [
+      ['title', 'Prepare, review, and explicitly apply a clean title'],
+      ['undo', 'Undo the last Studio title edit'],
+      ['encode', 'Encode a verified local MP4'],
+      ['/help, /search, /history, quit', 'Browse actions and session history'],
+    ],
+    options: [['--project, -p <catalog-id>', 'Saved native project (required)']],
+    notes: ['Interactive terminal required. No provider, model, credential, or network access.'],
+  },
   agent: {
     summary: 'Full-power Joy Agent AI editing commands',
     usage: 'joy-media agent <subcommand> [options]',
@@ -355,6 +368,9 @@ export function printHelp(): void {
   printBanner();
   console.log(`  ${c('Usage:', 'bold')} joy-media <command> [subcommand] [options]\n`);
   console.log(`  ${c('Commands:', 'bold')}`);
+  console.log(
+    `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
+  );
   console.log(
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
@@ -692,6 +708,8 @@ async function dispatchParsed(
         return await handleOperationsCommand(subArgs, flags);
       case 'edit':
         return handleEditCommand(subArgs, flags);
+      case 'studio':
+        return await handleStudioCommand(subArgs, flags);
       case 'project':
         return await handleProjectCommand(subArgs, flags);
       case 'timeline':
