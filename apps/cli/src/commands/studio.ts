@@ -8,11 +8,22 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
+import { handleAssetsImport } from './assets-import.js';
 import { handleEditCommand } from './edit-cmd.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
-const ACTIONS = ['title', 'apply', 'discard', 'undo', 'encode', 'help', 'quit'] as const;
+const ACTIONS = [
+  'title',
+  'import',
+  'place',
+  'apply',
+  'discard',
+  'undo',
+  'encode',
+  'help',
+  'quit',
+] as const;
 type Action = (typeof ACTIONS)[number];
 
 export interface StudioIo {
@@ -109,7 +120,15 @@ export async function handleStudioCommand(
     }
     return next;
   };
-  let activePlan: { readonly path: string; readonly reference: string } | undefined;
+  let activePlan:
+    | {
+        readonly path: string;
+        readonly reference: string;
+        readonly baseRevision: string;
+        readonly summary: string;
+      }
+    | undefined;
+  let importedAssetId: string | undefined;
   let lastApplied = false;
   const planDirectories: string[] = [];
   const history: string[] = [];
@@ -145,7 +164,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; apply / discard — handle a retained plan; undo — undo; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import a local PCM WAV; place — review a placement for an imported WAV; apply / discard — handle the reviewed plan; undo — undo; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -197,7 +216,12 @@ export async function handleStudioCommand(
         const path = join(tmp, 'plan.json');
         const json = JSON.stringify(parsed);
         await writeFile(path, json, { encoding: 'utf8', flag: 'wx' });
-        activePlan = { path, reference: parsed.requestKey };
+        activePlan = {
+          path,
+          reference: parsed.requestKey,
+          baseRevision: parsed.baseRevision,
+          summary: `add title “${content}” at ${start}s for ${duration}s`,
+        };
         say(
           `Reviewed plan ${parsed.requestKey}: add title “${content}” at ${start}s for ${duration}s. Native base ${parsed.baseRevision}.`,
         );
@@ -226,6 +250,142 @@ export async function handleStudioCommand(
         say(`Saved revision: ${head.revision}. ${applied.output || 'Native project updated.'}`);
         continue;
       }
+      if (action === 'import') {
+        if (activePlan && !lastApplied) {
+          say('Finish the reviewed plan with apply or discard before importing another asset.');
+          continue;
+        }
+        const source = (await ask('Local PCM WAV path (quotes optional): '))?.trim();
+        if (!source) {
+          say('Import cancelled.');
+          continue;
+        }
+        const importBaseRevision = head.revision;
+        const imported = await captureConsoleAsync(() =>
+          handleAssetsImport(['import', unquotePath(source)], {
+            ...baseFlags,
+            expectedRevision: importBaseRevision,
+            json: true,
+          }),
+        );
+        let receipt: unknown;
+        try {
+          receipt = JSON.parse(imported.output);
+        } catch {
+          say(`Import failed safely: ${safeMessage(imported.output)}`);
+          continue;
+        }
+        if (
+          imported.code !== 0 ||
+          !isRecord(receipt) ||
+          receipt.kind !== 'asset-imported' ||
+          receipt.projectId !== projectId ||
+          receipt.mediaKind !== 'audio' ||
+          typeof receipt.assetId !== 'string' ||
+          typeof receipt.revision !== 'string'
+        ) {
+          say(`Import failed safely: ${safeMessage(imported.output)}`);
+          continue;
+        }
+        const refreshed = readSavedProjectHead(database, projectId);
+        if (
+          refreshed === undefined ||
+          refreshed.revision !== receipt.revision ||
+          refreshed.bundle.visual.assets[receipt.assetId]?.kind !== 'audio'
+        ) {
+          say('The project changed during import. Refresh the project and retry.');
+          continue;
+        }
+        head = refreshed;
+        importedAssetId = receipt.assetId;
+        say(`Imported PCM WAV ${String(receipt.displayName ?? '')} as ${importedAssetId}.`);
+        say(`Saved revision: ${head.revision}. Type place to review a timeline placement.`);
+        continue;
+      }
+      if (action === 'place') {
+        if (activePlan && !lastApplied) {
+          say('Finish the reviewed plan with apply or discard before preparing another placement.');
+          continue;
+        }
+        const audioAssets = Object.values(head.bundle.visual.assets).filter(
+          (asset) => asset.kind === 'audio',
+        );
+        if (audioAssets.length === 0) {
+          say('Import a PCM WAV first with import.');
+          continue;
+        }
+        const asset =
+          importedAssetId === undefined ? undefined : head.bundle.visual.assets[importedAssetId];
+        const selectedAsset = asset?.kind === 'audio' ? asset : audioAssets.at(-1)!;
+        const root = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+        const audioTracks = root?.tracks.filter((track) => track.family === 'audio') ?? [];
+        if (audioTracks.length === 0) {
+          say('This project has no audio track. Add an audio track in Desktop, then retry place.');
+          continue;
+        }
+        say(`Audio asset: ${selectedAsset.displayName} (${selectedAsset.id}).`);
+        audioTracks.forEach((track, index) => say(`${index + 1}. ${track.name} (${track.id})`));
+        const trackChoice = (await ask('Audio track number: '))?.trim();
+        const track = /^\d+$/u.test(trackChoice ?? '')
+          ? audioTracks[Number(trackChoice) - 1]
+          : audioTracks.find((candidate) => candidate.id === trackChoice);
+        if (!track) {
+          say('No audio track selected; project unchanged.');
+          continue;
+        }
+        const start = (await ask('Start time in seconds [0]: '))?.trim() || '0';
+        const naturalDuration =
+          typeof selectedAsset.descriptor?.durationUs === 'number'
+            ? String(selectedAsset.descriptor.durationUs / 1_000_000)
+            : '3';
+        const duration =
+          (await ask(`Duration in seconds [${naturalDuration}]: `))?.trim() || naturalDuration;
+        const prepared = captureConsole(() =>
+          handleEditCommand(['prepare', 'timeline.insertExistingAsset'], {
+            ...baseFlags,
+            asset: selectedAsset.id,
+            track: track.id,
+            start: Number(start),
+            duration: Number(duration),
+            apply: false,
+          }),
+        );
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(prepared.output);
+        } catch {
+          say(`Could not prepare placement: ${safeMessage(prepared.output)}`);
+          continue;
+        }
+        if (
+          prepared.code !== 0 ||
+          !isRecord(parsed) ||
+          typeof parsed.requestKey !== 'string' ||
+          typeof parsed.operationDigest !== 'string' ||
+          parsed.baseRevision !== head.revision
+        ) {
+          say(`Could not prepare placement: ${safeMessage(prepared.output)}`);
+          continue;
+        }
+        const tmp = await mkdtemp(join(tmpdir(), 'joy-studio-'));
+        planDirectories.push(tmp);
+        const path = join(tmp, 'plan.json');
+        await writeFile(path, JSON.stringify(parsed), { encoding: 'utf8', flag: 'wx' });
+        activePlan = {
+          path,
+          reference: parsed.requestKey,
+          baseRevision: parsed.baseRevision,
+          summary: `place ${selectedAsset.displayName} on ${track.name} at ${start}s for ${duration}s`,
+        };
+        lastApplied = false;
+        say(
+          `Reviewed plan ${parsed.requestKey}: ${activePlan.summary}. Native base ${head.revision}.`,
+        );
+        say(
+          'Use apply to save this reviewed placement or discard to leave the timeline unchanged.',
+        );
+        continue;
+      }
       if (action === 'apply') {
         if (!activePlan || lastApplied) {
           say('There is no pending Studio plan to apply.');
@@ -238,7 +398,12 @@ export async function handleStudioCommand(
           say('Retained plan was not applied.');
           continue;
         }
-        say(`Applying reviewed request ${activePlan.reference}.`);
+        const current = readSavedProjectHead(database, projectId);
+        if (current === undefined || current.revision !== activePlan.baseRevision) {
+          say('This reviewed plan is stale. Discard it and prepare a fresh plan.');
+          continue;
+        }
+        say(`Applying reviewed request ${activePlan.reference}: ${activePlan.summary}.`);
         const applied = captureConsole(() =>
           handleEditCommand(['apply', activePlan!.path], { ...baseFlags, apply: true }),
         );
@@ -266,7 +431,7 @@ export async function handleStudioCommand(
           say('There is no Studio title available to undo.');
           continue;
         }
-        const choice = (await ask('Undo the last Studio title? Type undo or keep: '))
+        const choice = (await ask('Undo the last Studio change? Type undo or keep: '))
           ?.trim()
           .toLowerCase();
         if (choice !== 'undo') {
@@ -274,6 +439,11 @@ export async function handleStudioCommand(
           continue;
         }
         say(`Undoing reviewed request ${activePlan.reference}.`);
+        const current = readSavedProjectHead(database, projectId);
+        if (current === undefined || current.revision !== head.revision) {
+          say('The saved project changed after this Studio edit; undo is unavailable.');
+          continue;
+        }
         const result = captureConsole(() =>
           handleEditCommand(['undo', activePlan!.path], { ...baseFlags, apply: true }),
         );
@@ -452,4 +622,41 @@ function captureConsole(operation: () => number): { code: number; output: string
     console.log = original;
     process.stdout.write = originalWrite;
   }
+}
+
+async function captureConsoleAsync(
+  operation: () => Promise<number>,
+): Promise<{ code: number; output: string }> {
+  const original = console.log;
+  const originalWrite = process.stdout.write;
+  const lines: string[] = [];
+  console.log = (...values: unknown[]) => lines.push(values.map(String).join(' '));
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write;
+  try {
+    return { code: await operation(), output: lines.join('\n') };
+  } finally {
+    console.log = original;
+    process.stdout.write = originalWrite;
+  }
+}
+
+function unquotePath(value: string): string {
+  return value.length >= 2 && value.startsWith('"') && value.endsWith('"')
+    ? value.slice(1, -1)
+    : value;
+}
+
+function safeMessage(value: string): string {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (isRecord(parsed) && typeof parsed.message === 'string') return parsed.message.slice(0, 300);
+    if (isRecord(parsed) && isRecord(parsed.error) && typeof parsed.error.message === 'string')
+      return parsed.error.message.slice(0, 300);
+  } catch {
+    // Native handlers normally return a structured message; use a fixed fallback otherwise.
+  }
+  return 'local validation failed';
 }

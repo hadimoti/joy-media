@@ -1,5 +1,5 @@
 import { PassThrough, Writable } from 'node:stream';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -38,7 +38,18 @@ function bundle(): ProjectDocumentBundle {
           height: 1080,
           frameRate: { num: 30, den: 1 },
           durationUs: 10_000_000,
-          tracks: [],
+          tracks: [
+            {
+              id: 'audio-track',
+              kind: 'video',
+              family: 'audio',
+              name: 'Audio',
+              order: 0,
+              enabled: true,
+              locked: false,
+              clips: [],
+            },
+          ],
         },
       },
     },
@@ -76,6 +87,26 @@ function flags(sqlitePath: string): CliFlags {
     'media-engine': false,
     oauth: false,
   };
+}
+
+function pcmWave(): Buffer {
+  const samples = 1600;
+  const dataBytes = samples * 2;
+  const wav = Buffer.alloc(44 + dataBytes);
+  wav.write('RIFF', 0, 'ascii');
+  wav.writeUInt32LE(36 + dataBytes, 4);
+  wav.write('WAVE', 8, 'ascii');
+  wav.write('fmt ', 12, 'ascii');
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24);
+  wav.writeUInt32LE(16000, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write('data', 36, 'ascii');
+  wav.writeUInt32LE(dataBytes, 40);
+  return wav;
 }
 
 function streams(lines: string | undefined, tty: boolean) {
@@ -219,6 +250,42 @@ describe('joy-media studio', () => {
     expect(io.text()).toContain('Studio closed.');
   });
 
+  it('imports a spaced PCM WAV, reviews an existing-asset placement, applies and undoes it', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-audio-'));
+    const database = join(profile, 'projects.sqlite3');
+    const source = join(profile, 'voice memo with spaces.wav');
+    writeFileSync(source, pcmWave());
+    const store = new SqliteProjectHeadStore(database);
+    const initial = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(
+      `import\n"${source}"\nplace\n1\n0\n\napply\napply\nundo\nundo\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+
+    const saved = readSavedProjectHead(database, projectId)!;
+    expect(saved.revision).not.toBe(initial.resultingRevision);
+    expect(Object.values(saved.bundle.visual.assets)).toEqual([
+      expect.objectContaining({ kind: 'audio', displayName: 'voice memo with spaces.wav' }),
+    ]);
+    expect(saved.bundle.timeline.compositions.root?.tracks[0]?.clips).toHaveLength(0);
+    expect(io.text()).toContain('Imported PCM WAV');
+    expect(io.text()).toMatch(/voice memo with\s+spaces\.wav/u);
+    expect(io.text()).toContain('Reviewed plan');
+    expect(io.text()).toMatch(/place voice memo with spaces\.wav on\s+Audio at 0s/u);
+    expect(io.text()).toMatch(/Use apply to save this reviewed\s+placement/u);
+    expect(io.text()).toContain('Undo saved at revision');
+  });
+
   it.each([40, 80, 120])(
     'keeps the project header within %i terminal columns without ANSI color',
     async (columns) => {
@@ -238,6 +305,8 @@ describe('joy-media studio', () => {
       io.output.columns = columns;
       expect(io.output.columns).toBe(columns);
       expect(await handleStudioCommand([], flags(database), io)).toBe(0);
+      expect(io.text()).toContain('import — import a local PCM WAV');
+      expect(io.text()).toMatch(/place —\s+review a placement/u);
       const borderLines = io
         .text()
         .split(/\r?\n/u)
