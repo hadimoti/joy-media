@@ -1,5 +1,10 @@
 import { applyTransaction, type AudioState, type CommandTransaction } from '@joy-media/commands';
 import type { JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
+import {
+  CLASSIC_CAPTION_ASSET_ID,
+  CLASSIC_CAPTION_KIND_MAP_KEY,
+  CLASSIC_CLIP_OBJECT_MAP_KEY,
+} from '@joy-media/project-schema';
 import { removeClipPropertyAnimations } from '@joy-media/property-system';
 import { buildDerivedClipPresentation } from './speed-ramp.js';
 import { updateUniversalTimelineForTransaction } from './universal-placement.js';
@@ -14,6 +19,92 @@ function findClip(project: SpikeProject, clipId: string) {
     .flatMap((composition) => composition.tracks)
     .flatMap((track) => track.clips)
     .find((clip) => clip.id === clipId);
+}
+
+function recordString(value: unknown, key: string): string | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const entry = (value as Record<string, unknown>)[key];
+  return typeof entry === 'string' ? entry : undefined;
+}
+
+/** Keeps the saved caption cue clip aligned with its exact Classic CC lane move. */
+function moveClassicCaptionPlacement(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  payload: Extract<
+    CommandTransaction['commands'][number],
+    { type: 'timeline.moveClip' }
+  >['payload'],
+): JoyProjectV1 {
+  const composition = timeline.compositions[payload.compositionId];
+  const track = composition?.tracks.find((candidate) => candidate.id === payload.trackId);
+  const clip = track?.clips.find((candidate) => candidate.id === payload.clipId);
+  if (recordString(project.pluginData[CLASSIC_CAPTION_KIND_MAP_KEY], payload.clipId) !== 'caption')
+    return project;
+  if (clip === undefined)
+    throw new RangeError('Classic CC move does not match its saved caption placement.');
+
+  const projectComposition = project.compositions[project.rootCompositionId];
+  const visualTracks =
+    projectComposition?.tracks.filter((candidate) => candidate.kind === 'caption') ?? [];
+  const visualMatches = visualTracks.flatMap((candidate) =>
+    candidate.clips
+      .filter((candidateClip) => candidateClip.id === clip.id)
+      .map((candidateClip) => ({ track: candidate, clip: candidateClip })),
+  );
+  const documentId = project.universalTimeline?.items.find((item) => item.id === clip.id)?.source;
+  const controllerId = recordString(project.pluginData[CLASSIC_CLIP_OBJECT_MAP_KEY], clip.id);
+  const controller = controllerId === undefined ? undefined : project.visualObjects[controllerId];
+  const visual = visualMatches.length === 1 ? visualMatches[0] : undefined;
+  const universal = project.universalTimeline?.items.filter((item) => item.id === clip.id) ?? [];
+  const boundItem = universal.length === 1 ? universal[0] : undefined;
+  const boundDocumentId = boundItem?.source.kind === 'caption' ? boundItem.source.id : undefined;
+  if (
+    payload.compositionId !== timeline.rootCompositionId ||
+    payload.compositionId !== project.rootCompositionId ||
+    track?.family !== 'visual' ||
+    clip.kind !== 'video' ||
+    clip.assetId !== CLASSIC_CAPTION_ASSET_ID ||
+    visual?.clip.kind !== 'caption' ||
+    visual.clip.captionDocumentId !== boundDocumentId ||
+    visual.clip.startUs !== clip.startUs ||
+    visual.clip.durationUs !== clip.durationUs ||
+    !project.captionDocuments[boundDocumentId ?? ''] ||
+    controller?.kind !== 'null' ||
+    controller.assetId !== CLASSIC_CAPTION_ASSET_ID ||
+    controllerId === undefined ||
+    boundItem?.compositionId !== payload.compositionId ||
+    boundItem.trackId !== payload.trackId ||
+    boundItem.startUs !== clip.startUs ||
+    boundItem.durationUs !== clip.durationUs ||
+    documentId?.kind !== 'caption' ||
+    documentId.id !== boundDocumentId
+  ) {
+    throw new RangeError('Classic CC move does not match its saved caption placement.');
+  }
+
+  return {
+    ...project,
+    compositions: {
+      ...project.compositions,
+      [projectComposition!.id]: {
+        ...projectComposition!,
+        tracks: projectComposition!.tracks.map((candidate) =>
+          candidate.id !== visual.track.id
+            ? candidate
+            : {
+                ...candidate,
+                clips: candidate.clips.map((candidateClip) =>
+                  candidateClip.id === clip.id
+                    ? { ...candidateClip, startUs: payload.newStartUs }
+                    : candidateClip,
+                ),
+              },
+        ),
+      },
+    },
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 /** Applies the same derived-document/universal-placement preparation as the human timeline bus. */
@@ -74,6 +165,13 @@ export function prepareTimelinePresentation(
       }
       case 'timeline.removeClip':
         preparedProject = removeClipPropertyAnimations(preparedProject, command.payload.clipId);
+        break;
+      case 'timeline.moveClip':
+        preparedProject = moveClassicCaptionPlacement(
+          preparedProject,
+          scratchTimeline,
+          command.payload,
+        );
         break;
       default:
         break;

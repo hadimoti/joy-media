@@ -1,5 +1,9 @@
-import type { CommandTransaction } from '@joy-media/commands';
-import { validateUniversalTimelineDocument } from '@joy-media/project-schema';
+import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
+import {
+  addClassicCaptionTimelinePlacement,
+  validateUniversalTimelineDocument,
+} from '@joy-media/project-schema';
+import { captionCuesAt } from '@joy-media/captions-core';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -291,5 +295,141 @@ describe('shared timeline presentation preparation', () => {
     );
     expect(validateUniversalTimelineDocument(splitDerived.project.universalTimeline!)).toEqual([]);
     expect(readClipObjectMap(splitDerived.project)['intro-right-right']).toBe('intro-title');
+  });
+
+  it('moves the matching v1 caption clip with its Desktop Classic CC placement', () => {
+    const source = {
+      ...INITIAL_EDITOR_PROJECT,
+      captionDocuments: {
+        captions: {
+          id: 'captions',
+          language: 'en-US',
+          direction: 'auto' as const,
+          speakers: [],
+          words: {
+            word: { id: 'word', text: 'hello', startUs: 500_000, endUs: 1_000_000 },
+          },
+          segments: [{ id: 'segment', startUs: 500_000, endUs: 1_000_000, wordIds: ['word'] }],
+        },
+      },
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: {
+          ...INITIAL_EDITOR_PROJECT.compositions.root!,
+          tracks: [
+            ...INITIAL_EDITOR_PROJECT.compositions.root!.tracks,
+            {
+              id: 'caption-track-move',
+              kind: 'caption' as const,
+              name: 'CC',
+              order: 10,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'caption-move',
+                  kind: 'caption' as const,
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  captionDocumentId: 'captions',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const placement = addClassicCaptionTimelinePlacement({
+      timeline: buildReferenceSpikeProject(),
+      project: source,
+      clipId: 'caption-move',
+      documentId: 'captions',
+      controllerId: 'caption-controller-move',
+      trackId: 'classic-captions',
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+    });
+    const trackId = 'classic-captions';
+    const move = {
+      label: 'Move captions',
+      commands: [
+        {
+          type: 'timeline.moveClip' as const,
+          payload: {
+            compositionId: 'root',
+            trackId,
+            clipId: 'caption-move',
+            newStartUs: 5_000_000,
+          },
+        },
+      ],
+    };
+    const moved = prepareTimelinePresentation(
+      placement.project,
+      audioStateFromProject(placement.project),
+      placement.timeline,
+      move,
+    ).project;
+    const captionComposition = moved.compositions.root!;
+    expect(
+      captionCuesAt(captionComposition, moved.captionDocuments, 5_500_000).map((cue) => cue.clipId),
+    ).toEqual(['caption-move']);
+    expect(captionCuesAt(captionComposition, moved.captionDocuments, 2_500_000)).toEqual([]);
+    expect(
+      captionComposition.tracks.find((track) => track.id === 'caption-track-move')!.clips[0]!
+        .startUs,
+    ).toBe(5_000_000);
+
+    const undo = {
+      label: 'Undo move',
+      commands: [
+        {
+          type: 'timeline.moveClip' as const,
+          payload: {
+            compositionId: 'root',
+            trackId,
+            clipId: 'caption-move',
+            newStartUs: 2_000_000,
+          },
+        },
+      ],
+    };
+    const restored = prepareTimelinePresentation(
+      moved,
+      audioStateFromProject(moved),
+      applyTransaction(placement.timeline, move).project,
+      undo,
+    ).project;
+    expect(
+      restored.compositions.root!.tracks.find((track) => track.id === 'caption-track-move')!
+        .clips[0]!.startUs,
+    ).toBe(2_000_000);
+    expect(
+      captionCuesAt(restored.compositions.root!, restored.captionDocuments, 2_500_000).map(
+        (cue) => cue.clipId,
+      ),
+    ).toEqual(['caption-move']);
+
+    expect(() =>
+      prepareTimelinePresentation(
+        placement.project,
+        audioStateFromProject(placement.project),
+        placement.timeline,
+        {
+          label: 'Wrong track',
+          commands: [
+            {
+              type: 'timeline.moveClip',
+              payload: {
+                compositionId: 'root',
+                trackId: 'track-0',
+                clipId: 'caption-move',
+                newStartUs: 5_000_000,
+              },
+            },
+          ],
+        },
+      ),
+    ).toThrow(/does not match its saved caption placement/);
   });
 });
