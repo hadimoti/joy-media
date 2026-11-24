@@ -1880,6 +1880,87 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('reopens a CLI-imported still from the managed library with editable Monitor Crop', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-image-open-'));
+    mkdirSync(join(profile, 'temp'));
+    let app: ElectronApplication | undefined;
+    try {
+      const { projectId } = runPackagedMachineCli(profile, [
+        'project',
+        'create',
+        'Cross-host managed still fixture',
+        '--native',
+        '--width',
+        '320',
+        '--height',
+        '180',
+      ]) as { projectId: string };
+      const scope = ['--project', projectId];
+      const { assetId, revision } = runPackagedMachineCli(profile, [
+        'assets',
+        'import',
+        join(fixtureDirectory, 'image.png'),
+        ...scope,
+      ]) as { assetId: string; revision: string };
+      const plan = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        assetId,
+        '--track',
+        'track-0',
+        '--start',
+        '0',
+        '--duration',
+        '1.2',
+        '--expected-revision',
+        revision,
+        ...scope,
+      ]);
+      const planPath = join(profile, 'Still placement.json');
+      writeFileSync(planPath, JSON.stringify(plan));
+      const applied = runPackagedMachineCli(profile, [
+        'edit',
+        'apply',
+        planPath,
+        '--apply',
+        '--expected-revision',
+        revision,
+        ...scope,
+      ]) as { receipt: { resultingRevision: string } };
+      const placed = runPackagedMachineCli(profile, ['timeline', 'query', ...scope]) as {
+        items: { id: string; elementKind: string }[];
+      };
+      expect(placed.items).toEqual([expect.objectContaining({ elementKind: 'image' })]);
+      const clipId = placed.items[0]!.id;
+
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await page.getByRole('button', { name: 'Open saved project', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Open saved project' });
+      await dialog.getByRole('textbox').fill(projectId);
+      await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+      const clip = page.locator('.timeline-clip[data-clip-id="' + clipId + '"]');
+      await expect(clip).toBeVisible();
+      await expect(clip).not.toHaveClass(/\bis-missing\b/u);
+      await clip.click();
+      const monitor = page.locator('.monitor-panel');
+      const crop = monitor.getByRole('button', { name: 'Crop', exact: true });
+      await expect(crop).toBeEnabled();
+      await crop.click();
+      await expect(monitor.getByRole('button', { name: 'Crop left edge' })).toBeVisible();
+      await expect(monitor.getByRole('button', { name: 'Crop right edge' })).toBeVisible();
+      await monitor.getByRole('button', { name: 'Done', exact: true }).click();
+      expect(await invokeProjectHead(page, 'get', { version: 1, projectId })).toMatchObject({
+        revision: applied.receipt.resultingRevision,
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
   test('shares Trash and Restore between the Projects Library and CLI without changing content', async () => {
     test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-project-lifecycle-'));
