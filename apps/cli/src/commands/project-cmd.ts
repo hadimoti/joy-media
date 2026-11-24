@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
+  ProjectHeadDuplicateTargetConflictError,
   ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
@@ -268,18 +269,6 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
   }
 
   const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
-  const policyDigest = 'cli-native-project-duplicate-v1';
-  const operationDigest = createHash('sha256')
-    .update(
-      JSON.stringify({
-        operation: 'project.duplicate.native',
-        sourceProjectId,
-        expectedSourceRevision,
-        title,
-      }),
-      'utf8',
-    )
-    .digest('hex');
   let store: SqliteProjectHeadStore;
   try {
     store = new SqliteProjectHeadStore(databasePath);
@@ -287,47 +276,21 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
     throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be opened.');
   }
   try {
-    const identity = {
+    flags.machine?.signal.throwIfAborted();
+    const result = store.duplicateProjectFromSource({
+      sourceProjectId,
+      expectedSourceRevision,
       projectId: duplicatedProjectId,
       requestKey,
-      expectedRevision: null,
-      policyDigest,
-      operationDigest,
-    };
-    const priorReceipt = store.readOperationReceipt(identity);
-    if (priorReceipt !== undefined) {
-      const response = duplicateResponse(
-        sourceProjectId,
-        expectedSourceRevision,
-        duplicatedProjectId,
-        title,
-        priorReceipt.resultingRevision,
-        true,
-      );
-      if (json) emitJson(response);
-      else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
-      return 0;
-    }
-
-    if (sourceHead.revision !== expectedSourceRevision)
-      throw new StaleProjectHeadError(sourceHead.revision);
-    if (store.readHead(duplicatedProjectId) !== undefined)
-      throw new CommandFailure(
-        'PROJECT_DUPLICATE_ID_CONFLICT',
-        'The deterministic duplicate identity is already occupied by another saved project.',
-      );
-
-    const updatedAt = nextStableProjectUpdateTime(sourceHead.bundle.visual.updatedAt);
-    const bundle = duplicateNativeBundle(sourceHead.bundle, duplicatedProjectId, title, updatedAt);
-    flags.machine?.signal.throwIfAborted();
-    const receipt = store.commit({ ...identity, bundle });
+      title,
+    });
     const response = duplicateResponse(
       sourceProjectId,
       expectedSourceRevision,
       duplicatedProjectId,
       title,
-      receipt.resultingRevision,
-      false,
+      result.receipt.resultingRevision,
+      result.replayed,
     );
     if (json) emitJson(response);
     else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
@@ -353,12 +316,12 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
         'PROJECT_HEAD_BUSY',
         'A saved project operation is in progress. Retry after it finishes.',
       );
+    if (error instanceof ProjectHeadDuplicateTargetConflictError)
+      throw new CommandFailure(
+        'PROJECT_DUPLICATE_ID_CONFLICT',
+        'The deterministic duplicate identity is already occupied by another saved project.',
+      );
     if (error instanceof StaleProjectHeadError) {
-      if (error.currentRevision !== null && store.readHead(duplicatedProjectId) !== undefined)
-        throw new CommandFailure(
-          'PROJECT_DUPLICATE_ID_CONFLICT',
-          'The deterministic duplicate identity is already occupied by another saved project.',
-        );
       throw error;
     }
     throw error;
@@ -372,26 +335,6 @@ function deterministicDuplicateProjectId(sourceProjectId: string, requestKey: st
     .update(JSON.stringify([sourceProjectId, requestKey]), 'utf8')
     .digest('hex');
   return `duplicate-${digest}`;
-}
-
-function duplicateNativeBundle(
-  source: NonNullable<ReturnType<typeof readSavedProjectHead>>['bundle'],
-  projectId: string,
-  title: string,
-  updatedAt: string,
-): NonNullable<ReturnType<typeof readSavedProjectHead>>['bundle'] {
-  return {
-    ...source,
-    timeline: { ...source.timeline, id: projectId },
-    visual: {
-      ...source.visual,
-      id: projectId,
-      title,
-      createdAt: updatedAt,
-      updatedAt,
-    },
-    lookInstances: { ...source.lookInstances, id: projectId },
-  };
 }
 
 function duplicateResponse(

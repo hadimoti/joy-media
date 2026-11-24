@@ -111,6 +111,89 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
+  it('guards the source revision in the same transaction that creates a duplicate head', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-duplicate-cas-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const peer = new SqliteProjectHeadStore(filePath);
+    try {
+      const sourceId = 'duplicate-source';
+      const targetId = 'duplicate-copy';
+      const sourceReceipt = first.commit(request(sourceId, bundle(), 'source-seed', null));
+      const preflightSource = first.readHead(sourceId)!;
+
+      peer.commit(
+        request(
+          sourceId,
+          {
+            ...preflightSource.bundle,
+            visual: { ...preflightSource.bundle.visual, title: 'Newer' },
+          },
+          'concurrent-source-edit',
+          sourceReceipt.resultingRevision,
+        ),
+      );
+
+      expect(() =>
+        first.duplicateProjectFromSource({
+          sourceProjectId: sourceId,
+          expectedSourceRevision: sourceReceipt.resultingRevision,
+          projectId: targetId,
+          requestKey: 'copy-request',
+          title: 'Copy',
+        }),
+      ).toThrow(StaleProjectHeadError);
+      expect(first.readHead(targetId)).toBeUndefined();
+      expect(first.readReceipt(targetId, 'copy-request')).toBeUndefined();
+      expect(first.readHead(sourceId)?.bundle.visual.title).toBe('Newer');
+    } finally {
+      peer.close();
+      first.close();
+    }
+  });
+
+  it('replays the original duplicate receipt after later source edits', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-duplicate-replay-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const peer = new SqliteProjectHeadStore(filePath);
+    try {
+      const sourceId = 'replay-source';
+      const targetId = 'replay-copy';
+      const sourceReceipt = first.commit(request(sourceId, bundle(), 'source-seed', null));
+      const duplicateRequest = {
+        sourceProjectId: sourceId,
+        expectedSourceRevision: sourceReceipt.resultingRevision,
+        projectId: targetId,
+        requestKey: 'copy-request',
+        title: 'Copy',
+      };
+      const original = first.duplicateProjectFromSource(duplicateRequest);
+      const committedCopy = first.readHead(targetId)!;
+      peer.commit(
+        request(
+          sourceId,
+          { ...bundle(), visual: { ...bundle().visual, title: 'Later source edit' } },
+          'later-source-edit',
+          sourceReceipt.resultingRevision,
+        ),
+      );
+
+      expect(first.duplicateProjectFromSource(duplicateRequest)).toEqual({
+        ...original,
+        replayed: true,
+      });
+      expect(first.readHead(targetId)).toEqual(committedCopy);
+    } finally {
+      peer.close();
+      first.close();
+    }
+  });
+
   it('purges the scoped Joy Code record and receipt with the native project', () => {
     const filePath = join(
       mkdtempSync(join(tmpdir(), 'joy-project-session-purge-')),

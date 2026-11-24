@@ -28,6 +28,19 @@ export interface ProjectHeadCommitRequest {
   readonly operationDigest: string;
 }
 
+export interface ProjectHeadDuplicateRequest {
+  readonly sourceProjectId: string;
+  readonly expectedSourceRevision: string;
+  readonly projectId: string;
+  readonly requestKey: string;
+  readonly title: string;
+}
+
+export interface ProjectHeadDuplicateResult {
+  readonly receipt: ProjectHeadReceipt;
+  readonly replayed: boolean;
+}
+
 /** The receipt contains identities and revisions only, never project content. */
 export interface ProjectHeadReceipt {
   readonly projectId: string;
@@ -81,6 +94,14 @@ export class ProjectHeadPublicationInProgressError extends Error {
   constructor() {
     super('An active render is publishing its output. Try again when it finishes.');
     this.name = 'ProjectHeadPublicationInProgressError';
+  }
+}
+
+export class ProjectHeadDuplicateTargetConflictError extends Error {
+  readonly code = 'PROJECT_DUPLICATE_ID_CONFLICT';
+  constructor() {
+    super('The deterministic duplicate identity is already occupied.');
+    this.name = 'ProjectHeadDuplicateTargetConflictError';
   }
 }
 
@@ -171,6 +192,134 @@ export class SqliteProjectHeadStore {
   /** Record an exact inverse snapshot for the latest reviewed edit in the receipt transaction. */
   commitWithUndo(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
     return this.#commit(request, true);
+  }
+
+  /** Atomically replay, compare the source revision, and create a first duplicate head. */
+  duplicateProjectFromSource(request: ProjectHeadDuplicateRequest): ProjectHeadDuplicateResult {
+    validateProjectId(request.sourceProjectId);
+    validateProjectId(request.projectId);
+    validateBoundedString(request.expectedSourceRevision, 'expectedSourceRevision', 256);
+    validateBoundedString(request.requestKey, 'requestKey', 256);
+    validateBoundedString(request.title, 'title', 255);
+    if (
+      [...request.title].some((character) => {
+        const code = character.codePointAt(0)!;
+        return code < 0x20 || code === 0x7f;
+      }) ||
+      request.sourceProjectId === request.projectId
+    )
+      throw new InvalidProjectHeadInputError('The duplicate target or title is invalid.');
+
+    const policyDigest = 'native-project-duplicate-v1';
+    const operationDigest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          operation: 'project.duplicate.native',
+          sourceProjectId: request.sourceProjectId,
+          expectedSourceRevision: request.expectedSourceRevision,
+          title: request.title,
+        }),
+        'utf8',
+      )
+      .digest('hex');
+    const keyDigest = hash(request.requestKey);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
+      const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+      if (retired !== undefined) {
+        if (
+          retired.base_revision !== null ||
+          retired.policy_digest_hash !== hash(policyDigest) ||
+          retired.operation_digest_hash !== hash(operationDigest)
+        )
+          throw new ProjectHeadRequestConflictError();
+        throw new ProjectHeadRequestRetiredError();
+      }
+
+      const prior = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                operation_digest_hash, resulting_revision
+         FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, keyDigest) as unknown as ReceiptRow | undefined;
+      if (prior !== undefined) {
+        if (
+          prior.base_revision !== null ||
+          prior.policy_digest_hash !== hash(policyDigest) ||
+          prior.operation_digest_hash !== hash(operationDigest)
+        )
+          throw new ProjectHeadRequestConflictError();
+        this.db.exec('COMMIT');
+        return { receipt: receiptFromRow(prior), replayed: true };
+      }
+
+      const sourceRow = this.db
+        .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+        .get(request.sourceProjectId) as unknown as HeadRow | undefined;
+      const source = decodeProjectHeadRow(sourceRow, request.sourceProjectId);
+      if (source === undefined || source.revision !== request.expectedSourceRevision)
+        throw new StaleProjectHeadError(source?.revision ?? null);
+
+      const target = this.db
+        .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+        .get(request.projectId) as unknown as HeadRow | undefined;
+      if (target !== undefined) throw new ProjectHeadDuplicateTargetConflictError();
+
+      const updatedAtMs = Date.parse(source.bundle.visual.updatedAt);
+      if (!Number.isFinite(updatedAtMs))
+        throw new InvalidProjectHeadInputError('The source update timestamp is invalid.');
+      const updatedAt = new Date(updatedAtMs + 1).toISOString();
+      const bundle: ProjectDocumentBundle = {
+        ...source.bundle,
+        timeline: { ...source.bundle.timeline, id: request.projectId },
+        visual: {
+          ...source.bundle.visual,
+          id: request.projectId,
+          title: request.title,
+          createdAt: updatedAt,
+          updatedAt,
+        },
+        lookInstances: { ...source.bundle.lookInstances, id: request.projectId },
+      };
+      const commitRequest: ProjectHeadCommitRequest = {
+        projectId: request.projectId,
+        requestKey: request.requestKey,
+        expectedRevision: null,
+        bundle,
+        policyDigest,
+        operationDigest,
+      };
+      const { serializedBundle, inputDigest } = validateRequest(commitRequest);
+      const resultingRevision = `revision-${randomUUID()}`;
+      this.db
+        .prepare('INSERT INTO project_heads (project_id, revision, bundle_json) VALUES (?, ?, ?)')
+        .run(request.projectId, resultingRevision, serializedBundle);
+      this.db
+        .prepare(
+          `INSERT INTO project_head_receipts
+           (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+            operation_digest_hash, resulting_revision)
+         VALUES (?, ?, NULL, ?, ?, ?, ?)`,
+        )
+        .run(
+          request.projectId,
+          keyDigest,
+          inputDigest,
+          hash(policyDigest),
+          hash(operationDigest),
+          resultingRevision,
+        );
+      this.db.exec('COMMIT');
+      return {
+        receipt: { projectId: request.projectId, baseRevision: null, resultingRevision },
+        replayed: false,
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   #commit(request: ProjectHeadCommitRequest, keepUndo: boolean): ProjectHeadReceipt {

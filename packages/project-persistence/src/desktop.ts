@@ -15,6 +15,7 @@ export {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadPublicationInProgressError,
+  ProjectHeadDuplicateTargetConflictError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   readSavedProjectHead,
@@ -25,6 +26,8 @@ export {
 export type {
   ProjectHead,
   ProjectHeadCommitRequest,
+  ProjectHeadDuplicateRequest,
+  ProjectHeadDuplicateResult,
   ProjectHeadReceipt,
   ProjectHeadStatus,
   ProjectHeadRequestLookup,
