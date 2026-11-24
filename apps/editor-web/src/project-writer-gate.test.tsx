@@ -202,8 +202,11 @@ describe('ProjectWriterGate', () => {
       await settle();
       expect(container.textContent).toContain('fence 5');
 
+      let releaseCallsAtPageHide = 0;
       await act(async () => {
         window.dispatchEvent(new Event('pagehide'));
+        // Navigation can suspend this document before another microtask runs.
+        releaseCallsAtPageHide = firstWriter.release.mock.calls.length;
       });
       await settle();
       expect(firstWriter.release).toHaveBeenCalledOnce();
@@ -216,6 +219,7 @@ describe('ProjectWriterGate', () => {
 
       expect(acquire).toHaveBeenCalledTimes(2);
       expect(container.textContent).toContain('fence 6');
+      expect(releaseCallsAtPageHide).toBe(1);
     } finally {
       await act(async () => root.unmount());
       await settle();

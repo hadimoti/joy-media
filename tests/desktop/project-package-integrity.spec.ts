@@ -280,6 +280,36 @@ function commitHeadInSeparateProcess(
 }
 
 test.describe('desktop.file-project-package', () => {
+  test('preserves the active edit and reacquires write access after repeated reloads', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-reload-'));
+    const projectTitle = 'ReloadFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      const fileMenu = page.getByRole('button', { name: 'File', exact: true });
+      const readFence = () =>
+        page.evaluate(() => Number(localStorage.getItem('joy-media.project-writer-fence.v1')));
+      let fence = await readFence();
+      expect(fence).toBeGreaterThan(0);
+
+      for (let reload = 0; reload < 5; reload += 1) {
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await expect(fileMenu).toBeVisible();
+        const nextFence = await readFence();
+        expect(nextFence).toBeGreaterThan(fence);
+        fence = nextFence;
+      }
+
+      const exported = readPackage(await exportEditableProject(app, page, profile, projectTitle));
+      expect(exported.source?.title).toBe(projectTitle);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('native Desktop head rejects a stale save after an external writer and survives restart', async () => {
     test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-shared-head-'));

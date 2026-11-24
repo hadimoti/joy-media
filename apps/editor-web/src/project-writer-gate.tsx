@@ -210,14 +210,18 @@ function beginWriterAcquisition(
       return fullyDisposed;
     }
 
-    releasePromise = Promise.resolve()
-      .then(() => writer!.release())
-      // A broken adapter must not cause an unhandled rejection during browser
-      // teardown. The real Web Lock remains the final authority on a retry.
-      .catch(() => undefined)
-      .then(() => {
+    const ownedWriter = writer;
+    releasePromise = (async () => {
+      try {
+        // Revoke the writer and signal release before pagehide returns. The
+        // outgoing document may be suspended before the next microtask.
+        await ownedWriter.release();
+      } catch {
+        // The real Web Lock remains the final authority on a retry.
+      } finally {
         finish();
-      });
+      }
+    })();
     return releasePromise;
   };
 
