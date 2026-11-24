@@ -1498,6 +1498,11 @@ function compoundWriteJournalKey(projectId: string): string {
   return `${COMPOUND_WRITE_JOURNAL_PREFIX}:${encodeURIComponent(projectId)}`;
 }
 
+/** Stable storage key helper for transient native hydration overlays. */
+export function editorSessionCompoundJournalKey(projectId: string): string {
+  return compoundWriteJournalKey(projectId);
+}
+
 function recoverPreparedCompoundWrite(
   storage: BrowserKeyValueStore,
   scope: CompoundJournalScope,

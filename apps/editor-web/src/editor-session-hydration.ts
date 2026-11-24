@@ -1,0 +1,199 @@
+import type { BrowserKeyValueStore, ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
+  CREATIVE_ARTIFACT_LOG_KEY,
+  EditorSession,
+  editorSessionCompoundJournalKey,
+  LOOK_INSTANCES_LOG_KEY,
+  TIMELINE_PROJECT_LOG_KEY,
+  VISUAL_OBJECT_PROJECT_LOG_KEY,
+  WORKFLOW_GRAPH_LOG_KEY,
+} from './editor-session.js';
+import type { ProjectCatalogEntry } from './project-catalog.js';
+import { seedsForCatalogEntry } from './project-factory.js';
+import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
+
+export type OptionalHydrationState = 'loaded' | 'absent' | 'corrupt' | 'unreadable';
+
+/**
+ * A non-durable EditorSession backed by a per-mount BrowserKeyValueStore
+ * overlay. Writes are staged in memory and never reach the guarded base store.
+ */
+export interface EditorSessionHydrationDraft {
+  readonly storage: BrowserKeyValueStore;
+  readonly session: EditorSession;
+  /** Undefined whenever a complete export would omit known corrupt data. */
+  readonly bundle?: ProjectDocumentBundle;
+  readonly graphState: OptionalHydrationState;
+  readonly artifactState: OptionalHydrationState;
+  readonly recoveryWarnings: readonly string[];
+}
+
+/**
+ * Open the catalog-bound legacy Browser logs under the live origin writer.
+ * Journal recovery and first-open initialization happen only in the overlay;
+ * callers can inspect staged bytes while the original browser storage remains
+ * the recovery authority until an explicit native-head promotion commits.
+ */
+export function hydrateLegacyEditorSessionDraft(
+  storage: ProjectWriterStorage,
+  entry: ProjectCatalogEntry,
+  writer: ProjectWriterHandle,
+): EditorSessionHydrationDraft {
+  writer.assertActive();
+  const staged = new EditorSessionStorageOverlay(writer.guardStorage(storage));
+  const seeds = seedsForCatalogEntry(entry);
+  const session = new EditorSession(staged, seeds.timeline, seeds.visual, {}, writer);
+  writer.assertActive();
+  return draftFromSession(staged, session);
+}
+
+/**
+ * Build a transient editable session whose input is the authoritative native
+ * head. The browser's rows and any prepared legacy journal for this binding are
+ * hidden in the overlay so stale local documents cannot win recovery.
+ */
+export function hydrateNativeEditorSessionDraft(
+  storage: ProjectWriterStorage,
+  entry: ProjectCatalogEntry,
+  bundle: ProjectDocumentBundle,
+  writer: ProjectWriterHandle,
+): EditorSessionHydrationDraft {
+  assertBundleMatchesCatalog(entry, bundle);
+  writer.assertActive();
+  const timelineId = entry.timelineProjectId;
+  const visualId = entry.visualProjectId;
+  const staged = new EditorSessionStorageOverlay(writer.guardStorage(storage), {
+    hiddenKeys: [editorSessionCompoundJournalKey(timelineId)],
+    maskedProjectRows: [
+      { storageKey: TIMELINE_PROJECT_LOG_KEY, projectIds: [timelineId] },
+      { storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY, projectIds: [visualId] },
+      { storageKey: WORKFLOW_GRAPH_LOG_KEY, projectIds: [timelineId] },
+      { storageKey: CREATIVE_ARTIFACT_LOG_KEY, projectIds: [timelineId] },
+      { storageKey: LOOK_INSTANCES_LOG_KEY, projectIds: [timelineId] },
+    ],
+  });
+  const seeds = {
+    ...(bundle.graph === undefined ? {} : { graph: bundle.graph }),
+    ...(bundle.artifacts === undefined ? {} : { artifacts: bundle.artifacts }),
+    lookInstances: bundle.lookInstances,
+  };
+  const session = new EditorSession(staged, bundle.timeline, bundle.visual, seeds, writer);
+  writer.assertActive();
+  return draftFromSession(staged, session);
+}
+
+function assertBundleMatchesCatalog(
+  entry: ProjectCatalogEntry,
+  bundle: ProjectDocumentBundle,
+): void {
+  if (
+    bundle.timeline.id !== entry.timelineProjectId ||
+    bundle.visual.id !== entry.visualProjectId ||
+    bundle.lookInstances.id !== entry.timelineProjectId
+  ) {
+    throw new Error('Native project bundle does not match the catalog bindings.');
+  }
+}
+
+function draftFromSession(
+  storage: BrowserKeyValueStore,
+  session: EditorSession,
+): EditorSessionHydrationDraft {
+  const graphState = optionalState(session.graphDocumentState);
+  const artifactState = optionalState(session.artifactDocumentState);
+  const corrupt =
+    graphState === 'corrupt' ||
+    graphState === 'unreadable' ||
+    artifactState === 'corrupt' ||
+    artifactState === 'unreadable';
+  const bundle: ProjectDocumentBundle | undefined = corrupt
+    ? undefined
+    : {
+        timeline: session.timelineProject,
+        visual: session.visualProject,
+        ...(graphState === 'loaded' ? { graph: session.workflowGraph } : {}),
+        ...(artifactState === 'loaded' ? { artifacts: session.artifacts } : {}),
+        lookInstances: session.lookInstances,
+      };
+  return {
+    storage,
+    session,
+    ...(bundle === undefined ? {} : { bundle }),
+    graphState,
+    artifactState,
+    recoveryWarnings: session.recoveryWarnings,
+  };
+}
+
+function optionalState(state: EditorSession['graphDocumentState']): OptionalHydrationState {
+  return state === 'unavailable' ? 'absent' : state;
+}
+
+interface ProjectRowMask {
+  readonly storageKey: string;
+  readonly projectIds: readonly string[];
+}
+
+interface EditorSessionStorageOverlayOptions {
+  readonly hiddenKeys?: readonly string[];
+  readonly maskedProjectRows?: readonly ProjectRowMask[];
+}
+
+/** In-memory write overlay with optional project-scoped read masking. */
+class EditorSessionStorageOverlay implements BrowserKeyValueStore {
+  readonly #writes = new Map<string, string | null>();
+  readonly #hiddenKeys: ReadonlySet<string>;
+  readonly #maskedProjectRows: ReadonlyMap<string, ReadonlySet<string>>;
+
+  constructor(
+    private readonly base: BrowserKeyValueStore,
+    options: EditorSessionStorageOverlayOptions = {},
+  ) {
+    this.#hiddenKeys = new Set(options.hiddenKeys ?? []);
+    this.#maskedProjectRows = new Map(
+      (options.maskedProjectRows ?? []).map(({ storageKey, projectIds }) => [
+        storageKey,
+        new Set(projectIds),
+      ]),
+    );
+  }
+
+  getItem(key: string): string | null {
+    if (this.#writes.has(key)) return this.#writes.get(key) ?? null;
+    if (this.#hiddenKeys.has(key)) return null;
+    const raw = this.base.getItem(key);
+    const maskedIds = this.#maskedProjectRows.get(key);
+    return maskedIds === undefined ? raw : maskProjectRows(raw, maskedIds);
+  }
+
+  setItem(key: string, value: string): void {
+    this.#writes.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.#writes.set(key, null);
+  }
+}
+
+function maskProjectRows(raw: string | null, maskedIds: ReadonlySet<string>): string | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || !isRecord(parsed.projects)) return emptyProjectDatabase();
+    const projects = { ...parsed.projects };
+    for (const id of maskedIds) delete projects[id];
+    return JSON.stringify({ ...parsed, projects });
+  } catch {
+    // A native winner may be valid even when its stale browser row is corrupt.
+    // The overlay isolates that row without repairing or overwriting the source.
+    return emptyProjectDatabase();
+  }
+}
+
+function emptyProjectDatabase(): string {
+  return JSON.stringify({ projects: {} });
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
