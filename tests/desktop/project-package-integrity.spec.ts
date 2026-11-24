@@ -1549,6 +1549,9 @@ test.describe('desktop.file-project-package', () => {
       expect(removed.revision).toBe(removal.receipt.resultingRevision);
       expect(containingTrack(removed)).toBeUndefined();
       expect(removed.bundle.visual.assets).toEqual(before.bundle.visual.assets);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
       await app.close();
       app = undefined;
 
