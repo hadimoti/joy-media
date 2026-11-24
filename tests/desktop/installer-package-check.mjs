@@ -19,6 +19,20 @@ const desktopDistDir = resolve('apps/desktop/dist');
 const standaloneDir = resolve(desktopDistDir, 'joy-media-win32-x64');
 const releasesDir = resolve(desktopDistDir, 'releases');
 
+function runWindowsPowerShell(args, options = {}) {
+  const system = process.env.SystemRoot ?? 'C:\\Windows';
+  return spawnSync('powershell.exe', args, {
+    ...options,
+    env: {
+      ...process.env,
+      ...options.env,
+      // Node does not translate the module search path when a PowerShell 7
+      // shell starts this Windows PowerShell 5.1 process through a test.
+      PSModulePath: join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules'),
+    },
+  });
+}
+
 // 1. Verify Distribution Layout
 console.log('1. Verifying distribution files in joy-media-win32-x64...');
 const requiredFiles = [
@@ -58,25 +72,37 @@ console.log('✔ All required distribution files present.');
 // 2. Test Packaged CLI Execution via joy.cmd
 console.log('2. Testing packaged CLI execution (joy.cmd doctor)...');
 const joyCmdPath = resolve(standaloneDir, 'bin', 'joy.cmd');
-const doctorResult = spawnSync(joyCmdPath, ['doctor'], {
-  shell: true,
-  encoding: 'utf8',
-  timeout: 15000,
-});
-assert.strictEqual(doctorResult.status, 0, `joy.cmd doctor failed: ${doctorResult.stderr}`);
-assert.ok(doctorResult.stdout.includes('JOY MEDIA CLI'), 'Doctor output missing banner');
-assert.ok(doctorResult.stdout.includes('All diagnostics passed'), 'Doctor diagnostics failed');
-console.log('✔ Packaged CLI doctor passed cleanly.');
+const cliProfile = mkdtempSync(join(tmpdir(), 'joy-installer-cli-'));
+try {
+  const cliOptions = {
+    shell: true,
+    encoding: 'utf8',
+    timeout: 15000,
+    env: {
+      ...process.env,
+      JOY_MEDIA_HOME: cliProfile,
+      JOY_MEDIA_EDGE_URL: 'off',
+      JOY_MEDIA_SQLITE_PATH: join(cliProfile, 'joy-media.sqlite3'),
+    },
+  };
+  const doctorResult = spawnSync(joyCmdPath, ['doctor'], cliOptions);
+  assert.strictEqual(doctorResult.status, 0, `joy.cmd doctor failed: ${doctorResult.stderr}`);
+  assert.ok(doctorResult.stdout.includes('JOY MEDIA CLI'), 'Doctor output missing banner');
+  assert.ok(doctorResult.stdout.includes('All diagnostics passed'), 'Doctor diagnostics failed');
+  console.log('✔ Packaged CLI doctor passed cleanly.');
 
-console.log('3. Testing packaged CLI project list...');
-const projectResult = spawnSync(joyCmdPath, ['project', 'list'], {
-  shell: true,
-  encoding: 'utf8',
-  timeout: 15000,
-});
-assert.strictEqual(projectResult.status, 0, `joy.cmd project list failed: ${projectResult.stderr}`);
-assert.ok(projectResult.stdout.includes('Local Projects'), 'Project list output unexpected');
-console.log('✔ Packaged CLI project list passed cleanly.');
+  console.log('3. Testing packaged CLI project list with an isolated empty profile...');
+  const projectResult = spawnSync(joyCmdPath, ['project', 'list'], cliOptions);
+  assert.strictEqual(
+    projectResult.status,
+    0,
+    `joy.cmd project list failed: ${projectResult.stderr}`,
+  );
+  assert.ok(projectResult.stdout.includes('No projects found'), 'Expected an empty project list');
+  console.log('✔ Packaged CLI project list passed cleanly.');
+} finally {
+  rmSync(cliProfile, { recursive: true, force: true });
+}
 
 // 3b. The release zip uses forward slashes, and the packaged exe names JOY Media at this app version.
 const packageVersion = JSON.parse(
@@ -88,8 +114,7 @@ const zipEntries = zipEntryNames(releaseZipPath);
 assertZipEntryNames(zipEntries, ['joy-media-win32-x64/joy-media.exe']);
 console.log(`✔ Release zip has ${zipEntries.length} entries, none with a backslash.`);
 
-const versionInfoRun = spawnSync(
-  'powershell.exe',
+const versionInfoRun = runWindowsPowerShell(
   [
     '-NoProfile',
     '-NonInteractive',
@@ -241,7 +266,7 @@ try {
       removed = true;
       break;
     }
-    spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 250'], {
+    runWindowsPowerShell(['-NoProfile', '-Command', 'Start-Sleep -Milliseconds 250'], {
       encoding: 'utf8',
       timeout: 5000,
       windowsHide: true,
@@ -311,8 +336,7 @@ try {
   writeFileSync(join(fixtureSourceDir, 'install.cmd'), '@echo off\r\n');
   writeFileSync(join(fixtureSourceDir, 'uninstall.cmd'), '@echo off\r\n');
 
-  const installResult = spawnSync(
-    'powershell.exe',
+  const installResult = runWindowsPowerShell(
     [
       '-NoProfile',
       '-ExecutionPolicy',
@@ -399,15 +423,11 @@ console.log('5b. Testing the user PATH merge in Setup-JoyMedia.ps1 and in the se
           `$r = Get-PathWithCliDir '${input}' $i; if ($null -eq $r) { '<unchanged>' } else { $r }`,
       )
       .join('\n');
-  const psRun = spawnSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', psScript],
-    {
-      encoding: 'utf8',
-      timeout: 30000,
-      windowsHide: true,
-    },
-  );
+  const psRun = runWindowsPowerShell(['-NoProfile', '-NonInteractive', '-Command', psScript], {
+    encoding: 'utf8',
+    timeout: 30000,
+    windowsHide: true,
+  });
   assert.strictEqual(psRun.status, 0, `PATH merge script failed: ${psRun.stderr}`);
   assert.deepStrictEqual(
     psRun.stdout.split(/\r?\n/).filter((line) => line.length > 0),
@@ -510,8 +530,7 @@ console.log(
         { encoding: 'utf8', timeout: 60000 },
       );
     const runBlock = () =>
-      spawnSync(
-        'powershell.exe',
+      runWindowsPowerShell(
         [
           '-NoProfile',
           '-NonInteractive',
@@ -581,8 +600,7 @@ console.log(
   try {
     const manifestPath = join(manifestRoot, 'joy-media-release-manifest.json');
     const runBlock = () =>
-      spawnSync(
-        'powershell.exe',
+      runWindowsPowerShell(
         [
           '-NoProfile',
           '-NonInteractive',
@@ -710,13 +728,71 @@ for (const fileName of payloadFiles) {
 assertManifestListsFiles(manifest, payloadFiles);
 
 const shaSums = readFileSync(shaSumsPath, 'utf8');
-for (const artifact of manifest.artifacts) {
-  if (artifact.sha256) {
-    assert.ok(
-      shaSums.includes(artifact.sha256),
-      `Artifact ${artifact.fileName} SHA256 ${artifact.sha256} not in SHA256SUMS.txt`,
-    );
+const embeddedArtifacts = manifest.artifacts.filter((artifact) =>
+  artifact.fileName.startsWith('bin/'),
+);
+assertZipEntryNames(
+  zipEntries,
+  embeddedArtifacts.map((artifact) => `joy-media-win32-x64/${artifact.fileName}`),
+);
+const embeddedNames = embeddedArtifacts.filter((artifact) => artifact.sha256);
+const zipHashScript = `
+  $ErrorActionPreference = 'Stop'
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive = [IO.Compression.ZipFile]::OpenRead($env:JOY_INSTALLER_FIXTURE_ZIP)
+  $hasher = [Security.Cryptography.SHA256]::Create()
+  try {
+    $hashes = [ordered]@{}
+    foreach ($name in ($env:JOY_INSTALLER_FIXTURE_ENTRIES | ConvertFrom-Json)) {
+      $entry = $archive.GetEntry('joy-media-win32-x64/' + $name)
+      if ($null -eq $entry) { throw "Archive entry missing: $name" }
+      $stream = $entry.Open()
+      try { $hashes[$name] = ([BitConverter]::ToString($hasher.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+      finally { $stream.Dispose() }
+    }
+    $hashes | ConvertTo-Json -Compress
+  } finally {
+    $hasher.Dispose()
+    $archive.Dispose()
   }
+`;
+const embeddedResult = runWindowsPowerShell(
+  ['-NoProfile', '-NonInteractive', '-Command', zipHashScript],
+  {
+    encoding: 'utf8',
+    timeout: 60000,
+    windowsHide: true,
+    env: {
+      JOY_INSTALLER_FIXTURE_ZIP: releaseZipPath,
+      JOY_INSTALLER_FIXTURE_ENTRIES: JSON.stringify(
+        embeddedNames.map((artifact) => artifact.fileName),
+      ),
+    },
+  },
+);
+assert.strictEqual(embeddedResult.status, 0, embeddedResult.stderr);
+const embeddedHashes = JSON.parse(embeddedResult.stdout);
+for (const artifact of manifest.artifacts) {
+  if (!artifact.sha256) continue;
+  const fileName = artifact.fileName;
+  if (fileName.startsWith('bin/')) {
+    assert.strictEqual(
+      embeddedHashes[fileName],
+      artifact.sha256,
+      `Wrong hash for ZIP entry ${fileName}`,
+    );
+    continue;
+  }
+  assert.strictEqual(
+    listedSha256(shaSums, fileName),
+    artifact.sha256,
+    `Wrong checksum for ${fileName}`,
+  );
+  assert.strictEqual(
+    fileSha256(resolve(releasesDir, fileName)),
+    artifact.sha256,
+    `Wrong bytes for ${fileName}`,
+  );
 }
 // The manifest is rewritten by build-installer.ps1 after the packager's checksums step, so its own line in
 // SHA256SUMS.txt must be the digest of the manifest as it is on disk now.
@@ -740,8 +816,7 @@ const psParseCommand = `
     exit 1
   }
 `;
-const parseResult = spawnSync(
-  'powershell.exe',
+const parseResult = runWindowsPowerShell(
   ['-NoProfile', '-NonInteractive', '-Command', psParseCommand],
   {
     encoding: 'utf8',
