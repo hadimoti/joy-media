@@ -842,6 +842,31 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     );
   const timelineTrack = match.track;
   const visual = head.bundle.visual;
+  if (visual.rootCompositionId !== head.bundle.timeline.rootCompositionId)
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'The saved render and timeline roots disagree.',
+      2,
+    );
+  const creativeMatches = Object.entries(visual.compositions).flatMap(
+    ([compositionId, composition]) =>
+      composition.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => clip.id === operation.clipId)
+          .map(() => ({ compositionId, trackId: track.id })),
+      ),
+  );
+  if (
+    creativeMatches.some(
+      (candidate) =>
+        candidate.compositionId !== match.compositionId || candidate.trackId !== operation.trackId,
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'The clip ID also exists in another render composition.',
+      2,
+    );
   const visualComposition = visual.compositions[match.compositionId];
   const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
   const visualClip = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
@@ -854,7 +879,10 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
       `Unlock track "${operation.trackId}" before editing it.`,
       2,
     );
-  if (timelineTrack.family !== undefined && timelineTrack.family !== 'visual')
+  if (
+    (timelineTrack.family !== undefined && timelineTrack.family !== 'visual') ||
+    deckRow?.family === 'audio'
+  )
     throw new CommandFailure(
       'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
       'Color grade edits require a visual track.',
@@ -862,7 +890,13 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     );
   if (
     visualClip !== undefined &&
-    (visualClip.kind !== 'video' || visualClip.assetId !== match.clip.assetId)
+    (visualClip.kind !== 'video' ||
+      visualClip.assetId !== match.clip.assetId ||
+      visualClip.startUs !== match.clip.startUs ||
+      visualClip.durationUs !== match.clip.durationUs ||
+      visualClip.sourceInUs !== match.clip.sourceInUs ||
+      (visualClip.playbackRate ?? 1) !== (match.clip.playbackRate ?? 1) ||
+      (visualClip.reversed === true) !== (match.clip.reversed === true))
   )
     throw new CommandFailure(
       'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
@@ -885,6 +919,8 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     binding.trackId !== operation.trackId ||
     binding.startUs !== match.clip.startUs ||
     binding.durationUs !== match.clip.durationUs ||
+    binding.elementKind !== 'video' ||
+    deckRow?.family === 'audio' ||
     binding.source.kind !== 'asset' ||
     binding.source.id !== match.clip.assetId ||
     binding.sourceInUs !== match.clip.sourceInUs
@@ -903,7 +939,14 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     );
   const identity = createIdentityColorGrade();
   const base: ColorGradeV2 = previous ?? identity;
-  const wheels = base.wheels ?? identity.wheels!;
+  const neutralWheels = identity.wheels!;
+  const storedWheels = base.wheels;
+  const wheels = {
+    lift: { ...neutralWheels.lift, ...storedWheels?.lift },
+    gamma: { ...neutralWheels.gamma, ...storedWheels?.gamma },
+    gain: { ...neutralWheels.gain, ...storedWheels?.gain },
+    offset: { ...neutralWheels.offset, ...storedWheels?.offset },
+  };
   const adjust = base.adjust ?? identity.adjust!;
   const grade: ColorGradeV2 = {
     ...base,

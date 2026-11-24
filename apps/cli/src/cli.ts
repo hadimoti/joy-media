@@ -683,7 +683,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     color: str('color'),
     lift: parseFloatFlag('lift', v.lift, { min: -1, max: 1 }),
     gamma: parseFloatFlag('gamma', v.gamma, { min: 0.1, max: 4 }),
-    gain: parseFloatFlag('gain', v.gain, { min: 0.1, max: 4 }),
+    gain: parseFloatFlag('gain', v.gain),
     saturation: parseFloatFlag('saturation', v.saturation, { min: 0, max: 2 }),
     enabled: str('enabled'),
     sqlitePath: str('sqlite-path'),

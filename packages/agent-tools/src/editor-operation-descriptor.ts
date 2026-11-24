@@ -228,6 +228,11 @@ const NATIVE_ONLY_CLI = [
     'Add an enabled visual or audio row to the saved root timeline.',
   ],
   [
+    'color.setClipGrade',
+    '--clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false]',
+    'Set bounded ColorGradeV2 controls on one saved visual asset clip.',
+  ],
+  [
     'text.setStyle',
     '<object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
     'Set the font size or color of a saved title.',
