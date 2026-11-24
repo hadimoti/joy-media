@@ -236,6 +236,45 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
   });
 
+  it('reports a missing dissolve junction through the real machine process route', async () => {
+    const sqlitePath = sandbox.path('dissolve.sqlite3');
+    const { projectId, revision } = await makeProject(sqlitePath);
+    const result = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.addAtJunction',
+      'missing-outgoing',
+      'missing-incoming',
+      '--track',
+      'track-0',
+      '--duration',
+      '0.3',
+      '--project',
+      projectId,
+      '--expected-revision',
+      revision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(result.code, result.all).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit prepare',
+      error: { code: 'EDIT_TRANSITION_SCOPE_MISMATCH' },
+      exitCode: 2,
+    });
+    const head = await sandbox.run([
+      'project',
+      'open',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(head.json()).toMatchObject({ result: { revision } });
+  });
+
   it('reports bundled editor catalogs without provisioning a local profile', async () => {
     const before = readdirSync(sandbox.home).sort();
     const families = await sandbox.run(['catalog', 'list', '--non-interactive']);
