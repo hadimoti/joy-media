@@ -64,6 +64,8 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         'project.open',
         'track.list',
         'timeline.query',
+        'graph.inspect',
+        'caption.cues',
         'assets.list.audio',
       ]);
     } finally {

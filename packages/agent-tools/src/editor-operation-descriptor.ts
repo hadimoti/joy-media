@@ -365,6 +365,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         example: 'joy-media graph inspect --project <catalog-id> --limit 50 --format json',
       },
       {
+        id: 'caption.cues',
+        availability: 'available',
+        example:
+          'joy-media caption cues --project <catalog-id> --clip <caption-clip-id> --format json',
+      },
+      {
         id: 'assets.list.audio',
         availability: 'available',
         example: 'joy-media assets list --kind audio --json',
