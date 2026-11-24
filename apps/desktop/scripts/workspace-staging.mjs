@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { builtinModules } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import ts from 'typescript';
 
 /**
  * Which workspace packages the staged app needs at runtime.
@@ -101,11 +102,38 @@ export function missingEntryPoints(manifest, stagedDir, fileExists = existsSync)
  * (`@joy-media/provider-oauth/chatgpt.js`): static, dynamic and CommonJS forms.
  */
 export function workspaceImportSpecifiers(sourceText) {
+  return moduleImportSpecifiers(sourceText)
+    .filter((specifier) => specifier.startsWith('@joy-media/'))
+    .sort();
+}
+
+/** Parses JavaScript before looking for actual module-specifier nodes. */
+function moduleImportSpecifiers(sourceText) {
+  const source = ts.createSourceFile(
+    'staged-source.js',
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.JSX,
+  );
   const found = new Set();
-  const pattern =
-    /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"](@joy-media\/[a-z0-9-]+(?:\/[^'"]*)?)['"]/g;
-  for (const match of sourceText.matchAll(pattern)) found.add(match[1]);
-  return [...found].sort();
+  const addLiteral = (node) => {
+    if (node !== undefined && ts.isStringLiteralLike(node)) found.add(node.text);
+  };
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      addLiteral(node.moduleSpecifier);
+    } else if (ts.isCallExpression(node)) {
+      const target = node.expression;
+      const dynamicImport = target.kind === ts.SyntaxKind.ImportKeyword;
+      const commonJsRequire = ts.isIdentifier(target) && target.text === 'require';
+      if ((dynamicImport || commonJsRequire) && node.arguments.length > 0)
+        addLiteral(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...found];
 }
 
 function exportsCoverSubpath(exportsField, subpath) {
@@ -212,14 +240,9 @@ export function locateInstalledPackage(name, fromDir) {
  * imports, in the static, dynamic and CommonJS forms. Relative and absolute paths are not bare.
  */
 export function bareImportSpecifiers(sourceText) {
-  const found = new Set();
-  const pattern = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
-  for (const match of sourceText.matchAll(pattern)) {
-    const specifier = match[1];
-    if (specifier.startsWith('.') || specifier.startsWith('/')) continue;
-    found.add(specifier);
-  }
-  return [...found].sort();
+  return moduleImportSpecifiers(sourceText)
+    .filter((specifier) => !specifier.startsWith('.') && !specifier.startsWith('/'))
+    .sort();
 }
 
 /** The package a module specifier belongs to: `@scope/name`, or the first segment otherwise. */

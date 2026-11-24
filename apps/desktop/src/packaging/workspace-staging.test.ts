@@ -128,6 +128,18 @@ describe('staged imports', () => {
     ]);
   });
 
+  it('does not treat workspace-looking text inside strings or comments as imports', () => {
+    expect(
+      workspaceImportSpecifiers(
+        [
+          `const message = "from '@joy-media/not-a-real-package'";`,
+          `// import('@joy-media/comment-only')`,
+          `const escaped = /require\\('@joy-media/regex-only'\\)/;`,
+        ].join('\n'),
+      ),
+    ).toEqual([]);
+  });
+
   it('flags the package the old fixed list forgot', () => {
     const stagedBeforeTheFix = packagesOf(
       { name: '@joy-media/provider-sdk', exports: { '.': './dist/index.js' } },
@@ -359,6 +371,37 @@ describe('bare imports', () => {
         ].join('\n'),
       ),
     ).toEqual(['@scope/lib/sub', 'node:fs', 'playwright-core', 'side-effect']);
+  });
+
+  it('ignores import-shaped text inside generated renderer string literals', () => {
+    const generated = [
+      `const a = "from ' and '";`,
+      `const b = "import('rest')";`,
+      `const c = "from 'srgb-linear'";`,
+      `const d = "import('}):d?o.jsx(')";`,
+      `const e = /require\\('regex-only'\\)/;`,
+      `// import('comment-only')`,
+    ].join('\n');
+
+    expect(bareImportSpecifiers(generated)).toEqual([]);
+  });
+
+  it('keeps actual import, re-export, dynamic and CommonJS specifiers in minified source', () => {
+    const generated = [
+      `import{value}from"actual-static";`,
+      `export*from"actual-reexport/subpath";`,
+      `void import("actual-dynamic");`,
+      `const value=require("actual-commonjs");`,
+      `import"./relative-side-effect.js";`,
+      `export{value}from"../relative-reexport.js";`,
+    ].join('\n');
+
+    expect(bareImportSpecifiers(generated)).toEqual([
+      'actual-commonjs',
+      'actual-dynamic',
+      'actual-reexport/subpath',
+      'actual-static',
+    ]);
   });
 
   it('reports the packages that are neither built-ins, the runtime, nor staged', () => {
