@@ -365,6 +365,19 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media edit <prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
+      [
+        'prepare timeline.setTrackLocked <track-id> <bool>',
+        'Prepare a durable timeline lock change',
+      ],
+      [
+        'prepare timeline.setTrackMuted <audio-track-id> <bool>',
+        'Prepare a durable audio mute change',
+      ],
+      ['prepare property.setTrackEnabled <track-id> <bool>', 'Prepare a track visibility change'],
+      [
+        'prepare timeline.reorderTracks <track-id>...',
+        'Prepare a full-deck reorder; every track must appear once',
+      ],
       ['apply <plan.json> --apply', 'Approve and apply a checked plan'],
       ['undo <plan.json> --apply', 'Restore the exact prior state if this edit is still current'],
     ],

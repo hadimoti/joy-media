@@ -544,6 +544,187 @@ describe('native edit command', () => {
     });
   });
 
+  it('prepares, commits, replays, and undoes native track flags through shared commands', async () => {
+    const locked = await invoke(['prepare', 'timeline.setTrackLocked', 'movie-track', 'true']);
+    expect(locked.code).toBe(0);
+    expect(locked.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision,
+      operation: {
+        kind: 'track.setFlag',
+        field: 'locked',
+        compositionId: 'root',
+        trackId: 'movie-track',
+        value: true,
+      },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    writeFileSync(planFile, JSON.stringify(locked.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.locked).toBe(
+      true,
+    );
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.locked,
+    ).toBe(true);
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === 'movie-track')
+        ?.locked,
+    ).toBe(true);
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.trimClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--start',
+        '2',
+        '--end',
+        '4',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.locked,
+    ).toBeUndefined();
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.locked,
+    ).toBe(false);
+
+    const later = store.commit({
+      projectId,
+      requestKey: 'later-track-flag',
+      expectedRevision: store.readHead(projectId)!.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'later-track-flag',
+      bundle: {
+        ...store.readHead(projectId)!.bundle,
+        visual: { ...store.readHead(projectId)!.bundle.visual, title: 'Later' },
+      },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
+  });
+
+  it('validates native track visibility, mute, reorder collisions, and unknown targets', async () => {
+    const visibility = await invoke([
+      'prepare',
+      'property.setTrackEnabled',
+      'movie-track',
+      'false',
+    ]);
+    expect(visibility.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(visibility.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.enabled).toBe(
+      false,
+    );
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.enabled,
+    ).toBe(false);
+
+    const mute = await invoke(['prepare', 'timeline.setTrackMuted', 'audio-track', 'true']);
+    expect(mute.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(mute.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[1]?.muted).toBe(
+      true,
+    );
+
+    const reorder = await invoke([
+      'prepare',
+      'timeline.reorderTracks',
+      'audio-track',
+      'movie-track',
+    ]);
+    expect(reorder.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(reorder.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const reordered = store.readHead(projectId)!.bundle;
+    expect(
+      reordered.timeline.compositions.root?.tracks.map((track) => [track.id, track.order]),
+    ).toEqual([
+      ['movie-track', 1],
+      ['audio-track', 0],
+    ]);
+    expect(reordered.visual.timelineTrackDeck?.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ trackId: 'movie-track', order: 1 }),
+        expect.objectContaining({ trackId: 'audio-track', order: 0 }),
+      ]),
+    );
+
+    expect(
+      await invoke(['prepare', 'timeline.setTrackLocked', 'missing-track', 'true']),
+    ).toMatchObject({
+      code: 2,
+      value: { type: 'error' },
+    });
+    expect(
+      await invoke(['prepare', 'timeline.setTrackMuted', 'movie-track', 'true']),
+    ).toMatchObject({
+      code: 2,
+      value: { type: 'error' },
+    });
+    expect(
+      await invoke(['prepare', 'timeline.reorderTracks', 'movie-track', 'movie-track']),
+    ).toMatchObject({
+      code: 2,
+      value: { type: 'error' },
+    });
+  });
+
+  it('refuses a reorder that cannot cover all persisted deck rows', async () => {
+    const current = store.readHead(projectId)!;
+    const visual = {
+      ...current.bundle.visual,
+      timelineTrackDeck: {
+        schemaVersion: 1 as const,
+        rows: [
+          {
+            compositionId: 'root',
+            trackId: 'separate-editor-row',
+            family: 'visual' as const,
+            name: 'Separate editor row',
+            order: 50,
+            enabled: true,
+            locked: false,
+          },
+        ],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-external-deck-row',
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-external-deck-row',
+      bundle: { ...current.bundle, visual },
+    });
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke(['prepare', 'timeline.reorderTracks', 'audio-track', 'movie-track']),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_DECK_MISMATCH' } });
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
   it('places an imported project audio asset and exposes its deterministic clip ID', async () => {
     const preview = await invoke([
       'prepare',

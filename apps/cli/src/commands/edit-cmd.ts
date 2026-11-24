@@ -73,12 +73,28 @@ interface TimelineInsertAssetOperation {
   readonly clipId: string;
 }
 
+interface TrackFlagOperation {
+  readonly kind: 'track.setFlag';
+  readonly field: 'locked' | 'muted' | 'enabled';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly value: boolean;
+}
+
+interface ReorderTracksOperation {
+  readonly kind: 'track.reorder';
+  readonly compositionId: string;
+  readonly trackIds: readonly string[];
+}
+
 type EditOperation =
   | TextContentOperation
   | TextInsertTemplateOperation
   | TimelineTrimOperation
   | TimelineMoveOperation
-  | TimelineInsertAssetOperation;
+  | TimelineInsertAssetOperation
+  | TrackFlagOperation
+  | ReorderTracksOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -224,6 +240,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   if (operation.kind === 'timeline.trimClip') {
     if (operation.newEndUs <= operation.newStartUs)
       throw new CommandFailure('EDIT_RANGE_INVALID', 'Clip end must be after its start.', 2);
+    assertTimelineTrackEditable(head, operation.compositionId, operation.trackId);
     const commands: SpikeCommand[] = [
       {
         type: 'timeline.trimClipStart',
@@ -259,6 +276,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   }
 
   if (operation.kind === 'timeline.moveClip') {
+    assertTimelineTrackEditable(head, operation.compositionId, operation.sourceTrackId);
     const commands: SpikeCommand[] = [
       {
         type: 'timeline.moveClip',
@@ -284,6 +302,94 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
     };
   }
 
+  if (operation.kind === 'track.setFlag') {
+    const targetTrack = head.bundle.timeline.compositions[operation.compositionId]?.tracks.find(
+      (track) => track.id === operation.trackId,
+    );
+    if (operation.field === 'muted' && targetTrack?.family !== 'audio') {
+      throw new CommandFailure(
+        'EDIT_TRACK_FAMILY_MISMATCH',
+        'Track mute is supported only for audio tracks.',
+        2,
+      );
+    }
+    const command: SpikeCommand =
+      operation.field === 'locked'
+        ? {
+            type: 'timeline.setTrackLocked',
+            payload: {
+              compositionId: operation.compositionId,
+              trackId: operation.trackId,
+              locked: operation.value,
+            },
+          }
+        : operation.field === 'muted'
+          ? {
+              type: 'timeline.setTrackMuted',
+              payload: {
+                compositionId: operation.compositionId,
+                trackId: operation.trackId,
+                muted: operation.value,
+              },
+            }
+          : {
+              type: 'property.setTrackEnabled',
+              payload: {
+                compositionId: operation.compositionId,
+                trackId: operation.trackId,
+                enabled: operation.value,
+              },
+            };
+    const timeline = applyEditTransaction(head, `Set ${operation.field} on ${operation.trackId}`, [
+      command,
+    ]);
+    return {
+      ...head.bundle,
+      timeline,
+      visual:
+        operation.field === 'muted'
+          ? head.bundle.visual
+          : updateTrackMetadata(head.bundle.visual, timeline, operation.compositionId, [
+              operation.trackId,
+            ]),
+    };
+  }
+
+  if (operation.kind === 'track.reorder') {
+    const timelineTrackIds = new Set(
+      head.bundle.timeline.compositions[operation.compositionId]?.tracks.map((track) => track.id) ??
+        [],
+    );
+    const externalDeckRow = head.bundle.visual.timelineTrackDeck?.rows.some(
+      (row) => row.compositionId === operation.compositionId && !timelineTrackIds.has(row.trackId),
+    );
+    if (externalDeckRow) {
+      throw new CommandFailure(
+        'EDIT_TRACK_DECK_MISMATCH',
+        'The saved editor deck includes rows outside this native timeline; reorder was refused.',
+        2,
+      );
+    }
+    const command: SpikeCommand = {
+      type: 'timeline.reorderTracks',
+      payload: {
+        compositionId: operation.compositionId,
+        orders: operation.trackIds.map((trackId, newOrder) => ({ trackId, newOrder })),
+      },
+    };
+    const timeline = applyEditTransaction(head, 'Reorder timeline tracks', [command]);
+    return {
+      ...head.bundle,
+      timeline,
+      visual: updateTrackMetadata(
+        head.bundle.visual,
+        timeline,
+        operation.compositionId,
+        operation.trackIds,
+      ),
+    };
+  }
+
   const asset = head.bundle.visual.assets[operation.assetId];
   if (asset === undefined || asset.kind !== 'audio')
     throw new CommandFailure(
@@ -299,6 +405,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       'The selected target is not an audio track in the project composition.',
       2,
     );
+  assertTimelineTrackEditable(head, operation.compositionId, operation.targetTrackId);
   if (
     operation.startUs + operation.durationUs > composition.durationUs ||
     (asset.descriptor?.durationUs !== undefined &&
@@ -498,6 +605,80 @@ function applyEditTransaction(head: ProjectHead, label: string, commands: readon
       2,
     );
   }
+}
+
+function assertTimelineTrackEditable(
+  head: ProjectHead,
+  compositionId: string,
+  trackId: string,
+): void {
+  const track = head.bundle.timeline.compositions[compositionId]?.tracks.find(
+    (candidate) => candidate.id === trackId,
+  );
+  if (track === undefined)
+    throw new CommandFailure('EDIT_TARGET_MISSING', 'The target timeline track is unavailable.', 2);
+  if (track.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      'Unlock track "' + trackId + '" before editing it.',
+      2,
+    );
+}
+
+function updateTrackMetadata(
+  visual: ProjectHead['bundle']['visual'],
+  timeline: ProjectHead['bundle']['timeline'],
+  compositionId: string,
+  trackIds: readonly string[],
+) {
+  const composition = timeline.compositions[compositionId];
+  if (composition === undefined) {
+    throw new CommandFailure('EDIT_TARGET_MISSING', 'The timeline composition is unavailable.', 2);
+  }
+  const targets = new Map(
+    composition.tracks
+      .filter((track) => trackIds.includes(track.id))
+      .map((track) => [track.id, track]),
+  );
+  const rows = [...(visual.timelineTrackDeck?.rows ?? [])];
+  for (const track of targets.values()) {
+    const row = {
+      compositionId,
+      trackId: track.id,
+      family: track.family === 'audio' ? ('audio' as const) : ('visual' as const),
+      name: track.name ?? track.id,
+      order: track.order,
+      enabled: track.enabled,
+      locked: 'locked' in track && track.locked === true,
+    };
+    const index = rows.findIndex(
+      (candidate) => candidate.compositionId === compositionId && candidate.trackId === track.id,
+    );
+    if (index < 0) rows.push(row);
+    else rows[index] = { ...rows[index]!, ...row };
+  }
+  const projectComposition = visual.compositions[compositionId];
+  const tracks = projectComposition?.tracks.map((track) => {
+    const target = targets.get(track.id);
+    if (target === undefined) return track;
+    return {
+      ...track,
+      enabled: target.enabled,
+      locked: 'locked' in target && target.locked === true,
+    };
+  });
+  return {
+    ...visual,
+    timelineTrackDeck: { schemaVersion: 1 as const, rows },
+    ...(projectComposition === undefined || tracks === undefined
+      ? {}
+      : {
+          compositions: {
+            ...visual.compositions,
+            [compositionId]: { ...projectComposition, tracks },
+          },
+        }),
+  };
 }
 
 function updateVisualClipTiming(
@@ -968,8 +1149,49 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.insertExistingAsset --asset <asset-id> --track <track-id> --start <seconds> --duration <seconds> --project <catalog-id>.',
     );
   }
+  if (
+    kind === 'timeline.setTrackLocked' ||
+    kind === 'timeline.setTrackMuted' ||
+    kind === 'property.setTrackEnabled'
+  ) {
+    const trackId = args[2];
+    const enabled = args[3] === 'true' ? true : args[3] === 'false' ? false : undefined;
+    const compositionId = head.bundle.timeline.rootCompositionId;
+    const track = head.bundle.timeline.compositions[compositionId]?.tracks.find(
+      (item) => item.id === trackId,
+    );
+    const field =
+      kind === 'timeline.setTrackLocked'
+        ? 'locked'
+        : kind === 'timeline.setTrackMuted'
+          ? 'muted'
+          : 'enabled';
+    if (
+      args.length === 4 &&
+      isSafeIdentifier(trackId) &&
+      enabled !== undefined &&
+      track !== undefined &&
+      (field !== 'muted' || track.family === 'audio')
+    )
+      return { kind: 'track.setFlag', field, compositionId, trackId, value: enabled };
+    throw usageFailure(
+      `Usage: joy-media edit prepare ${kind} <track-id> <true|false> --project <catalog-id>${field === 'muted' ? ' (audio track)' : ''}.`,
+    );
+  }
+  if (kind === 'timeline.reorderTracks') {
+    const compositionId = head.bundle.timeline.rootCompositionId;
+    const trackIds = args.slice(2);
+    if (args.length >= 3 && trackIds.length <= 128 && trackIds.every(isSafeIdentifier)) {
+      const operation: ReorderTracksOperation = { kind: 'track.reorder', compositionId, trackIds };
+      if (new TextEncoder().encode(JSON.stringify(operation)).byteLength <= MAX_PLAN_BYTES - 1024)
+        return operation;
+    }
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.reorderTracks <track-id>... --project <catalog-id>.',
+    );
+  }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.insertTemplate, timeline.trimClip, timeline.moveClip, or timeline.insertExistingAsset.',
+    'Use edit prepare text.setContent, text.insertTemplate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -1054,6 +1276,36 @@ function operationFromPlan(
       startUs: value.startUs,
       durationUs: value.durationUs,
       clipId: value.clipId,
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'track.setFlag' &&
+    (value.field === 'locked' || value.field === 'muted' || value.field === 'enabled') &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    typeof value.value === 'boolean'
+  )
+    return {
+      kind: 'track.setFlag',
+      field: value.field,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      value: value.value,
+    };
+
+  if (
+    Object.keys(value).length === 3 &&
+    value.kind === 'track.reorder' &&
+    isSafeIdentifier(value.compositionId) &&
+    Array.isArray(value.trackIds) &&
+    value.trackIds.length <= 128 &&
+    value.trackIds.every(isSafeIdentifier)
+  )
+    return {
+      kind: 'track.reorder',
+      compositionId: value.compositionId,
+      trackIds: value.trackIds,
     };
   return undefined;
 }
