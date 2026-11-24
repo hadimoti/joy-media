@@ -3,7 +3,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
+import {
+  deleteJoyCodeSessionProjectRowsInTransaction,
+  SqliteJoyCodeSessionStore,
+} from './joy-code-session-store.js';
 
 const payload = JSON.stringify({ schemaVersion: 3, sessions: [{ id: 'session-1' }] });
 
@@ -114,6 +117,65 @@ describe('SqliteJoyCodeSessionStore', () => {
       ).toEqual({ status: 'conflict' });
       expect(store.read('project-a', 'session-a')?.payload).toBe(payload);
     } finally {
+      store.close();
+    }
+  });
+
+  it('fences reads and commits against the current project head in the same transaction', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-code-session-head-fence-'));
+    const filePath = join(directory, 'session-store.sqlite3');
+    const store = new SqliteJoyCodeSessionStore(filePath);
+    const db = new DatabaseSync(filePath);
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)',
+    );
+    db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run('project-a', 'head-r1', '{}');
+    try {
+      const request = {
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        operationId: 'write-1',
+        expectedProjectRevision: 'head-r1',
+        expectedRevision: null,
+        revision: 'session-r1',
+        payload,
+      } as const;
+      expect(store.commit(request)).toEqual({ status: 'committed', revision: 'session-r1' });
+      expect(store.readInProjectScope('project-a', 'session-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        projectRevision: 'head-r1',
+        record: { revision: 'session-r1' },
+      });
+
+      db.prepare('UPDATE project_heads SET revision = ? WHERE project_id = ?').run(
+        'head-r2',
+        'project-a',
+      );
+      expect(
+        store.commit({
+          ...request,
+          operationId: 'stale-write',
+          expectedRevision: 'session-r1',
+          revision: 'session-r2',
+        }),
+      ).toEqual({ status: 'stale-project', currentProjectRevision: 'head-r2' });
+      expect(store.readInProjectScope('project-a', 'session-a', 'head-r1')).toEqual({
+        status: 'stale-project',
+        currentProjectRevision: 'head-r2',
+      });
+      expect(store.read('project-a', 'session-a')?.revision).toBe('session-r1');
+
+      db.exec('BEGIN IMMEDIATE');
+      deleteJoyCodeSessionProjectRowsInTransaction(db, 'project-a');
+      db.exec('COMMIT');
+      expect(store.read('project-a', 'session-a')).toBeUndefined();
+      expect(
+        db
+          .prepare('SELECT COUNT(*) AS count FROM joy_code_session_receipts WHERE project_id = ?')
+          .get('project-a'),
+      ).toEqual({ count: 0 });
+    } finally {
+      db.close();
       store.close();
     }
   });

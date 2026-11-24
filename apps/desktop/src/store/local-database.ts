@@ -1,5 +1,8 @@
 import { DatabaseSync } from 'node:sqlite';
-import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  SqliteJoyCodeSessionStore,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -140,6 +143,8 @@ export class LocalDatabase {
   readonly projectDocuments: SqliteProjectDocumentStore;
   /** Complete project heads share this profile's SQLite file under separate versioned tables. */
   readonly projectHeads: SqliteProjectHeadStore;
+  /** Durable native Joy Code sessions share the profile DB connection for atomic head fencing. */
+  readonly joyCodeSessions: SqliteJoyCodeSessionStore;
   /** Assets registered for a local render, and where their originals are stored. */
   readonly localAssets: SqliteLocalAssetStore;
 
@@ -154,6 +159,7 @@ export class LocalDatabase {
     ensureLocalAssetSchema(this.db);
     this.projectDocuments = new SqliteProjectDocumentStore(this.db, this.now);
     this.projectHeads = new SqliteProjectHeadStore(options.filePath);
+    this.joyCodeSessions = new SqliteJoyCodeSessionStore(this.db);
     this.localAssets = new SqliteLocalAssetStore(this.db, this.now);
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS media_manifest (
@@ -503,6 +509,7 @@ export class LocalDatabase {
 
   /** Releases the SQLite file handle. Call during crash-safe shutdown, not before. */
   close(): void {
+    this.joyCodeSessions.close();
     this.projectHeads.close();
     this.db.close();
   }

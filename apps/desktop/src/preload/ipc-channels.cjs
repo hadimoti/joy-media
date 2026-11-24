@@ -34,6 +34,8 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.agent.cancel',
   'desktop.agent-slots.list',
   'desktop.agent-slots.save',
+  'desktop.joy-code.session.read',
+  'desktop.joy-code.session.commit',
   'desktop.window-minimize',
   'desktop.window-maximize',
   'desktop.window-fullscreen',

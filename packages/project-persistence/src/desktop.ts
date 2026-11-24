@@ -16,3 +16,13 @@ export type {
   ProjectHeadReceipt,
   ProjectHeadStatus,
 } from './project-head-store.js';
+export {
+  deleteJoyCodeSessionProjectRowsInTransaction,
+  SqliteJoyCodeSessionStore,
+} from './joy-code-session-store.js';
+export type {
+  JoyCodeSessionCommitRequest,
+  JoyCodeSessionCommitResult,
+  JoyCodeSessionRecord,
+  JoyCodeSessionScopedReadResult,
+} from './joy-code-session-store.js';

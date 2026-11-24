@@ -13,10 +13,12 @@ import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { encodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import type { GenerationJobs } from './generation-jobs.js';
 import { MEDIA_CHANNELS } from './media-channel.js';
+import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 const selectedMediaPath = path.join(tmpdir(), 'joy-media-ipc-test', 'Media', 'clip.mp4');
 
-function deps() {
+function deps(filePath = ':memory:') {
   const fileRegistry = createFileRegistry(() => 'ref-1');
   const workerSupervisor = createWorkerSupervisor({
     spawn: (): SupervisedChild => ({ once: () => {}, kill: () => true }),
@@ -25,7 +27,7 @@ function deps() {
   });
   const showOpenDialog = vi.fn(async () => ({ canceled: false, path: selectedMediaPath }));
   const localDatabase = new LocalDatabase({
-    filePath: ':memory:',
+    filePath,
     idFactory: () => 'job-1',
     now: () => 'T0',
   });
@@ -99,6 +101,203 @@ async function storeChatGptProfile(
 }
 
 describe('IPC dispatch', () => {
+  it('reads and commits a session only under the current catalog project head revision', async () => {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-session-ipc-'));
+    const d = deps(path.join(directory, 'profile.sqlite3'));
+    const handlers = createIpcHandlers(d);
+    const channel = 'desktop.joy-code.session.read' as const;
+    const commitChannel = 'desktop.joy-code.session.commit' as const;
+    const projectId = 'catalog-a';
+    const sessionId = 'session-a';
+    let originalClosed = false;
+    const bundle: ProjectDocumentBundle = {
+      timeline: { ...emptySpikeProject(), id: 'timeline-a' },
+      visual: { ...createLegacyAnimationFixture(), id: 'visual-a' },
+      lookInstances: { id: 'looks-a', schemaVersion: 1, instances: {} },
+    };
+    try {
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel,
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            sessionId,
+            expectedProjectRevision: 'revision-missing',
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        data: { schemaVersion: 1, status: 'project-missing', projectId, sessionId },
+      });
+
+      d.localDatabase.projectHeads.commit({
+        projectId,
+        requestKey: 'head-initial',
+        expectedRevision: null,
+        bundle,
+        policyDigest: 'policy-v1',
+        operationDigest: 'operation-v1',
+      });
+      const head = d.localDatabase.projectHeads.readHead(projectId)!;
+      const record = {
+        schemaVersion: 3,
+        projectId,
+        revision: 0,
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            createdAt: '2026-11-24T10:00:00.000Z',
+            updatedAt: '2026-11-24T10:00:00.000Z',
+            conversation: {
+              version: 1,
+              id: sessionId,
+              status: 'draft',
+              messages: [],
+              updatedAt: '2026-11-24T10:00:00.000Z',
+            },
+          },
+        ],
+        events: [],
+      };
+      const readRequest = {
+        schemaVersion: 1,
+        projectId,
+        sessionId,
+        expectedProjectRevision: head.revision,
+      };
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel,
+          payload: readRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'missing',
+          projectId,
+          sessionId,
+          projectRevision: head.revision,
+        },
+      });
+
+      const commitRequest = {
+        schemaVersion: 1,
+        projectId,
+        sessionId,
+        expectedProjectRevision: head.revision,
+        expectedSessionRevision: null,
+        sessionRevision: 'session-revision-1',
+        operationId: 'migration-session-a',
+        record,
+      };
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: commitChannel,
+          payload: commitRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'committed',
+          projectId,
+          sessionId,
+          projectRevision: head.revision,
+          sessionRevision: 'session-revision-1',
+        },
+      });
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: commitChannel,
+          payload: commitRequest,
+        }),
+      ).toMatchObject({ ok: true, data: { schemaVersion: 1, status: 'replayed' } });
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel,
+          payload: readRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId,
+          sessionId,
+          projectRevision: head.revision,
+          sessionRevision: 'session-revision-1',
+          record,
+        },
+      });
+
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: commitChannel,
+          payload: {
+            ...commitRequest,
+            operationId: 'stale-project-write',
+            expectedProjectRevision: 'revision-stale',
+            expectedSessionRevision: 'session-revision-1',
+            sessionRevision: 'session-revision-2',
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'stale-project',
+          projectId,
+          sessionId,
+          currentProjectRevision: head.revision,
+        },
+      });
+
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'https://untrusted.example',
+          channel,
+          payload: readRequest,
+        }),
+      ).toEqual({ ok: false, error: `Blocked IPC request: ${channel}` });
+      d.localDatabase.close();
+      originalClosed = true;
+      const reopened = new LocalDatabase({ filePath: path.join(directory, 'profile.sqlite3') });
+      try {
+        const reopenedResult = await dispatchIpcRequest(
+          createIpcHandlers({ ...d, localDatabase: reopened }),
+          {
+            origin: 'joy-media-app://renderer',
+            channel,
+            payload: { ...readRequest },
+          },
+        );
+        expect(reopenedResult).toMatchObject({
+          ok: true,
+          data: {
+            status: 'ready',
+            projectRevision: head.revision,
+            sessionRevision: 'session-revision-1',
+            record,
+          },
+        });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      if (!originalClosed) d.localDatabase.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('routes project-head calls only from the trusted editor origin', async () => {
     const invoked = vi.fn((payload: unknown) => ({ ok: true, data: payload }));
     const mediaChannel = Object.fromEntries(

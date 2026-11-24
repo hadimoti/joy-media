@@ -51,6 +51,12 @@ export type JoyCodeSessionNativeCommitResponse =
       readonly revision: string;
     }
   | { readonly schemaVersion: 1; readonly status: 'stale'; readonly actualRevision: string | null }
+  | { readonly schemaVersion: 1; readonly status: 'project-missing' }
+  | {
+      readonly schemaVersion: 1;
+      readonly status: 'stale-project';
+      readonly currentProjectRevision: string;
+    }
   | { readonly schemaVersion: 1; readonly status: 'conflict' }
   | {
       readonly schemaVersion: 1;
@@ -170,6 +176,14 @@ function toCommitResponse(result: JoyCodeSessionCommitResult): JoyCodeSessionNat
       return { schemaVersion: 1, status: 'stale', actualRevision: result.actualRevision };
     case 'conflict':
       return { schemaVersion: 1, status: 'conflict' };
+    case 'project-missing':
+      return { schemaVersion: 1, status: 'project-missing' };
+    case 'stale-project':
+      return {
+        schemaVersion: 1,
+        status: 'stale-project',
+        currentProjectRevision: result.currentProjectRevision,
+      };
   }
 }
 

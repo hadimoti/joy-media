@@ -37,12 +37,26 @@ export interface JoyCodeSessionCommitRequest {
   readonly expectedRevision: string | null;
   readonly revision: string;
   readonly payload: string;
+  /** Optional native project-head fence checked in this same SQLite transaction. */
+  readonly expectedProjectRevision?: string;
 }
 
 export type JoyCodeSessionCommitResult =
   | { readonly status: 'committed' | 'replayed'; readonly revision: string }
   | { readonly status: 'stale'; readonly actualRevision: string | null }
+  | { readonly status: 'project-missing' }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
   | { readonly status: 'conflict' };
+
+export type JoyCodeSessionScopedReadResult =
+  | { readonly status: 'missing' }
+  | { readonly status: 'project-missing' }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
+  | {
+      readonly status: 'ready';
+      readonly projectRevision: string;
+      readonly record: JoyCodeSessionRecord;
+    };
 
 interface SessionRow {
   readonly schema_version: number;
@@ -62,10 +76,13 @@ interface ReceiptRow {
 /** One transaction commits the opaque CAS write and its hash-only replay receipt. */
 export class SqliteJoyCodeSessionStore {
   private readonly db: DatabaseSync;
+  private readonly ownsDatabase: boolean;
 
-  constructor(filePath: string) {
-    this.db = new DatabaseSync(filePath);
-    this.db.exec('PRAGMA journal_mode = WAL');
+  constructor(database: string | DatabaseSync) {
+    this.ownsDatabase = typeof database === 'string';
+    this.db = typeof database === 'string' ? new DatabaseSync(database) : database;
+    this.db.exec('PRAGMA busy_timeout = 5000');
+    if (this.ownsDatabase) this.db.exec('PRAGMA journal_mode = WAL');
     this.db.exec('PRAGMA foreign_keys = ON');
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS joy_code_session_records (
@@ -124,6 +141,40 @@ export class SqliteJoyCodeSessionStore {
     };
   }
 
+  /** Reads the project head and session row from one SQLite snapshot. */
+  readInProjectScope(
+    projectId: string,
+    sessionId: string,
+    expectedProjectRevision: string,
+  ): JoyCodeSessionScopedReadResult {
+    assertScope(projectId, 'project ID');
+    assertScope(sessionId, 'session ID');
+    if (!isRevision(expectedProjectRevision))
+      throw new Error('JOY_CODE_SESSION_INVALID_PROJECT_REVISION');
+    this.db.exec('BEGIN');
+    try {
+      const head = this.db
+        .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { readonly revision: string } | undefined;
+      if (head === undefined) {
+        this.db.exec('COMMIT');
+        return { status: 'project-missing' };
+      }
+      if (head.revision !== expectedProjectRevision) {
+        this.db.exec('COMMIT');
+        return { status: 'stale-project', currentProjectRevision: head.revision };
+      }
+      const record = this.read(projectId, sessionId);
+      this.db.exec('COMMIT');
+      return record === undefined
+        ? { status: 'missing' }
+        : { status: 'ready', projectRevision: head.revision, record };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   commit(request: JoyCodeSessionCommitRequest): JoyCodeSessionCommitResult {
     validateRequest(request);
     const requestHash = sha256(
@@ -132,6 +183,7 @@ export class SqliteJoyCodeSessionStore {
         sessionId: request.sessionId,
         operationId: request.operationId,
         expectedRevision: request.expectedRevision,
+        expectedProjectRevision: request.expectedProjectRevision ?? null,
         revision: request.revision,
         payload: request.payload,
       }),
@@ -139,6 +191,14 @@ export class SqliteJoyCodeSessionStore {
     const payloadHash = sha256(request.payload);
 
     return this.transaction(() => {
+      if (request.expectedProjectRevision !== undefined) {
+        const head = this.db
+          .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+          .get(request.projectId) as { readonly revision: string } | undefined;
+        if (head === undefined) return { status: 'project-missing' } as const;
+        if (head.revision !== request.expectedProjectRevision)
+          return { status: 'stale-project', currentProjectRevision: head.revision } as const;
+      }
       const receipt = this.db
         .prepare(
           `SELECT schema_version, request_sha256, committed_revision FROM joy_code_session_receipts
@@ -230,7 +290,7 @@ export class SqliteJoyCodeSessionStore {
   }
 
   close(): void {
-    this.db.close();
+    if (this.ownsDatabase) this.db.close();
   }
 
   private transaction<T>(run: () => T): T {
@@ -262,6 +322,18 @@ function validateRequest(request: JoyCodeSessionCommitRequest): void {
     byteLength(request.payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES
   )
     throw new Error('JOY_CODE_SESSION_PAYLOAD_EXCEEDS_BOUND');
+  if (request.expectedProjectRevision !== undefined && !isRevision(request.expectedProjectRevision))
+    throw new Error('JOY_CODE_SESSION_INVALID_PROJECT_REVISION');
+}
+
+/** Delete project session rows while the caller holds its project-head transaction. */
+export function deleteJoyCodeSessionProjectRowsInTransaction(
+  db: DatabaseSync,
+  projectId: string,
+): void {
+  assertScope(projectId, 'project ID');
+  db.prepare('DELETE FROM joy_code_session_receipts WHERE project_id = ?').run(projectId);
+  db.prepare('DELETE FROM joy_code_session_records WHERE project_id = ?').run(projectId);
 }
 
 function assertScope(value: string, label: string): void {
