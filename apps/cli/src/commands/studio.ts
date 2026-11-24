@@ -83,6 +83,7 @@ export async function handleStudioCommand(
   const queued: string[] = [];
   let closed = false;
   let interrupted = false;
+  const cancellation = new AbortController();
   let waiting: ((line: string | undefined) => void) | undefined;
   rl.on('line', (line) => {
     if (waiting) {
@@ -98,6 +99,7 @@ export async function handleStudioCommand(
   });
   rl.on('SIGINT', () => {
     interrupted = true;
+    cancellation.abort();
     rl.close();
   });
   const ask = async (prompt: string): Promise<string | undefined> => {
@@ -302,7 +304,12 @@ export async function handleStudioCommand(
           preset: 'mp4',
           json: false,
           apply: false,
+          machine: { signal: cancellation.signal },
         });
+        if (interrupted) {
+          say(result === 0 ? 'Encode completed before Studio closed.' : 'Studio cancelled.');
+          return result === 0 ? 0 : 130;
+        }
         say(
           result === 0
             ? 'Verified MP4 encode completed.'

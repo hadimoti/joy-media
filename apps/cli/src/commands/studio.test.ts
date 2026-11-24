@@ -7,16 +7,18 @@ import {
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CliFlags } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
 import { handleStudioCommand } from './studio.js';
+import * as render from './render-encode.js';
 
 const projectId = 'tty-studio-fixture';
 let profile = '';
 afterEach(() => {
   if (profile) rmSync(profile, { recursive: true, force: true });
   profile = '';
+  vi.restoreAllMocks();
 });
 
 function bundle(): ProjectDocumentBundle {
@@ -76,7 +78,7 @@ function flags(sqlitePath: string): CliFlags {
   };
 }
 
-function streams(lines: string, tty: boolean) {
+function streams(lines: string | undefined, tty: boolean) {
   const input = new PassThrough() as PassThrough & { isTTY?: boolean };
   const chunks: string[] = [];
   const output = new Writable({
@@ -88,7 +90,7 @@ function streams(lines: string, tty: boolean) {
   input.isTTY = tty;
   output.isTTY = tty;
   Object.defineProperty(output, 'columns', { value: 40, writable: true, configurable: true });
-  input.end(lines);
+  if (lines !== undefined) input.end(lines);
   return { input, output, text: () => chunks.join('') };
 }
 
@@ -109,6 +111,42 @@ describe('joy-media studio', () => {
     const io = streams('title\nShould not run\nquit\n', false);
     expect(await handleStudioCommand([], flags(database), io)).toBe(2);
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
+  it('forwards keyboard cancellation to a running encode before exiting', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-cancel-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(undefined, true);
+    let signal: AbortSignal | undefined;
+    let started!: () => void;
+    const rendererStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    vi.spyOn(render, 'handleRenderEncodeCommand').mockImplementation(async (_args, renderFlags) => {
+      signal = renderFlags.machine?.signal;
+      started();
+      return new Promise<number>((resolve) =>
+        signal?.addEventListener('abort', () => resolve(130), { once: true }),
+      );
+    });
+    const running = handleStudioCommand([], flags(database), io);
+    io.input.write('encode\nfixture.mp4\n');
+    await rendererStarted;
+    io.input.write(String.fromCharCode(3));
+    expect(await running).toBe(130);
+    expect(signal?.aborted).toBe(true);
+    expect(io.text()).toContain('Studio cancelled.');
+    expect(io.text()).not.toContain('Verified MP4 encode completed.');
   });
 
   it('treats terminal EOF as a clean exit without a write', async () => {
