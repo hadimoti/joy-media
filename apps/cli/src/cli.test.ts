@@ -1,5 +1,5 @@
 ﻿import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './cli.js';
@@ -36,6 +36,95 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
   it('prints help guide on help command and exits 0', async () => {
     const code = await runCli(['help']);
     expect(code).toBe(0);
+  });
+
+  it('exposes the versioned read-only operation descriptor as one JSON document', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      const code = await runCli(['operations', '--json']);
+      expect(code).toBe(0);
+      expect(output).toHaveBeenCalledTimes(1);
+      const descriptor = JSON.parse(String(output.mock.calls[0]?.[0])) as {
+        id: string;
+        schemaVersion: number;
+        operations: { id: string; availability: { joyCodeCli: string } }[];
+        readOnlyCli: { id: string; example: string }[];
+      };
+      expect(descriptor.id).toBe('joy-media.editor-operation-descriptor');
+      expect(descriptor.schemaVersion).toBe(1);
+      expect(
+        descriptor.operations.find((operation) => operation.id === 'text.setContent')?.availability,
+      ).toEqual({ editor: 'approval-preview', joyCodeCli: 'not-supported' });
+      expect(descriptor.readOnlyCli.map(({ id }) => id)).toEqual([
+        'project.show',
+        'assets.list.audio',
+      ]);
+    } finally {
+      output.mockRestore();
+    }
+  });
+
+  it('keeps the legacy JSON project-show and audio-asset list envelopes unchanged', async () => {
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const dbPath = join(homeDir, 'legacy-contract.sqlite3');
+    const project = createDefaultProject('Legacy title');
+    saveProject(project, { source: 'sqlite', path: dbPath, revision: 0 });
+    const library = join(homeDir, 'assets');
+    mkdirSync(library, { recursive: true });
+    writeFileSync(
+      join(library, 'catalog.json'),
+      JSON.stringify({
+        assets: [
+          {
+            id: 'audio-legacy',
+            kind: 'audio',
+            bytes: 1234,
+            displayName: 'Music bed',
+            relativePath: 'music.wav',
+          },
+        ],
+      }),
+    );
+    try {
+      expect(await runCli(['project', 'show', project.id, '--sqlite-path', dbPath, '--json'])).toBe(
+        0,
+      );
+      const projectShape = JSON.parse(String(stdout.mock.calls.at(-1)?.[0])) as Record<
+        string,
+        unknown
+      >;
+      expect(Object.keys(projectShape)).toEqual([
+        'id',
+        'title',
+        'revision',
+        'source',
+        'path',
+        'width',
+        'height',
+        'frameRate',
+        'durationUs',
+        'assetCount',
+        'tracks',
+      ]);
+      expect(
+        await runCli(['assets', 'list', '--kind', 'audio', '--library', library, '--json']),
+      ).toBe(0);
+      const assets = JSON.parse(String(output.mock.calls.at(-1)?.[0])) as Record<string, unknown>[];
+      expect(assets).toHaveLength(1);
+      expect(Object.keys(assets[0]!)).toEqual([
+        'id',
+        'kind',
+        'bytes',
+        'displayName',
+        'relativePath',
+        'absolutePath',
+        'fileExists',
+      ]);
+    } finally {
+      output.mockRestore();
+      stdout.mockRestore();
+    }
   });
 
   it('runs doctor command successfully', async () => {

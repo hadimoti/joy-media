@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+import { JOY_EDITOR_OPERATION_DEFINITIONS } from './editor-operation-registry.js';
+import { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
+
+describe('JOY editor operation discovery descriptor', () => {
+  it('projects registered schemas in stable order and distinguishes editor drafts from CLI execution', () => {
+    const descriptor = createJoyEditorOperationDescriptor();
+    expect(descriptor.operations.map((operation) => operation.id)).toEqual([
+      'caption.setBurnIn',
+      'caption.setSegmentText',
+      'caption.setSegmentTiming',
+      'caption.setTemplate',
+      'motion.removeKeyframe',
+      'motion.setKeyframe',
+      'text.insertTemplate',
+      'text.setContent',
+      'text.setTemplate',
+      'timeline.insertExistingAsset',
+      'timeline.moveClip',
+      'timeline.removeClip',
+      'timeline.splitClip',
+      'timeline.trimClip',
+      'transition.addAtJunction',
+      'transition.remove',
+    ]);
+    const sortedKinds = [...JOY_EDITOR_OPERATION_DEFINITIONS]
+      .map((definition) => definition.kind)
+      .sort((left, right) => left.localeCompare(right));
+
+    expect(descriptor.schemaVersion).toBe(1);
+    expect(descriptor.operations.map((operation) => operation.id)).toEqual(sortedKinds);
+    const setContent = descriptor.operations.find(
+      (operation) => operation.id === 'text.setContent',
+    );
+    expect(setContent?.argumentSchema).toEqual(
+      JOY_EDITOR_OPERATION_DEFINITIONS.find((definition) => definition.kind === 'text.setContent')
+        ?.modelInputSchema,
+    );
+    expect(setContent?.scope).toEqual({
+      contextSelectors: ['project.timeline', 'project.assets', 'project.visual-document'],
+      targetResolver: 'joy-code-operation-references',
+    });
+    expect(setContent?.availability).toEqual({
+      editor: 'approval-preview',
+      joyCodeCli: 'not-supported',
+    });
+    expect(setContent?.resultSchema.oneOf).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          required: expect.arrayContaining(['ok', 'requiresManualApproval']),
+        }),
+        expect.objectContaining({ required: ['ok', 'error'] }),
+      ]),
+    );
+  });
+
+  it('reports timing units and source-backed title/timeline examples without inventing operations', () => {
+    const descriptor = createJoyEditorOperationDescriptor();
+    const trim = descriptor.operations.find((operation) => operation.id === 'timeline.trimClip');
+    expect(trim?.units).toEqual({ newStartUs: 'microseconds', newEndUs: 'microseconds' });
+    expect(
+      descriptor.operations.find((operation) => operation.id === 'motion.setKeyframe')?.units,
+    ).toEqual({ 'key.timeUs': 'microseconds' });
+    expect(descriptor.examples).toEqual([
+      {
+        operation: {
+          id: 'set-title-copy',
+          dependsOn: [],
+          kind: 'text.setContent',
+          objectId: 'title-1',
+          content: 'Summer highlights',
+        },
+        note: 'Editor approval preview; not a headless CLI write.',
+      },
+      {
+        operation: {
+          id: 'trim-intro',
+          dependsOn: [],
+          kind: 'timeline.trimClip',
+          compositionId: 'root',
+          trackId: 'video-1',
+          clipId: 'clip-1',
+          newStartUs: 0,
+          newEndUs: 4_000_000,
+        },
+        note: 'Timeline positions use integer microseconds.',
+      },
+    ]);
+  });
+
+  it('separates read-only CLI project and audio-asset discovery from missing audio edits', () => {
+    const descriptor = createJoyEditorOperationDescriptor();
+    expect(descriptor.domains.audio).toEqual({
+      registeredEditorOperations: [],
+      status: 'not-registered',
+    });
+    expect(descriptor.readOnlyCli).toEqual([
+      {
+        id: 'project.show',
+        availability: 'available',
+        example: 'joy-media project show <project-id> --json',
+      },
+      {
+        id: 'assets.list.audio',
+        availability: 'available',
+        example: 'joy-media assets list --kind audio --json',
+      },
+    ]);
+  });
+});

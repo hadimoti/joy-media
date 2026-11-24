@@ -1,6 +1,7 @@
 ﻿/* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
 import { handleAssetsCommand } from './commands/assets-cmd.js';
+import { handleOperationsCommand } from './commands/operations-cmd.js';
 import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
@@ -266,6 +267,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--json', 'Machine-readable output'],
     ],
   },
+  operations: {
+    summary: 'Read the registered editor operation descriptor',
+    usage: 'joy-media operations [--json]',
+    options: [['--json', 'Versioned machine-readable operation and host capability contract']],
+    notes: [
+      'Read-only discovery. Registered editor operations produce approval previews; this command does not execute or apply them.',
+    ],
+  },
   help: {
     summary: 'Show help for the CLI or one command',
     usage: 'joy-media help [command]',
@@ -286,6 +295,9 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('assets', 'cyan')} [list|show|path]                Read-only asset library lookup`,
+  );
+  console.log(
+    `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
   );
   console.log(
     `    ${c('timeline', 'cyan')} [add-clip|split|trim|remove-clip] Direct scriptable timeline operations`,
@@ -549,6 +561,8 @@ async function dispatch(argv: string[]): Promise<number> {
         return await handleAgentCommand(subArgs, flags);
       case 'assets':
         return await handleAssetsCommand(subArgs, flags);
+      case 'operations':
+        return await handleOperationsCommand(subArgs, flags);
       case 'project':
         return await handleProjectCommand(subArgs, flags);
       case 'timeline':

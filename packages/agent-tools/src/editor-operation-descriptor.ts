@@ -1,0 +1,237 @@
+import type {
+  JoyEditorOperationDefinition,
+  JoyEditorOperationDomain,
+} from './editor-operation-definition.js';
+import { JOY_EDITOR_OPERATION_DEFINITIONS } from './editor-operation-registry.js';
+import type { JsonSchema } from './types.js';
+
+export interface JoyEditorOperationDescriptor {
+  readonly id: string;
+  readonly domain: JoyEditorOperationDomain;
+  readonly description: string;
+  readonly access: JoyEditorOperationDefinition['access'];
+  readonly scope: {
+    readonly contextSelectors: readonly string[];
+    readonly targetResolver: string;
+  };
+  readonly argumentSchema: JoyEditorOperationDefinition['modelInputSchema'];
+  /** JSON paths for time values whose canonical unit is microseconds. */
+  readonly units: Readonly<Record<string, 'microseconds'>>;
+  /** Shape of the editor compiler's preview result; it does not authorize apply. */
+  readonly resultSchema: JsonSchema;
+  readonly availability: {
+    readonly editor: 'approval-preview' | 'not-supported';
+    /** This exact Joy Code operation schema is not accepted by the CLI. */
+    readonly joyCodeCli: 'not-supported';
+  };
+}
+
+export interface JoyEditorOperationDescriptorContract {
+  readonly schemaVersion: 1;
+  readonly id: 'joy-media.editor-operation-descriptor';
+  readonly authority: 'registered-editor-operations';
+  readonly operations: readonly JoyEditorOperationDescriptor[];
+  readonly domains: Readonly<
+    Record<
+      JoyEditorOperationDomain,
+      {
+        readonly registeredEditorOperations: readonly string[];
+        readonly status: 'available' | 'not-registered';
+      }
+    >
+  >;
+  /** Existing CLI read paths useful for project and asset context. */
+  readonly readOnlyCli: readonly {
+    readonly id: string;
+    readonly availability: 'available';
+    readonly example: string;
+  }[];
+  readonly examples: readonly {
+    readonly operation: Readonly<Record<string, unknown>>;
+    readonly note: string;
+  }[];
+}
+
+const DOMAINS: readonly JoyEditorOperationDomain[] = [
+  'timeline',
+  'text',
+  'captions',
+  'motion',
+  'effects',
+  'transitions',
+  'audio',
+  'assets',
+  'color',
+  'camera',
+  'scene-3d',
+  'export',
+];
+
+const COMPOUND_PREVIEW_RESULT_SCHEMA: JsonSchema = {
+  oneOf: [
+    {
+      type: 'object',
+      properties: {
+        ok: { const: true },
+        planId: { type: 'string' },
+        baseRevision: { type: 'string' },
+        operationDigest: { type: 'string' },
+        proposalHash: { type: 'string' },
+        document: { type: 'object' },
+        timeline: { type: 'object' },
+        documentChanged: { type: 'boolean' },
+        lookInstances: { type: 'object' },
+        groups: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { enum: ['timeline', 'text', 'caption', 'transition', 'motion'] },
+              operationId: { type: 'string' },
+              summary: { type: 'string' },
+              affectedIds: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['kind', 'operationId', 'summary', 'affectedIds'],
+            additionalProperties: false,
+          },
+        },
+        warnings: { type: 'array', items: { type: 'string' } },
+        requiresManualApproval: { const: true },
+      },
+      required: [
+        'ok',
+        'planId',
+        'baseRevision',
+        'operationDigest',
+        'proposalHash',
+        'document',
+        'documentChanged',
+        'groups',
+        'warnings',
+        'requiresManualApproval',
+      ],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        ok: { const: false },
+        error: {
+          type: 'object',
+          properties: {
+            code: { type: 'string' },
+            message: { type: 'string' },
+            operationId: { type: 'string' },
+          },
+          required: ['code', 'message'],
+          additionalProperties: false,
+        },
+      },
+      required: ['ok', 'error'],
+      additionalProperties: false,
+    },
+  ],
+};
+
+function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<string, 'microseconds'> {
+  const units: Record<string, 'microseconds'> = {};
+  const properties = schema.properties;
+  if (!isRecord(properties)) return units;
+  for (const [name, child] of Object.entries(properties)) {
+    const path = prefix === '' ? name : `${prefix}.${name}`;
+    if (name.endsWith('Us')) units[path] = 'microseconds';
+    if (child !== null && typeof child === 'object' && !Array.isArray(child)) {
+      Object.assign(units, collectMicrosecondFields(child as JsonSchema, path));
+    }
+  }
+  return units;
+}
+
+function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {
+  return {
+    id: definition.kind,
+    domain: definition.domain,
+    description: definition.description,
+    access: definition.access,
+    scope: {
+      contextSelectors: definition.contextSelectors,
+      targetResolver: definition.targetResolver,
+    },
+    argumentSchema: definition.modelInputSchema,
+    units: collectMicrosecondFields(definition.modelInputSchema),
+    resultSchema: COMPOUND_PREVIEW_RESULT_SCHEMA,
+    availability: {
+      editor: definition.evidence.status === 'verified' ? 'approval-preview' : 'not-supported',
+      joyCodeCli: 'not-supported',
+    },
+  };
+}
+
+/** Stable machine-readable view; argument schemas and IDs come from the canonical registry. */
+export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescriptorContract {
+  const operations = [...JOY_EDITOR_OPERATION_DEFINITIONS]
+    .sort((left, right) => (left.kind < right.kind ? -1 : left.kind > right.kind ? 1 : 0))
+    .map(descriptorFor);
+  const domains = {} as Record<
+    JoyEditorOperationDomain,
+    JoyEditorOperationDescriptorContract['domains'][JoyEditorOperationDomain]
+  >;
+  for (const domain of DOMAINS) {
+    const registeredEditorOperations = operations
+      .filter((operation) => operation.domain === domain)
+      .map((operation) => operation.id);
+    domains[domain] = {
+      registeredEditorOperations,
+      status: registeredEditorOperations.length === 0 ? 'not-registered' : 'available',
+    };
+  }
+
+  return {
+    schemaVersion: 1,
+    id: 'joy-media.editor-operation-descriptor',
+    authority: 'registered-editor-operations',
+    operations,
+    domains,
+    readOnlyCli: [
+      {
+        id: 'project.show',
+        availability: 'available',
+        example: 'joy-media project show <project-id> --json',
+      },
+      {
+        id: 'assets.list.audio',
+        availability: 'available',
+        example: 'joy-media assets list --kind audio --json',
+      },
+    ],
+    examples: [
+      {
+        operation: {
+          id: 'set-title-copy',
+          dependsOn: [],
+          kind: 'text.setContent',
+          objectId: 'title-1',
+          content: 'Summer highlights',
+        },
+        note: 'Editor approval preview; not a headless CLI write.',
+      },
+      {
+        operation: {
+          id: 'trim-intro',
+          dependsOn: [],
+          kind: 'timeline.trimClip',
+          compositionId: 'root',
+          trackId: 'video-1',
+          clipId: 'clip-1',
+          newStartUs: 0,
+          newEndUs: 4_000_000,
+        },
+        note: 'Timeline positions use integer microseconds.',
+      },
+    ],
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

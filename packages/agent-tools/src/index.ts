@@ -23,6 +23,11 @@ export type {
   OperationEvidence,
 } from './editor-operation-registry.js';
 export { assertJoyEditorOperationDefinitions } from './editor-operation-definition.js';
+export { createJoyEditorOperationDescriptor } from './editor-operation-descriptor.js';
+export type {
+  JoyEditorOperationDescriptor,
+  JoyEditorOperationDescriptorContract,
+} from './editor-operation-descriptor.js';
 
 export type {
   CreativeSkillId,
