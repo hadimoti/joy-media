@@ -2,7 +2,10 @@ import * as readline from 'node:readline/promises';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
+import {
+  listSavedProjectHeads,
+  readSavedProjectHead,
+} from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { handleEditCommand } from './edit-cmd.js';
@@ -23,12 +26,11 @@ export async function handleStudioCommand(
   flags: CliFlags,
   io: StudioIo = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
-  const projectId = flags.project;
+  let projectId = flags.project;
   if (
     args.length !== 0 ||
     flags.json ||
-    projectId === undefined ||
-    !PROJECT_ID.test(projectId) ||
+    (projectId !== undefined && !PROJECT_ID.test(projectId)) ||
     flags.apiKey !== undefined ||
     flags.provider !== undefined ||
     flags.model !== undefined ||
@@ -37,7 +39,7 @@ export async function handleStudioCommand(
     flags.oauth
   ) {
     console.error(
-      'Usage: joy-media studio --project <catalog-id> (interactive terminal required).',
+      'Usage: joy-media studio [--project <catalog-id>] (interactive terminal required).',
     );
     return 2;
   }
@@ -47,18 +49,6 @@ export async function handleStudioCommand(
   }
 
   const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  let head;
-  try {
-    head = readSavedProjectHead(database, projectId);
-  } catch {
-    console.error('The saved local project could not be read.');
-    return 1;
-  }
-  if (head === undefined) {
-    console.error('The saved local project was not found.');
-    return 1;
-  }
-
   const terminalWidth = Math.max(40, Math.min(120, io.output.columns ?? 80));
   const rl = readline.createInterface({
     input: io.input,
@@ -123,8 +113,15 @@ export async function handleStudioCommand(
   let lastApplied = false;
   const planDirectories: string[] = [];
   const history: string[] = [];
-  const baseFlags = { ...flags, project: projectId, sqlitePath: database, json: false };
   try {
+    projectId ??= await pickStudioProject(database, ask, say);
+    if (projectId === undefined) return interrupted ? 130 : 0;
+    let head = readSavedProjectHead(database, projectId);
+    if (head === undefined) {
+      say('The saved local project was not found.');
+      return 1;
+    }
+    const baseFlags = { ...flags, project: projectId, sqlitePath: database, json: false };
     printHeader(say, width(), `${head.bundle.visual.title} (${projectId})`, head.revision);
     say('Model-free • local project authority only. Type /help for actions.');
     while (true) {
@@ -329,6 +326,39 @@ export async function handleStudioCommand(
         rm(directory, { recursive: true, force: true }).catch(() => undefined),
       ),
     );
+  }
+}
+
+async function pickStudioProject(
+  database: string,
+  ask: (prompt: string) => Promise<string | undefined>,
+  say: (value: string) => void,
+): Promise<string | undefined> {
+  let afterId: string | undefined;
+  for (;;) {
+    const page = listSavedProjectHeads(database, afterId, 11);
+    if (page.length === 0) {
+      say('There are no saved Desktop projects on this page.');
+      return undefined;
+    }
+    const visible = page.slice(0, 10);
+    say('Saved Desktop projects');
+    visible.forEach(({ title, projectId }, index) => say(`${index + 1}. ${title} (${projectId})`));
+    let advance = false;
+    while (!advance) {
+      const choice = (
+        await ask(page.length > 10 ? 'Project number, next, or quit: ' : 'Project number or quit: ')
+      )?.trim();
+      if (choice === undefined || choice === 'quit') return undefined;
+      if (choice === 'next' && page.length > 10) {
+        afterId = visible.at(-1)!.projectId;
+        advance = true;
+      } else {
+        const selected = /^[1-9][0-9]?$/u.test(choice) ? visible[Number(choice) - 1] : undefined;
+        if (selected !== undefined) return selected.projectId;
+        say('Choose one of the displayed project numbers.');
+      }
+    }
   }
 }
 

@@ -113,6 +113,28 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
   });
 
+  it('opens the selected native project from the interactive picker', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-picker-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams('9\n1\nquit\n', true);
+    const result = await handleStudioCommand([], { ...flags(database), project: undefined }, io);
+    expect(result, io.text()).toBe(0);
+    expect(io.text()).toContain('Saved Desktop projects');
+    expect(io.text()).toContain('Choose one of the displayed');
+    expect(io.text()).toContain('Project: Studio test');
+    expect(io.text()).toContain('Studio closed.');
+  });
+
   it('forwards keyboard cancellation to a running encode before exiting', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-cancel-'));
     const database = join(profile, 'projects.sqlite3');

@@ -16,6 +16,7 @@ export {
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   readSavedProjectHead,
+  listSavedProjectHeads,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from './project-head-store.js';
@@ -26,6 +27,7 @@ export type {
   ProjectHeadStatus,
   ProjectHeadRequestLookup,
   ProjectHeadRetirementResult,
+  SavedProjectHeadSummary,
 } from './project-head-store.js';
 export {
   deleteJoyCodeSessionProjectRowsInTransaction,

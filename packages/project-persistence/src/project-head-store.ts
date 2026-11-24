@@ -488,6 +488,58 @@ export function readSavedProjectHead(filePath: string, projectId: string): Proje
   }
 }
 
+export interface SavedProjectHeadSummary {
+  readonly projectId: string;
+  readonly title: string;
+  readonly revision: string;
+}
+
+/** Keyset page of native project heads. The read never creates a database or catalog. */
+export function listSavedProjectHeads(
+  filePath: string,
+  afterId: string | undefined,
+  limit: number,
+): readonly SavedProjectHeadSummary[] {
+  if (afterId !== undefined) validateProjectId(afterId);
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 201)
+    throw new RangeError('The project page limit is invalid.');
+  if (statSync(filePath, { throwIfNoEntry: false }) === undefined) return [];
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const table = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
+      .get();
+    if (!table) return [];
+    const rows = db
+      .prepare(
+        `
+      SELECT project_id, revision,
+        CASE WHEN json_valid(bundle_json) THEN json_extract(bundle_json, '$.visual.title') ELSE NULL END AS title
+      FROM project_heads
+      WHERE project_id > ?
+      ORDER BY project_id
+      LIMIT ?
+    `,
+      )
+      .all(afterId ?? '', limit);
+    return rows.map((row) => {
+      const id = row['project_id'];
+      const revision = row['revision'];
+      if (typeof id !== 'string' || !isStoredRevision(revision))
+        throw new Error('Invalid saved project metadata.');
+      const title = row['title'];
+      return {
+        projectId: id,
+        revision,
+        title: typeof title === 'string' ? title.slice(0, 1024) : id,
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
 function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | undefined {
   const row = db
     .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')

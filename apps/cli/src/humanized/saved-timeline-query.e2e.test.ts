@@ -12,6 +12,49 @@ describe('saved timeline CLI queries', () => {
   });
   afterEach(() => sandbox.cleanup());
 
+  it('lists saved Desktop projects independently of the legacy snapshot listing', async () => {
+    const database = sandbox.path('project list.sqlite3');
+    const flags = ['--sqlite-path', database];
+    for (const title of ['Synthetic A', 'Synthetic B']) {
+      const created = await sandbox.run([
+        'project',
+        'create',
+        title,
+        '--native',
+        ...flags,
+        '--format=json',
+      ]);
+      expect(created.code, created.all).toBe(0);
+    }
+    const query = ['project', 'list', '--native', '--limit', '1', '--format=json'];
+    type Page = {
+      result: { items: Array<{ projectId: string; title: string }>; nextCursor: string | null };
+    };
+    const first = (await sandbox.run([...query, ...flags])).json<Page>().result;
+    expect(first.items).toHaveLength(1);
+    expect(first.nextCursor).toBeTruthy();
+    const second = (
+      await sandbox.run([...query, ...flags, '--cursor', first.nextCursor!])
+    ).json<Page>().result;
+    expect(second.items).toHaveLength(1);
+    expect(second.nextCursor).toBeNull();
+    expect(new Set([...first.items, ...second.items].map(({ title }) => title))).toEqual(
+      new Set(['Synthetic A', 'Synthetic B']),
+    );
+    expect(first.items[0]!.projectId < second.items[0]!.projectId).toBe(true);
+    const wrongProfile = await sandbox.run([
+      ...query,
+      '--sqlite-path',
+      sandbox.path('unrelated.sqlite3'),
+      '--cursor',
+      first.nextCursor!,
+    ]);
+    expect(wrongProfile.code).toBe(2);
+    const legacy = await sandbox.run(['project', 'list', ...flags, '--json']);
+    expect(legacy.code).toBe(0);
+    expect(legacy.json()).toEqual([]);
+  });
+
   it('pages a 1,000-clip revision with exact filters, then rejects its stale cursor', async () => {
     const database = sandbox.path('native.sqlite3');
     const db = ['--sqlite-path', database];

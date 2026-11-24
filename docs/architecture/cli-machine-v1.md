@@ -83,3 +83,9 @@ Use `assets relink <content-id> <file.wav> --project <catalog-id> --format json`
 to restore a previously imported PCM WAV with matching bytes. Relink preserves
 the saved asset ID, display name and project revision. A different source
 digest is refused before it can replace the original.
+
+Use `project list --native --format json` to discover saved Desktop projects
+and their current revisions. Its cursor is scoped to the same catalog. The
+legacy snapshot listing remains available as `project list`. In an
+interactive terminal, `studio` opens the saved-project picker and
+`studio --project <catalog-id>` opens a known project directly.

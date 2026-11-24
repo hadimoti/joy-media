@@ -164,7 +164,7 @@ interface CommandHelp {
 const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   studio: {
     summary: 'Model-free interactive local project editor',
-    usage: 'joy-media studio --project <catalog-id>',
+    usage: 'joy-media studio [--project <catalog-id>]',
     subcommands: [
       ['title', 'Prepare, review, and explicitly apply a clean title'],
       ['undo', 'Undo the last Studio title edit'],
@@ -219,7 +219,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],
-      ['--native', 'Create a saved project for the Desktop editor'],
+      ['--native', 'Create or list projects for the Desktop editor'],
+      ['--limit <1-200> --cursor <token>', 'Advance a page of saved Desktop projects'],
       ['--output, -o <file.json>', 'Export destination'],
       [
         '--sqlite-path <path>',

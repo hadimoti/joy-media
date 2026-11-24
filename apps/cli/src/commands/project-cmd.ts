@@ -1,10 +1,11 @@
 /* global console */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
   readSavedProjectHead,
+  listSavedProjectHeads,
   SqliteProjectHeadStore,
 } from '@joy-media/project-persistence/desktop';
 import {
@@ -138,7 +139,59 @@ function runOpen(args: string[], flags: CliFlags, json: boolean): number {
   return 0;
 }
 
+function runListNative(flags: CliFlags, json: boolean): number {
+  if (flags.apply) throw usageFailure('Listing projects is a read-only operation.');
+  const database = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  const limit = flags.limit ?? 50;
+  const profile = createHash('sha256').update(database).digest('hex');
+  let cursor: string | undefined;
+  if (flags.cursor !== undefined) {
+    try {
+      if (!/^[A-Za-z0-9_-]{1,768}$/u.test(flags.cursor)) throw new Error();
+      const value: unknown = JSON.parse(Buffer.from(flags.cursor, 'base64url').toString('utf8'));
+      if (
+        !Array.isArray(value) ||
+        value.length !== 2 ||
+        value[0] !== profile ||
+        typeof value[1] !== 'string' ||
+        !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(value[1])
+      ) {
+        throw new Error();
+      }
+      cursor = value[1];
+    } catch {
+      throw usageFailure('Use a cursor from the same saved-project catalog.');
+    }
+  }
+  let page: ReturnType<typeof listSavedProjectHeads>;
+  try {
+    page = listSavedProjectHeads(database, cursor, limit + 1);
+  } catch {
+    throw new CommandFailure(
+      'PROJECT_HEAD_UNREADABLE',
+      'The saved project catalog could not be read.',
+    );
+  }
+  const items = page.slice(0, limit);
+  const nextCursor =
+    page.length <= limit
+      ? null
+      : Buffer.from(JSON.stringify([profile, items.at(-1)!.projectId])).toString('base64url');
+  if (json) emitJson({ version: 1, kind: 'saved-project-list', items, nextCursor });
+  else {
+    printTable(
+      ['Project ID', 'Title', 'Saved revision'],
+      items.map(({ projectId, title, revision }) => [projectId, title, revision]),
+    );
+    if (nextCursor !== null) logStep('Next page', '--cursor ' + nextCursor);
+  }
+  return 0;
+}
+
 function runList(flags: CliFlags, json: boolean): number {
+  if (flags.native) return runListNative(flags, json);
+  if (flags.limit !== undefined || flags.cursor !== undefined)
+    throw usageFailure('Project paging requires project list --native.');
   const projects = listProjects(flags.sqlitePath, (id, why) =>
     logError(`Skipped project "${id}": its stored data is unreadable (${why}).`),
   );

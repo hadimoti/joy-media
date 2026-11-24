@@ -313,14 +313,13 @@ export async function runMachineCommand(
     }
     const commitRoute = command === 'edit apply' || command === 'edit undo';
     const timelineRead = command === 'timeline query' || command === 'track list';
+    const pagedRead = timelineRead || (command === 'project list' && values.native === true);
     const assetInspect = command === 'assets inspect';
     const assetRevision =
       assetInspect || command === 'assets relink' || command === 'assets import';
     if (
-      [values.composition, values.limit, values.cursor].some(
-        (selection) => selection !== undefined,
-      ) &&
-      !timelineRead
+      (values.composition !== undefined && !timelineRead) ||
+      ((values.limit !== undefined || values.cursor !== undefined) && !pagedRead)
     ) {
       throw failure('usage');
     }
