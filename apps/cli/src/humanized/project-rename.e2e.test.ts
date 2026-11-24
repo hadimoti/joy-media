@@ -261,9 +261,10 @@ it('publishes project rename syntax in command help', async () => {
   expect(versioned.code, versioned.all).toBe(0);
   expect(versioned.json()).toMatchObject({
     result: {
-      machineActions: ['list', 'create', 'show', 'open', 'rename', 'export', 'import'],
+      machineActions: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'export', 'import'],
       notes: [
         'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
+        'Duplicate creates a new native project head and reuses the source project’s saved media references in this profile.',
       ],
     },
   });

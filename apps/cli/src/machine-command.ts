@@ -22,7 +22,7 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
-  project: ['list', 'create', 'show', 'open', 'rename', 'export', 'import'],
+  project: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'export', 'import'],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
@@ -88,6 +88,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     retryable: false,
     remediation: 'Review the prepared edit and pass --apply to approve it.',
     review: { command: 'edit prepare' },
+  },
+  project_approval_required: {
+    code: 'APPROVAL_REQUIRED',
+    message: 'Project duplication requires explicit approval.',
+    retryable: false,
+    remediation: 'Review the source project and pass --apply to create the duplicate.',
   },
   cancelled: {
     code: 'CANCELLED',
@@ -216,6 +222,9 @@ const SPECIFIC_FAILURES = new Set([
   'PROJECT_HEAD_REQUEST_RETIRED',
   'PROJECT_HEAD_UNREADABLE',
   'PROJECT_HEAD_BUSY',
+  'PROJECT_DUPLICATE_ID_CONFLICT',
+  'PROJECT_DUPLICATE_INVALID_SOURCE',
+  'PROJECT_DUPLICATE_LEGACY_UNSUPPORTED',
   'PROJECT_MISSING',
   'PROJECT_NOT_FOUND',
   'ARTIFACT_CHANGED',
@@ -398,7 +407,8 @@ export async function runMachineCommand(
       editCommit ||
       command === 'caption import' ||
       command === 'caption undo' ||
-      command === 'project rename';
+      command === 'project rename' ||
+      command === 'project duplicate';
     const timelineRead = command === 'timeline query' || command === 'track list';
     const pagedRead =
       timelineRead ||
@@ -423,6 +433,7 @@ export async function runMachineCommand(
         !assetRevision &&
         entry !== 'caption' &&
         command !== 'project rename' &&
+        command !== 'project duplicate' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
         command !== 'job start') ||
@@ -435,7 +446,10 @@ export async function runMachineCommand(
       throw failure('usage');
     }
     if (commitRoute && values.apply !== true && values['dry-run'] !== true) {
-      throw failure('approval_required', 1);
+      throw failure(
+        command === 'project duplicate' ? 'project_approval_required' : 'approval_required',
+        1,
+      );
     }
     const limit = values['timeout-ms'];
     if (limit !== undefined) {

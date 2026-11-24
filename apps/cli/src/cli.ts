@@ -252,6 +252,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'rename <catalog-id> <title...>',
         'Rename a saved Desktop project with revision and approval',
       ],
+      [
+        'duplicate <source-catalog-id> <title...>',
+        'Duplicate a saved native project with revision and approval',
+      ],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
     ],
@@ -260,8 +264,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--native', 'Create or list projects for the Desktop editor'],
       ['--limit <1-200> --cursor <token>', 'Advance a page of saved Desktop projects'],
       ['--output, -o <file.json>', 'Export destination'],
-      ['--expected-revision <revision>', 'Required saved revision for project rename'],
-      ['--idempotency-key <key> --apply', 'Approve and identify one native rename request'],
+      ['--expected-revision <revision>', 'Required saved revision for rename or duplicate'],
+      ['--idempotency-key <key> --apply', 'Approve and identify one native project request'],
       [
         '--sqlite-path <path>',
         'Project database (default %APPDATA%\\@joy-media\\desktop\\joy-media.sqlite3; with JOY_MEDIA_HOME set, <JOY_MEDIA_HOME>\\desktop\\joy-media.sqlite3)',
@@ -270,6 +274,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     notes: [
       'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
+      'Duplicate creates a new native project head and reuses the source project’s saved media references in this profile.',
     ],
   },
   timeline: {
@@ -547,7 +552,7 @@ export function printHelp(): void {
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
   console.log(
-    `    ${c('project', 'cyan')} [list|create|show|open|rename|export|import] Local projects and saved Desktop revisions`,
+    `    ${c('project', 'cyan')} [list|create|show|open|rename|duplicate|export|import] Local projects and saved Desktop revisions`,
   );
   console.log(
     `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,

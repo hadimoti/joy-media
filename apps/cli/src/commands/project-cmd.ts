@@ -1,6 +1,7 @@
 /* global console */
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
@@ -56,10 +57,19 @@ export interface ProjectCommandFlags {
   sqlitePath?: string | undefined;
 }
 
-const SUBCOMMANDS = ['list', 'create', 'show', 'export', 'import', 'open', 'rename'] as const;
+const SUBCOMMANDS = [
+  'list',
+  'create',
+  'show',
+  'export',
+  'import',
+  'open',
+  'rename',
+  'duplicate',
+] as const;
 
 /**
- * `joy-media project <list|create|show|export|import|open|rename>`.
+ * `joy-media project <list|create|show|export|import|open|rename|duplicate>`.
  *
  * Contract: exit 0 on success, 1 when the command could not be carried out
  * (project not found, unreadable database ...), 2 when the command line is
@@ -90,6 +100,8 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runOpen(args, flags, json);
       case 'rename':
         return runRenameNative(args, flags, json);
+      case 'duplicate':
+        return runDuplicateNative(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,
@@ -102,6 +114,233 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       return 1;
     }
     return reportFailure(err, json, 'project');
+  }
+}
+
+function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): number {
+  const sourceProjectId = args[1];
+  const title = args.slice(2).join(' ').trim();
+  const expectedSourceRevision = flags.expectedRevision;
+  const requestKey = flags.idempotencyKey;
+  const usage =
+    'Usage: joy-media project duplicate <source-catalog-id> <title...> --expected-revision <revision> --idempotency-key <key> --apply [--sqlite-path <path>] [--format=json].';
+  if (
+    args.length < 3 ||
+    sourceProjectId === undefined ||
+    title.length === 0 ||
+    title.length > 255 ||
+    hasControlCharacter(title) ||
+    expectedSourceRevision === undefined ||
+    expectedSourceRevision.length === 0 ||
+    requestKey === undefined ||
+    requestKey.trim().length === 0 ||
+    requestKey.length > 256
+  )
+    throw usageFailure(usage);
+  if (!flags.apply)
+    throw new CommandFailure(
+      'APPROVAL_REQUIRED',
+      'Project duplication requires explicit --apply approval. No project data was changed.',
+    );
+
+  const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  if (!existsSync(databasePath))
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+
+  let sourceHead: ReturnType<typeof readSavedProjectHead>;
+  try {
+    sourceHead = readSavedProjectHead(databasePath, sourceProjectId);
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError) {
+      if (hasLegacyProjectSnapshot(databasePath, sourceProjectId)) throw legacyDuplicateFailure();
+      throw usageFailure('The source must be a valid saved native catalog ID.');
+    }
+    throw new CommandFailure(
+      'PROJECT_HEAD_UNREADABLE',
+      'The saved source project could not be read.',
+    );
+  }
+  if (sourceHead === undefined) {
+    if (hasLegacyProjectSnapshot(databasePath, sourceProjectId)) throw legacyDuplicateFailure();
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+  }
+
+  const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
+  const policyDigest = 'cli-native-project-duplicate-v1';
+  const operationDigest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        operation: 'project.duplicate.native',
+        sourceProjectId,
+        expectedSourceRevision,
+        title,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+  let store: SqliteProjectHeadStore;
+  try {
+    store = new SqliteProjectHeadStore(databasePath);
+  } catch {
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be opened.');
+  }
+  try {
+    const identity = {
+      projectId: duplicatedProjectId,
+      requestKey,
+      expectedRevision: null,
+      policyDigest,
+      operationDigest,
+    };
+    const priorReceipt = store.readOperationReceipt(identity);
+    if (priorReceipt !== undefined) {
+      const response = duplicateResponse(
+        sourceProjectId,
+        expectedSourceRevision,
+        duplicatedProjectId,
+        title,
+        priorReceipt.resultingRevision,
+        true,
+      );
+      if (json) emitJson(response);
+      else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+      return 0;
+    }
+
+    if (sourceHead.revision !== expectedSourceRevision)
+      throw new StaleProjectHeadError(sourceHead.revision);
+    if (store.readHead(duplicatedProjectId) !== undefined)
+      throw new CommandFailure(
+        'PROJECT_DUPLICATE_ID_CONFLICT',
+        'The deterministic duplicate identity is already occupied by another saved project.',
+      );
+
+    const updatedAt = nextStableProjectUpdateTime(sourceHead.bundle.visual.updatedAt);
+    const bundle = duplicateNativeBundle(sourceHead.bundle, duplicatedProjectId, title, updatedAt);
+    flags.machine?.signal.throwIfAborted();
+    const receipt = store.commit({ ...identity, bundle });
+    const response = duplicateResponse(
+      sourceProjectId,
+      expectedSourceRevision,
+      duplicatedProjectId,
+      title,
+      receipt.resultingRevision,
+      false,
+    );
+    if (json) emitJson(response);
+    else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+    return 0;
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError)
+      throw new CommandFailure(
+        'PROJECT_DUPLICATE_INVALID_SOURCE',
+        'The saved project documents could not be duplicated safely.',
+      );
+    if (error instanceof ProjectHeadRequestConflictError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        'That idempotency key is already bound to a different project duplication request.',
+      );
+    if (error instanceof ProjectHeadRequestRetiredError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_RETIRED',
+        'That duplication request was retired.',
+      );
+    if (error instanceof ProjectHeadPublicationInProgressError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_BUSY',
+        'A saved project operation is in progress. Retry after it finishes.',
+      );
+    if (error instanceof StaleProjectHeadError) {
+      if (error.currentRevision !== null && store.readHead(duplicatedProjectId) !== undefined)
+        throw new CommandFailure(
+          'PROJECT_DUPLICATE_ID_CONFLICT',
+          'The deterministic duplicate identity is already occupied by another saved project.',
+        );
+      throw error;
+    }
+    throw error;
+  } finally {
+    store.close();
+  }
+}
+
+function deterministicDuplicateProjectId(sourceProjectId: string, requestKey: string): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([sourceProjectId, requestKey]), 'utf8')
+    .digest('hex');
+  return `duplicate-${digest}`;
+}
+
+function duplicateNativeBundle(
+  source: NonNullable<ReturnType<typeof readSavedProjectHead>>['bundle'],
+  projectId: string,
+  title: string,
+  updatedAt: string,
+): NonNullable<ReturnType<typeof readSavedProjectHead>>['bundle'] {
+  return {
+    ...source,
+    timeline: { ...source.timeline, id: projectId },
+    visual: {
+      ...source.visual,
+      id: projectId,
+      title,
+      createdAt: updatedAt,
+      updatedAt,
+    },
+    lookInstances: { ...source.lookInstances, id: projectId },
+  };
+}
+
+function duplicateResponse(
+  sourceProjectId: string,
+  sourceRevision: string,
+  projectId: string,
+  title: string,
+  resultingRevision: string,
+  replayed: boolean,
+) {
+  return {
+    version: 1,
+    kind: 'project-duplicated',
+    sourceProjectId,
+    sourceRevision,
+    projectId,
+    title,
+    baseRevision: null,
+    resultingRevision,
+    replayed,
+  };
+}
+
+function legacyDuplicateFailure(): CommandFailure {
+  return new CommandFailure(
+    'PROJECT_DUPLICATE_LEGACY_UNSUPPORTED',
+    'The source exists only in legacy Browser/SQLite storage and has no saved native project head.',
+  );
+}
+
+function hasLegacyProjectSnapshot(databasePath: string, projectId: string): boolean {
+  if (!existsSync(databasePath)) return false;
+  let database: DatabaseSync;
+  try {
+    database = new DatabaseSync(databasePath, { readOnly: true });
+  } catch {
+    return false;
+  }
+  try {
+    const table = database
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'snapshots'")
+      .get();
+    if (table === undefined) return false;
+    return (
+      database.prepare('SELECT 1 FROM snapshots WHERE project_id = ? LIMIT 1').get(projectId) !==
+      undefined
+    );
+  } catch {
+    return false;
+  } finally {
+    database.close();
   }
 }
 
