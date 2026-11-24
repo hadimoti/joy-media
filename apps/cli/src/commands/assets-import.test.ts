@@ -1,14 +1,34 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  renameSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
+import { handleAssetsImport } from './assets-import.js';
+
+const desktopRoot = resolve('apps/desktop');
+const electronExecutable = join(desktopRoot, 'node_modules', 'electron', 'dist', 'electron.exe');
+const headlessRenderer = join(desktopRoot, 'renderer', 'headless-render.html');
+const canProbeVideoOffscreen =
+  process.platform === 'win32' && existsSync(electronExecutable) && existsSync(headlessRenderer);
+const canCreateAudioOnlyMp4 =
+  canProbeVideoOffscreen &&
+  spawnSync('ffmpeg', ['-version'], { windowsHide: true, stdio: 'ignore' }).status === 0;
 
 function pcmWav(): Buffer {
   const sampleRate = 8_000;
@@ -109,6 +129,18 @@ describe('assets import', () => {
     const line = stdout.at(-1);
     if (line === undefined) throw new Error('CLI did not write JSON output');
     return JSON.parse(line) as Record<string, unknown>;
+  }
+
+  async function waitForProbeRequest(directory: string): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      for (const name of readdirSync(directory)) {
+        if (name.startsWith('asset-import-') && existsSync(join(directory, name, 'request.json')))
+          return;
+      }
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 5));
+    }
+    throw new Error('Timed out waiting for the staged video decoder request.');
   }
 
   it('imports a PCM WAV into the native project and Desktop asset paths with stable identity', async () => {
@@ -215,6 +247,333 @@ describe('assets import', () => {
       saved.close();
     }
   });
+
+  it.skipIf(!canProbeVideoOffscreen)(
+    'imports and fully decodes a genuine local H.264 MP4 before updating its project',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'A video with spaces.mp4');
+      const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+      writeFileSync(sourcePath, bytes);
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const assetId = `joylib-${sha256}`;
+      const originalPath = join(fixture.profile, 'media', 'originals', `${sha256}.bin`);
+      const stdout = captureOutput();
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+
+      expect(
+        await runCli([
+          'assets',
+          'import',
+          sourcePath,
+          '--project',
+          fixture.projectId,
+          '--sqlite-path',
+          fixture.databasePath,
+          '--json',
+        ]),
+      ).toBe(0);
+      expect(parseLastJson(stdout)).toMatchObject({
+        kind: 'asset-imported',
+        projectId: fixture.projectId,
+        assetId,
+        mediaKind: 'video',
+        displayName: 'A video with spaces.mp4',
+        sha256,
+        bytes: bytes.byteLength,
+        descriptor: {
+          mimeType: 'video/mp4',
+          durationUs: 3_000_000,
+          width: 320,
+          height: 180,
+        },
+      });
+      expect(JSON.stringify(parseLastJson(stdout))).not.toContain(fixture.profile);
+      const saved = new SqliteProjectHeadStore(fixture.databasePath);
+      try {
+        expect(saved.readHead(fixture.projectId)?.bundle.visual.assets[assetId]).toMatchObject({
+          id: assetId,
+          kind: 'video',
+          sha256,
+          bytes: bytes.byteLength,
+          descriptor: { mimeType: 'video/mp4', durationUs: 3_000_000, width: 320, height: 180 },
+        });
+        expect(readFileSync(originalPath)).toEqual(bytes);
+        expect(readFileSync(join(fixture.libraryPath, 'video', assetId))).toEqual(bytes);
+        expect(saved.readHead(fixture.projectId)?.bundle.timeline).toEqual(
+          projectBundle(fixture.projectId).timeline,
+        );
+        const importedRevision = saved.readHead(fixture.projectId)!.revision;
+        rmSync(originalPath);
+        stdout.length = 0;
+        expect(
+          await runCli([
+            'assets',
+            'relink',
+            assetId,
+            sourcePath,
+            '--project',
+            fixture.projectId,
+            '--sqlite-path',
+            fixture.databasePath,
+            '--json',
+          ]),
+        ).toBe(0);
+        expect(parseLastJson(stdout)).toMatchObject({
+          kind: 'asset-relinked',
+          assetId,
+          mediaKind: 'video',
+          restored: true,
+        });
+        expect(readFileSync(originalPath)).toEqual(bytes);
+        expect(saved.readHead(fixture.projectId)?.revision).toBe(importedRevision);
+      } finally {
+        saved.close();
+      }
+    },
+    120_000,
+  );
+
+  it.skipIf(!canProbeVideoOffscreen)(
+    'rejects a source that changes while the bundled decoder is validating its staged copy',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'Video that changes.mp4');
+      const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+      writeFileSync(sourcePath, bytes);
+      const before = readFileSync(fixture.databasePath);
+      const stdout = captureOutput();
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+      const mutation = waitForProbeRequest(fixture.profile).then(() =>
+        writeFileSync(sourcePath, bytes),
+      );
+
+      const exit = await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]);
+      await mutation;
+
+      expect(exit).toBe(1);
+      expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_CHANGED' });
+      expect(readFileSync(fixture.databasePath)).toEqual(before);
+      expect(existsSync(fixture.libraryPath)).toBe(false);
+      expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+    },
+    120_000,
+  );
+
+  it.skipIf(!canProbeVideoOffscreen)(
+    'propagates cancellation during MP4 decoding before native publication',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'Cancelled video.mp4');
+      const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+      writeFileSync(sourcePath, bytes);
+      const before = readFileSync(fixture.databasePath);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+      const controller = new AbortController();
+      const cancellation = new DOMException('Import was cancelled.', 'AbortError');
+      const importing = handleAssetsImport(['import', sourcePath], {
+        project: fixture.projectId,
+        sqlitePath: fixture.databasePath,
+        json: true,
+        machine: { signal: controller.signal },
+      } as Parameters<typeof handleAssetsImport>[1]);
+      await waitForProbeRequest(fixture.profile);
+      controller.abort(cancellation);
+
+      await expect(importing).rejects.toBe(cancellation);
+      expect(readFileSync(fixture.databasePath)).toEqual(before);
+      expect(existsSync(fixture.libraryPath)).toBe(false);
+      expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+    },
+    120_000,
+  );
+
+  it.skipIf(!canProbeVideoOffscreen)(
+    'rejects a pathname replaced while the bundled decoder is validating its staged copy',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'Replaced video.mp4');
+      const movedPath = join(fixture.profile, 'Original video handle.mp4');
+      const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+      writeFileSync(sourcePath, bytes);
+      const before = readFileSync(fixture.databasePath);
+      const stdout = captureOutput();
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+      const replacement = waitForProbeRequest(fixture.profile).then(() => {
+        renameSync(sourcePath, movedPath);
+        writeFileSync(sourcePath, bytes);
+      });
+
+      const exit = await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]);
+      await replacement;
+
+      expect(exit).toBe(1);
+      expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_CHANGED' });
+      expect(readFileSync(fixture.databasePath)).toEqual(before);
+      expect(existsSync(fixture.libraryPath)).toBe(false);
+      expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+    },
+    120_000,
+  );
+
+  it('returns a typed decoder-unavailable error without storing an MP4', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'Video.mp4');
+    writeFileSync(sourcePath, readFileSync(resolve('packages/test-fixtures/media/video.mp4')));
+    const before = readFileSync(fixture.databasePath);
+    const stdout = captureOutput();
+    vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', join(fixture.profile, 'missing-renderer'));
+    vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', join(fixture.profile, 'missing-electron.exe'));
+
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(1);
+    expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_VIDEO_PROBE_UNAVAILABLE' });
+    expect(readFileSync(fixture.databasePath)).toEqual(before);
+    expect(existsSync(fixture.libraryPath)).toBe(false);
+    expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+  });
+
+  it('rejects a mislabeled MP4 before creating native asset files', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'Audio disguised as video.mp4');
+    writeFileSync(sourcePath, pcmWav());
+    const before = readFileSync(fixture.databasePath);
+    const stdout = captureOutput();
+
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(1);
+    expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_INVALID' });
+    expect(JSON.stringify(parseLastJson(stdout))).not.toContain(fixture.profile);
+    expect(readFileSync(fixture.databasePath)).toEqual(before);
+    expect(existsSync(fixture.libraryPath)).toBe(false);
+    expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+  });
+
+  it.skipIf(!canProbeVideoOffscreen)(
+    'rejects truncated MP4 media before storing it',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'Truncated.mp4');
+      const bytes = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+      writeFileSync(sourcePath, bytes.subarray(0, 256));
+      const before = readFileSync(fixture.databasePath);
+      const stdout = captureOutput();
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+
+      expect(
+        await runCli([
+          'assets',
+          'import',
+          sourcePath,
+          '--project',
+          fixture.projectId,
+          '--sqlite-path',
+          fixture.databasePath,
+          '--json',
+        ]),
+      ).toBe(1);
+      expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_INVALID' });
+      expect(readFileSync(fixture.databasePath)).toEqual(before);
+      expect(existsSync(fixture.libraryPath)).toBe(false);
+      expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+    },
+    120_000,
+  );
+
+  it.skipIf(!canCreateAudioOnlyMp4)(
+    'rejects a valid audio-only MP4 because it has no decodable video track',
+    async () => {
+      const fixture = createProfile();
+      const sourcePath = join(fixture.profile, 'Audio only.mp4');
+      const generated = spawnSync(
+        'ffmpeg',
+        [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=880:sample_rate=48000',
+          '-t',
+          '0.2',
+          '-c:a',
+          'aac',
+          '-movflags',
+          '+faststart',
+          sourcePath,
+        ],
+        { windowsHide: true, stdio: 'ignore' },
+      );
+      expect(generated.status).toBe(0);
+      const before = readFileSync(fixture.databasePath);
+      const stdout = captureOutput();
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_APP', desktopRoot);
+      vi.stubEnv('JOY_MEDIA_TEST_RENDER_ELECTRON', electronExecutable);
+
+      expect(
+        await runCli([
+          'assets',
+          'import',
+          sourcePath,
+          '--project',
+          fixture.projectId,
+          '--sqlite-path',
+          fixture.databasePath,
+          '--json',
+        ]),
+      ).toBe(1);
+      expect(parseLastJson(stdout)).toMatchObject({ code: 'ASSET_MEDIA_INVALID' });
+      expect(readFileSync(fixture.databasePath)).toEqual(before);
+      expect(existsSync(fixture.libraryPath)).toBe(false);
+      expect(existsSync(join(fixture.profile, 'media'))).toBe(false);
+    },
+    120_000,
+  );
 
   it('stores an absolute original path when given a relative database path from another cwd', async () => {
     const fixture = createProfile();

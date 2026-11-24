@@ -10,7 +10,8 @@ type HeadlessRequest =
       readonly bundle: ProjectDocumentBundle;
       readonly timeUs: number;
     }
-  | { readonly kind: 'verify-export'; readonly inputUrl: string };
+  | { readonly kind: 'verify-export'; readonly inputUrl: string }
+  | { readonly kind: 'probe-video'; readonly inputUrl: string };
 
 interface HeadlessRenderBridge {
   request(): Promise<HeadlessRequest>;
@@ -25,10 +26,19 @@ const bridge = (window as Window & { readonly joyHeadlessRender?: HeadlessRender
 async function run(transport: HeadlessRenderBridge): Promise<void> {
   try {
     const request = await transport.request();
-    if (request.kind === 'verify-export') {
+    if (request.kind === 'verify-export' || request.kind === 'probe-video') {
       const verification = await verifyExistingMp4(
         new URL(request.inputUrl, window.location.href),
         new AbortController().signal,
+        request.kind === 'probe-video'
+          ? {
+              maxDurationUs: 600_000_000,
+              maxVideoTracks: 1,
+              maxAudioTracks: 8,
+              maxPixels: 33_554_432,
+              requireH264: true,
+            }
+          : undefined,
       );
       await transport.finish(verification);
       return;

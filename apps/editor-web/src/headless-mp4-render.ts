@@ -302,10 +302,19 @@ export interface ExistingMp4Verification {
   }[];
 }
 
+export interface ExistingMp4VerificationLimits {
+  readonly maxDurationUs?: number;
+  readonly maxVideoTracks?: number;
+  readonly maxAudioTracks?: number;
+  readonly maxPixels?: number;
+  readonly requireH264?: boolean;
+}
+
 /** Independently demux and fully decode an existing MP4 through Mediabunny/WebCodecs. */
 export async function verifyExistingMp4(
   url: string | URL,
   signal: AbortSignal,
+  limits: ExistingMp4VerificationLimits = {},
 ): Promise<ExistingMp4Verification> {
   const input = new Input({ formats: ALL_FORMATS, source: new UrlSource(url) });
   try {
@@ -316,7 +325,14 @@ export async function verifyExistingMp4(
       input.computeDuration(),
     ]);
     const durationUs = Math.round(duration * SECOND_US);
-    if (format.name.toLowerCase() !== 'mp4' || videos.length === 0 || durationUs <= 0)
+    if (
+      format.name.toLowerCase() !== 'mp4' ||
+      videos.length === 0 ||
+      durationUs <= 0 ||
+      (limits.maxDurationUs !== undefined && durationUs > limits.maxDurationUs) ||
+      (limits.maxVideoTracks !== undefined && videos.length > limits.maxVideoTracks) ||
+      (limits.maxAudioTracks !== undefined && audios.length > limits.maxAudioTracks)
+    )
       throw new Error('The file is not a playable MP4 export.');
 
     const videoTracks = [];
@@ -333,8 +349,10 @@ export async function verifyExistingMp4(
       const trackDuration = endTimestamp - firstTimestamp;
       if (
         codec === null ||
+        (limits.requireH264 === true && codec !== 'avc') ||
         width <= 0 ||
         height <= 0 ||
+        (limits.maxPixels !== undefined && width * height > limits.maxPixels) ||
         !Number.isFinite(trackDuration) ||
         trackDuration <= 0
       )

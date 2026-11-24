@@ -53,10 +53,28 @@ interface VerifyExportRequest {
   readonly inputPath: string;
 }
 
-type HeadlessRequest = RenderRequest | SampleFrameRequest | VerifyExportRequest;
+interface ProbeVideoRequest {
+  readonly version: 1;
+  readonly kind: 'probe-video';
+  readonly inputPath: string;
+}
+
+type HeadlessRequest = RenderRequest | SampleFrameRequest | VerifyExportRequest | ProbeVideoRequest;
 
 function readRequest(requestPath: string): HeadlessRequest {
   const request: unknown = JSON.parse(readFileSync(requestPath, 'utf8'));
+  if (
+    request !== null &&
+    typeof request === 'object' &&
+    'version' in request &&
+    request.version === 1 &&
+    'kind' in request &&
+    request.kind === 'probe-video' &&
+    'inputPath' in request &&
+    typeof request.inputPath === 'string' &&
+    request.inputPath === resolve(request.inputPath)
+  )
+    return { version: 1, kind: 'probe-video', inputPath: request.inputPath };
   if (
     request !== null &&
     typeof request === 'object' &&
@@ -240,9 +258,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     .then(async () => {
       if (statSync(requestPath).size > 8192) throw new Error('Invalid offscreen render request.');
       const request = readRequest(requestPath);
-      if (request.kind !== 'verify-export')
+      if (request.kind === 'render' || request.kind === 'sample-frame')
         head = readSavedProjectHead(request.databasePath, request.projectId);
-      if (request.kind !== 'verify-export') {
+      if (request.kind === 'render' || request.kind === 'sample-frame') {
         if (head === undefined) throw new Error('The saved project was not found.');
         if (head.revision !== request.expectedRevision)
           throw new Error('The saved project revision changed.');
@@ -254,12 +272,18 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         }
       } else {
         head = undefined;
+        if (
+          request.kind === 'probe-video' &&
+          (dirname(request.inputPath) !== directory || basename(request.inputPath) !== 'input.mp4')
+        )
+          throw new Error('The staged video is outside its private import directory.');
         const inputStats = statSync(request.inputPath, { throwIfNoEntry: false });
         const canonicalInput = realpathSync(request.inputPath);
         if (
           inputStats === undefined ||
           !inputStats.isFile() ||
           inputStats.size < 8 ||
+          (request.kind === 'probe-video' && inputStats.size > MAX_MEDIA_BYTES) ||
           canonicalInput !== request.inputPath
         )
           throw new Error('The MP4 input is unavailable or changed.');
@@ -291,6 +315,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       async function loadAsset(id: string) {
         if (
           request.kind === 'verify-export' ||
+          request.kind === 'probe-video' ||
           !ID.test(id) ||
           head === undefined ||
           !Object.hasOwn(head.bundle.visual.assets, id)
@@ -334,7 +359,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             ? new Response(null, { status: 404 })
             : new Response(result.bytes, { headers: { 'content-type': result.mimeType } });
         }
-        if (url.pathname === '/headless-input.mp4' && request.kind === 'verify-export')
+        if (
+          url.pathname === '/headless-input.mp4' &&
+          (request.kind === 'verify-export' || request.kind === 'probe-video')
+        )
           return headlessInputResponse(
             request.inputPath,
             input.method,
@@ -384,6 +412,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         trusted(event);
         if (request.kind === 'verify-export')
           return { kind: 'verify-export', inputUrl: '/headless-input.mp4' };
+        if (request.kind === 'probe-video')
+          return { kind: 'probe-video', inputUrl: '/headless-input.mp4' };
         if (head === undefined) throw new Error('The saved project is unavailable.');
         if (request.kind === 'sample-frame')
           return { kind: 'sample-frame', bundle: head.bundle, timeUs: request.timeUs };
@@ -411,6 +441,11 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       });
       ipcMain.handle('joy.headless-render.finish', (event, verification: unknown) => {
         trusted(event);
+        if (request.kind === 'probe-video') {
+          const report = checkedImportedVideo(verification);
+          void settle({ version: 1, kind: 'probed-video', descriptor: report }, 0);
+          return;
+        }
         if (request.kind === 'verify-export') {
           const report = checkedExistingVerification(verification);
           void settle({ version: 1, kind: 'verified-export', verification: report }, 0);
@@ -484,14 +519,54 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             : 'The offscreen renderer failed.',
           request.kind === 'verify-export'
             ? 'decode_failed'
-            : request.kind === 'sample-frame'
-              ? 'frame_failed'
-              : 'renderer_failed',
+            : request.kind === 'probe-video'
+              ? 'probe_failed'
+              : request.kind === 'sample-frame'
+                ? 'frame_failed'
+                : 'renderer_failed',
         );
       });
       await window.loadURL(RENDER_PAGE);
     })
     .catch((error: unknown) => fail(publicMessage(error)));
+}
+
+function checkedImportedVideo(value: unknown): {
+  readonly mimeType: 'video/mp4';
+  readonly durationUs: number;
+  readonly width: number;
+  readonly height: number;
+} {
+  const report = checkedExistingVerification(value);
+  const tracks = report.videoTracks as unknown[];
+  const video = tracks[0];
+  const durationUs = report.durationUs;
+  const audioTrackCount = report.audioTrackCount;
+  if (
+    report.videoTrackCount !== 1 ||
+    typeof audioTrackCount !== 'number' ||
+    audioTrackCount > 8 ||
+    !isRecord(video) ||
+    video.codec !== 'h264' ||
+    !Number.isSafeInteger(video.width) ||
+    !Number.isSafeInteger(video.height) ||
+    (video.width as number) <= 0 ||
+    (video.height as number) <= 0 ||
+    (video.width as number) > 8192 ||
+    (video.height as number) > 8192 ||
+    (video.width as number) * (video.height as number) > 33_554_432 ||
+    typeof durationUs !== 'number' ||
+    !Number.isSafeInteger(durationUs) ||
+    durationUs <= 0 ||
+    durationUs > 600_000_000
+  )
+    throw new Error('The input must be a bounded, fully decodable H.264 MP4 video.');
+  return {
+    mimeType: 'video/mp4',
+    durationUs,
+    width: video.width as number,
+    height: video.height as number,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

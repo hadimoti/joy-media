@@ -1,6 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, linkSync, mkdirSync, statSync } from 'node:fs';
-import { copyFile, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -26,20 +38,33 @@ import {
   reportFailure,
   usageFailure,
 } from '../utils/project-loader.js';
+import { resolveWindowsRenderRuntime } from '../utils/windows-render-runtime.js';
+import { runHeadlessRenderer } from './render-encode.js';
 
 import { MAX_PNG_INPUT_BYTES, probePng, PngProbeError, type PngDescriptor } from './probe-png.js';
 
-type ImportedDescriptor = PcmWaveDescriptor | PngDescriptor;
-type ImportedKind = 'audio' | 'image';
+type ImportedDescriptor = PcmWaveDescriptor | PngDescriptor | H264VideoDescriptor;
+type ImportedKind = 'audio' | 'image' | 'video';
 
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024;
+const MAX_VIDEO_IMPORT_BYTES = 128 * 1024 * 1024;
+const MAX_VIDEO_IMPORT_DURATION_US = 600_000_000;
+const MAX_VIDEO_IMPORT_PIXELS = 33_554_432;
 const MAX_WAVE_HEADER_BYTES = 1024 * 1024;
 const STREAM_CHUNK_BYTES = 1024 * 1024;
+const MAX_PROBE_RESULT_BYTES = 16 * 1024;
 const IMPORT_POLICY = 'joy-media-cli-native-asset-import-v1';
 
 interface PcmWaveDescriptor {
   readonly mimeType: 'audio/wav';
   readonly durationUs: number;
+}
+
+interface H264VideoDescriptor {
+  readonly mimeType: 'video/mp4';
+  readonly durationUs: number;
+  readonly width: number;
+  readonly height: number;
 }
 
 interface LocalAssetRow {
@@ -186,6 +211,7 @@ async function readPcmWaveDescriptor(
 async function copyAndHashSource(
   sourcePath: string,
   temporaryPath: string,
+  signal?: AbortSignal,
 ): Promise<{
   readonly sha256: string;
   readonly bytes: number;
@@ -193,11 +219,20 @@ async function copyAndHashSource(
   readonly kind: ImportedKind;
 }> {
   const fileExtension = extname(sourcePath).toLowerCase();
-  if (fileExtension !== '.wav' && fileExtension !== '.png') {
-    throw failure('ASSET_MEDIA_UNSUPPORTED', 'Select PCM WAV audio or a supported PNG image.');
+  if (fileExtension !== '.wav' && fileExtension !== '.png' && fileExtension !== '.mp4') {
+    throw failure(
+      'ASSET_MEDIA_UNSUPPORTED',
+      'Select PCM WAV audio, a supported PNG image, or a playable H.264 MP4 video.',
+    );
   }
-  const kind = fileExtension === '.wav' ? 'audio' : 'image';
-  const sizeLimit = kind === 'audio' ? MAX_IMPORT_BYTES : MAX_PNG_INPUT_BYTES;
+  const kind: ImportedKind =
+    fileExtension === '.wav' ? 'audio' : fileExtension === '.png' ? 'image' : 'video';
+  const sizeLimit =
+    kind === 'audio'
+      ? MAX_IMPORT_BYTES
+      : kind === 'image'
+        ? MAX_PNG_INPUT_BYTES
+        : MAX_VIDEO_IMPORT_BYTES;
 
   let source;
   let destination;
@@ -217,6 +252,12 @@ async function copyAndHashSource(
         'The selected media file is outside the supported size limit.',
       );
     }
+    let initialRealPath: string;
+    try {
+      initialRealPath = await realpath(sourcePath);
+    } catch {
+      throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
+    }
     const audio = kind === 'audio' ? await readPcmWaveDescriptor(source, initial.size) : undefined;
     destination = await open(temporaryPath, 'wx');
     const hash = createHash('sha256');
@@ -227,6 +268,7 @@ async function copyAndHashSource(
       start: 0,
     });
     for await (const input of stream) {
+      signal?.throwIfAborted();
       const chunk = Buffer.isBuffer(input) ? input : Buffer.from(input);
       bytes += chunk.byteLength;
       if (bytes > Number(initial.size) || bytes > sizeLimit) {
@@ -257,9 +299,39 @@ async function copyAndHashSource(
     ) {
       throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
     }
-    const descriptor = audio ?? probePng(await readFile(temporaryPath));
-    return { sha256: hash.digest('hex'), bytes, kind, descriptor };
+    const sha256 = hash.digest('hex');
+    let descriptor: ImportedDescriptor;
+    if (audio !== undefined) descriptor = audio;
+    else if (kind === 'image') descriptor = probePng(await readFile(temporaryPath));
+    else {
+      const signature = Buffer.alloc(8);
+      const signatureRead = await source.read(signature, 0, signature.length, 0);
+      if (
+        signatureRead.bytesRead !== signature.length ||
+        signature.toString('ascii', 4, 8) !== 'ftyp'
+      )
+        throw failure('ASSET_MEDIA_INVALID', 'The selected MP4 file has an invalid signature.');
+      descriptor = await probeH264Video(temporaryPath, signal);
+      signal?.throwIfAborted();
+      if ((await fileSha256(temporaryPath)) !== sha256)
+        throw failure('ASSET_MEDIA_CHANGED', 'The staged MP4 changed during decoder validation.');
+      const [sourceHandleInfo, currentPathInfo, currentRealPath] = await Promise.all([
+        source.stat({ bigint: true }).catch(() => undefined),
+        stat(sourcePath, { bigint: true }).catch(() => undefined),
+        realpath(sourcePath).catch(() => undefined),
+      ]);
+      if (
+        sourceHandleInfo === undefined ||
+        currentPathInfo === undefined ||
+        currentRealPath !== initialRealPath ||
+        !sameFileVersion(initial, sourceHandleInfo) ||
+        !sameFileVersion(initial, currentPathInfo)
+      )
+        throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
+    }
+    return { sha256, bytes, kind, descriptor };
   } catch (error) {
+    if (signal?.aborted === true) throw signal.reason;
     if (error instanceof CommandFailure) throw error;
     if (error instanceof PngProbeError)
       throw failure(
@@ -272,6 +344,86 @@ async function copyAndHashSource(
   } finally {
     await destination?.close().catch(() => undefined);
     await source.close().catch(() => undefined);
+  }
+}
+
+async function probeH264Video(
+  inputPath: string,
+  signal?: AbortSignal,
+): Promise<H264VideoDescriptor> {
+  signal?.throwIfAborted();
+  const runtime = resolveWindowsRenderRuntime(import.meta.url);
+  if (runtime === undefined)
+    throw failure(
+      'ASSET_VIDEO_PROBE_UNAVAILABLE',
+      'Importing MP4 video requires the bundled JOY Media Windows decoder.',
+    );
+  const requestPath = join(dirname(inputPath), 'request.json');
+  try {
+    await writeFile(
+      requestPath,
+      JSON.stringify({ version: 1, kind: 'probe-video', inputPath: resolve(inputPath) }),
+      { flag: 'wx' },
+    );
+    const exit = await runHeadlessRenderer(runtime, requestPath, signal);
+    signal?.throwIfAborted();
+    const resultPath = join(dirname(inputPath), 'result.json');
+    const resultStats = await stat(resultPath).catch(() => undefined);
+    if (!resultStats?.isFile() || resultStats.size > MAX_PROBE_RESULT_BYTES)
+      throw failure('ASSET_VIDEO_PROBE_FAILED', 'The bundled MP4 decoder returned no result.');
+    let result: unknown;
+    try {
+      result = JSON.parse(await readFile(resultPath, 'utf8'));
+    } catch {
+      throw failure(
+        'ASSET_VIDEO_PROBE_FAILED',
+        'The bundled MP4 decoder returned an invalid result.',
+      );
+    }
+    if (
+      exit !== 0 ||
+      !isRecord(result) ||
+      result['version'] !== 1 ||
+      result['kind'] !== 'probed-video' ||
+      !isRecord(result['descriptor'])
+    )
+      throw failure(
+        'ASSET_MEDIA_INVALID',
+        'The selected MP4 is malformed, unsupported, or could not be fully decoded as H.264 video.',
+      );
+    const descriptor = result['descriptor'];
+    if (
+      descriptor['mimeType'] !== 'video/mp4' ||
+      !Number.isSafeInteger(descriptor['durationUs']) ||
+      (descriptor['durationUs'] as number) <= 0 ||
+      (descriptor['durationUs'] as number) > MAX_VIDEO_IMPORT_DURATION_US ||
+      !Number.isSafeInteger(descriptor['width']) ||
+      !Number.isSafeInteger(descriptor['height']) ||
+      (descriptor['width'] as number) <= 0 ||
+      (descriptor['height'] as number) <= 0 ||
+      (descriptor['width'] as number) > 8192 ||
+      (descriptor['height'] as number) > 8192 ||
+      (descriptor['width'] as number) * (descriptor['height'] as number) > MAX_VIDEO_IMPORT_PIXELS
+    )
+      throw failure(
+        'ASSET_VIDEO_PROBE_FAILED',
+        'The bundled MP4 decoder returned invalid metadata.',
+      );
+    return {
+      mimeType: 'video/mp4',
+      durationUs: descriptor['durationUs'] as number,
+      width: descriptor['width'] as number,
+      height: descriptor['height'] as number,
+    };
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (signal?.aborted === true) throw signal.reason;
+    if (isErrno(error, 'ENOENT'))
+      throw failure(
+        'ASSET_VIDEO_PROBE_UNAVAILABLE',
+        'The bundled JOY Media Windows decoder could not be started.',
+      );
+    throw failure('ASSET_VIDEO_PROBE_FAILED', 'The selected MP4 could not be checked safely.');
   }
 }
 
@@ -671,7 +823,10 @@ async function restoreNativeOriginal(
 export async function handleAssetsImport(args: string[], flags: CliFlags): Promise<number> {
   const json = flags.json;
   let staged: string | undefined;
+  let stagedDirectory: string | undefined;
   try {
+    const signal = flags.machine?.signal;
+    signal?.throwIfAborted();
     const relink = args[0] === 'relink';
     const source = relink ? args[2] : args[1];
     const targetAssetId = relink ? args[1] : undefined;
@@ -687,8 +842,8 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     ) {
       throw usageFailure(
         relink
-          ? 'Usage: joy-media assets relink <content-id> <local.wav|local.png> --project <catalog-id>.'
-          : 'Usage: joy-media assets import <local.wav|local.png> --project <catalog-id> [--sqlite-path <path>] [--json].',
+          ? 'Usage: joy-media assets relink <content-id> <local.wav|local.png|local.mp4> --project <catalog-id>.'
+          : 'Usage: joy-media assets import <local.wav|local.png|local.mp4> --project <catalog-id> [--sqlite-path <path>] [--json].',
       );
     }
     const projectId = flags.project.trim();
@@ -719,14 +874,20 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     const sourcePath = resolve(source);
     const userDataDirectory = dirname(databasePath);
     const originalDirectory = join(userDataDirectory, 'media', 'originals');
-    const temporaryPath = join(userDataDirectory, `asset-import-${randomUUID()}.tmp`);
+    stagedDirectory = await mkdtemp(join(userDataDirectory, 'asset-import-'));
+    const temporaryPath = join(
+      stagedDirectory,
+      extname(sourcePath).toLowerCase() === '.mp4' ? 'input.mp4' : 'input.bin',
+    );
     staged = temporaryPath;
 
     let copied: Awaited<ReturnType<typeof copyAndHashSource>>;
     try {
-      copied = await copyAndHashSource(sourcePath, temporaryPath);
+      copied = await copyAndHashSource(sourcePath, temporaryPath, signal);
+      signal?.throwIfAborted();
     } catch (error) {
       await unlink(temporaryPath).catch(() => undefined);
+      if (signal?.aborted === true) throw signal.reason;
       if (error instanceof CommandFailure) throw error;
       throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
     }
@@ -805,6 +966,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       );
     }
     const originalPath = join(originalDirectory, `${copied.sha256}.bin`);
+    signal?.throwIfAborted();
     try {
       await mkdir(originalDirectory, { recursive: true });
     } catch {
@@ -813,6 +975,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     }
     try {
       const existingHash = await fileSha256(originalPath);
+      signal?.throwIfAborted();
       if (existingHash !== copied.sha256)
         throw failure('ASSET_ORIGINAL_CORRUPT', 'A stored media file failed its checksum.');
       await unlink(temporaryPath).catch(() => undefined);
@@ -823,6 +986,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       }
       if (!isErrno(error, 'ENOENT'))
         throw failure('ASSET_IMPORT_FAILED', 'The Desktop media original could not be checked.');
+      signal?.throwIfAborted();
       try {
         await rename(temporaryPath, originalPath);
       } catch (renameError) {
@@ -836,6 +1000,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     }
 
     const libraryDirectory = readLibraryDirectory(databasePath);
+    signal?.throwIfAborted();
     const localRegistration = registerLocalAsset(databasePath, localEntry, originalPath);
     // The original and local registration are content-addressed. If the library stays locked,
     // they remain reusable by a later retry instead of being rewritten or globally cleaned up.
@@ -916,6 +1081,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     }
     return 0;
   } catch (error) {
+    if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
     if (args[0] === 'relink' && error instanceof StaleProjectHeadError && json) {
       emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
       return 1;
@@ -923,5 +1089,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     return reportFailure(error, json, args[0] === 'relink' ? 'assets relink' : 'assets import');
   } finally {
     if (staged !== undefined) await unlink(staged).catch(() => undefined);
+    if (stagedDirectory !== undefined)
+      await rm(stagedDirectory, { recursive: true, force: true }).catch(() => undefined);
   }
 }
