@@ -239,6 +239,11 @@ const NATIVE_ONLY_CLI = [
   ],
   ['timeline.setTrackMuted', '<track-id> <true|false>', 'Mute or unmute a saved root audio track.'],
   [
+    'audio.mixClip',
+    '--clip <clip-id> --track <track-id> [--gain <0..2>] [--pan <-1..1>] [--mute|--unmute]',
+    'Set gain, pan, or mute on one ordinary saved audio-bearing clip on the root composition.',
+  ],
+  [
     'property.setTrackEnabled',
     '<track-id> <true|false>',
     'Set the visibility or activity of one saved root track.',

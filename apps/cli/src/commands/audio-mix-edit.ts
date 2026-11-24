@@ -1,0 +1,181 @@
+import { applyAudioCommand } from '@joy-media/commands';
+import type { AudioState } from '@joy-media/commands';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import type { ProjectAudioV1 } from '@joy-media/project-schema';
+import { normalizeUniversalTimeline } from '@joy-media/project-schema';
+import type { ProjectHead } from '@joy-media/project-persistence/desktop';
+
+export interface AudioMixOperation {
+  readonly kind: 'audio.mixClip';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly gain?: number;
+  readonly pan?: number;
+  readonly mute?: boolean;
+}
+
+export class AudioMixEditError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'AudioMixEditError';
+  }
+}
+
+/** Compile one ordinary saved audio-bearing asset clip through the shared audio command authority. */
+export function compileAudioMixEdit(
+  head: ProjectHead,
+  operation: AudioMixOperation,
+): ProjectDocumentBundle {
+  if (operation.gain === undefined && operation.pan === undefined && operation.mute === undefined)
+    throw new AudioMixEditError('EDIT_AUDIO_MIX_EMPTY', 'Specify gain, pan, or mute.');
+  if (
+    (operation.gain !== undefined &&
+      (!Number.isFinite(operation.gain) || operation.gain < 0 || operation.gain > 2)) ||
+    (operation.pan !== undefined &&
+      (!Number.isFinite(operation.pan) || operation.pan < -1 || operation.pan > 1)) ||
+    (operation.mute !== undefined && typeof operation.mute !== 'boolean')
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_RANGE_INVALID',
+      'Gain must be 0..2, pan must be -1..1, and mute must be boolean.',
+    );
+
+  if (operation.compositionId !== head.bundle.timeline.rootCompositionId)
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_UNSUPPORTED_SCOPE',
+      'Audio mix edits are supported only on the saved root composition.',
+    );
+
+  const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
+  const visualComposition = head.bundle.visual.compositions[operation.compositionId];
+  const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
+  const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
+  const timelineClip = timelineTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const visualClip = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
+  );
+  if (
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineTrack === undefined ||
+    timelineClip?.kind !== 'video'
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
+      'The saved native timeline does not contain this audio mix target.',
+    );
+  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+    throw new AudioMixEditError(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+    );
+  const timelineFamily = timelineTrack.family ?? 'visual';
+  const visualFamily =
+    visualTrack?.family ??
+    (visualTrack === undefined ? undefined : visualTrack.kind === 'audio' ? 'audio' : 'visual');
+  if (
+    (deckRow !== undefined && deckRow.family !== timelineFamily) ||
+    (visualFamily !== undefined && visualFamily !== timelineFamily)
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
+      'The native track and saved editor track disagree about the target family.',
+    );
+
+  const asset = head.bundle.visual.assets[timelineClip.assetId];
+  if (asset === undefined || (asset.kind !== 'audio' && asset.kind !== 'video'))
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_UNSUPPORTED_TARGET',
+      'The target must be a saved audio asset or video clip with an audio source.',
+    );
+  const binding = head.bundle.visual.universalTimeline?.items.filter(
+    (item) => item.id === operation.clipId,
+  );
+  if (
+    binding?.length !== 1 ||
+    binding[0]?.compositionId !== operation.compositionId ||
+    binding[0]?.trackId !== operation.trackId ||
+    binding[0]?.source.kind !== 'asset' ||
+    binding[0]?.source.id !== timelineClip.assetId ||
+    binding[0]?.startUs !== timelineClip.startUs ||
+    binding[0]?.durationUs !== timelineClip.durationUs ||
+    (binding[0]?.sourceInUs ?? 0) !== (timelineClip.sourceInUs ?? 0) ||
+    binding[0]?.elementKind !== (asset.kind === 'audio' ? 'audio' : 'video')
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
+      'The canonical editor binding does not match this saved native audio-bearing clip.',
+    );
+  const normalized = normalizeUniversalTimeline(head.bundle.visual);
+  const normalizedBinding = normalized.items.find(
+    (item) =>
+      item.id === operation.clipId &&
+      item.compositionId === operation.compositionId &&
+      item.trackId === operation.trackId,
+  );
+  if (normalizedBinding === undefined || normalizedBinding.trackLocked)
+    throw new AudioMixEditError(
+      normalizedBinding === undefined ? 'EDIT_AUDIO_MIX_SCOPE_MISMATCH' : 'EDIT_TRACK_LOCKED',
+      normalizedBinding === undefined
+        ? 'The editor binding is not available on a writable saved track.'
+        : `Unlock track "${operation.trackId}" before editing it.`,
+    );
+  if (
+    visualClip !== undefined &&
+    (visualClip.kind !== 'video' ||
+      visualClip.assetId !== timelineClip.assetId ||
+      visualClip.startUs !== timelineClip.startUs ||
+      visualClip.durationUs !== timelineClip.durationUs ||
+      visualClip.sourceInUs !== timelineClip.sourceInUs ||
+      visualClip.playbackRate !== timelineClip.playbackRate)
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
+      'The optional creative clip disagrees with the saved native target.',
+    );
+
+  const existing = head.bundle.visual.audio;
+  const state: AudioState = {
+    clips: {
+      ...(existing?.clips ?? {}),
+      [operation.clipId]: existing?.clips[operation.clipId] ?? {
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+      },
+    },
+    buses: existing?.buses.length
+      ? existing.buses
+      : [{ id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] }],
+    effects: (existing?.effects ?? []) as AudioState['effects'],
+  };
+  let next = state;
+  if (operation.gain !== undefined)
+    next = applyAudioCommand(next, {
+      type: 'audioClip.setGain',
+      payload: { clipId: operation.clipId, gain: operation.gain },
+    }).state;
+  if (operation.pan !== undefined)
+    next = applyAudioCommand(next, {
+      type: 'audioClip.setPan',
+      payload: { clipId: operation.clipId, pan: operation.pan },
+    }).state;
+  if (operation.mute !== undefined)
+    next = applyAudioCommand(next, {
+      type: 'audioClip.setMute',
+      payload: { clipId: operation.clipId, mute: operation.mute },
+    }).state;
+
+  const audio: ProjectAudioV1 = {
+    clips: next.clips,
+    buses: next.buses,
+    effects: next.effects as ProjectAudioV1['effects'],
+  };
+  return { ...head.bundle, visual: { ...head.bundle.visual, audio } };
+}

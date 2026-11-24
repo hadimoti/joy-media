@@ -2128,6 +2128,225 @@ describe('native edit command', () => {
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
   });
 
+  it('prepares and commits a bounded audio mix edit for a saved video clip, then replays and undoes it', async () => {
+    const prepared = await invoke([
+      'prepare',
+      'audio.mixClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--gain',
+      '0.5',
+      '--pan',
+      '-0.25',
+      '--mute',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value.operation).toEqual({
+      kind: 'audio.mixClip',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      clipId: 'movie',
+      gain: 0.5,
+      pan: -0.25,
+      mute: true,
+    });
+    expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.audio?.clips.movie).toMatchObject({
+      gain: 0.5,
+      pan: -0.25,
+      mute: true,
+      solo: false,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.audio).toBeUndefined();
+  });
+
+  it('refuses invalid clip mix ranges and locked tracks without writing', async () => {
+    expect(
+      await invoke([
+        'prepare',
+        'audio.mixClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--gain',
+        '9',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_AUDIO_MIX_RANGE_INVALID' } });
+    const before = store.readHead(projectId)!;
+    store.commit({
+      projectId,
+      requestKey: 'lock-video-track',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'lock-video-track',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...before.bundle.timeline.compositions.root!,
+              tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+                track.id === 'movie-track' ? { ...track, locked: true } : track,
+              ),
+            },
+          },
+        },
+      },
+    });
+    const locked = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'audio.mixClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--mute',
+      ]),
+    ).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_TRACK_LOCKED' },
+    });
+    expect(store.readHead(projectId)).toEqual(locked);
+  });
+
+  it('refuses a matching non-root clip with a typed unsupported-scope result', async () => {
+    const before = store.readHead(projectId);
+    expect(
+      await invoke([
+        'prepare',
+        'audio.mixClip',
+        '--clip',
+        'movie',
+        '--track',
+        'other-movie-track',
+        '--mute',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_AUDIO_MIX_UNSUPPORTED_SCOPE' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it('updates one clip while preserving the existing audio graph and unrelated project data', async () => {
+    const initial = store.readHead(projectId)!;
+    const audio = {
+      clips: {
+        movie: { gain: 0.8, pan: 0.1, mute: false, solo: false, sourceAssetId: 'processed-movie' },
+        'other-clip': { gain: 0.6, pan: -0.2, mute: true, solo: false },
+      },
+      buses: [
+        {
+          id: 'master',
+          name: 'Mix bus',
+          gain: 0.7,
+          pan: 0.25,
+          mute: false,
+          solo: false,
+          inputs: [],
+        },
+      ],
+      effects: [{ id: 'mix-eq', targetId: 'other-clip', effect: { kind: 'eq' } }],
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-mixer-state',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-mixer-state',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          audio,
+          pluginData: { ...initial.bundle.visual.pluginData, preserved: { value: 3 } },
+        },
+      },
+    });
+    const prepared = await invoke([
+      'prepare',
+      'audio.mixClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--gain',
+      '1.25',
+      '--unmute',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    expect(saved.bundle.visual.audio).toEqual({
+      ...audio,
+      clips: { ...audio.clips, movie: { ...audio.clips.movie, gain: 1.25, mute: false } },
+    });
+    expect(saved.bundle.visual.pluginData).toEqual({
+      ...initial.bundle.visual.pluginData,
+      preserved: { value: 3 },
+    });
+    expect(saved.bundle.timeline).toEqual(initial.bundle.timeline);
+    expect(saved.bundle.graph).toEqual(initial.bundle.graph);
+    expect(saved.bundle.artifacts).toEqual(initial.bundle.artifacts);
+    expect(seeded.resultingRevision).not.toBe(baseRevision);
+  });
+
+  it('supports normal native clips with canonical bindings and no creative clip twin', async () => {
+    const initial = store.readHead(projectId)!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-native-only-clip',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-native-only-clip',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          compositions: {
+            ...initial.bundle.visual.compositions,
+            root: {
+              ...visualRoot,
+              tracks: visualRoot.tracks.map((track) =>
+                track.id === 'movie-track' ? { ...track, clips: [] } : track,
+              ),
+            },
+          },
+        },
+      },
+    });
+    const preview = await invoke([
+      'prepare',
+      'audio.mixClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--mute',
+    ]);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.audio?.clips.movie?.mute).toBe(true);
+    expect(store.readHead(projectId)?.bundle.visual.universalTimeline).toEqual(
+      initial.bundle.visual.universalTimeline,
+    );
+    expect(seeded.resultingRevision).not.toBe(initial.revision);
+  });
+
   it('retimes a caption segment through captions-core and refuses wrong or invalid scope', async () => {
     const prepared = await invoke([
       'prepare',

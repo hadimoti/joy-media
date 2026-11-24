@@ -62,6 +62,7 @@ describe('versioned machine interface at the normal process entry point', () => 
             availability: expect.objectContaining({ deterministicCli: 'prepared-native' }),
           }),
         ]),
+        nativeOnlyCli: expect.arrayContaining([expect.objectContaining({ id: 'audio.mixClip' })]),
         deliveryCli: expect.arrayContaining([expect.objectContaining({ id: 'assets.import-png' })]),
       },
     });
@@ -97,6 +98,19 @@ describe('versioned machine interface at the normal process entry point', () => 
         entry: {
           id: 'timeline.addTrack',
           preparedCli: { prepare: expect.stringContaining('--track <new-track-id>') },
+        },
+      },
+    });
+    const audioMix = await sandbox.run(['capabilities', 'show', 'audio.mixClip', '--format=json']);
+    expect(audioMix.code, audioMix.all).toBe(0);
+    expect(audioMix.json()).toMatchObject({
+      result: {
+        entry: {
+          id: 'audio.mixClip',
+          preparedCli: {
+            prepare: expect.stringContaining('--gain <0..2>'),
+            undo: expect.stringContaining('edit undo <plan.json>'),
+          },
         },
       },
     });

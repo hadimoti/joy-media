@@ -146,4 +146,15 @@ describe('JOY editor operation discovery descriptor', () => {
       },
     ]);
   });
+
+  it('discovers the deterministic native audio clip mix route with bounded controls', () => {
+    const route = createJoyEditorOperationDescriptor().nativeOnlyCli.find(
+      (entry) => entry.id === 'audio.mixClip',
+    );
+    expect(route?.preparedCli.prepare).toContain(
+      'edit prepare audio.mixClip --clip <clip-id> --track <track-id> [--gain <0..2>] [--pan <-1..1>] [--mute|--unmute]',
+    );
+    expect(route?.preparedCli.apply).toContain('edit apply <plan.json>');
+    expect(route?.preparedCli.undo).toContain('edit undo <plan.json>');
+  });
 });

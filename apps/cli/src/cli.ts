@@ -81,6 +81,10 @@ export interface CliFlags {
   end: number | undefined;
   at: number | undefined;
   scale: number | undefined;
+  gain?: number | undefined;
+  pan?: number | undefined;
+  mute?: boolean | undefined;
+  unmute?: boolean | undefined;
   fontSize?: number | undefined;
   color?: string | undefined;
   sqlitePath: string | undefined;
@@ -147,6 +151,10 @@ export const CLI_OPTIONS = {
   end: { type: 'string', numeric: true },
   at: { type: 'string', numeric: true },
   scale: { type: 'string', numeric: true },
+  gain: { type: 'string', numeric: true },
+  pan: { type: 'string', numeric: true },
+  mute: { type: 'boolean' },
+  unmute: { type: 'boolean' },
   'font-size': { type: 'string', numeric: true },
   color: { type: 'string' },
   'sqlite-path': { type: 'string' },
@@ -660,6 +668,10 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     end: parseFloatFlag('end', v.end, NUMERIC_RANGES.end),
     at: parseFloatFlag('at', v.at, NUMERIC_RANGES.at),
     scale: parseIntFlag('scale', v.scale, NUMERIC_RANGES.scale),
+    gain: parseFloatFlag('gain', v.gain),
+    pan: parseFloatFlag('pan', v.pan),
+    mute: v.mute === true,
+    unmute: v.unmute === true,
     fontSize: parseIntFlag('font-size', v['font-size'], { min: 8, max: 512 }),
     color: str('color'),
     sqlitePath: str('sqlite-path'),

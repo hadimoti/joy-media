@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
+import { AudioMixEditError, compileAudioMixEdit } from './audio-mix-edit.js';
+import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
@@ -139,6 +141,7 @@ interface CaptionTimingOperation {
 }
 
 type EditOperation =
+  | AudioMixOperation
   | TextContentOperation
   | TextStyleOperation
   | TextInsertTemplateOperation
@@ -284,6 +287,17 @@ function readHead(database: string, projectId: string): ProjectHead {
 }
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+  if (operation.kind === 'audio.mixClip') {
+    assertTimelineTrackEditable(head, operation.compositionId, operation.trackId);
+    try {
+      return compileAudioMixEdit(head, operation);
+    } catch (error) {
+      if (error instanceof AudioMixEditError)
+        throw new CommandFailure(error.code, error.message, 2);
+      throw error;
+    }
+  }
+
   if (
     operation.kind === 'caption.setSegmentText' ||
     operation.kind === 'caption.setSegmentTiming'
@@ -2230,6 +2244,29 @@ function parseOperation(
       'Usage: joy-media edit prepare caption.setSegmentTiming --clip <caption-clip-id> <segment-id> --start <seconds> --end <seconds> --project <catalog-id>.',
     );
   }
+  if (kind === 'audio.mixClip') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    const mute = flags.mute === true ? true : flags.unmute === true ? false : undefined;
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.track) &&
+      target !== undefined &&
+      (flags.mute !== true || flags.unmute !== true) &&
+      (flags.gain !== undefined || flags.pan !== undefined || mute !== undefined)
+    ) {
+      const operation: AudioMixOperation = {
+        kind,
+        ...target,
+        ...(flags.gain === undefined ? {} : { gain: flags.gain }),
+        ...(flags.pan === undefined ? {} : { pan: flags.pan }),
+        ...(mute === undefined ? {} : { mute }),
+      };
+      return operation;
+    }
+    throw usageFailure(
+      'Usage: joy-media edit prepare audio.mixClip --clip <clip-id> --track <track-id> [--gain <0..2>] [--pan <-1..1>] [--mute|--unmute] --project <catalog-id>.',
+    );
+  }
   if (kind === 'text.setContent') {
     const operation = textContentOperation(kind, args[2], args[3]);
     if (args.length === 4 && operation !== undefined) return operation;
@@ -2451,6 +2488,29 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (
+    value.kind === 'audio.mixClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    (value.gain === undefined || (typeof value.gain === 'number' && Number.isFinite(value.gain))) &&
+    (value.pan === undefined || (typeof value.pan === 'number' && Number.isFinite(value.pan))) &&
+    (value.mute === undefined || typeof value.mute === 'boolean') &&
+    (value.gain !== undefined || value.pan !== undefined || value.mute !== undefined) &&
+    Object.keys(value).every((key) =>
+      ['kind', 'compositionId', 'trackId', 'clipId', 'gain', 'pan', 'mute'].includes(key),
+    )
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      ...(value.gain === undefined ? {} : { gain: value.gain as number }),
+      ...(value.pan === undefined ? {} : { pan: value.pan as number }),
+      ...(value.mute === undefined ? {} : { mute: value.mute as boolean }),
+    };
+
   if (
     Object.keys(value).length === 5 &&
     value.kind === 'caption.setSegmentText' &&
