@@ -19,38 +19,29 @@ import {
   upsertCatalogProject,
   type ProjectCatalogEntry,
 } from './project-catalog.js';
-import { readProjectBundle, type ProjectDocumentBundle } from './project-lifecycle.js';
+import { readProjectBundle } from './project-lifecycle.js';
+import {
+  PROJECT_PACKAGE_APP,
+  PROJECT_PACKAGE_FORMAT,
+  PROJECT_PACKAGE_SCHEMA_VERSION,
+  type EmittedProjectPackageV1,
+  type PortableMediaEntry,
+  type PortableProjectPackageV1,
+} from '@joy-media/project-persistence';
 
-/** Versioned, self-describing editable project interchange format. */
-export const PROJECT_PACKAGE_FORMAT = 'joy-media-project' as const;
-export const PROJECT_PACKAGE_SCHEMA_VERSION = 1 as const;
-/** The app name the package writer records. */
-export const PROJECT_PACKAGE_APP = 'JOY Media' as const;
-/** Packages written before the rename say this; the reader still accepts them. */
-export const LEGACY_PROJECT_PACKAGE_APP = 'JOY Studio' as const;
-
-export interface PortableMediaEntry {
-  readonly asset: AssetRecordV1;
-  readonly status: 'embedded' | 'missing';
-  readonly dataBase64?: string;
-  readonly missingReason?: 'unavailable' | 'size-limit' | 'integrity-mismatch';
-}
-
-export interface PortableProjectPackageV1 {
-  readonly format: typeof PROJECT_PACKAGE_FORMAT;
-  readonly schemaVersion: typeof PROJECT_PACKAGE_SCHEMA_VERSION;
-  /** Written as JOY Media. JOY Studio is the name of packages exported before the rename. */
-  readonly app: typeof PROJECT_PACKAGE_APP | typeof LEGACY_PROJECT_PACKAGE_APP;
-  readonly exportedAt: string;
-  readonly source: {
-    readonly id: string;
-    readonly title: string;
-    readonly createdAt: string;
-    readonly updatedAt: string;
-  };
-  readonly documents: ProjectDocumentBundle;
-  readonly media: readonly PortableMediaEntry[];
-}
+export {
+  LEGACY_PROJECT_PACKAGE_APP,
+  PROJECT_PACKAGE_APP,
+  PROJECT_PACKAGE_FORMAT,
+  PROJECT_PACKAGE_SCHEMA_VERSION,
+  parseProjectPackage,
+  serializeProjectPackage,
+} from '@joy-media/project-persistence';
+export type {
+  EmittedProjectPackageV1,
+  PortableMediaEntry,
+  PortableProjectPackageV1,
+} from '@joy-media/project-persistence';
 
 export interface CreateProjectPackageOptions {
   readonly assetBlobLoader?: (assetId: string) => Promise<Blob | undefined>;
@@ -87,7 +78,7 @@ export async function createProjectPackage(
   entry: ProjectCatalogEntry,
   storage: BrowserKeyValueStore,
   options: CreateProjectPackageOptions = {},
-): Promise<PortableProjectPackageV1> {
+): Promise<EmittedProjectPackageV1> {
   const documents = readProjectBundle(storage, entry);
   const maxEmbeddedBytes = options.maxEmbeddedBytes ?? DEFAULT_MAX_EMBEDDED_BYTES;
   let embeddedBytes = 0;
@@ -139,38 +130,6 @@ export async function createProjectPackage(
     documents,
     media,
   };
-}
-
-export function serializeProjectPackage(pkg: PortableProjectPackageV1): string {
-  return JSON.stringify(pkg);
-}
-
-export function parseProjectPackage(value: unknown): PortableProjectPackageV1 {
-  if (!isRecord(value)) throw new Error('This file is not a JOY project package.');
-  if (value.format !== PROJECT_PACKAGE_FORMAT || value.schemaVersion !== 1)
-    throw new Error('Unsupported JOY project package version.');
-  if (
-    (value.app !== PROJECT_PACKAGE_APP && value.app !== LEGACY_PROJECT_PACKAGE_APP) ||
-    !isRecord(value.source) ||
-    !isRecord(value.documents)
-  )
-    throw new Error('JOY project package metadata is invalid.');
-  if (!isRecord(value.source) || typeof value.source.id !== 'string')
-    throw new Error('JOY project package has no source project identity.');
-  if (!isRecord(value.documents.timeline) || !isRecord(value.documents.visual))
-    throw new Error('JOY project package is missing editable documents.');
-  if (value.documents.lookInstances !== undefined && !isRecord(value.documents.lookInstances))
-    throw new Error('JOY project package has an invalid Look Instances document.');
-  if (!Array.isArray(value.media)) throw new Error('JOY project package has no media manifest.');
-  for (const media of value.media) {
-    if (!isRecord(media) || !isRecord(media.asset) || typeof media.asset.id !== 'string')
-      throw new Error('JOY project package contains an invalid media manifest entry.');
-    if (media.status !== 'embedded' && media.status !== 'missing')
-      throw new Error('JOY project package contains an invalid media status.');
-    if (media.status === 'embedded' && typeof media.dataBase64 !== 'string')
-      throw new Error('JOY project package contains an embedded asset without bytes.');
-  }
-  return value as unknown as PortableProjectPackageV1;
 }
 
 export async function importProjectPackage(
@@ -361,10 +320,6 @@ function remapJson<T>(value: T, replacements: Readonly<Record<string, string>>):
     return result as T;
   }
   return value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 async function sha256Hex(blob: Blob): Promise<string> {

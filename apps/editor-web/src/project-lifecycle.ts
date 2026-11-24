@@ -1,12 +1,5 @@
-import type { ArtifactStore } from '@joy-media/commands';
-import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
+import type { BrowserKeyValueStore, ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { BrowserProjectStore } from '@joy-media/project-persistence';
-import type {
-  JoyProjectV1,
-  LookInstancesDocument,
-  SpikeProject,
-  WorkflowGraphV2,
-} from '@joy-media/project-schema';
 import {
   CREATIVE_ARTIFACT_LOG_KEY,
   EditorSession,
@@ -29,19 +22,7 @@ import {
 import { seedsForCatalogEntry } from './project-factory.js';
 import { removeJoyCodeThreads } from './joy-code-history.js';
 
-export interface ProjectDocumentBundle {
-  readonly timeline: SpikeProject;
-  readonly visual: JoyProjectV1;
-  readonly graph?: WorkflowGraphV2;
-  readonly artifacts?: ArtifactStore;
-  /**
-   * The canonical Look Instances document. Always present (an empty document
-   * for a project that never applied a Look) so a bundle that carries Looks is
-   * never distinguishable from one written by an older build only by omission —
-   * an older reader that ignores the key is visibly dropping content.
-   */
-  readonly lookInstances: LookInstancesDocument;
-}
+export type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 export interface DuplicateLocalProjectOptions {
   readonly assetIdMap?: Readonly<Record<string, string>>;

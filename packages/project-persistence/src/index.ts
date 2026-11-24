@@ -15,3 +15,18 @@ export {
 } from './persistence.js';
 export type { BrowserKeyValueStore } from './browser-store.js';
 export { BrowserProjectStore } from './browser-store.js';
+export type {
+  EmittedProjectPackageV1,
+  PortableMediaEntry,
+  PortableProjectDocumentBundle,
+  PortableProjectPackageV1,
+  ProjectDocumentBundle,
+} from './project-package.js';
+export {
+  LEGACY_PROJECT_PACKAGE_APP,
+  PROJECT_PACKAGE_APP,
+  PROJECT_PACKAGE_FORMAT,
+  PROJECT_PACKAGE_SCHEMA_VERSION,
+  parseProjectPackage,
+  serializeProjectPackage,
+} from './project-package.js';
