@@ -340,6 +340,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     summary: 'Read and import local native assets',
     usage: 'joy-media assets <list|show|path|import|inspect> [options]',
     subcommands: [
+      [
+        'relink <id> <file.wav> --project <catalog-id>',
+        'Restore an attached original from matching bytes',
+      ],
       ['inspect <id> --project <catalog-id>', 'Check the saved asset and its bound original bytes'],
       ['list', 'List assets in the local library'],
       ['show <id>', 'Show an asset record'],

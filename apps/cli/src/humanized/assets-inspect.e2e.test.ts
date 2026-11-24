@@ -51,6 +51,42 @@ describe('saved asset inspection through separate CLI processes', () => {
     expect(missing.code, missing.all).toBe(0);
     expect(missing.json()).toMatchObject({ result: { state: 'missing', baseRevision: revision } });
 
+    const counterfeit = sandbox.path('wrong source.wav');
+    writeFileSync(counterfeit, bytes);
+    const badRelink = await sandbox.run([
+      'assets',
+      'relink',
+      assetId,
+      counterfeit,
+      '--project',
+      projectId,
+      ...db,
+    ]);
+    expect(badRelink.code).toBe(1);
+    expect(badRelink.json()).toMatchObject({ error: { code: 'ASSET_RELINK_MISMATCH' } });
+    expect((await sandbox.run(probe)).json()).toMatchObject({ result: { state: 'missing' } });
+
+    const renamedSource = sandbox.path('replacement filename.wav');
+    writeFileSync(renamedSource, readFileSync(wav));
+    const restored = await sandbox.run([
+      'assets',
+      'relink',
+      assetId,
+      renamedSource,
+      '--project',
+      projectId,
+      '--expected-revision',
+      revision,
+      ...db,
+    ]);
+    expect(restored.code, restored.all).toBe(0);
+    expect(restored.json()).toMatchObject({
+      result: { kind: 'asset-relinked', assetId, revision, displayName: 'spaced reference.wav' },
+    });
+    expect((await sandbox.run(probe)).json()).toMatchObject({
+      result: { state: 'verified', baseRevision: revision },
+    });
+
     const other = await sandbox.run([
       'project',
       'create',

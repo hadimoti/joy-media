@@ -78,3 +78,8 @@ a saved asset's bound native original. The result includes the saved revision
 and reports `verified`, `missing`, `changed`, `unregistered`, `unavailable`
 or `not-file-backed`. This check reads the same native original location as
 the packaged renderer and leaves the project unchanged.
+
+Use `assets relink <content-id> <file.wav> --project <catalog-id> --format json`
+to restore a previously imported PCM WAV with matching bytes. Relink preserves
+the saved asset ID, display name and project revision. A different source
+digest is refused before it can replace the original.

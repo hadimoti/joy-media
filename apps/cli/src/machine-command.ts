@@ -23,7 +23,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
   project: ['list', 'create', 'show', 'open', 'export', 'import'],
-  assets: ['list', 'show', 'path', 'import', 'inspect'],
+  assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   render: ['plan', 'encode'],
@@ -133,6 +133,8 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
 
 const SPECIFIC_FAILURES = new Set([
   'ASSET_NOT_FOUND',
+  'ASSET_RELINK_MISMATCH',
+  'ASSET_ORIGINAL_CORRUPT',
   'EDIT_NOT_APPLIED',
   'EDIT_PLAN_INVALID',
   'EDIT_UNDO_UNAVAILABLE',
@@ -312,6 +314,8 @@ export async function runMachineCommand(
     const commitRoute = command === 'edit apply' || command === 'edit undo';
     const timelineRead = command === 'timeline query' || command === 'track list';
     const assetInspect = command === 'assets inspect';
+    const assetRevision =
+      assetInspect || command === 'assets relink' || command === 'assets import';
     if (
       [values.composition, values.limit, values.cursor].some(
         (selection) => selection !== undefined,
@@ -325,7 +329,7 @@ export async function runMachineCommand(
     }
     if (
       values['expected-revision'] !== undefined &&
-      ((entry !== 'edit' && !timelineRead && !assetInspect) ||
+      ((entry !== 'edit' && !timelineRead && !assetRevision) ||
         typeof values['expected-revision'] !== 'string' ||
         !REVISION.test(values['expected-revision']))
     ) {

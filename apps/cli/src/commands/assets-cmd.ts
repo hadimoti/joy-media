@@ -198,7 +198,7 @@ function printUnknownId(id: string, json: boolean): number {
 export async function handleAssetsCommand(args: string[], flags: CliFlags): Promise<number> {
   const [action, id] = args;
   const json = flags.json;
-  if (action === 'import') return handleAssetsImport(args, flags);
+  if (action === 'import' || action === 'relink') return handleAssetsImport(args, flags);
   if (action === 'inspect') return inspectSavedAsset(args.slice(1), flags);
   const libraryDirectory = resolveAssetLibraryDirectory(flags.library);
   if (!['list', 'show', 'path'].includes(action ?? '')) {

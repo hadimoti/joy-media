@@ -1,15 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import {
-  copyFile,
-  mkdir,
-  open,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  unlink,
-} from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -614,36 +605,57 @@ function changedBundle(head: ProjectHead, asset: AssetRecordV1): ProjectHead['bu
 
 export async function handleAssetsImport(args: string[], flags: CliFlags): Promise<number> {
   const json = flags.json;
+  let staged: string | undefined;
   try {
+    const relink = args[0] === 'relink';
+    const source = relink ? args[2] : args[1];
+    const targetAssetId = relink ? args[1] : undefined;
     if (
-      args.length !== 2 ||
-      args[0] !== 'import' ||
-      args[1] === undefined ||
+      (!relink && args[0] !== 'import') ||
+      args.length !== (relink ? 3 : 2) ||
+      source === undefined ||
+      (relink && (targetAssetId === undefined || !/^joylib-[a-f0-9]{64}$/u.test(targetAssetId))) ||
       flags.project === undefined ||
       flags.project.trim() === '' ||
       flags.library !== undefined ||
       flags.kind !== undefined
     ) {
       throw usageFailure(
-        'Usage: joy-media assets import <local.wav> --project <catalog-id> [--sqlite-path <path>] [--json].',
+        relink
+          ? 'Usage: joy-media assets relink <content-id> <local.wav> --project <catalog-id>.'
+          : 'Usage: joy-media assets import <local.wav> --project <catalog-id> [--sqlite-path <path>] [--json].',
       );
     }
     const projectId = flags.project.trim();
     let databasePath: string;
     try {
-      databasePath = await realpath(
-        flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
-      );
+      databasePath = await realpath(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
     } catch (error) {
       if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR'))
         throw failure('PROJECT_HEAD_NOT_FOUND', 'The native project was not found.');
       throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be read.');
     }
     const head = resolveNativeHead(databasePath, projectId);
-    const sourcePath = resolve(args[1]);
+    if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision) {
+      if (json)
+        emitJson({
+          type: 'error',
+          code: 'PROJECT_HEAD_STALE',
+          currentRevision: head.revision,
+          message: 'The project revision changed before the asset operation.',
+        });
+      else logStep('Project revision changed', head.revision);
+      return 1;
+    }
+    const intendedAsset =
+      targetAssetId === undefined ? undefined : head.bundle.visual.assets[targetAssetId];
+    if (relink && intendedAsset === undefined)
+      throw failure('ASSET_NOT_FOUND', 'This content ID is not attached to the saved project.');
+    const sourcePath = resolve(source);
     const userDataDirectory = dirname(databasePath);
     const originalDirectory = join(userDataDirectory, 'media', 'originals');
     const temporaryPath = join(userDataDirectory, `asset-import-${randomUUID()}.tmp`);
+    staged = temporaryPath;
 
     let copied: Awaited<ReturnType<typeof copyAndHashSource>>;
     try {
@@ -654,7 +666,20 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
     }
     const assetId = `joylib-${copied.sha256}`;
-    const displayName = basename(sourcePath).slice(0, 255) || 'Audio file';
+    if (
+      relink &&
+      (assetId !== targetAssetId ||
+        intendedAsset?.kind !== 'audio' ||
+        intendedAsset.sha256 !== copied.sha256 ||
+        intendedAsset.bytes !== copied.bytes)
+    ) {
+      throw failure(
+        'ASSET_RELINK_MISMATCH',
+        'The selected file does not match the saved original.',
+      );
+    }
+    const displayName =
+      intendedAsset?.displayName ?? (basename(sourcePath).slice(0, 255) || 'Audio file');
     const createdAt = Date.now();
     const localEntry: AssetCatalogEntry = {
       id: assetId,
@@ -670,7 +695,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       displayName,
       sortName: displayName.toLowerCase(),
     };
-    const projectAsset: AssetRecordV1 = {
+    const projectAsset: AssetRecordV1 = intendedAsset ?? {
       id: assetId,
       kind: 'audio',
       displayName,
@@ -783,7 +808,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     const revision = receipt?.resultingRevision ?? head.revision;
     const result = {
       version: 1,
-      kind: 'asset-imported',
+      kind: relink ? 'asset-relinked' : 'asset-imported',
       projectId,
       assetId,
       mediaKind: 'audio',
@@ -801,6 +826,8 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     }
     return 0;
   } catch (error) {
-    return reportFailure(error, json, 'assets import');
+    return reportFailure(error, json, args[0] === 'relink' ? 'assets relink' : 'assets import');
+  } finally {
+    if (staged !== undefined) await unlink(staged).catch(() => undefined);
   }
 }
