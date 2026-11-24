@@ -812,6 +812,7 @@ function videoClipSpecAt(
     project.visualObjects,
     timeUs,
     height,
+    project.propertyAnimations,
   ).transform;
   // The same conversion as every other element (T-M05a): a saved rotation is
   // drawn in the Monitor and the export; rotation 0 adds nothing.
@@ -5432,6 +5433,7 @@ function EditorWorkspace({
                 objectsById,
                 timeUs,
                 height,
+                exportVisualProject.propertyAnimations,
               ).transform,
             }));
           return withCaptionBurnInNodes(

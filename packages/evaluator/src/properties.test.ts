@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { VisualObjectV1 } from '@joy-media/project-schema';
+import { canonicalBindingKey } from '@joy-media/project-schema';
+import type { PropertyAnimationV2, VisualObjectV1 } from '@joy-media/project-schema';
 import {
   evaluateAnimatedTransform,
   evaluateCameraExpressionTransform,
@@ -193,6 +194,136 @@ describe('active intervals and static properties', () => {
     expect(Number.isFinite(atHalfSecond.transform.x)).toBe(true);
     expect(atHalfSecond.transform.scaleX).toBeGreaterThan(0);
     expect(atHalfSecond.diagnostics).toEqual([]);
+  });
+
+  it('evaluateCameraExpressionTransform samples canonical opacity while preserving the legacy path', () => {
+    const object: VisualObjectV1 = {
+      id: 'animated-layer',
+      kind: 'shape',
+      shape: 'rectangle',
+      transform: {
+        x: 10,
+        y: 20,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      animations: {
+        x: {
+          keyframes: [
+            { timeUs: 0, value: 0, interpolation: 'linear' },
+            { timeUs: 1_000_000, value: 100, interpolation: 'linear' },
+          ],
+        },
+      },
+    };
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: object.id,
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const animation: PropertyAnimationV2 = {
+      binding,
+      value: {
+        kind: 'scalar',
+        curve: {
+          keyframes: [
+            { timeUs: 0, value: 0.6, interpolation: 'linear' },
+            { timeUs: 1_000_000, value: 0, interpolation: 'linear' },
+          ],
+        },
+      },
+    };
+    const propertyAnimations = { [canonicalBindingKey(binding)]: animation };
+    const objects = { [object.id]: object };
+    const legacy = evaluateCameraExpressionTransform(
+      object.id,
+      undefined,
+      objects,
+      500_000,
+      1080,
+    ).transform;
+    const canonical = evaluateCameraExpressionTransform(
+      object.id,
+      undefined,
+      objects,
+      500_000,
+      1080,
+      propertyAnimations,
+    ).transform;
+    const staticZero = evaluateCameraExpressionTransform(
+      object.id,
+      undefined,
+      {
+        [object.id]: { ...object, transform: { ...object.transform, opacity: 0 } },
+      },
+      500_000,
+      1080,
+      {},
+    ).transform;
+
+    expect(legacy).toMatchObject({ x: 50, opacity: 1 });
+    expect(canonical).toMatchObject({ x: 50, opacity: 0.3 });
+    expect(staticZero.opacity).toBe(0);
+  });
+
+  it('evaluateCameraExpressionTransform keeps camera projection, expressions, and legacy channels with canonical opacity', () => {
+    const transform = {
+      x: 100,
+      y: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      positionZ: 0,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    };
+    const camera: VisualObjectV1 = {
+      id: 'camera',
+      kind: 'camera',
+      transform: { ...transform, positionZ: -800 },
+      camera: { fieldOfViewDeg: 54 },
+    };
+    const layer: VisualObjectV1 = {
+      id: 'layer',
+      kind: 'text',
+      transform: { ...transform, positionZ: 400 },
+      animations: {
+        y: { keyframes: [{ timeUs: 0, value: 3, interpolation: 'linear' }] },
+      },
+      expressions: { x: 'time * 10', opacity: '0.25' },
+    };
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: layer.id,
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const animation: PropertyAnimationV2 = {
+      binding,
+      value: {
+        kind: 'scalar',
+        curve: { keyframes: [{ timeUs: 0, value: 0.9, interpolation: 'linear' }] },
+      },
+    };
+    const objects = { camera, layer };
+    const legacy = evaluateCameraExpressionTransform(layer.id, camera.id, objects, 500_000, 1080);
+    const withCanonical = evaluateCameraExpressionTransform(
+      layer.id,
+      camera.id,
+      objects,
+      500_000,
+      1080,
+      { [canonicalBindingKey(binding)]: animation },
+    );
+    expect(withCanonical.transform.x).toBe(legacy.transform.x);
+    expect(withCanonical.transform.y).toBe(legacy.transform.y);
+    expect(withCanonical.transform.scaleX).toBe(legacy.transform.scaleX);
+    expect(withCanonical.transform.opacity).toBe(0.25);
+    expect(withCanonical.diagnostics).toEqual(legacy.diagnostics);
   });
 
   it('evaluateCameraExpressionTransform: no cameraId reproduces evaluateExpressionTransform exactly (no-regression guard)', () => {

@@ -142,6 +142,7 @@ function parentWorld(
     project.visualObjects as Readonly<Record<string, VisualObjectV1>>,
     timeUs,
     height,
+    project.propertyAnimations,
   ).transform;
   return {
     x: world.x,

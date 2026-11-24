@@ -1,10 +1,17 @@
 /** Pure active-interval and static-property evaluation (WP-01.3, WP-04.1, WP-10.1, WP-10.4). */
 
 import { rangeContainsUs } from '@joy-media/project-schema';
-import type { TimeUs, VisualObjectTransformV1, VisualObjectV1 } from '@joy-media/project-schema';
+import type {
+  AnimatablePropertyV1,
+  NormalizedPropertyAnimationsV2,
+  TimeUs,
+  VisualObjectTransformV1,
+  VisualObjectV1,
+} from '@joy-media/project-schema';
 import { resolveObjectTransform } from '@joy-media/motion-core';
 import type { ExpressionChannelDiagnostic } from '@joy-media/motion-core';
 import { resolveObjectTransformWithExpressions } from '@joy-media/motion-core';
+import { evaluateUniversalCameraTransform } from './universal-transform.js';
 import {
   resolveObjectTransformThroughCamera,
   resolveObjectTransformThroughCameraWithExpressions,
@@ -107,7 +114,26 @@ export function evaluateCameraExpressionTransform(
   objectsById: Readonly<Record<string, VisualObjectV1>>,
   timeUs: TimeUs,
   compHeight: number,
+  propertyAnimations?: NormalizedPropertyAnimationsV2,
 ): EvaluatedExpressionTransform {
+  if (propertyAnimations !== undefined) {
+    const resolved = evaluateUniversalCameraTransform(
+      objectId,
+      cameraId,
+      objectsById,
+      timeUs,
+      compHeight,
+      propertyAnimations,
+    );
+    return {
+      transform: resolved.transform,
+      diagnostics: resolved.diagnostics.map((diagnostic) => ({
+        objectId,
+        property: diagnostic.channel as AnimatablePropertyV1,
+        message: diagnostic.message,
+      })),
+    };
+  }
   return resolveObjectTransformThroughCameraWithExpressions(
     objectId,
     cameraId,

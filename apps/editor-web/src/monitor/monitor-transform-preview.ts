@@ -100,6 +100,7 @@ export function withPreviewVideoNode(
     previewProject.visualObjects as Readonly<Record<string, VisualObjectV1>>,
     timeUs,
     composition?.height ?? 1920,
+    previewProject.propertyAnimations,
   ).transform;
   return { ...node, transform: transformToRenderTransform(world) };
 }

@@ -885,6 +885,17 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
     );
 
   const rootCompositionId = visual.rootCompositionId;
+  if (
+    rootCompositionId !== head.bundle.timeline.rootCompositionId ||
+    visual.compositions[rootCompositionId] === undefined ||
+    head.bundle.timeline.compositions[rootCompositionId] === undefined
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The saved render and timeline roots do not match.',
+      2,
+    );
+  }
   const objectItems = normalizeUniversalTimeline(visual).document.items.filter(
     (item) => item.source.kind === 'object' && item.source.id === operation.objectId,
   );
@@ -895,20 +906,57 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
   }
+  const objectUses = new Map<string, { compositionId: string; trackId: string }>();
   for (const item of objectItems) {
-    const timelineTrack = head.bundle.timeline.compositions[item.compositionId]?.tracks.find(
-      (track) => track.id === item.trackId,
+    objectUses.set(`${item.compositionId}\u0000${item.trackId}`, {
+      compositionId: item.compositionId,
+      trackId: item.trackId,
+    });
+  }
+  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
+  for (const [clipId, boundObjectId] of Object.entries(clipObjects)) {
+    if (boundObjectId !== operation.objectId) continue;
+    const clipUse = findTimelineClip(head, clipId);
+    if (clipUse === undefined || clipUse.compositionId !== rootCompositionId) {
+      throw new CommandFailure(
+        'EDIT_MOTION_SCOPE_MISMATCH',
+        'The object is bound to an unavailable clip or a non-root composition.',
+        2,
+      );
+    }
+    objectUses.set(`${clipUse.compositionId}\u0000${clipUse.trackId}`, {
+      compositionId: clipUse.compositionId,
+      trackId: clipUse.trackId,
+    });
+  }
+  if ([...objectUses.values()].some((use) => use.compositionId !== rootCompositionId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The visual object is used outside the root composition.',
+      2,
     );
-    const visualTrack = visual.compositions[item.compositionId]?.tracks.find(
-      (track) => track.id === item.trackId,
+  }
+  for (const use of objectUses.values()) {
+    const timelineTrack = head.bundle.timeline.compositions[use.compositionId]?.tracks.find(
+      (track) => track.id === use.trackId,
     );
+    const visualTrack = visual.compositions[use.compositionId]?.tracks.find(
+      (track) => track.id === use.trackId,
+    );
+    if (timelineTrack === undefined) {
+      throw new CommandFailure(
+        'EDIT_MOTION_SCOPE_MISMATCH',
+        'The object’s timeline track is unavailable.',
+        2,
+      );
+    }
     const deckRow = visual.timelineTrackDeck?.rows.find(
-      (row) => row.compositionId === item.compositionId && row.trackId === item.trackId,
+      (row) => row.compositionId === use.compositionId && row.trackId === use.trackId,
     );
     if (timelineTrack?.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
       throw new CommandFailure(
         'EDIT_TRACK_LOCKED',
-        `Unlock track "${item.trackId}" before editing its object opacity.`,
+        `Unlock track "${use.trackId}" before editing its object opacity.`,
         2,
       );
   }
@@ -929,8 +977,25 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
   }
   const key = canonicalBindingKey(binding);
   const current = normalized.animations[key];
-  const hasExistingAnimation =
-    current !== undefined || readLegacyPropertyAnimation(visual, binding) !== undefined;
+  if (current !== undefined && current.value.kind !== 'scalar') {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The existing opacity animation is not a scalar curve.',
+      2,
+    );
+  }
+  const legacy = readLegacyPropertyAnimation(visual, binding);
+  const currentCurve = current?.value.kind === 'scalar' ? current.value.curve : legacy?.curve;
+  const existingKey = currentCurve?.keyframes.find(
+    (keyframe) => keyframe.timeUs === operation.timeUs,
+  );
+  const keyframe = {
+    timeUs: operation.timeUs,
+    value: operation.value,
+    interpolation: existingKey?.interpolation ?? ('linear' as const),
+    ...(existingKey?.bezier === undefined ? {} : { bezier: existingKey.bezier }),
+  };
+  const hasExistingAnimation = current !== undefined || legacy !== undefined;
   const command = !hasExistingAnimation
     ? {
         type: 'propertyAnimation.replace' as const,
@@ -939,13 +1004,7 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
           value: {
             kind: 'scalar' as const,
             curve: {
-              keyframes: [
-                {
-                  timeUs: operation.timeUs,
-                  value: operation.value,
-                  interpolation: 'linear' as const,
-                },
-              ],
+              keyframes: [keyframe],
             },
           },
         },
@@ -956,11 +1015,7 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
           binding,
           key: {
             kind: 'scalar' as const,
-            keyframe: {
-              timeUs: operation.timeUs,
-              value: operation.value,
-              interpolation: 'linear' as const,
-            },
+            keyframe,
           },
         },
       };

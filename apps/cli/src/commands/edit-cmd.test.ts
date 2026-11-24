@@ -3,7 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
-import { evaluateUniversalObjectTransform } from '@joy-media/evaluator';
+import {
+  evaluateCameraExpressionTransform,
+  evaluateUniversalObjectTransform,
+} from '@joy-media/evaluator';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   createEmptyEditorProject,
@@ -605,6 +608,220 @@ describe('native edit command', () => {
     }
   }
 
+  async function loadEditorPlacementModules() {
+    const load = async (path: string) =>
+      (await vi.importActual<unknown>(new URL(path, import.meta.url).href)) as Record<
+        string,
+        unknown
+      >;
+    const [session, media, placement, timeline, templateTransaction, templateCatalog] =
+      await Promise.all([
+        load('../../../editor-web/src/editor-session.ts'),
+        load('../../../editor-web/src/media-project.ts'),
+        load('../../../editor-web/src/timeline-media-placement.ts'),
+        load('../../../editor-web/src/timeline-presentation.ts'),
+        load('../../../editor-web/src/text-template-transaction.ts'),
+        load('../../../editor-web/src/text-template-catalog.ts'),
+      ]);
+    return {
+      EditorSession: session.EditorSession,
+      mediaControllerIdFor: media.mediaControllerIdFor,
+      applyTimelineMediaPlacement: placement.applyTimelineMediaPlacement,
+      audioStateFromProject: timeline.audioStateFromProject,
+      prepareTextTemplateInsertion: templateTransaction.prepareTextTemplateInsertion,
+      textTemplateById: templateCatalog.textTemplateById,
+    };
+  }
+
+  async function seedDesktopMotionProject(
+    targetProject: string,
+    kind: 'title' | 'image' | 'video',
+    options: {
+      legacy?: boolean;
+      canonical?: boolean;
+      deckLock?: boolean;
+      mixedRoots?: boolean;
+    } = {},
+  ) {
+    const editor = await loadEditorPlacementModules();
+    const docs = createEmptyEditorProject({
+      projectId: targetProject,
+      title: 'Native opacity fixture',
+      width: 320,
+      height: 240,
+      fps: 30,
+      now: '2026-11-24T00:00:00.000Z',
+    });
+    const memory = new Map<string, string>();
+    const Session = editor.EditorSession as new (...args: unknown[]) => {
+      timelineProject: ProjectDocumentBundle['timeline'];
+      visualProject: JoyProjectV1;
+      dispatchCompound: (
+        label: string,
+        patch: { timeline: ProjectDocumentBundle['timeline']; document: JoyProjectV1 },
+      ) => void;
+    };
+    const session = new Session(
+      {
+        getItem: (key: string) => memory.get(key) ?? null,
+        setItem: (key: string, value: string) => memory.set(key, value),
+      },
+      docs.timeline,
+      docs.visual,
+    );
+    let objectId: string;
+    let clipId: string;
+    let trackId: string;
+    if (kind === 'title') {
+      const template = (editor.textTemplateById as (id: string) => unknown)('clean-title');
+      const prepareTemplate = editor.prepareTextTemplateInsertion as (...args: unknown[]) =>
+        | {
+            timeline: ProjectDocumentBundle['timeline'];
+            document: JoyProjectV1;
+            inserted: { objectId: string; clipId: string };
+          }
+        | undefined;
+      const placed = prepareTemplate(
+        session.timelineProject,
+        session.visualProject,
+        template,
+        0,
+        'native-opacity-title',
+        2_000_000,
+        'center',
+      )!;
+      session.dispatchCompound('Place Desktop title', {
+        timeline: placed.timeline,
+        document: placed.document,
+      });
+      ({ objectId, clipId } = placed.inserted);
+      trackId = session.timelineProject.compositions.root!.tracks.find((track) =>
+        track.clips.some((clip) => clip.id === clipId),
+      )!.id;
+    } else {
+      clipId = 'native-opacity-clip';
+      trackId = 'track-0';
+      const clip = {
+        id: clipId,
+        kind: 'video' as const,
+        assetId: 'native-opacity-asset',
+        startUs: 0,
+        durationUs: 2_000_000,
+        sourceInUs: 0,
+      };
+      const asset = {
+        id: clip.assetId,
+        kind,
+        displayName: 'Opacity fixture',
+        descriptor: {
+          mimeType: kind === 'video' ? 'video/mp4' : 'image/png',
+          width: 320,
+          height: 240,
+          durationUs: 2_000_000,
+        },
+      };
+      const placeMedia = editor.applyTimelineMediaPlacement as (...args: unknown[]) => void;
+      const audioState = (editor.audioStateFromProject as (project: JoyProjectV1) => AudioState)(
+        docs.visual,
+      );
+      placeMedia(
+        session,
+        audioState,
+        {
+          label: 'Desktop place opacity fixture',
+          commands: [
+            {
+              type: 'timeline.insertClip',
+              payload: { compositionId: 'root', trackId, clip },
+            },
+          ],
+        },
+        [{ asset, clipId, frame: { width: 320, height: 240 } }],
+      );
+      objectId = (editor.mediaControllerIdFor as (id: string) => string)(clipId);
+    }
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: objectId,
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    let visual = session.visualProject;
+    if (options.legacy === true || options.canonical === true) {
+      const curve = {
+        keyframes: [
+          { timeUs: 0, value: 0.25, interpolation: 'hold' as const },
+          { timeUs: 1_000_000, value: 0.75, interpolation: 'hold' as const },
+        ],
+      };
+      if (options.legacy === true) {
+        const object = visual.visualObjects[objectId]!;
+        visual = {
+          ...visual,
+          visualObjects: {
+            ...visual.visualObjects,
+            [objectId]: { ...object, animations: { opacity: curve } },
+          },
+        };
+      } else {
+        visual = {
+          ...visual,
+          propertyAnimations: {
+            [canonicalBindingKey(binding)]: {
+              binding,
+              value: { kind: 'scalar', curve },
+            },
+          },
+        };
+      }
+    }
+    if (options.deckLock === true) {
+      const track = session.timelineProject.compositions.root!.tracks.find(
+        (candidate) => candidate.id === trackId,
+      )!;
+      visual = {
+        ...visual,
+        timelineTrackDeck: {
+          schemaVersion: 1,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId,
+              family: track.family ?? 'visual',
+              name: track.name ?? trackId,
+              order: track.order,
+              enabled: track.enabled,
+              locked: true,
+            },
+          ],
+        },
+      };
+    }
+    if (options.mixedRoots === true) {
+      visual = {
+        ...visual,
+        rootCompositionId: 'other',
+        compositions: {
+          ...visual.compositions,
+          other: { ...visual.compositions.root!, id: 'other', tracks: [] },
+        },
+      };
+    }
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-native-opacity',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-native-opacity',
+      bundle: {
+        timeline: session.timelineProject,
+        visual,
+        lookInstances: emptyLookInstancesDocument(targetProject),
+      },
+    });
+    return { before: store.readHead(targetProject)!, objectId, clipId, trackId, binding };
+  }
+
   function makeAudioTargetIdsUnique(): void {
     const before = store.readHead(projectId)!;
     const timeline = {
@@ -1105,6 +1322,197 @@ describe('native edit command', () => {
       ]),
     ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
     expect(store.readHead(projectId)).toEqual(locked);
+  });
+
+  it.each(['title', 'image'] as const)(
+    'prepares native opacity for a real Desktop placed %s and the shared camera evaluator reads it',
+    async (kind) => {
+      const targetProject = `native-opacity-${kind}`;
+      const { before, objectId, binding } = await seedDesktopMotionProject(targetProject, kind, {
+        legacy: kind === 'title',
+      });
+      const preview = await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'opacity',
+          '--at',
+          '0.5',
+          '--value',
+          '0',
+        ],
+        targetProject,
+      );
+      expect(preview.code).toBe(0);
+      expect(store.readHead(targetProject)).toEqual(before);
+      writeFileSync(planFile, JSON.stringify(preview.value));
+      const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+      expect(applied.code).toBe(0);
+      const after = store.readHead(targetProject)!;
+      const animations = normalizePropertyAnimations(
+        after.bundle.visual.propertyAnimations,
+      ).animations;
+      const savedAnimation = animations[canonicalBindingKey(binding)]?.value;
+      expect(savedAnimation?.kind).toBe('scalar');
+      if (savedAnimation?.kind !== 'scalar') throw new Error('opacity animation was not scalar');
+      expect(savedAnimation.curve.keyframes).toEqual(
+        expect.arrayContaining([expect.objectContaining({ timeUs: 500_000, value: 0 })]),
+      );
+      if (kind === 'title') {
+        expect(savedAnimation.curve.keyframes).toEqual([
+          { timeUs: 0, value: 0.25, interpolation: 'hold' },
+          { timeUs: 500_000, value: 0, interpolation: 'linear' },
+          { timeUs: 1_000_000, value: 0.75, interpolation: 'hold' },
+        ]);
+      }
+      const evaluated = evaluateCameraExpressionTransform(
+        objectId,
+        after.bundle.visual.compositions.root?.activeCameraId,
+        after.bundle.visual.visualObjects,
+        500_000,
+        240,
+        after.bundle.visual.propertyAnimations,
+      );
+      expect(evaluated.transform.opacity).toBe(0);
+      const staticZero = evaluateCameraExpressionTransform(
+        objectId,
+        after.bundle.visual.compositions.root?.activeCameraId,
+        {
+          ...after.bundle.visual.visualObjects,
+          [objectId]: {
+            ...after.bundle.visual.visualObjects[objectId]!,
+            animations: {},
+            transform: { ...after.bundle.visual.visualObjects[objectId]!.transform, opacity: 0 },
+          },
+        },
+        500_000,
+        240,
+        {},
+      );
+      expect(evaluated.transform.opacity).toBe(staticZero.transform.opacity);
+      expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+      const undone = await invoke(['undo', planFile, '--apply'], targetProject);
+      expect(undone.code).toBe(0);
+      expect(store.readHead(targetProject)?.bundle).toEqual(before.bundle);
+    },
+  );
+
+  it('preserves a canonical key’s outgoing interpolation when replacing its value', async () => {
+    const targetProject = 'native-opacity-held-key';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'title', {
+      canonical: true,
+    });
+    const preview = await invoke(
+      [
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '0',
+        '--value',
+        '0.5',
+      ],
+      targetProject,
+    );
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    const saved = store.readHead(targetProject)!;
+    const animations = normalizePropertyAnimations(
+      saved.bundle.visual.propertyAnimations,
+    ).animations;
+    expect(animations[canonicalBindingKey(binding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: {
+        keyframes: [
+          { timeUs: 0, value: 0.5, interpolation: 'hold' },
+          { timeUs: 1_000_000, value: 0.75, interpolation: 'hold' },
+        ],
+      },
+    });
+  });
+
+  it('honors a Desktop deck lock on a media object bound through joy.clipObjects', async () => {
+    const targetProject = 'native-opacity-deck-lock';
+    const { before, objectId, clipId } = await seedDesktopMotionProject(targetProject, 'image', {
+      deckLock: true,
+    });
+    expect(
+      before.bundle.visual.universalTimeline?.items.find((item) => item.id === clipId)?.source.kind,
+    ).toBe('asset');
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'opacity',
+          '--at',
+          '0.5',
+          '--value',
+          '0.2',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(targetProject)).toEqual(before);
+  });
+
+  it('refuses a mismatched timeline and render root before preparing opacity', async () => {
+    const targetProject = 'native-opacity-mixed-roots';
+    const { before, objectId } = await seedDesktopMotionProject(targetProject, 'image', {
+      mixedRoots: true,
+    });
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'opacity',
+          '--at',
+          '0.5',
+          '--value',
+          '0.2',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(targetProject)).toEqual(before);
+  });
+
+  it('returns typed unsupported for a Desktop video opacity controller', async () => {
+    const targetProject = 'native-opacity-video-controller';
+    const { before, objectId } = await seedDesktopMotionProject(targetProject, 'video');
+    expect(before.bundle.visual.visualObjects[objectId]?.kind).toBe('null');
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'opacity',
+          '--at',
+          '0.5',
+          '--value',
+          '0.2',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(targetProject)).toEqual(before);
   });
 
   it('rejects a stale native opacity keyframe plan without changing the winning revision', async () => {

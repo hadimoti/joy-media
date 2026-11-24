@@ -898,6 +898,7 @@ function MonitorPanelContent({
           objectsById,
           state.playheadUs,
           composition.height,
+          drawnProject.propertyAnimations,
         ).transform,
       }));
     const visualFrame = withCaptionBurnInNodes(

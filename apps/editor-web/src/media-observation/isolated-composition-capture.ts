@@ -280,6 +280,7 @@ export function createIsolatedCompositionCapture(
           objectsById,
           timeUs,
           height,
+          visualProject.propertyAnimations,
         ).transform,
       }));
     return withCaptionBurnInNodes(
@@ -857,6 +858,7 @@ export function videoClipSpecAt(
     project.visualObjects,
     timeUs,
     height,
+    project.propertyAnimations,
   ).transform;
   return baseVideoClipSpec(
     clip,
