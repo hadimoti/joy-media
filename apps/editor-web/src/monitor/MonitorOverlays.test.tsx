@@ -169,6 +169,34 @@ describe('Monitor overlays', () => {
     expect(container?.querySelectorAll('[data-monitor-guide]')).toHaveLength(0);
   });
 
+  it('supports keyboard placement and accessible bounded guide movement/removal', () => {
+    const options = { ...ALL_ON, guides: [{ axis: 'x' as const, position: 100 }] };
+    const { onGuidesChange } = render({ options });
+    const ruler = container?.querySelector<HTMLElement>('[data-monitor-ruler="top"]');
+    expect(ruler?.getAttribute('aria-label')).toBe('Add horizontal guide at frame center');
+    act(() => ruler?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onGuidesChange).toHaveBeenLastCalledWith([
+      { axis: 'x', position: 100 },
+      { axis: 'y', position: 540 },
+    ]);
+
+    const guide = container?.querySelector<HTMLElement>('[data-monitor-guide="x"]');
+    expect(guide?.tabIndex).toBe(0);
+    expect(guide?.getAttribute('aria-label')).toBe('Vertical guide at 100 px');
+    act(() =>
+      guide?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })),
+    );
+    expect(onGuidesChange).toHaveBeenLastCalledWith([{ axis: 'x', position: 101 }]);
+    act(() =>
+      guide?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }),
+      ),
+    );
+    expect(onGuidesChange).toHaveBeenLastCalledWith([{ axis: 'x', position: 90 }]);
+    act(() => guide?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })));
+    expect(onGuidesChange).toHaveBeenLastCalledWith([]);
+  });
+
   it('drags a new horizontal guide from the top ruler and commits it on release', () => {
     const { onGuidesChange } = render();
     const ruler = container?.querySelector('[data-monitor-ruler="top"]');

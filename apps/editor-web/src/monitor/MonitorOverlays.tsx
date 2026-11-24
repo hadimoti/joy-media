@@ -11,6 +11,7 @@ import {
   commitUserGuideDrag,
   gridPositions,
   isPixelGridShown,
+  MAX_USER_GUIDES,
   previewAspectRect,
   RULER_THICKNESS_PX,
   rulerTicks,
@@ -209,10 +210,34 @@ export function MonitorOverlays({
         role="separator"
         aria-orientation={guide.axis === 'x' ? 'vertical' : 'horizontal'}
         aria-label={label}
+        aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight Delete Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+        tabIndex={0}
         data-monitor-guide={guide.axis}
         data-monitor-guide-position={Math.round(guide.position)}
         style={style}
         onPointerDown={(event) => beginDrag(event, guide.axis, index)}
+        onKeyDown={(event) => {
+          if (index === undefined) return;
+          if (event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault();
+            onGuidesChange(options.guides.filter((_, current) => current !== index));
+            return;
+          }
+          const positive = guide.axis === 'x' ? 'ArrowRight' : 'ArrowDown';
+          const negative = guide.axis === 'x' ? 'ArrowLeft' : 'ArrowUp';
+          if (event.key !== positive && event.key !== negative) return;
+          event.preventDefault();
+          const step = event.shiftKey ? 10 : 1;
+          const length = guide.axis === 'x' ? frame.width : frame.height;
+          const delta = event.key === positive ? step : -step;
+          onGuidesChange(
+            options.guides.map((current, currentIndex) =>
+              currentIndex === index
+                ? { ...current, position: Math.min(length, Math.max(0, current.position + delta)) }
+                : current,
+            ),
+          );
+        }}
       />
     );
   };
@@ -301,10 +326,18 @@ export function MonitorOverlays({
         <>
           <div
             className="monitor-ruler monitor-ruler-x"
-            role="presentation"
+            role="button"
+            tabIndex={0}
+            aria-label="Add horizontal guide at frame center"
             data-monitor-ruler="top"
             style={{ left: RULER_THICKNESS_PX, top: 0, right: 0, height: RULER_THICKNESS_PX }}
             onPointerDown={(event) => beginDrag(event, 'y', undefined)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              event.preventDefault();
+              if (options.guides.length >= MAX_USER_GUIDES) return;
+              onGuidesChange([...options.guides, { axis: 'y', position: frame.height / 2 }]);
+            }}
           >
             {topTicks.map((value) => (
               <span
@@ -318,10 +351,18 @@ export function MonitorOverlays({
           </div>
           <div
             className="monitor-ruler monitor-ruler-y"
-            role="presentation"
+            role="button"
+            tabIndex={0}
+            aria-label="Add vertical guide at frame center"
             data-monitor-ruler="left"
             style={{ left: 0, top: RULER_THICKNESS_PX, bottom: 0, width: RULER_THICKNESS_PX }}
             onPointerDown={(event) => beginDrag(event, 'x', undefined)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' && event.key !== ' ') return;
+              event.preventDefault();
+              if (options.guides.length >= MAX_USER_GUIDES) return;
+              onGuidesChange([...options.guides, { axis: 'x', position: frame.width / 2 }]);
+            }}
           >
             {leftTicks.map((value) => (
               <span
