@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const [packageRoot, evidenceRoot, samplePath] = process.argv.slice(2).map((arg) => resolve(arg));
@@ -13,6 +13,8 @@ mkdirSync(profile);
 mkdirSync(temp);
 const database = ['--sqlite-path', join(profile, 'joy-media.sqlite3')];
 const executable = join(packageRoot, 'joy-media.exe');
+const bundledConsoleHost = join(packageRoot, 'bin', 'joy-cli-node.exe');
+const cliRuntime = existsSync(bundledConsoleHost) ? bundledConsoleHost : executable;
 const bundle = join(packageRoot, 'resources', 'app', 'cli', 'joy-media-bundle.mjs');
 const env = {
   ...process.env,
@@ -29,7 +31,7 @@ delete env.JOY_MEDIA_TEST_RENDER_ELECTRON;
 const results = [];
 function run(args, { format = 'json', input, exit = 0 } = {}) {
   const command = [...args, '--format', format, '--request-id', 'machine-' + (results.length + 1)];
-  const result = spawnSync(executable, [bundle, ...command], {
+  const result = spawnSync(cliRuntime, [bundle, ...command], {
     cwd: evidenceRoot,
     env,
     input,
@@ -188,6 +190,7 @@ writeFileSync(
   JSON.stringify(
     {
       packagedExecutable: executable,
+      cliRuntime,
       toolchainFree,
       projectId,
       revision,

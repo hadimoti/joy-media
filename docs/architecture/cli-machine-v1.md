@@ -63,3 +63,8 @@ Pass `--limit 1..200` and reuse the returned `nextCursor` as `--cursor`.
 Cursors bind to the same filters and saved revision. If the project changes,
 restart from the first page. Timeline windows use `--start` and `--end` in
 seconds. Returned time values are integer microseconds.
+
+The Windows shims use the bundled Node.js console runtime. Encoding and
+verification start the packaged Electron renderer in the background. The
+release manifest records the console runtime version and SHA-256. Its
+complete Node.js license is included as `bin/NODE-LICENSE.txt`.

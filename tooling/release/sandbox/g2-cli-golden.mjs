@@ -56,6 +56,8 @@ const executable =
     ? join(root, 'joy-media.exe')
     : createRequire(join(root, 'apps', 'desktop', 'package.json'))('electron');
 const { _electron: electron } = requireApp('playwright-core');
+const consoleRuntime = join(root, 'bin', 'joy-cli-node.exe');
+const packagedCliExecutable = existsSync(consoleRuntime) ? consoleRuntime : executable;
 const cliEnv =
   mode !== 'unpacked'
     ? { ...env, ELECTRON_RUN_AS_NODE: '1' }
@@ -68,7 +70,7 @@ const cliEnv =
 const commandResults = [];
 function cli(args, expectedExit = 0) {
   const result = spawnSync(
-    mode !== 'unpacked' ? executable : process.execPath,
+    mode !== 'unpacked' ? packagedCliExecutable : process.execPath,
     [cliBundle, ...args, '--json'],
     {
       cwd: evidence,

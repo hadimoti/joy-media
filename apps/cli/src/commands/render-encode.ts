@@ -1,6 +1,5 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import {
   link,
   lstat,
@@ -15,9 +14,12 @@ import {
 } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
+import {
+  resolveWindowsRenderRuntime,
+  type WindowsRenderRuntime,
+} from '../utils/windows-render-runtime.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { emitStructuredCliValue, logError, logSuccess, printJson } from '../utils/logger.js';
 
@@ -416,34 +418,18 @@ async function readResult(path: string, exit: number | null): Promise<VerifiedEn
   throw new RenderEncodeError('renderer_failed', message);
 }
 
-interface Runtime {
-  readonly executable: string;
-  readonly args: readonly string[];
-}
-
-function resolveRuntime(): Runtime {
-  const testApplication = process.env.JOY_MEDIA_TEST_RENDER_APP;
-  const testExecutable = process.env.JOY_MEDIA_TEST_RENDER_ELECTRON;
-  if (
-    testApplication &&
-    testExecutable &&
-    isAbsolute(testApplication) &&
-    isAbsolute(testExecutable) &&
-    existsSync(join(testApplication, 'renderer', 'headless-render.html')) &&
-    existsSync(testExecutable)
-  )
-    return { executable: testExecutable, args: [testApplication] };
-  const appRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  if (process.versions.electron && existsSync(join(appRoot, 'renderer', 'headless-render.html')))
-    return { executable: process.execPath, args: [] };
-  throw new RenderEncodeError(
-    'encoder_unavailable',
-    'Run render encode from the JOY Media Windows package.',
-  );
+function resolveRuntime(): WindowsRenderRuntime {
+  const runtime = resolveWindowsRenderRuntime(import.meta.url);
+  if (runtime === undefined)
+    throw new RenderEncodeError(
+      'encoder_unavailable',
+      'Run render encode from the JOY Media Windows package.',
+    );
+  return runtime;
 }
 
 async function runRenderer(
-  runtime: Runtime,
+  runtime: WindowsRenderRuntime,
   requestPath: string,
   signal?: AbortSignal,
 ): Promise<number | null> {

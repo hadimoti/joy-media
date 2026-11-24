@@ -1,6 +1,6 @@
 import { cp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
 import { existsSync, createReadStream, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setExecutableIcon, setExecutableVersionInfo } from './set-exe-icon.mjs';
@@ -117,20 +117,37 @@ const bundledCliPath = resolve(cliDestDir, 'joy-media-bundle.mjs');
 await cp(resolve(cliRoot, 'dist', 'joy-media-bundle.mjs'), bundledCliPath);
 console.log('Embedded bundled CLI into resources/app/cli/joy-media-bundle.mjs');
 
-// Create Windows CLI wrappers in bin\, the folder the installers put on the user PATH. They must not sit in the
-// install root: that folder holds the GUI joy-media.exe, and PowerShell resolves .exe before .cmd in one folder,
-// so "joy-media doctor" would open the app instead of running the CLI.
-const cliCmdContent = `@echo off
-setlocal
-set "ELECTRON_RUN_AS_NODE=1"
-"%~dp0..\\joy-media.exe" "%~dp0..\\resources\\app\\cli\\joy-media-bundle.mjs" %*
-`;
+// The GUI Electron binary has no reliable interactive console in Node mode.
+// Ship the same x64 Node distribution used to build the release, with its license.
+const nodeLicense = resolve(dirname(process.execPath), 'LICENSE');
+if (
+  process.platform !== 'win32' ||
+  process.arch !== 'x64' ||
+  process.release.name !== 'node' ||
+  basename(process.execPath).toLowerCase() !== 'node.exe' ||
+  !existsSync(nodeLicense)
+) {
+  throw new Error(
+    'Windows CLI packaging requires the x64 Node.js executable and its adjacent LICENSE.',
+  );
+}
 const cliBinDir = resolve(standaloneDir, 'bin');
 await mkdir(cliBinDir, { recursive: true });
+const cliNode = resolve(cliBinDir, 'joy-cli-node.exe');
+await cp(process.execPath, cliNode);
+await cp(nodeLicense, resolve(cliBinDir, 'NODE-LICENSE.txt'));
+
+// Keep the shims on the installed PATH in bin\, away from the GUI with the same base name.
+const cliCmdContent = [
+  '@echo off',
+  'setlocal',
+  'set "ELECTRON_RUN_AS_NODE="',
+  '"%~dp0joy-cli-node.exe" "%~dp0..\\resources\\app\\cli\\joy-media-bundle.mjs" %*',
+  '',
+].join('\r\n');
 await writeFile(resolve(cliBinDir, 'joy.cmd'), cliCmdContent, 'utf8');
 await writeFile(resolve(cliBinDir, 'joy-media.cmd'), cliCmdContent, 'utf8');
 console.log('Generated bin\\joy.cmd and bin\\joy-media.cmd launchers');
-
 // 3. Generate Windows installer setup script and uninstaller
 console.log('3. Generating Windows installer setup script...');
 const setupPs1 = `# JOY Media Windows Installer Setup Script
@@ -336,6 +353,17 @@ const releaseManifest = {
       fileName: 'joy-media-bundle.mjs',
       type: 'standalone-cli-bundle',
       sha256: cliSha256,
+    },
+    {
+      fileName: 'bin/joy-cli-node.exe',
+      type: 'cli-runtime',
+      version: process.version,
+      sha256: await computeSha256(cliNode),
+    },
+    {
+      fileName: 'bin/NODE-LICENSE.txt',
+      type: 'cli-runtime-license',
+      sha256: await computeSha256(resolve(cliBinDir, 'NODE-LICENSE.txt')),
     },
     {
       fileName: 'bin/joy.cmd',

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, existsSync } from 'node:fs';
+import { constants } from 'node:fs';
 import {
   copyFile,
   lstat,
@@ -12,10 +12,13 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import type { CliFlags } from '../cli.js';
+import {
+  resolveWindowsRenderRuntime,
+  type WindowsRenderRuntime,
+} from '../utils/windows-render-runtime.js';
 import { emitStructuredCliValue, logError, logSuccess, printJson } from '../utils/logger.js';
 
 const MAX_RESULT_BYTES = 128 * 1024;
@@ -275,34 +278,18 @@ function isPositiveNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-interface Runtime {
-  readonly executable: string;
-  readonly args: readonly string[];
-}
-
-function resolveRuntime(): Runtime {
-  const testApplication = process.env.JOY_MEDIA_TEST_RENDER_APP;
-  const testExecutable = process.env.JOY_MEDIA_TEST_RENDER_ELECTRON;
-  if (
-    testApplication &&
-    testExecutable &&
-    isAbsolute(testApplication) &&
-    isAbsolute(testExecutable) &&
-    existsSync(join(testApplication, 'renderer', 'headless-render.html')) &&
-    existsSync(testExecutable)
-  )
-    return { executable: testExecutable, args: [testApplication] };
-  const appRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-  if (process.versions.electron && existsSync(join(appRoot, 'renderer', 'headless-render.html')))
-    return { executable: process.execPath, args: [] };
-  throw new VerifyExportError(
-    'renderer_unavailable',
-    'Run export verification from the JOY Media Windows package.',
-  );
+function resolveRuntime(): WindowsRenderRuntime {
+  const runtime = resolveWindowsRenderRuntime(import.meta.url);
+  if (runtime === undefined)
+    throw new VerifyExportError(
+      'renderer_unavailable',
+      'Run export verification from the JOY Media Windows package.',
+    );
+  return runtime;
 }
 
 async function runRenderer(
-  runtime: Runtime,
+  runtime: WindowsRenderRuntime,
   requestPath: string,
   signal?: AbortSignal,
 ): Promise<number | null> {

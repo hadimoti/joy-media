@@ -28,6 +28,8 @@ const requiredFiles = [
   // would be shadowed: "joy-media doctor" would open the app instead of running the CLI.
   'bin/joy.cmd',
   'bin/joy-media.cmd',
+  'bin/joy-cli-node.exe',
+  'bin/NODE-LICENSE.txt',
   'Setup-JoyMedia.ps1',
   'install.cmd',
   'uninstall.cmd',
