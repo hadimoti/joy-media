@@ -5,6 +5,8 @@
   "references": [
     { "path": "../../packages/provider-sdk" },
     { "path": "../../packages/provider-oauth" },
-    { "path": "../../packages/job-protocol" }
+    { "path": "../../packages/job-protocol" },
+    { "path": "../../packages/project-persistence" },
+    { "path": "../../packages/test-fixtures" }
   ]
 }

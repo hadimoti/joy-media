@@ -12,6 +12,7 @@ import { createProviderBroker } from './providers/provider-broker.js';
 import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { encodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
 import type { GenerationJobs } from './generation-jobs.js';
+import { MEDIA_CHANNELS } from './media-channel.js';
 
 const selectedMediaPath = path.join(tmpdir(), 'joy-media-ipc-test', 'Media', 'clip.mp4');
 
@@ -98,6 +99,36 @@ async function storeChatGptProfile(
 }
 
 describe('IPC dispatch', () => {
+  it('routes project-head calls only from the trusted editor origin', async () => {
+    const invoked = vi.fn((payload: unknown) => ({ ok: true, data: payload }));
+    const mediaChannel = Object.fromEntries(
+      MEDIA_CHANNELS.map((channel) => [
+        channel,
+        channel === 'desktop.media.project.head.get' ? invoked : () => ({ ok: true }),
+      ]),
+    ) as unknown as NonNullable<Parameters<typeof createIpcHandlers>[0]['mediaChannel']>;
+    const handlers = createIpcHandlers({ ...deps(), mediaChannel });
+
+    await expect(
+      dispatchIpcRequest(handlers, {
+        origin: 'joy-media-app://renderer',
+        channel: 'desktop.media.project.head.get',
+        payload: { version: 1, projectId: 'catalog-a' },
+      }),
+    ).resolves.toEqual({ ok: true, data: { version: 1, projectId: 'catalog-a' } });
+    await expect(
+      dispatchIpcRequest(handlers, {
+        origin: 'https://untrusted.example',
+        channel: 'desktop.media.project.head.get',
+        payload: { version: 1, projectId: 'catalog-a' },
+      }),
+    ).resolves.toEqual({
+      ok: false,
+      error: 'Blocked IPC request: desktop.media.project.head.get',
+    });
+    expect(invoked).toHaveBeenCalledOnce();
+  });
+
   it('flushes Electron DOM storage when the renderer requests it', () => {
     const flushStorageData = vi.fn();
     const handlers = createIpcHandlers({ ...deps(), flushStorageData });

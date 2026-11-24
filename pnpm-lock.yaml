@@ -135,6 +135,9 @@ importers:
       '@joy-media/job-protocol':
         specifier: workspace:*
         version: link:../../packages/job-protocol
+      '@joy-media/project-persistence':
+        specifier: workspace:*
+        version: link:../../packages/project-persistence
       '@joy-media/provider-oauth':
         specifier: workspace:*
         version: link:../../packages/provider-oauth
@@ -142,6 +145,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/provider-sdk
     devDependencies:
+      '@joy-media/test-fixtures':
+        specifier: workspace:*
+        version: link:../../packages/test-fixtures
       '@types/node':
         specifier: ^22.16.0
         version: 22.20.1

@@ -338,6 +338,7 @@ if (!app.requestSingleInstanceLock()) {
       orchestrator: jobOrchestrator,
       jobStore: localDatabase.jobDispatch,
       projectDocuments: localDatabase.projectDocuments,
+      projectHeads: localDatabase.projectHeads,
       assets: localDatabase.localAssets,
       originals,
       library: assetLibrary,

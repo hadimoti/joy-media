@@ -25,6 +25,16 @@ import type {
   LocalAssetRegistrationResult,
 } from '../store/local-assets.js';
 import type { AssetLibraryPort } from '../store/asset-library.js';
+import {
+  InvalidProjectHeadInputError,
+  ProjectHeadRequestConflictError,
+  StaleProjectHeadError,
+} from '@joy-media/project-persistence/desktop';
+import type {
+  ProjectHead,
+  ProjectHeadCommitRequest,
+  ProjectHeadReceipt,
+} from '@joy-media/project-persistence/desktop';
 import type {
   ProjectDocumentWrite,
   ProjectDocumentWriteResult,
@@ -68,6 +78,8 @@ export const MEDIA_CHANNELS = [
   'desktop.media.asset.revoke-dropped',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
+  'desktop.media.project.head.get',
+  'desktop.media.project.head.put',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
   'desktop.media.mask.run',
@@ -90,6 +102,11 @@ export interface ProjectDocumentPort {
   put(write: ProjectDocumentWrite): ProjectDocumentWriteResult;
 }
 
+export interface ProjectHeadPort {
+  readHead(projectId: string): ProjectHead | undefined;
+  commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
+}
+
 export interface LocalAssetPort {
   register(asset: LocalAssetRegistration): LocalAssetRegistrationResult;
   get(assetId: string): LocalAsset | undefined;
@@ -99,6 +116,7 @@ export interface MediaChannelDeps {
   readonly orchestrator: JobOrchestrator;
   readonly jobStore: JobDispatchStore;
   readonly projectDocuments: ProjectDocumentPort;
+  readonly projectHeads?: ProjectHeadPort;
   readonly assets: LocalAssetPort;
   readonly originals: LocalOriginalWriter;
   /** Main-process drop tickets and streaming imports. Absent means the import route refuses. */
@@ -439,6 +457,72 @@ function asDocumentWrite(payload: unknown): ProjectDocumentWrite | undefined {
     document,
     ...(lookInstances === undefined ? {} : { lookInstances }),
   };
+}
+
+function asProjectHeadRead(
+  payload: unknown,
+): { readonly version: 1; readonly projectId: string } | undefined {
+  if (!isPlainObject(payload) || payload['version'] !== 1) return undefined;
+  const projectId = asProjectHeadProjectId(payload['projectId']);
+  return projectId === undefined ? undefined : { version: 1, projectId };
+}
+
+function asProjectHeadWrite(
+  payload: unknown,
+): (ProjectHeadCommitRequest & { readonly version: 1 }) | undefined {
+  if (!isPlainObject(payload) || payload['version'] !== 1) return undefined;
+  const projectId = asProjectHeadProjectId(payload['projectId']);
+  const requestKey = asProjectHeadOpaque(payload['requestKey'], 256);
+  const expectedRevision =
+    payload['expectedRevision'] === null
+      ? null
+      : asProjectHeadOpaque(payload['expectedRevision'], 256);
+  const policyDigest = asProjectHeadOpaque(payload['policyDigest'], 256);
+  const operationDigest = asProjectHeadOpaque(payload['operationDigest'], 256);
+  const bundle = payload['bundle'];
+  if (
+    projectId === undefined ||
+    requestKey === undefined ||
+    expectedRevision === undefined ||
+    policyDigest === undefined ||
+    operationDigest === undefined ||
+    !isPlainObject(bundle)
+  )
+    return undefined;
+  try {
+    const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    if (bytes > MAX_DOCUMENT_JSON_BYTES) return undefined;
+  } catch {
+    return undefined;
+  }
+  return {
+    version: 1,
+    projectId,
+    requestKey,
+    expectedRevision,
+    policyDigest,
+    operationDigest,
+    bundle: bundle as unknown as ProjectHeadCommitRequest['bundle'],
+  };
+}
+
+function asProjectHeadProjectId(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/.test(value)
+    ? value
+    : undefined;
+}
+
+function asProjectHeadOpaque(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) return undefined;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return undefined;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return undefined;
+  }
+  return value;
 }
 
 function asAssetRegistration(payload: unknown): LocalAssetRegistration | undefined {
@@ -1059,6 +1143,53 @@ export function createMediaChannelHandlers(
     return { ok: true, data: { kind: 'missing' } };
   };
 
+  const getProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadRead(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project head request' };
+    if (deps.projectHeads === undefined) return notAvailable();
+    try {
+      const head = deps.projectHeads.readHead(request.projectId);
+      if (head === undefined) {
+        return {
+          ok: true,
+          data: { version: 1, kind: 'missing', projectId: request.projectId },
+        };
+      }
+      const data = { version: 1, kind: 'found', ...head } as const;
+      if (Buffer.byteLength(JSON.stringify(data), 'utf8') > MAX_DOCUMENT_JSON_BYTES) {
+        return { ok: false, error: 'Project head exceeds the supported size limit' };
+      }
+      return { ok: true, data };
+    } catch {
+      return { ok: false, error: 'Project head could not be read' };
+    }
+  };
+
+  const putProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadWrite(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project head request' };
+    if (deps.projectHeads === undefined) return notAvailable();
+    const { version: _version, ...commitRequest } = request;
+    try {
+      const receipt = deps.projectHeads.commit(commitRequest);
+      return { ok: true, data: { version: 1, kind: 'saved', receipt } };
+    } catch (error) {
+      if (error instanceof StaleProjectHeadError) {
+        return {
+          ok: true,
+          data: { version: 1, kind: 'stale', currentRevision: error.currentRevision },
+        };
+      }
+      if (error instanceof ProjectHeadRequestConflictError) {
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      }
+      if (error instanceof InvalidProjectHeadInputError) {
+        return { ok: false, error: 'Invalid project head request' };
+      }
+      return { ok: false, error: 'Project head could not be saved' };
+    }
+  };
+
   return {
     'desktop.asset-library.remove-entry': removeLibraryEntry,
     'desktop.media.asset.remove-internal': removeInternalAsset,
@@ -1075,6 +1206,8 @@ export function createMediaChannelHandlers(
     'desktop.media.asset.revoke-dropped': revokeDroppedMediaTickets,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
+    'desktop.media.project.head.get': getProjectHead,
+    'desktop.media.project.head.put': putProjectHead,
     'desktop.media.preview.frame': notAvailable,
     'desktop.media.render.enqueue': (payload) => submitJob('render.export', payload),
     // The technical quality check of one file (ADR-0045 layer 1). The report comes back in job status.

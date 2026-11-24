@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { ProviderUnavailableError, createVoiceConsentManager } from '@joy-media/provider-sdk';
+import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { join } from 'node:path';
 import { IPC_CHANNELS as MAIN_IPC_CHANNELS } from '../ipc.js';
 import { createAssetLibrary } from '../store/asset-library.js';
@@ -40,8 +42,9 @@ function setup(
   mediaDeps: Partial<
     Pick<MediaChannelDeps, 'readDerivativeRange' | 'statDerivative' | 'voiceConsent'>
   > = {},
+  filePath = ':memory:',
 ) {
-  const db = new LocalDatabase({ filePath: ':memory:', now: () => '2026-11-23T00:00:00.000Z' });
+  const db = new LocalDatabase({ filePath, now: () => '2026-11-23T00:00:00.000Z' });
   const assetLibrary = typeof library === 'function' ? library(db) : library;
   let ids = 0;
   const orchestrator = createJobOrchestrator({
@@ -56,6 +59,7 @@ function setup(
     orchestrator,
     jobStore: db.jobDispatch,
     projectDocuments: db.projectDocuments,
+    projectHeads: db.projectHeads,
     assets: db.localAssets,
     originals: createLocalOriginalWriter({ directory: originalsDir, assets: db.localAssets }),
     ...mediaDeps,
@@ -137,7 +141,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(28);
+    expect(MEDIA_CHANNELS).toHaveLength(30);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -1246,6 +1250,80 @@ describe('desktop.media channels', () => {
         document: DOCUMENT,
       }),
     ).toEqual({ ok: true, data: { kind: 'missing' } });
+  });
+
+  it('reads and CAS-writes a complete project head through the persistent main handler', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-media-head-handler-'));
+    tempDirs.push(directory);
+    const filePath = join(directory, 'profile.sqlite3');
+    const first = setup(undefined, undefined, {}, filePath);
+    const projectBundle = {
+      timeline: { ...emptySpikeProject(), id: 'timeline-id' },
+      visual: { ...createLegacyAnimationFixture(), id: 'visual-id' },
+      lookInstances: { id: 'looks-id', schemaVersion: 1, instances: {} },
+    } satisfies ProjectDocumentBundle;
+    const maxProjectId = `a${'x'.repeat(255)}`;
+    const unicodeRequestKey = '🔑'.repeat(128);
+
+    expect(
+      first.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+    ).toEqual({ ok: true, data: { version: 1, kind: 'missing', projectId: maxProjectId } });
+    const invalidFirstWrite = first.handlers['desktop.media.project.head.put']({
+      version: 1,
+      projectId: maxProjectId,
+      requestKey: 'head-request-1',
+      expectedRevision: 'revision-stale',
+      policyDigest: 'policy-v1',
+      operationDigest: 'operation-v1',
+      bundle: projectBundle,
+    });
+    expect(invalidFirstWrite).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'stale', currentRevision: null },
+    });
+
+    const saved = first.handlers['desktop.media.project.head.put']({
+      version: 1,
+      projectId: maxProjectId,
+      requestKey: unicodeRequestKey,
+      expectedRevision: null,
+      policyDigest: 'policy-v1',
+      operationDigest: 'operation-v1',
+      bundle: projectBundle,
+    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    expect(saved.data.receipt.resultingRevision).toMatch(/^revision-/);
+    first.db.close();
+
+    const reopened = setup(undefined, undefined, {}, filePath);
+    expect(
+      reopened.handlers['desktop.media.project.head.get']({
+        version: 1,
+        projectId: maxProjectId,
+      }),
+    ).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        kind: 'found',
+        projectId: maxProjectId,
+        revision: saved.data.receipt.resultingRevision,
+        bundle: projectBundle,
+      },
+    });
+    const stale = reopened.handlers['desktop.media.project.head.put']({
+      version: 1,
+      projectId: maxProjectId,
+      requestKey: 'head-request-2',
+      expectedRevision: null,
+      policyDigest: 'policy-v1',
+      operationDigest: 'operation-v1',
+      bundle: { ...projectBundle, visual: { ...projectBundle.visual, title: 'Stale' } },
+    });
+    expect(stale).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'stale', currentRevision: saved.data.receipt.resultingRevision },
+    });
+    reopened.db.close();
   });
 
   it('reads nothing for an unknown project or for an older revision', () => {

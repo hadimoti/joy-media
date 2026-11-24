@@ -51,6 +51,8 @@ export const IPC_CHANNELS = [
   'desktop.media.asset.revoke-dropped',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
+  'desktop.media.project.head.get',
+  'desktop.media.project.head.put',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
   'desktop.media.mask.run',

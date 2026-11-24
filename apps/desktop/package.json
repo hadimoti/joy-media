@@ -20,11 +20,13 @@
   },
   "dependencies": {
     "@joy-media/job-protocol": "workspace:*",
+    "@joy-media/project-persistence": "workspace:*",
     "@joy-media/provider-oauth": "workspace:*",
     "@joy-media/provider-sdk": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.16.0",
+    "@joy-media/test-fixtures": "workspace:*",
     "electron": "44.3.0",
     "resedit": "^3.1.0"
   }

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -137,6 +138,8 @@ export class LocalDatabase {
   readonly generationJobs: SqliteGenerationJobStore;
   /** The project document the editor saves locally (store/project-documents.ts). */
   readonly projectDocuments: SqliteProjectDocumentStore;
+  /** Complete project heads share this profile's SQLite file under separate versioned tables. */
+  readonly projectHeads: SqliteProjectHeadStore;
   /** Assets registered for a local render, and where their originals are stored. */
   readonly localAssets: SqliteLocalAssetStore;
 
@@ -150,6 +153,7 @@ export class LocalDatabase {
     ensureProjectDocumentSchema(this.db);
     ensureLocalAssetSchema(this.db);
     this.projectDocuments = new SqliteProjectDocumentStore(this.db, this.now);
+    this.projectHeads = new SqliteProjectHeadStore(options.filePath);
     this.localAssets = new SqliteLocalAssetStore(this.db, this.now);
     this.db.exec(
       `CREATE TABLE IF NOT EXISTS media_manifest (
@@ -499,6 +503,7 @@ export class LocalDatabase {
 
   /** Releases the SQLite file handle. Call during crash-safe shutdown, not before. */
   close(): void {
+    this.projectHeads.close();
     this.db.close();
   }
 }

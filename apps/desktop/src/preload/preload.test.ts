@@ -65,6 +65,12 @@ describe('preload channel allow-list', () => {
     );
   });
 
+  it('allow-lists the additive project-head read and write broker routes', () => {
+    expect(IPC_CHANNELS).toEqual(
+      expect.arrayContaining(['desktop.media.project.head.get', 'desktop.media.project.head.put']),
+    );
+  });
+
   it('ipc-channels.cjs (shared by preload.cjs) matches ../ipc.ts IPC_CHANNELS exactly', () => {
     // preload.cjs itself is not require()-able outside a real Electron process: requiring
     // 'electron' from plain Node resolves to a binary path, not the API, so the module-level
