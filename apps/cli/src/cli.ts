@@ -272,16 +272,19 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     options: [['--json', 'Machine-readable output']],
   },
   assets: {
-    summary: 'Read-only asset library lookup',
-    usage: 'joy-media assets [list|show|path] [options]',
+    summary: 'Read and import local native assets',
+    usage: 'joy-media assets <list|show|path|import> [options]',
     subcommands: [
       ['list', 'List assets in the local library'],
       ['show <id>', 'Show an asset record'],
       ['path <id>', 'Print an asset path'],
+      ['import <local.wav>', 'Import PCM WAV into a saved Desktop project'],
     ],
     options: [
       ['--kind <image|audio|video>', 'Filter assets by media kind'],
       ['--library <dir>', 'Asset library directory'],
+      ['--project <catalog-id>', 'Native project to update when importing media'],
+      ['--sqlite-path <path>', 'Native Desktop project database'],
       ['--json', 'Machine-readable output'],
     ],
   },
@@ -326,7 +329,7 @@ export function printHelp(): void {
     `    ${c('project', 'cyan')} [list|create|show|export|import]   Local SQLite project management`,
   );
   console.log(
-    `    ${c('assets', 'cyan')} [list|show|path]                Read-only asset library lookup`,
+    `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
@@ -375,6 +378,9 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('joy-media assets list --kind image --json', 'dim')}     # Find image assets`,
+  );
+  console.log(
+    `    ${c('joy-media assets import voice.wav --project <catalog-id> --json', 'dim')}  # Add a local WAV asset to a saved project`,
   );
   console.log(
     `    ${c('joy-media worker status', 'dim')}                       # Check RTX GPU and models`,

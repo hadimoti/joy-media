@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CliFlags } from '../cli.js';
+import { handleAssetsImport } from './assets-import.js';
 
 interface AssetEntry {
   id: string;
@@ -193,9 +194,14 @@ function printUnknownId(id: string, json: boolean): number {
 export async function handleAssetsCommand(args: string[], flags: CliFlags): Promise<number> {
   const [action, id] = args;
   const json = flags.json;
+  if (action === 'import') return handleAssetsImport(args, flags);
   const libraryDirectory = resolveAssetLibraryDirectory(flags.library);
   if (!['list', 'show', 'path'].includes(action ?? '')) {
-    reportError('usage_error', 'Usage: joy-media assets <list|show|path> [id] [options]', json);
+    reportError(
+      'usage_error',
+      'Usage: joy-media assets <list|show|path|import> [id] [options]',
+      json,
+    );
     return 2;
   }
 

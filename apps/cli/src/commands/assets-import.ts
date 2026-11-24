@@ -1,0 +1,745 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import {
+  InvalidProjectHeadInputError,
+  ProjectHeadRequestConflictError,
+  readSavedProjectHead,
+  SqliteProjectHeadStore,
+  StaleProjectHeadError,
+} from '@joy-media/project-persistence/desktop';
+import type { ProjectHead, ProjectHeadReceipt } from '@joy-media/project-persistence/desktop';
+import type { AssetRecordV1 } from '@joy-media/project-schema';
+import type { CliFlags } from '../cli.js';
+import { logSuccess, logStep } from '../utils/logger.js';
+import {
+  CommandFailure,
+  emitJson,
+  getDefaultSqlitePath,
+  reportFailure,
+  usageFailure,
+} from '../utils/project-loader.js';
+
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024;
+const MAX_WAVE_HEADER_BYTES = 1024 * 1024;
+const STREAM_CHUNK_BYTES = 1024 * 1024;
+const IMPORT_POLICY = 'joy-media-cli-native-asset-import-v1';
+
+interface PcmWaveDescriptor {
+  readonly mimeType: 'audio/wav';
+  readonly durationUs: number;
+}
+
+interface LocalAssetRow {
+  readonly asset_id: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly stored_path: string | null;
+  readonly internal: number;
+}
+
+interface AssetCatalogEntry {
+  readonly id: string;
+  readonly projectId: string;
+  readonly kind: 'audio';
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly descriptor: PcmWaveDescriptor;
+  readonly tags: readonly string[];
+  readonly createdAt: number;
+  readonly cloudBacked: false;
+  readonly relativePath: string;
+  readonly displayName: string;
+  readonly sortName: string;
+  readonly [key: string]: unknown;
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+function failure(code: string, message: string): CommandFailure {
+  return new CommandFailure(code, message);
+}
+
+interface BigFileStats {
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+function sameFileVersion(left: BigFileStats, right: BigFileStats): boolean {
+  return (
+    left.size === right.size &&
+    left.mtimeNs === right.mtimeNs &&
+    left.ctimeNs === right.ctimeNs &&
+    (left.ino === 0n || right.ino === 0n || (left.dev === right.dev && left.ino === right.ino))
+  );
+}
+
+async function readPcmWaveDescriptor(
+  file: Awaited<ReturnType<typeof open>>,
+  fileBytes: bigint,
+): Promise<PcmWaveDescriptor> {
+  if (fileBytes < 44n || fileBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file is not a valid PCM audio file.');
+  }
+  const bytesToRead = Math.min(Number(fileBytes), MAX_WAVE_HEADER_BYTES);
+  const header = Buffer.alloc(bytesToRead);
+  const { bytesRead } = await file.read(header, 0, header.length, 0);
+  if (
+    bytesRead < 44 ||
+    header.toString('ascii', 0, 4) !== 'RIFF' ||
+    header.toString('ascii', 8, 12) !== 'WAVE'
+  ) {
+    throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file is not a valid PCM audio file.');
+  }
+  const declaredRiffBytes = header.readUInt32LE(4) + 8;
+  if (declaredRiffBytes !== Number(fileBytes)) {
+    throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file has an inconsistent data length.');
+  }
+
+  let offset = 12;
+  let format:
+    | {
+        readonly audioFormat: number;
+        readonly channels: number;
+        readonly sampleRate: number;
+        readonly blockAlign: number;
+        readonly bitsPerSample: number;
+      }
+    | undefined;
+  let dataBytes: number | undefined;
+  while (offset + 8 <= bytesRead) {
+    const chunkName = header.toString('ascii', offset, offset + 4);
+    const chunkBytes = header.readUInt32LE(offset + 4);
+    const contentOffset = offset + 8;
+    const contentEnd = contentOffset + chunkBytes;
+    if (contentEnd > Number(fileBytes)) {
+      throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file has an incomplete data chunk.');
+    }
+    if (chunkName === 'fmt ') {
+      if (chunkBytes < 16 || contentEnd > bytesRead || format !== undefined) {
+        throw failure(
+          'ASSET_MEDIA_INVALID',
+          'The selected WAV file has an unsupported format header.',
+        );
+      }
+      format = {
+        audioFormat: header.readUInt16LE(contentOffset),
+        channels: header.readUInt16LE(contentOffset + 2),
+        sampleRate: header.readUInt32LE(contentOffset + 4),
+        blockAlign: header.readUInt16LE(contentOffset + 12),
+        bitsPerSample: header.readUInt16LE(contentOffset + 14),
+      };
+    } else if (chunkName === 'data') {
+      if (dataBytes !== undefined) {
+        throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file has multiple data chunks.');
+      }
+      dataBytes = chunkBytes;
+      if (contentEnd > bytesRead && offset > MAX_WAVE_HEADER_BYTES - 8) {
+        throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file header is too large.');
+      }
+    }
+    const nextOffset = contentEnd + (chunkBytes & 1);
+    if (nextOffset <= offset) break;
+    offset = nextOffset;
+    if (dataBytes !== undefined && format !== undefined) break;
+  }
+
+  if (
+    format === undefined ||
+    dataBytes === undefined ||
+    format.audioFormat !== 1 ||
+    format.channels < 1 ||
+    format.channels > 32 ||
+    format.sampleRate < 8_000 ||
+    format.sampleRate > 192_000 ||
+    ![8, 16, 24, 32].includes(format.bitsPerSample) ||
+    format.blockAlign !== format.channels * (format.bitsPerSample / 8) ||
+    dataBytes === 0 ||
+    dataBytes % format.blockAlign !== 0
+  ) {
+    throw failure('ASSET_MEDIA_INVALID', 'Only bounded interleaved PCM WAV files are supported.');
+  }
+  const durationUs = Math.round((dataBytes / format.blockAlign / format.sampleRate) * 1_000_000);
+  if (!Number.isSafeInteger(durationUs) || durationUs < 1) {
+    throw failure('ASSET_MEDIA_INVALID', 'The selected WAV file has an invalid duration.');
+  }
+  return { mimeType: 'audio/wav', durationUs };
+}
+
+async function copyAndHashSource(
+  sourcePath: string,
+  temporaryPath: string,
+): Promise<{
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly descriptor: PcmWaveDescriptor;
+}> {
+  const fileExtension = extname(sourcePath).toLowerCase();
+  if (fileExtension !== '.wav') {
+    throw failure('ASSET_MEDIA_UNSUPPORTED', 'Only PCM WAV media is supported by assets import.');
+  }
+
+  let source;
+  let destination;
+  try {
+    source = await open(sourcePath, 'r');
+  } catch (error) {
+    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR'))
+      throw failure('ASSET_NOT_FOUND', 'The selected media file could not be found.');
+    throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be opened.');
+  }
+  try {
+    const initial = (await source.stat({ bigint: true })) as BigFileStats & { isFile(): boolean };
+    if (!initial.isFile()) throw failure('ASSET_MEDIA_INVALID', 'Select a regular media file.');
+    if (initial.size < 1n || initial.size > BigInt(MAX_IMPORT_BYTES)) {
+      throw failure(
+        'ASSET_MEDIA_INVALID',
+        'The selected media file is outside the supported size limit.',
+      );
+    }
+    const descriptor = await readPcmWaveDescriptor(source, initial.size);
+    destination = await open(temporaryPath, 'wx');
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const stream = source.createReadStream({
+      autoClose: false,
+      highWaterMark: STREAM_CHUNK_BYTES,
+      start: 0,
+    });
+    for await (const input of stream) {
+      const chunk = Buffer.isBuffer(input) ? input : Buffer.from(input);
+      bytes += chunk.byteLength;
+      if (bytes > Number(initial.size) || bytes > MAX_IMPORT_BYTES) {
+        throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
+      }
+      hash.update(chunk);
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        const { bytesWritten } = await destination.write(
+          chunk,
+          offset,
+          chunk.byteLength - offset,
+          null,
+        );
+        if (bytesWritten < 1) throw new Error('short write');
+        offset += bytesWritten;
+      }
+    }
+    await destination.sync();
+    const [finalHandleInfo, finalPathInfo] = (await Promise.all([
+      source.stat({ bigint: true }),
+      stat(sourcePath, { bigint: true }),
+    ])) as [BigFileStats, BigFileStats];
+    if (
+      bytes !== Number(initial.size) ||
+      !sameFileVersion(initial, finalHandleInfo) ||
+      !sameFileVersion(initial, finalPathInfo)
+    ) {
+      throw failure('ASSET_MEDIA_CHANGED', 'The selected media file changed during import.');
+    }
+    return { sha256: hash.digest('hex'), bytes, descriptor };
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR'))
+      throw failure('ASSET_NOT_FOUND', 'The selected media file could not be found.');
+    throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
+  } finally {
+    await destination?.close().catch(() => undefined);
+    await source.close().catch(() => undefined);
+  }
+}
+
+async function fileSha256(filePath: string): Promise<string> {
+  const file = await open(filePath, 'r');
+  try {
+    const hash = createHash('sha256');
+    for await (const chunk of file.createReadStream({
+      autoClose: false,
+      highWaterMark: STREAM_CHUNK_BYTES,
+    })) {
+      hash.update(chunk);
+    }
+    return hash.digest('hex');
+  } finally {
+    await file.close().catch(() => undefined);
+  }
+}
+
+function resolveNativeHead(databasePath: string, projectId: string): ProjectHead {
+  try {
+    const head = readSavedProjectHead(databasePath, projectId);
+    if (head === undefined)
+      throw failure('PROJECT_HEAD_NOT_FOUND', 'The native project was not found.');
+    return head;
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof InvalidProjectHeadInputError)
+      throw usageFailure('The project ID must be an opaque native catalog ID.');
+    throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be read.');
+  }
+}
+
+function readLibraryDirectory(databasePath: string): string {
+  let database: DatabaseSync | undefined;
+  try {
+    database = new DatabaseSync(databasePath, { readOnly: true });
+    database.exec('PRAGMA busy_timeout = 5000');
+    const table = database
+      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'app_settings'")
+      .get();
+    if (table === undefined) return join(homedir(), 'joy-media-assets');
+    const setting = database
+      .prepare("SELECT value FROM app_settings WHERE key = 'asset_library_directory'")
+      .get() as { readonly value?: string } | undefined;
+    const selected = setting?.value?.trim();
+    return selected ? resolve(selected) : join(homedir(), 'joy-media-assets');
+  } catch {
+    throw failure(
+      'ASSET_LIBRARY_UNAVAILABLE',
+      'The Desktop asset library settings could not be read.',
+    );
+  } finally {
+    database?.close();
+  }
+}
+
+function ensureLocalAssetSchema(database: DatabaseSync): void {
+  database.exec(`CREATE TABLE IF NOT EXISTS local_assets (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    stored_path TEXT,
+    created_at TEXT NOT NULL,
+    descriptor_json TEXT,
+    internal INTEGER NOT NULL DEFAULT 0
+  )`);
+  const columns = database.prepare('PRAGMA table_info(local_assets)').all() as Array<{
+    readonly name: string;
+  }>;
+  if (!columns.some((column) => column.name === 'descriptor_json'))
+    database.exec('ALTER TABLE local_assets ADD COLUMN descriptor_json TEXT');
+  if (!columns.some((column) => column.name === 'internal'))
+    database.exec('ALTER TABLE local_assets ADD COLUMN internal INTEGER NOT NULL DEFAULT 0');
+}
+
+function registerLocalAsset(
+  databasePath: string,
+  asset: AssetCatalogEntry,
+  storedPath: string,
+): { readonly existed: boolean } {
+  const database = new DatabaseSync(databasePath);
+  database.exec('PRAGMA busy_timeout = 5000');
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    ensureLocalAssetSchema(database);
+    const existing = database
+      .prepare(
+        'SELECT asset_id, sha256, bytes, stored_path, internal FROM local_assets WHERE asset_id = ?',
+      )
+      .get(asset.id) as unknown as LocalAssetRow | undefined;
+    if (existing !== undefined) {
+      if (
+        existing.sha256 !== asset.sha256 ||
+        existing.bytes !== asset.bytes ||
+        existing.internal === 1
+      ) {
+        throw failure(
+          'ASSET_ID_CONFLICT',
+          'This content ID is registered to different local media.',
+        );
+      }
+      database
+        .prepare(
+          `UPDATE local_assets SET kind = ?, display_name = ?, stored_path = ?, descriptor_json = ?
+           WHERE asset_id = ?`,
+        )
+        .run(asset.kind, asset.displayName, storedPath, JSON.stringify(asset.descriptor), asset.id);
+      database.exec('COMMIT');
+      return { existed: true };
+    }
+    database
+      .prepare(
+        `INSERT INTO local_assets
+           (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, descriptor_json, internal)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      )
+      .run(
+        asset.id,
+        asset.kind,
+        asset.displayName,
+        asset.sha256,
+        asset.bytes,
+        storedPath,
+        new Date(asset.createdAt).toISOString(),
+        JSON.stringify(asset.descriptor),
+      );
+    database.exec('COMMIT');
+    return { existed: false };
+  } catch (error) {
+    database.exec('ROLLBACK');
+    throw error;
+  } finally {
+    database.close();
+  }
+}
+
+function assetCatalogCounts(assets: readonly unknown[]) {
+  const visible = assets.filter(
+    (entry) =>
+      typeof entry !== 'object' ||
+      entry === null ||
+      !('internal' in entry) ||
+      entry.internal !== true,
+  );
+  return {
+    total: visible.length,
+    audio: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'audio').length,
+    image: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'image').length,
+    video: visible.filter((entry) => isRecord(entry) && entry['kind'] === 'video').length,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function addToDesktopAssetLibrary(
+  libraryDirectory: string,
+  originalPath: string,
+  asset: AssetCatalogEntry,
+): Promise<void> {
+  await mkdir(libraryDirectory, { recursive: true });
+  const catalogPath = join(libraryDirectory, 'catalog.json');
+  const lockPath = `${catalogPath}.lock`;
+  const ownerToken = randomUUID();
+  let lockAcquired = false;
+  let temporaryPath: string | undefined;
+  let assetTemporaryPath: string | undefined;
+  try {
+    try {
+      const lockHandle = await open(lockPath, 'wx');
+      lockAcquired = true;
+      try {
+        await lockHandle.writeFile(ownerToken);
+      } finally {
+        await lockHandle.close();
+      }
+    } catch (error) {
+      if (isErrno(error, 'EEXIST'))
+        throw failure('ASSET_LIBRARY_BUSY', 'The Desktop asset library is busy; retry the import.');
+      throw error;
+    }
+    let catalog: Record<string, unknown> & { assets: unknown[] };
+    let previousCatalog: Buffer | undefined;
+    try {
+      previousCatalog = await readFile(catalogPath);
+      const parsed: unknown = JSON.parse(previousCatalog.toString('utf8'));
+      if (!isRecord(parsed) || !Array.isArray(parsed['assets']))
+        throw failure(
+          'ASSET_CATALOG_INVALID',
+          'The Desktop asset catalog is malformed and was left unchanged.',
+        );
+      catalog = parsed as Record<string, unknown> & { assets: unknown[] };
+    } catch (error) {
+      if (error instanceof CommandFailure) throw error;
+      if (!isErrno(error, 'ENOENT'))
+        throw failure(
+          'ASSET_CATALOG_INVALID',
+          'The Desktop asset catalog could not be read and was left unchanged.',
+        );
+      catalog = { version: 1, assets: [] };
+    }
+
+    const matching = catalog.assets.filter((entry) => isRecord(entry) && entry['id'] === asset.id);
+    if (
+      matching.some(
+        (entry) =>
+          !isRecord(entry) || entry['sha256'] !== asset.sha256 || entry['bytes'] !== asset.bytes,
+      )
+    )
+      throw failure(
+        'ASSET_ID_CONFLICT',
+        'This content ID is registered to different library media.',
+      );
+    if (matching.length > 1)
+      throw failure(
+        'ASSET_CATALOG_INVALID',
+        'The Desktop asset catalog has duplicate content IDs.',
+      );
+
+    const folder = join(libraryDirectory, 'audio');
+    const relativePath = `audio/${asset.id}`;
+    const storedAsset = join(folder, asset.id);
+    await mkdir(folder, { recursive: true });
+    try {
+      const existingHash = await fileSha256(storedAsset);
+      if (existingHash !== asset.sha256)
+        throw failure('ASSET_ORIGINAL_CORRUPT', 'A stored media file failed its checksum.');
+    } catch (error) {
+      if (error instanceof CommandFailure) throw error;
+      if (!isErrno(error, 'ENOENT'))
+        throw failure(
+          'ASSET_LIBRARY_UNAVAILABLE',
+          'The Desktop asset library file could not be checked.',
+        );
+      const stagedAssetPath = `${storedAsset}.${process.pid}.${randomUUID()}.tmp`;
+      assetTemporaryPath = stagedAssetPath;
+      await copyFile(originalPath, stagedAssetPath, constants.COPYFILE_EXCL);
+      try {
+        await rename(stagedAssetPath, storedAsset);
+        assetTemporaryPath = undefined;
+      } catch (error2) {
+        if (!isErrno(error2, 'EEXIST') && !isErrno(error2, 'EPERM')) throw error2;
+        const competingHash = await fileSha256(storedAsset).catch(() => undefined);
+        if (competingHash !== asset.sha256) throw error2;
+        await unlink(stagedAssetPath).catch(() => undefined);
+        assetTemporaryPath = undefined;
+      }
+    }
+
+    const existingEntry = matching[0];
+    const entry: Record<string, unknown> = {
+      ...(isRecord(existingEntry) ? existingEntry : {}),
+      ...asset,
+      tags:
+        isRecord(existingEntry) && Array.isArray(existingEntry['tags'])
+          ? existingEntry['tags']
+          : asset.tags,
+      createdAt:
+        isRecord(existingEntry) && typeof existingEntry['createdAt'] === 'number'
+          ? existingEntry['createdAt']
+          : asset.createdAt,
+      relativePath,
+    };
+    if (isRecord(entry)) {
+      delete entry['internal'];
+      delete entry['internalAssetIds'];
+    }
+    const assets =
+      matching.length === 0
+        ? [...catalog.assets, entry]
+        : catalog.assets.map((candidate) =>
+            isRecord(candidate) && candidate['id'] === asset.id ? entry : candidate,
+          );
+    const nextCatalog = { ...catalog, counts: assetCatalogCounts(assets), assets };
+    if (previousCatalog !== undefined) {
+      const backup = `${catalogPath}.joy-media-backup`;
+      try {
+        await copyFile(catalogPath, backup, constants.COPYFILE_EXCL);
+      } catch (error) {
+        if (!isErrno(error, 'EEXIST')) throw error;
+      }
+    }
+    temporaryPath = `${catalogPath}.${process.pid}.${randomUUID()}.tmp`;
+    const handle = await open(temporaryPath, 'wx');
+    try {
+      await handle.writeFile(JSON.stringify(nextCatalog, null, 2));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temporaryPath, catalogPath);
+    temporaryPath = undefined;
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    throw failure('ASSET_LIBRARY_UNAVAILABLE', 'The Desktop asset library could not be updated.');
+  } finally {
+    if (temporaryPath !== undefined) await unlink(temporaryPath).catch(() => undefined);
+    if (assetTemporaryPath !== undefined) await unlink(assetTemporaryPath).catch(() => undefined);
+    if (lockAcquired) {
+      const currentOwner = await readFile(lockPath, 'utf8').catch(() => undefined);
+      if (currentOwner === ownerToken) await unlink(lockPath).catch(() => undefined);
+    }
+  }
+}
+
+function changedBundle(head: ProjectHead, asset: AssetRecordV1): ProjectHead['bundle'] {
+  return {
+    ...head.bundle,
+    visual: {
+      ...head.bundle.visual,
+      assets: { ...head.bundle.visual.assets, [asset.id]: asset },
+    },
+  };
+}
+
+export async function handleAssetsImport(args: string[], flags: CliFlags): Promise<number> {
+  const json = flags.json;
+  try {
+    if (
+      args.length !== 2 ||
+      args[0] !== 'import' ||
+      args[1] === undefined ||
+      flags.project === undefined ||
+      flags.project.trim() === '' ||
+      flags.library !== undefined ||
+      flags.kind !== undefined
+    ) {
+      throw usageFailure(
+        'Usage: joy-media assets import <local.wav> --project <catalog-id> [--sqlite-path <path>] [--json].',
+      );
+    }
+    const projectId = flags.project.trim();
+    const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    const head = resolveNativeHead(databasePath, projectId);
+    const sourcePath = resolve(args[1]);
+    const userDataDirectory = dirname(databasePath);
+    const originalDirectory = join(userDataDirectory, 'media', 'originals');
+    const temporaryPath = join(userDataDirectory, `asset-import-${randomUUID()}.tmp`);
+
+    let copied: Awaited<ReturnType<typeof copyAndHashSource>>;
+    try {
+      copied = await copyAndHashSource(sourcePath, temporaryPath);
+    } catch (error) {
+      await unlink(temporaryPath).catch(() => undefined);
+      if (error instanceof CommandFailure) throw error;
+      throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
+    }
+    const assetId = `joylib-${copied.sha256}`;
+    const displayName = basename(sourcePath).slice(0, 255) || 'Audio file';
+    const createdAt = Date.now();
+    const localEntry: AssetCatalogEntry = {
+      id: assetId,
+      projectId: '',
+      kind: 'audio',
+      sha256: copied.sha256,
+      bytes: copied.bytes,
+      descriptor: copied.descriptor,
+      tags: [],
+      createdAt,
+      cloudBacked: false,
+      relativePath: `audio/${assetId}`,
+      displayName,
+      sortName: displayName.toLowerCase(),
+    };
+    const projectAsset: AssetRecordV1 = {
+      id: assetId,
+      kind: 'audio',
+      displayName,
+      sha256: copied.sha256,
+      bytes: copied.bytes,
+      descriptor: copied.descriptor,
+    };
+    const previousAsset = head.bundle.visual.assets[assetId];
+    if (
+      previousAsset !== undefined &&
+      (previousAsset.sha256 !== copied.sha256 || previousAsset.bytes !== copied.bytes)
+    ) {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw failure(
+        'ASSET_ID_CONFLICT',
+        'This project already has conflicting metadata for this content ID.',
+      );
+    }
+    const originalPath = join(originalDirectory, `${copied.sha256}.bin`);
+    try {
+      await mkdir(originalDirectory, { recursive: true });
+    } catch {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw failure('ASSET_IMPORT_FAILED', 'The Desktop media original could not be stored.');
+    }
+    try {
+      const existingHash = await fileSha256(originalPath);
+      if (existingHash !== copied.sha256)
+        throw failure('ASSET_ORIGINAL_CORRUPT', 'A stored media file failed its checksum.');
+      await unlink(temporaryPath).catch(() => undefined);
+    } catch (error) {
+      if (error instanceof CommandFailure) {
+        await unlink(temporaryPath).catch(() => undefined);
+        throw error;
+      }
+      if (!isErrno(error, 'ENOENT'))
+        throw failure('ASSET_IMPORT_FAILED', 'The Desktop media original could not be checked.');
+      try {
+        await rename(temporaryPath, originalPath);
+      } catch (renameError) {
+        if (!isErrno(renameError, 'EEXIST') && !isErrno(renameError, 'EPERM'))
+          throw failure('ASSET_IMPORT_FAILED', 'The Desktop media original could not be stored.');
+        const competingHash = await fileSha256(originalPath).catch(() => undefined);
+        if (competingHash !== copied.sha256)
+          throw failure('ASSET_ORIGINAL_CORRUPT', 'A stored media file failed its checksum.');
+        await unlink(temporaryPath).catch(() => undefined);
+      }
+    }
+
+    const libraryDirectory = readLibraryDirectory(databasePath);
+    const localRegistration = registerLocalAsset(databasePath, localEntry, originalPath);
+    await addToDesktopAssetLibrary(libraryDirectory, originalPath, localEntry);
+    const assetChanged =
+      previousAsset === undefined ||
+      previousAsset.kind !== projectAsset.kind ||
+      previousAsset.displayName !== projectAsset.displayName ||
+      previousAsset.sha256 !== projectAsset.sha256 ||
+      previousAsset.bytes !== projectAsset.bytes ||
+      JSON.stringify(previousAsset.descriptor) !== JSON.stringify(projectAsset.descriptor);
+    let receipt: ProjectHeadReceipt | undefined;
+    if (assetChanged) {
+      let store: SqliteProjectHeadStore | undefined;
+      try {
+        store = new SqliteProjectHeadStore(databasePath);
+        const operation = {
+          projectId,
+          baseRevision: head.revision,
+          asset: projectAsset,
+          policy: IMPORT_POLICY,
+        };
+        receipt = store.commitWithUndo({
+          projectId,
+          expectedRevision: head.revision,
+          requestKey: randomUUID(),
+          policyDigest: IMPORT_POLICY,
+          operationDigest: createHash('sha256').update(JSON.stringify(operation)).digest('hex'),
+          bundle: changedBundle(head, projectAsset),
+        });
+      } catch (error) {
+        if (error instanceof StaleProjectHeadError)
+          throw failure(
+            'PROJECT_HEAD_STALE',
+            'The project changed during media import; retry against the latest revision.',
+          );
+        if (error instanceof ProjectHeadRequestConflictError)
+          throw failure('PROJECT_HEAD_CONFLICT', 'The native project rejected the media import.');
+        if (error instanceof InvalidProjectHeadInputError)
+          throw failure('PROJECT_HEAD_INVALID', 'The native project rejected the media metadata.');
+        throw failure(
+          'PROJECT_HEAD_SAVE_FAILED',
+          'The media was stored but the project revision could not be saved.',
+        );
+      } finally {
+        store?.close();
+      }
+    }
+    const revision = receipt?.resultingRevision ?? head.revision;
+    const result = {
+      version: 1,
+      kind: 'asset-imported',
+      projectId,
+      assetId,
+      mediaKind: 'audio',
+      displayName,
+      sha256: copied.sha256,
+      bytes: copied.bytes,
+      descriptor: copied.descriptor,
+      revision,
+      deduplicated: localRegistration.existed && !assetChanged,
+    };
+    if (json) emitJson(result);
+    else {
+      logSuccess(`Imported ${displayName} into ${projectId} as ${assetId}.`);
+      logStep('Saved revision', revision);
+    }
+    return 0;
+  } catch (error) {
+    return reportFailure(error, json, 'assets import');
+  }
+}
