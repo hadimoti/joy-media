@@ -150,6 +150,20 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
   const root = visual.compositions[visual.rootCompositionId]!;
   const visualWithExistingCaption = {
     ...visual,
+    timelineTrackDeck: {
+      schemaVersion: 1 as const,
+      rows: [
+        {
+          compositionId: root.id,
+          trackId: 'preserved-manual-row',
+          family: 'visual' as const,
+          name: 'Preserved manual row',
+          order: 8,
+          enabled: false,
+          locked: true,
+        },
+      ],
+    },
     pluginData: {
       ...visual.pluginData,
       'test.unrelated': { keep: 'exact' },
@@ -247,6 +261,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       existingCaptionDocument,
     );
     expect(saved.bundle.visual.pluginData['test.unrelated']).toEqual({ keep: 'exact' });
+    expect(saved.bundle.visual.pluginData['joy.captions.burnIn']).toBe(true);
     expect(saved.bundle.visual.pluginData['joy.timelineElementKinds']).toMatchObject({
       'preexisting-clip': 'video',
     });
@@ -285,6 +300,58 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       assetId: 'joy-caption-layer',
       sourceInUs: 0,
     });
+    expect(saved.bundle.visual.timelineTrackDeck?.rows).toContainEqual({
+      compositionId: timelineRoot.id,
+      trackId: legacyCaptionTrack?.id,
+      family: 'visual',
+      name: 'Captions',
+      order: expect.any(Number),
+      enabled: true,
+      locked: false,
+    });
+    expect(saved.bundle.visual.timelineTrackDeck?.rows).toContainEqual({
+      compositionId: root.id,
+      trackId: 'preserved-manual-row',
+      family: 'visual',
+      name: 'Preserved manual row',
+      order: 8,
+      enabled: false,
+      locked: true,
+    });
+    const captionDeckRow = saved.bundle.visual.timelineTrackDeck?.rows.find(
+      (row) => row.trackId === legacyCaptionTrack?.id && row.compositionId === timelineRoot.id,
+    );
+    expect(captionDeckRow?.order).toBeGreaterThan(8);
+    expect(
+      saved.bundle.visual.timelineTrackDeck?.rows.filter((row) => row !== captionDeckRow),
+    ).toEqual([
+      {
+        compositionId: root.id,
+        trackId: 'preserved-manual-row',
+        family: 'visual',
+        name: 'Preserved manual row',
+        order: 8,
+        enabled: false,
+        locked: true,
+      },
+    ]);
+    const resolvedCaption = normalizeUniversalTimeline(saved.bundle.visual);
+    expect(resolvedCaption.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: 'UNIVERSAL_TIMELINE_DANGLING_TRACK' }),
+    );
+    expect(resolvedCaption.items.find((item) => item.id === imported.id)).toMatchObject({
+      trackId: legacyCaptionTrack?.id,
+      trackEnabled: true,
+      trackLocked: false,
+    });
+    expect(resolvedCaption.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'existing-caption-clip' }),
+        ...timelineRoot.tracks
+          .filter((track) => track.id !== legacyCaptionTrack?.id)
+          .flatMap((track) => track.clips.map((clip) => expect.objectContaining({ id: clip.id }))),
+      ]),
+    );
     const objectMap = saved.bundle.visual.pluginData['joy.clipObjects'] as Record<string, unknown>;
     const elementKinds = saved.bundle.visual.pluginData['joy.timelineElementKinds'] as Record<
       string,
@@ -565,6 +632,24 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
 
     const vttSource = sandbox.path('second.vtt');
     writeFileSync(vttSource, '\uFEFFWEBVTT\n\n00:00:00.000 --> 00:00:00.500\nSecond cue\n', 'utf8');
+    const beforeExplicitFalse = store.readHead(projectId)!;
+    const explicitFalse = store.commit({
+      projectId,
+      expectedRevision: beforeExplicitFalse.revision,
+      requestKey: 'disable-caption-burn-in',
+      policyDigest: 'fixture',
+      operationDigest: 'disable-burn-in',
+      bundle: {
+        ...beforeExplicitFalse.bundle,
+        visual: {
+          ...beforeExplicitFalse.bundle.visual,
+          pluginData: {
+            ...beforeExplicitFalse.bundle.visual.pluginData,
+            'joy.captions.burnIn': false,
+          },
+        },
+      },
+    });
     const vttImport = await sandbox.run([
       'caption',
       'import',
@@ -574,7 +659,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       '--start',
       '5',
       '--expected-revision',
-      laterEdit.resultingRevision,
+      explicitFalse.resultingRevision,
       '--idempotency-key',
       'import-vtt',
       '--apply',
@@ -586,6 +671,7 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(vttImport.json()).toMatchObject({
       result: { kind: 'caption-imported', cueCount: 1, durationUs: 500_000 },
     });
+    expect(store.readHead(projectId)?.bundle.visual.pluginData['joy.captions.burnIn']).toBe(false);
   } finally {
     store.close();
   }

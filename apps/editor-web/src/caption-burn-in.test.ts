@@ -31,5 +31,8 @@ describe('caption burn-in', () => {
     const on = withCaptionBurnInNodes(base, withCaptionBurnIn(INITIAL_EDITOR_PROJECT, true));
     expect(on.nodes.length).toBeGreaterThan(0);
     expect(on.nodes.every((node) => node.kind === 'text')).toBe(true);
+    expect(on.nodes.some((node) => node.kind === 'text' && node.text.includes('Welcome'))).toBe(
+      true,
+    );
   });
 });

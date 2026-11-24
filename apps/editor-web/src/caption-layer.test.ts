@@ -4,6 +4,7 @@ import { buildCaptionLayerInsertion } from './caption-layer.js';
 import { resolveObjectIdForSelection } from './sticker-bindings.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
+import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 
 describe('buildCaptionLayerInsertion', () => {
   it('creates the CC visual document and Classic timeline lane atomically', () => {
@@ -30,6 +31,25 @@ describe('buildCaptionLayerInsertion', () => {
       expect.objectContaining({ id: 'caption-test', assetId: 'joy-caption-layer' }),
     );
     expect(readTimelineElementKindMap(insertion.project)['caption-test']).toBe('caption');
+    expect(insertion.project.timelineTrackDeck?.rows).toContainEqual(
+      expect.objectContaining({
+        compositionId: 'root',
+        trackId: 'Captions-test',
+        family: 'visual',
+        name: 'Captions',
+        enabled: true,
+        locked: false,
+      }),
+    );
+    const normalized = normalizeUniversalTimeline(insertion.project);
+    expect(normalized.diagnostics).not.toContainEqual(
+      expect.objectContaining({ code: 'UNIVERSAL_TIMELINE_DANGLING_TRACK' }),
+    );
+    expect(normalized.items.find((item) => item.id === 'caption-test')).toMatchObject({
+      trackId: 'Captions-test',
+      trackEnabled: true,
+      trackLocked: false,
+    });
     expect(readTimelineElementKindMap(insertion.project)['showcase-scene3d']).toBe('html-scene');
     expect(resolveObjectIdForSelection(insertion.project, ['caption-test'])).toBe(
       'caption-controller-test',

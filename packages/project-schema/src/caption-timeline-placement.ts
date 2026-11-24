@@ -31,6 +31,8 @@ export function addClassicCaptionTimelinePlacement(input: {
   const visualComposition = input.project.compositions[input.project.rootCompositionId];
   if (timelineComposition === undefined || visualComposition === undefined)
     throw new RangeError('caption placement requires both root compositions');
+  if (timelineComposition.id !== visualComposition.id)
+    throw new RangeError('caption placement requires matching root composition identities');
   if (!input.project.captionDocuments[input.documentId])
     throw new RangeError('caption placement requires a saved caption document');
   const visualClip = visualComposition.tracks
@@ -62,8 +64,22 @@ export function addClassicCaptionTimelinePlacement(input: {
   )
     throw new RangeError('caption placement time range is invalid');
 
+  const deckRows = [...(input.project.timelineTrackDeck?.rows ?? [])];
+  if (
+    deckRows.some(
+      (row) => row.compositionId === timelineComposition.id && row.trackId === input.trackId,
+    )
+  )
+    throw new RangeError('caption placement identifiers already exist');
   const order =
-    timelineComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+    Math.max(
+      -1,
+      ...timelineComposition.tracks.map((track) => track.order),
+      ...visualComposition.tracks.map((track) => track.order),
+      ...deckRows
+        .filter((row) => row.compositionId === timelineComposition.id)
+        .map((row) => row.order),
+    ) + 1;
   const assetId = CLASSIC_CAPTION_ASSET_ID;
   const clip: VideoClip = {
     id: input.clipId,
@@ -141,6 +157,21 @@ export function addClassicCaptionTimelinePlacement(input: {
       ...pluginData,
       [CLASSIC_CAPTION_KIND_MAP_KEY]: { ...kindMap, [input.clipId]: 'caption' },
       [CLASSIC_CLIP_OBJECT_MAP_KEY]: { ...clipObjectMap, [input.clipId]: controller.id },
+    },
+    timelineTrackDeck: {
+      schemaVersion: 1,
+      rows: [
+        ...deckRows,
+        {
+          compositionId: timelineComposition.id,
+          trackId: track.id,
+          family: 'visual',
+          name: track.name ?? 'Captions',
+          order,
+          enabled: track.enabled,
+          locked: track.locked === true,
+        },
+      ],
     },
     universalTimeline: {
       schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION,

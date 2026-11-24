@@ -349,7 +349,17 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
     const bundle = {
       ...head.bundle,
       timeline: placement.timeline,
-      visual: placement.project,
+      visual: {
+        ...placement.project,
+        ...(placement.project.pluginData['joy.captions.burnIn'] === undefined
+          ? {
+              pluginData: {
+                ...placement.project.pluginData,
+                'joy.captions.burnIn': true,
+              },
+            }
+          : {}),
+      },
     };
     flags.machine?.signal.throwIfAborted();
     const receipt = store.commitWithUndo({ ...identity, bundle });
