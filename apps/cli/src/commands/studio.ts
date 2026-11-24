@@ -128,7 +128,7 @@ export async function handleStudioCommand(
         readonly summary: string;
       }
     | undefined;
-  let importedAssetId: string | undefined;
+  const importedAssetIds: string[] = [];
   let lastApplied = false;
   const planDirectories: string[] = [];
   const history: string[] = [];
@@ -164,7 +164,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import a local PCM WAV; place — review a placement for an imported WAV; apply / discard — handle the reviewed plan; undo — undo; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; apply / discard — handle the reviewed plan; undo — undo; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -255,7 +255,7 @@ export async function handleStudioCommand(
           say('Finish the reviewed plan with apply or discard before importing another asset.');
           continue;
         }
-        const source = (await ask('Local PCM WAV path (quotes optional): '))?.trim();
+        const source = (await ask('Local PCM WAV or static PNG path (quotes optional): '))?.trim();
         if (!source) {
           say('Import cancelled.');
           continue;
@@ -280,7 +280,7 @@ export async function handleStudioCommand(
           !isRecord(receipt) ||
           receipt.kind !== 'asset-imported' ||
           receipt.projectId !== projectId ||
-          receipt.mediaKind !== 'audio' ||
+          (receipt.mediaKind !== 'audio' && receipt.mediaKind !== 'image') ||
           typeof receipt.assetId !== 'string' ||
           typeof receipt.revision !== 'string'
         ) {
@@ -291,14 +291,15 @@ export async function handleStudioCommand(
         if (
           refreshed === undefined ||
           refreshed.revision !== receipt.revision ||
-          refreshed.bundle.visual.assets[receipt.assetId]?.kind !== 'audio'
+          refreshed.bundle.visual.assets[receipt.assetId]?.kind !== receipt.mediaKind
         ) {
           say('The project changed during import. Refresh the project and retry.');
           continue;
         }
         head = refreshed;
-        importedAssetId = receipt.assetId;
-        say(`Imported PCM WAV ${String(receipt.displayName ?? '')} as ${importedAssetId}.`);
+        if (!importedAssetIds.includes(receipt.assetId)) importedAssetIds.push(receipt.assetId);
+        const mediaLabel = receipt.mediaKind === 'audio' ? 'PCM WAV audio' : 'static PNG image';
+        say(`Imported ${mediaLabel} ${String(receipt.displayName ?? '')} as ${receipt.assetId}.`);
         say(`Saved revision: ${head.revision}. Type place to review a timeline placement.`);
         continue;
       }
@@ -307,28 +308,69 @@ export async function handleStudioCommand(
           say('Finish the reviewed plan with apply or discard before preparing another placement.');
           continue;
         }
-        const audioAssets = Object.values(head.bundle.visual.assets).filter(
-          (asset) => asset.kind === 'audio',
+        const placementHead = readSavedProjectHead(database, projectId);
+        if (placementHead === undefined) {
+          say('The saved local project was not found.');
+          return 1;
+        }
+        head = placementHead;
+        const assets = importedAssetIds
+          .map((id) => placementHead.bundle.visual.assets[id])
+          .filter((asset) => asset?.kind === 'audio' || asset?.kind === 'image');
+        if (assets.length === 0) {
+          say('Import a PCM WAV or static PNG first with import.');
+          continue;
+        }
+        if (assets.length > 1) {
+          say('Imported assets');
+          assets.forEach((asset, index) =>
+            say(
+              `${index + 1}. ${asset!.kind === 'audio' ? 'Audio' : 'Image'}: ${asset!.displayName} (${asset!.id})`,
+            ),
+          );
+        }
+        const assetChoice =
+          assets.length > 1
+            ? (await ask(`Asset number 1-${assets.length} (or q to cancel): `))?.trim()
+            : undefined;
+        if (assetChoice?.toLowerCase() === 'q') {
+          say('Placement cancelled.');
+          continue;
+        }
+        const selectedAsset =
+          assets.length === 1
+            ? assets[0]!
+            : /^\d+$/u.test(assetChoice ?? '')
+              ? assets[Number(assetChoice) - 1]
+              : assets.find((asset) => asset?.id === assetChoice);
+        if (!selectedAsset) {
+          say('Choose one of the listed imported assets; project unchanged.');
+          continue;
+        }
+        const family = selectedAsset.kind === 'audio' ? 'audio' : 'visual';
+        const root =
+          placementHead.bundle.timeline.compositions[
+            placementHead.bundle.timeline.rootCompositionId
+          ];
+        const matchingTracks = root?.tracks.filter((track) => track.family === family) ?? [];
+        if (matchingTracks.length === 0) {
+          say(`This project has no ${family} track. Add one in Desktop, then retry place.`);
+          continue;
+        }
+        say(
+          `${selectedAsset.kind === 'audio' ? 'Audio' : 'Image'} asset: ${selectedAsset.displayName} (${selectedAsset.id}).`,
         );
-        if (audioAssets.length === 0) {
-          say('Import a PCM WAV first with import.');
+        matchingTracks.forEach((track, index) => say(`${index + 1}. ${track.name} (${track.id})`));
+        const trackChoice = (
+          await ask(`Track number 1-${matchingTracks.length} (or q to cancel): `)
+        )?.trim();
+        if (trackChoice?.toLowerCase() === 'q') {
+          say('Placement cancelled.');
           continue;
         }
-        const asset =
-          importedAssetId === undefined ? undefined : head.bundle.visual.assets[importedAssetId];
-        const selectedAsset = asset?.kind === 'audio' ? asset : audioAssets.at(-1)!;
-        const root = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
-        const audioTracks = root?.tracks.filter((track) => track.family === 'audio') ?? [];
-        if (audioTracks.length === 0) {
-          say('This project has no audio track. Add an audio track in Desktop, then retry place.');
-          continue;
-        }
-        say(`Audio asset: ${selectedAsset.displayName} (${selectedAsset.id}).`);
-        audioTracks.forEach((track, index) => say(`${index + 1}. ${track.name} (${track.id})`));
-        const trackChoice = (await ask('Audio track number: '))?.trim();
         const track = /^\d+$/u.test(trackChoice ?? '')
-          ? audioTracks[Number(trackChoice) - 1]
-          : audioTracks.find((candidate) => candidate.id === trackChoice);
+          ? matchingTracks[Number(trackChoice) - 1]
+          : matchingTracks.find((candidate) => candidate.id === trackChoice);
         if (!track) {
           say('No audio track selected; project unchanged.');
           continue;
@@ -362,7 +404,7 @@ export async function handleStudioCommand(
           !isRecord(parsed) ||
           typeof parsed.requestKey !== 'string' ||
           typeof parsed.operationDigest !== 'string' ||
-          parsed.baseRevision !== head.revision
+          parsed.baseRevision !== placementHead.revision
         ) {
           say(`Could not prepare placement: ${safeMessage(prepared.output)}`);
           continue;
@@ -375,11 +417,11 @@ export async function handleStudioCommand(
           path,
           reference: parsed.requestKey,
           baseRevision: parsed.baseRevision,
-          summary: `place ${selectedAsset.displayName} on ${track.name} at ${start}s for ${duration}s`,
+          summary: `place ${selectedAsset.kind} ${selectedAsset.displayName} on ${track.name} at ${start}s for ${duration}s`,
         };
         lastApplied = false;
         say(
-          `Reviewed plan ${parsed.requestKey}: ${activePlan.summary}. Native base ${head.revision}.`,
+          `Reviewed plan ${parsed.requestKey}: ${activePlan.summary}. Native base ${placementHead.revision}.`,
         );
         say(
           'Use apply to save this reviewed placement or discard to leave the timeline unchanged.',

@@ -1,5 +1,5 @@
 import { PassThrough, Writable } from 'node:stream';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -45,6 +45,26 @@ function bundle(): ProjectDocumentBundle {
               family: 'audio',
               name: 'Audio',
               order: 0,
+              enabled: true,
+              locked: false,
+              clips: [],
+            },
+            {
+              id: 'visual-track',
+              kind: 'video',
+              family: 'visual',
+              name: 'Video',
+              order: 1,
+              enabled: true,
+              locked: false,
+              clips: [],
+            },
+            {
+              id: 'visual-track-2',
+              kind: 'video',
+              family: 'visual',
+              name: 'Overlay',
+              order: 2,
               enabled: true,
               locked: false,
               clips: [],
@@ -281,9 +301,52 @@ describe('joy-media studio', () => {
     expect(io.text()).toContain('Imported PCM WAV');
     expect(io.text()).toMatch(/voice memo with\s+spaces\.wav/u);
     expect(io.text()).toContain('Reviewed plan');
-    expect(io.text()).toMatch(/place voice memo with spaces\.wav on\s+Audio at 0s/u);
+    expect(io.text()).toMatch(/place audio voice memo with spaces\.wav\s+on Audio at 0s/u);
     expect(io.text()).toMatch(/Use apply to save this reviewed\s+placement/u);
     expect(io.text()).toContain('Undo saved at revision');
+  });
+
+  it('selects a static PNG and matching visual track from mixed imported assets', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-image-'));
+    const database = join(profile, 'projects.sqlite3');
+    const audio = join(profile, 'voice.wav');
+    const image = join(profile, 'poster art.png');
+    writeFileSync(audio, pcmWave());
+    copyFileSync(
+      new URL('../../../../packages/test-fixtures/media/image.png', import.meta.url),
+      image,
+    );
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(
+      `import\n${audio}\nimport\n"${image}"\nplace\n2\n2\n0\n1\napply\napply\nundo\nundo\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+
+    const saved = readSavedProjectHead(database, projectId)!;
+    expect(Object.values(saved.bundle.visual.assets)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'audio', displayName: 'voice.wav' }),
+        expect.objectContaining({ kind: 'image', displayName: 'poster art.png' }),
+      ]),
+    );
+    expect(io.text()).toContain('Imported assets');
+    expect(io.text()).toMatch(/Asset number 1-2/u);
+    expect(io.text()).toContain('static PNG image poster art.png');
+    expect(io.text()).toContain('Image asset: poster art.png');
+    expect(io.text()).toContain('2. Overlay (visual-track-2)');
+    expect(io.text()).toContain('place image poster art.png on Overlay');
+    expect(saved.bundle.timeline.compositions.root?.tracks[2]?.clips).toHaveLength(0);
   });
 
   it.each([40, 80, 120])(
@@ -305,8 +368,8 @@ describe('joy-media studio', () => {
       io.output.columns = columns;
       expect(io.output.columns).toBe(columns);
       expect(await handleStudioCommand([], flags(database), io)).toBe(0);
-      expect(io.text()).toContain('import — import a local PCM WAV');
-      expect(io.text()).toMatch(/place —\s+review a placement/u);
+      expect(io.text()).toMatch(/import — import PCM WAV or static PNG/u);
+      expect(io.text()).toMatch(/place — review an imported image\/audio\s+placement/u);
       const borderLines = io
         .text()
         .split(/\r?\n/u)
