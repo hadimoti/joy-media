@@ -1250,8 +1250,12 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       2,
     );
   const visual = head.bundle.visual;
-  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
-  const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  const clipObjectMetadata = projectMetadataRecord(visual.pluginData['joy.clipObjects']) ?? {};
+  const elementKindMetadata =
+    projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
+  const imageMatteMetadata = projectMetadataRecord(visual.pluginData['joy.imageMatte']) ?? {};
+  const clipObjects = stringRecord(clipObjectMetadata);
+  const elementKinds = stringRecord(elementKindMetadata);
   const boundObjectId = clipObjects[operation.clipId];
   const generatedControllerId = `media-controller-${operation.clipId}`;
   const isGeneratedController = boundObjectId === generatedControllerId;
@@ -1301,6 +1305,22 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     throw new CommandFailure(
       'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
       'The split falls inside an active audio fade or the saved fade range is invalid.',
+      2,
+    );
+  const hasSharedClipId = Object.entries(head.bundle.timeline.compositions).some(
+    ([compositionId, composition]) =>
+      composition.tracks.some((track) =>
+        track.clips.some(
+          (clip) =>
+            clip.id === operation.clipId &&
+            (compositionId !== operation.compositionId || track.id !== operation.trackId),
+        ),
+      ),
+  );
+  if (hasSharedClipId && (audioConfig?.fadeOutUs ?? 0) > 0)
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'The clip ID is shared with another composition that uses its audio fade metadata.',
       2,
     );
   const propertyAnimationOwners = new Set(['clip', 'color-clip', 'audio-clip', 'caption-clip']);
@@ -1389,6 +1409,18 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       2,
     );
   const boundObject = boundObjectId === undefined ? undefined : visual.visualObjects[boundObjectId];
+  const matteAssetId = boundObjectId === undefined ? undefined : imageMatteMetadata[boundObjectId];
+  const hasImageMatte =
+    boundObjectId !== undefined && Object.hasOwn(imageMatteMetadata, boundObjectId);
+  if (
+    hasImageMatte &&
+    (typeof matteAssetId !== 'string' || visual.assets[matteAssetId]?.kind !== 'image')
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'The bound object has image matte metadata that cannot be cloned safely.',
+      2,
+    );
   const boundObjectKeys = boundObject === undefined ? [] : Object.keys(boundObject);
   const boundTransformKeys = boundObject === undefined ? [] : Object.keys(boundObject.transform);
   const isSafeGeneratedController =
@@ -1493,10 +1525,11 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
   let items = normalized.items.flatMap((item) => {
     if (!sourceItemIds.has(item.id)) return [item];
     const suffix = item.id.slice(operation.clipId.length);
-    return [
-      updateItem(item, firstAfter),
-      updateItem(item, secondAfter, `${operation.newClipId}${suffix}`),
-    ];
+    const rightId =
+      item.id === boundObjectItemId && splitBoundObjectId !== undefined
+        ? `${operation.newClipId}:object:${splitBoundObjectId}`
+        : `${operation.newClipId}${suffix}`;
+    return [updateItem(item, firstAfter), updateItem(item, secondAfter, rightId)];
   });
   const targetItems = items
     .map((item, index) => ({ item, index }))
@@ -1554,7 +1587,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       ? {}
       : {
           ['joy.clipObjects']: {
-            ...clipObjects,
+            ...clipObjectMetadata,
             [operation.newClipId]: splitBoundObjectId!,
           },
         }),
@@ -1562,10 +1595,18 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       ? {}
       : {
           ['joy.timelineElementKinds']: {
-            ...elementKinds,
+            ...elementKindMetadata,
             [operation.newClipId]: elementKinds[operation.clipId]!,
           },
         }),
+    ...(hasImageMatte && splitBoundObjectId !== undefined
+      ? {
+          ['joy.imageMatte']: {
+            ...imageMatteMetadata,
+            [splitBoundObjectId]: matteAssetId as string,
+          },
+        }
+      : {}),
   };
   const visualObjects =
     boundObject === undefined || splitBoundObjectId === undefined

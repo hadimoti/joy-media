@@ -533,7 +533,7 @@ describe('native edit command', () => {
     );
     expect(items).toContainEqual(
       expect.objectContaining({
-        id: `${prepared.value.operation.newClipId}:object:title`,
+        id: `${prepared.value.operation.newClipId}:object:${splitObjectId}`,
         source: { kind: 'object', id: splitObjectId },
         startUs: 3_000_000,
         durationUs: 2_000_000,
@@ -694,6 +694,15 @@ describe('native edit command', () => {
       ...initial.bundle.timeline,
       compositions: {
         ...initial.bundle.timeline.compositions,
+        other: {
+          ...initial.bundle.timeline.compositions.other!,
+          tracks: initial.bundle.timeline.compositions.other!.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === 'movie' ? { ...clip, id: 'other-movie' } : clip,
+            ),
+          })),
+        },
         root: {
           ...timelineRoot,
           tracks: timelineRoot.tracks.map((track) =>
@@ -728,6 +737,15 @@ describe('native edit command', () => {
       },
       compositions: {
         ...initial.bundle.visual.compositions,
+        other: {
+          ...initial.bundle.visual.compositions.other!,
+          tracks: initial.bundle.visual.compositions.other!.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === 'movie' ? { ...clip, id: 'other-movie' } : clip,
+            ),
+          })),
+        },
         root: {
           ...visualRoot,
           width: 1920,
@@ -899,10 +917,37 @@ describe('native edit command', () => {
           tracks: visualRoot.tracks.filter((track) => track.id !== 'movie-track'),
         },
       },
+      assets: {
+        ...renamed.visual.assets,
+        'desktop-matte': {
+          id: 'desktop-matte',
+          kind: 'image' as const,
+          displayName: 'Desktop matte',
+          descriptor: { mimeType: 'image/png', width: 16, height: 16 },
+        },
+      },
       visualObjects: { ...renamed.visual.visualObjects, [controllerId]: controller },
       pluginData: {
         ...renamed.visual.pluginData,
-        'joy.clipObjects': { [targetClipId]: controllerId },
+        'joy.clipObjects': { [targetClipId]: controllerId, legacy: { keep: true } },
+        'joy.timelineElementKinds': { [targetClipId]: 'video', legacy: { keep: true } },
+        'joy.imageMatte': { [controllerId]: 'desktop-matte', legacy: { keep: true } },
+      },
+      universalTimeline: {
+        ...renamed.visual.universalTimeline!,
+        items: [
+          ...renamed.visual.universalTimeline!.items,
+          {
+            id: `${targetClipId}:object:${controllerId}`,
+            compositionId: 'root',
+            trackId: 'movie-track',
+            elementKind: 'video' as const,
+            startUs: 2_000_000,
+            durationUs: 3_000_000,
+            source: { kind: 'controller' as const, id: controllerId },
+            withinTrackOrder: 1,
+          },
+        ],
       },
     };
     const seeded = store.commit({
@@ -1079,7 +1124,34 @@ describe('native edit command', () => {
     expect(after.bundle.visual.pluginData['joy.clipObjects']).toEqual({
       [targetClipId]: controllerId,
       [secondClipId]: secondControllerId,
+      legacy: { keep: true },
     });
+    expect(after.bundle.visual.pluginData['joy.timelineElementKinds']).toEqual({
+      [targetClipId]: 'video',
+      [secondClipId]: 'video',
+      legacy: { keep: true },
+    });
+    expect(after.bundle.visual.pluginData['joy.imageMatte']).toEqual({
+      [controllerId]: 'desktop-matte',
+      [secondControllerId]: 'desktop-matte',
+      legacy: { keep: true },
+    });
+    expect(after.bundle.visual.universalTimeline?.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: `${targetClipId}:object:${controllerId}`,
+          source: { kind: 'controller', id: controllerId },
+          startUs: 2_000_000,
+          durationUs: 1_000_000,
+        }),
+        expect.objectContaining({
+          id: `${secondClipId}:object:${secondControllerId}`,
+          source: { kind: 'controller', id: secondControllerId },
+          startUs: 3_000_000,
+          durationUs: 2_000_000,
+        }),
+      ]),
+    );
     expect(after.bundle.visual.visualObjects[controllerId]).toEqual(controller);
     expect(after.bundle.visual.visualObjects[secondControllerId]).toEqual({
       ...controller,
@@ -1093,6 +1165,84 @@ describe('native edit command', () => {
       ...current,
       revision: undone.value.receipt.resultingRevision,
     });
+
+    const firstAgain = await prepare();
+    expect(firstAgain.code).toBe(0);
+    const firstRightId = firstAgain.value.operation.newClipId;
+    writeFileSync(planFile, JSON.stringify(firstAgain.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const secondSplit = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      firstRightId,
+      '--track',
+      'movie-track',
+      '--at',
+      '4',
+    ]);
+    expect(secondSplit.code).toBe(0);
+    const secondRightId = secondSplit.value.operation.newClipId;
+    writeFileSync(planFile, JSON.stringify(secondSplit.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const repeated = store.readHead(projectId)!.bundle.visual;
+    expect(repeated.universalTimeline?.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: `${targetClipId}:object:${controllerId}`,
+          source: { kind: 'controller', id: controllerId },
+        }),
+        expect.objectContaining({
+          id: `${firstRightId}:object:media-controller-${firstRightId}`,
+          source: { kind: 'controller', id: `media-controller-${firstRightId}` },
+        }),
+        expect.objectContaining({
+          id: `${secondRightId}:object:media-controller-${secondRightId}`,
+          source: { kind: 'controller', id: `media-controller-${secondRightId}` },
+        }),
+      ]),
+    );
+  });
+
+  it('refuses a shared clip ID when splitting would rewrite another composition audio fade', async () => {
+    const initial = store.readHead(projectId)!;
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: { ...initial.bundle.visual.compositions.root!, width: 1920, height: 1080 },
+      },
+      audio: {
+        clips: { movie: { gain: 1, pan: 0, mute: false, solo: false, fadeOutUs: 250_000 } },
+        buses: [],
+        effects: [],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-shared-clip-audio-fade',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-shared-clip-audio-fade',
+      bundle: { ...initial.bundle, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+    expect(before.bundle.timeline.compositions.other?.tracks[0]?.clips[0]?.id).toBe('movie');
+    expect(before.bundle.visual.audio?.clips.movie?.fadeOutUs).toBe(250_000);
   });
 
   it.each(['saved Look', 'incoming effect layer'])(
