@@ -4,6 +4,7 @@ import {
   createJoyCodeConversation,
   joyCodeConversationKey,
   loadJoyCodeConversation,
+  removeJoyCodeSessionStore,
   saveJoyCodeConversation,
   setJoyCodeConversationEntityReferences,
 } from './joy-code-conversation.js';
@@ -140,6 +141,130 @@ describe('Joy Code project conversation', () => {
     });
     expect(storage.getItem(legacyKey)).toBe(JSON.stringify(legacy));
     expect(storage.getItem(joyCodeConversationKey(projectId))).toBeNull();
+  });
+
+  it('migrates the valid v1 conversation to a deterministic project session and reopens it', () => {
+    const storage = memoryStorage();
+    const legacy = createJoyCodeConversation('v1-thread-id', '2026-11-15T10:00:00.000Z');
+    saveJoyCodeConversation(storage, 'project-a', legacy);
+
+    const firstLoad = loadJoyCodeConversation(storage, 'project-a');
+    const persistedV2 = storage.getItem('joy-media.joy-code-sessions.v2:project-a');
+    const afterRestart = loadJoyCodeConversation(storage, 'project-a');
+
+    expect(firstLoad).toEqual(legacy);
+    expect(afterRestart).toEqual(legacy);
+    expect(persistedV2).not.toBeNull();
+    expect(JSON.parse(persistedV2!).activeSessionId).toMatch(/^session-[0-9a-f]{8}$/);
+    expect(JSON.parse(persistedV2!).sessions).toHaveLength(1);
+    expect(storage.getItem(joyCodeConversationKey('project-a'))).not.toBeNull();
+  });
+
+  it('does not overwrite a future session schema or cross project scope', () => {
+    const future = JSON.stringify({ version: 3, projectId: 'project-a', keep: true });
+    const storage = memoryStorage({
+      'joy-media.joy-code-sessions.v2:project-a': future,
+      'joy-media.joy-code-sessions.v2:project-b': JSON.stringify({
+        version: 2,
+        projectId: 'project-a',
+      }),
+    });
+    const v1 = createJoyCodeConversation('v1', '2026-11-15T10:00:00.000Z');
+    storage.setItem(joyCodeConversationKey('project-a'), JSON.stringify(v1));
+
+    expect(loadJoyCodeConversation(storage, 'project-a')).toEqual(v1);
+    saveJoyCodeConversation(storage, 'project-a', v1);
+    expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).toBe(future);
+    expect(loadJoyCodeConversation(storage, 'project-b')).toBeUndefined();
+  });
+
+  it('keeps the in-memory conversation available when v2 storage is full', () => {
+    const initial = createJoyCodeConversation('v1-thread-id', '2026-11-15T10:00:00.000Z');
+    const entries = new Map([[joyCodeConversationKey('project-a'), JSON.stringify(initial)]]);
+    const storage = {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: () => {
+        throw new Error('quota exceeded');
+      },
+    };
+
+    expect(loadJoyCodeConversation(storage, 'project-a')).toEqual(initial);
+    expect(entries.get(joyCodeConversationKey('project-a'))).toBe(JSON.stringify(initial));
+  });
+
+  it('migrates legacy threads once, retaining their IDs and deduplicating the active thread', () => {
+    const projectId = 'project-a';
+    const legacy = [
+      {
+        id: 'legacy-active',
+        title: 'Active',
+        createdAt: '2026-11-14T10:00:00.000Z',
+        updatedAt: '2026-11-14T11:00:00.000Z',
+        status: 'draft',
+        messages: [],
+      },
+      {
+        id: 'legacy-other',
+        title: 'Other',
+        createdAt: '2026-11-13T10:00:00.000Z',
+        updatedAt: '2026-11-13T11:00:00.000Z',
+        status: 'completed',
+        messages: [],
+      },
+    ];
+    const active = createJoyCodeConversation('legacy-active', '2026-11-15T10:00:00.000Z');
+    const storage = memoryStorage({
+      [joyCodeHistoryKey(projectId)]: JSON.stringify(legacy),
+      [joyCodeConversationKey(projectId)]: JSON.stringify(active),
+    });
+
+    loadJoyCodeConversation(storage, projectId);
+    const migrated = JSON.parse(storage.getItem('joy-media.joy-code-sessions.v2:project-a')!);
+    loadJoyCodeConversation(storage, projectId);
+
+    expect(migrated.sessions).toHaveLength(2);
+    expect(
+      migrated.sessions.map((session: { legacyThreadId: string }) => session.legacyThreadId),
+    ).toContain('legacy-other');
+    expect(
+      migrated.sessions.find(
+        (session: { legacyThreadId: string }) => session.legacyThreadId === 'legacy-active',
+      ).conversation.updatedAt,
+    ).toBe(active.updatedAt);
+    expect(storage.getItem(joyCodeHistoryKey(projectId))).toBe(JSON.stringify(legacy));
+  });
+
+  it('bounds the v2 session store by entries and bytes', () => {
+    const storage = memoryStorage();
+    let conversation = createJoyCodeConversation('bounded', '2026-11-15T10:00:00.000Z');
+    for (let index = 0; index < 120; index += 1) {
+      conversation = addJoyCodeConversationMessage(conversation, {
+        id: `message-${index}`,
+        role: 'user',
+        body: 'x'.repeat(8_000),
+        createdAt: '2026-11-15T10:00:00.000Z',
+      });
+    }
+    saveJoyCodeConversation(storage, 'project-a', conversation);
+    const raw = storage.getItem('joy-media.joy-code-sessions.v2:project-a')!;
+    const stored = JSON.parse(raw);
+
+    expect(raw.length * 2).toBeLessThanOrEqual(512 * 1024);
+    expect(stored.sessions).toHaveLength(1);
+    expect(stored.sessions[0].conversation.messages.length).toBeLessThan(120);
+  });
+
+  it('refuses to delete a session store carrying another embedded project scope', () => {
+    const storage = memoryStorage({
+      'joy-media.joy-code-sessions.v2:project-a': JSON.stringify({
+        version: 2,
+        projectId: 'project-b',
+        activeSessionId: 'x',
+        sessions: [],
+      }),
+    });
+    removeJoyCodeSessionStore(storage, 'project-a');
+    expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).not.toBeNull();
   });
 
   it('persists only closed-vocabulary entity references for a future safe follow-up', () => {

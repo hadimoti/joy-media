@@ -21,6 +21,7 @@ import {
 } from './project-catalog.js';
 import { seedsForCatalogEntry } from './project-factory.js';
 import { removeJoyCodeThreads } from './joy-code-history.js';
+import { removeJoyCodeConversationData } from './joy-code-conversation.js';
 
 export type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
@@ -187,6 +188,7 @@ export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectC
   removeAgentIdempotencyRecords(storage, entry.id);
   new ProjectOperationLedger(storage, entry.id).removeAll();
   removeJoyCodeThreads(storage, entry.id);
+  removeJoyCodeConversationData(storage, entry.id);
   purgeCatalogProject(storage, entry.id);
 }
 

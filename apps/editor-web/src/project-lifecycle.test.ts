@@ -15,6 +15,8 @@ import {
   restoreLocalProject,
   trashLocalProject,
 } from './project-lifecycle.js';
+import { joyCodeConversationKey, joyCodeSessionStoreKey } from './joy-code-conversation.js';
+import { joyCodeHistoryKey } from './joy-code-history.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -91,6 +93,26 @@ describe('project lifecycle', () => {
     const storage = memoryStorage();
     const first = createEntry(storage, 'first-project');
     const second = createEntry(storage, 'second-project');
+    storage.setItem(joyCodeConversationKey(first.id), JSON.stringify({ version: 1 }));
+    storage.setItem(joyCodeHistoryKey(first.id), JSON.stringify([]));
+    storage.setItem(
+      joyCodeSessionStoreKey(first.id),
+      JSON.stringify({
+        version: 2,
+        projectId: first.id,
+        activeSessionId: 'session',
+        sessions: [],
+      }),
+    );
+    storage.setItem(
+      joyCodeSessionStoreKey(second.id),
+      JSON.stringify({
+        version: 2,
+        projectId: second.id,
+        activeSessionId: 'session',
+        sessions: [],
+      }),
+    );
     trashLocalProject(storage, first);
     expect(listCatalogProjects(storage).map((item) => item.id)).toEqual(['second-project']);
     expect(listTrashedCatalogProjects(storage).map((item) => item.id)).toEqual(['first-project']);
@@ -100,6 +122,10 @@ describe('project lifecycle', () => {
     purgeLocalProject(storage, first);
     expect(getCatalogProject(storage, first.id)).toBeUndefined();
     expect(getCatalogProject(storage, second.id)?.title).toBe('Source project');
+    expect(storage.getItem(joyCodeConversationKey(first.id))).toBeNull();
+    expect(storage.getItem(joyCodeHistoryKey(first.id))).toBeNull();
+    expect(storage.getItem(joyCodeSessionStoreKey(first.id))).toBeNull();
+    expect(storage.getItem(joyCodeSessionStoreKey(second.id))).not.toBeNull();
     expect(
       new EditorSession(
         storage,

@@ -15,11 +15,28 @@ const MAX_MESSAGES = 120;
 const MAX_ID_CHARS = 128;
 const MAX_TIMESTAMP_CHARS = 64;
 export const JOY_CODE_CONVERSATION_PREFIX = 'joy-media.joy-code-conversation.v1';
+export const JOY_CODE_SESSIONS_PREFIX = 'joy-media.joy-code-sessions.v2';
+const MAX_SESSIONS = 20;
+const MAX_SESSION_STORE_BYTES = 512 * 1024;
+
+interface JoyCodeSession {
+  readonly id: string;
+  readonly legacyThreadId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly conversation: JoyCodeConversation;
+}
+
+interface JoyCodeSessionStore {
+  readonly version: 2;
+  readonly projectId: string;
+  readonly activeSessionId: string;
+  readonly sessions: readonly JoyCodeSession[];
+}
 
 /**
- * The one durable Joy Code conversation for an editor project. Conversations
- * stay browser-local, just like the former task history; provider keys and
- * remote chat history are deliberately not part of this record.
+ * The active Joy Code conversation for an editor project. Conversations stay
+ * browser-local; provider keys and remote chat history are not part of it.
  */
 export interface JoyCodeConversation {
   readonly version: 1;
@@ -35,6 +52,10 @@ export function joyCodeConversationKey(projectId: string): string {
   return `${JOY_CODE_CONVERSATION_PREFIX}:${projectId}`;
 }
 
+export function joyCodeSessionStoreKey(projectId: string): string {
+  return `${JOY_CODE_SESSIONS_PREFIX}:${projectId}`;
+}
+
 export function createJoyCodeConversation(id: string, now: string): JoyCodeConversation {
   return { version: 1, id, status: 'draft', messages: [], updatedAt: now };
 }
@@ -48,11 +69,23 @@ export function loadJoyCodeConversation(
   storage: JoyCodeHistoryStorage,
   projectId: string,
 ): JoyCodeConversation | undefined {
+  const sessionStore = readSessionStore(storage, projectId);
+  if (sessionStore !== undefined) {
+    const active = sessionStore.sessions.find(
+      (session) => session.id === sessionStore.activeSessionId,
+    );
+    if (active !== undefined) return active.conversation;
+  }
+
   const raw = storage.getItem(joyCodeConversationKey(projectId));
   if (raw !== null) {
     try {
       const parsed: unknown = JSON.parse(raw);
-      if (isJoyCodeConversation(parsed)) return normalizeConversation(parsed);
+      if (isJoyCodeConversation(parsed)) {
+        const conversation = normalizeConversation(parsed);
+        migrateConversation(storage, projectId, conversation);
+        return conversation;
+      }
     } catch {
       // A malformed current record falls back to the recoverable legacy data.
     }
@@ -60,13 +93,15 @@ export function loadJoyCodeConversation(
 
   const latestLegacyThread = loadJoyCodeThreads(storage, projectId)[0];
   if (latestLegacyThread === undefined) return undefined;
-  return normalizeConversation({
+  const conversation = normalizeConversation({
     version: 1,
     id: latestLegacyThread.id,
     status: latestLegacyThread.status,
     messages: latestLegacyThread.messages,
     updatedAt: latestLegacyThread.updatedAt,
   });
+  migrateConversation(storage, projectId, conversation);
+  return conversation;
 }
 
 export function saveJoyCodeConversation(
@@ -74,10 +109,215 @@ export function saveJoyCodeConversation(
   projectId: string,
   conversation: JoyCodeConversation,
 ): void {
-  storage.setItem(
-    joyCodeConversationKey(projectId),
-    JSON.stringify(normalizeConversation(conversation)),
+  const normalized = normalizeConversation(conversation);
+  const v2Raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+  const existing = v2Raw === null ? undefined : parseSessionStore(v2Raw, projectId);
+  // Unknown or damaged v2 data is recoverable user data. Never replace it.
+  if (v2Raw === null || existing !== undefined) {
+    const sessions = existing?.sessions ?? legacySessions(storage, projectId, normalized);
+    const currentSessionId =
+      existing?.activeSessionId ?? deterministicSessionId(projectId, normalized.id);
+    const target = sessions.find((session) => session.id === currentSessionId);
+    const session: JoyCodeSession = {
+      id: currentSessionId,
+      ...(target?.legacyThreadId === undefined ? {} : { legacyThreadId: target.legacyThreadId }),
+      createdAt: target?.createdAt ?? normalized.updatedAt,
+      updatedAt: normalized.updatedAt,
+      conversation: normalized,
+    };
+    const nextSessions = [session, ...sessions.filter((item) => item.id !== currentSessionId)];
+    try {
+      const bounded = boundSessionStore({
+        version: 2,
+        projectId,
+        activeSessionId: currentSessionId,
+        sessions: nextSessions,
+      });
+      storage.setItem(joyCodeSessionStoreKey(projectId), JSON.stringify(bounded));
+    } catch {
+      // The editor remains usable and the old readable conversation is saved below.
+    }
+  }
+  storage.setItem(joyCodeConversationKey(projectId), JSON.stringify(normalized));
+}
+
+/** Delete only the record whose embedded and key scopes both match this project. */
+export function removeJoyCodeSessionStore(
+  storage: JoyCodeHistoryStorage & { removeItem?: (key: string) => void },
+  projectId: string,
+): void {
+  const key = joyCodeSessionStoreKey(projectId);
+  const raw = storage.getItem(key);
+  if (raw === null) return;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      (parsed as { projectId?: unknown }).projectId === projectId
+    )
+      storage.removeItem?.(key);
+  } catch {
+    // Keep corrupt data for manual recovery.
+  }
+}
+
+export function removeJoyCodeConversationData(
+  storage: JoyCodeHistoryStorage & { removeItem?: (key: string) => void },
+  projectId: string,
+): void {
+  storage.removeItem?.(joyCodeConversationKey(projectId));
+  removeJoyCodeSessionStore(storage, projectId);
+}
+
+function migrateConversation(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+  conversation: JoyCodeConversation,
+): void {
+  const key = joyCodeSessionStoreKey(projectId);
+  // Existing valid, malformed, or future-version records are never migrated over.
+  if (storage.getItem(key) !== null) return;
+  const sessions = legacySessions(storage, projectId, conversation);
+  const activeSessionId = deterministicSessionId(projectId, conversation.id);
+  try {
+    storage.setItem(
+      key,
+      JSON.stringify(
+        boundSessionStore({
+          version: 2,
+          projectId,
+          activeSessionId,
+          sessions,
+        }),
+      ),
+    );
+  } catch {
+    // Keep the legacy source readable; migration retries on a later load.
+  }
+}
+
+function legacySessions(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+  activeConversation: JoyCodeConversation,
+): JoyCodeSession[] {
+  const byId = new Map<string, JoyCodeSession>();
+  for (const thread of loadJoyCodeThreads(storage, projectId)) {
+    const conversation = normalizeConversation({
+      version: 1,
+      id: thread.id,
+      status: thread.status,
+      messages: thread.messages,
+      updatedAt: thread.updatedAt,
+    });
+    byId.set(thread.id, {
+      id: deterministicSessionId(projectId, thread.id),
+      legacyThreadId: thread.id,
+      createdAt: thread.createdAt,
+      updatedAt: thread.updatedAt,
+      conversation,
+    });
+  }
+  // The current v1 conversation wins over a legacy thread with the same id.
+  byId.set(activeConversation.id, {
+    id: deterministicSessionId(projectId, activeConversation.id),
+    legacyThreadId: activeConversation.id,
+    createdAt: activeConversation.updatedAt,
+    updatedAt: activeConversation.updatedAt,
+    conversation: activeConversation,
+  });
+  return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+function deterministicSessionId(projectId: string, threadId: string): string {
+  // FNV-1a over the scope and legacy identity gives repeatable, project-specific IDs.
+  const source = `${projectId}\u0000${threadId}`;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < source.length; index += 1) {
+    hash ^= source.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `session-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function readSessionStore(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): JoyCodeSessionStore | undefined {
+  const raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+  return raw === null ? undefined : parseSessionStore(raw, projectId);
+}
+
+function parseSessionStore(raw: string, projectId: string): JoyCodeSessionStore | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const candidate = parsed as Partial<JoyCodeSessionStore>;
+    if (
+      candidate.version !== 2 ||
+      candidate.projectId !== projectId ||
+      typeof candidate.activeSessionId !== 'string' ||
+      !Array.isArray(candidate.sessions) ||
+      candidate.sessions.length > MAX_SESSIONS ||
+      !candidate.sessions.every(isJoyCodeSession)
+    )
+      return undefined;
+    const store = candidate as JoyCodeSessionStore;
+    if (!store.sessions.some((session) => session.id === store.activeSessionId)) return undefined;
+    if (JSON.stringify(store).length * 2 > MAX_SESSION_STORE_BYTES) return undefined;
+    return store;
+  } catch {
+    return undefined;
+  }
+}
+
+function isJoyCodeSession(value: unknown): value is JoyCodeSession {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<JoyCodeSession>;
+  return (
+    typeof candidate.id === 'string' &&
+    candidate.id.length <= MAX_ID_CHARS &&
+    (candidate.legacyThreadId === undefined ||
+      (typeof candidate.legacyThreadId === 'string' &&
+        candidate.legacyThreadId.length <= MAX_ID_CHARS)) &&
+    typeof candidate.createdAt === 'string' &&
+    candidate.createdAt.length <= MAX_TIMESTAMP_CHARS &&
+    typeof candidate.updatedAt === 'string' &&
+    candidate.updatedAt.length <= MAX_TIMESTAMP_CHARS &&
+    isJoyCodeConversation(candidate.conversation)
   );
+}
+
+function boundSessionStore(store: JoyCodeSessionStore): JoyCodeSessionStore {
+  const active = store.sessions.find((session) => session.id === store.activeSessionId);
+  const sessions = [
+    ...(active === undefined ? [] : [active]),
+    ...store.sessions.filter((session) => session.id !== store.activeSessionId),
+  ].slice(0, MAX_SESSIONS);
+  let result: JoyCodeSessionStore = { ...store, sessions };
+  while (sessions.length > 1 && JSON.stringify(result).length * 2 > MAX_SESSION_STORE_BYTES) {
+    const activeIndex = sessions.findIndex((session) => session.id === store.activeSessionId);
+    const removeIndex = activeIndex === 0 ? sessions.length - 1 : 0;
+    sessions.splice(removeIndex, 1);
+    result = { ...store, sessions: [...sessions] };
+  }
+  if (JSON.stringify(result).length * 2 > MAX_SESSION_STORE_BYTES) {
+    const active = sessions.find((session) => session.id === store.activeSessionId);
+    if (active !== undefined) {
+      const messages = [...active.conversation.messages];
+      while (messages.length > 0) {
+        const conversation = normalizeConversation({
+          ...active.conversation,
+          messages: messages.slice(1),
+        });
+        result = { ...store, sessions: [{ ...active, conversation }] };
+        if (JSON.stringify(result).length * 2 <= MAX_SESSION_STORE_BYTES) break;
+        messages.shift();
+      }
+    }
+  }
+  return result;
 }
 
 export function addJoyCodeConversationMessage(
