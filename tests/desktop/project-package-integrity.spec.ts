@@ -1456,6 +1456,62 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('refreshes an existing Desktop library title after CLI rename and verified reopen', async () => {
+    test.setTimeout(100_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-rename-'));
+    const original = 'NativeRenameFixtureBefore';
+    const renamed = 'NativeRenameFixtureAfter';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, original);
+      const projectId = await activeCatalogId(page);
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<{
+          revision?: string;
+          bundle?: { visual: { title: string } };
+        }>;
+      await expect.poll(async () => (await readHead()).revision).toBeTruthy();
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = (await readHead()).revision!;
+      await app.close();
+      app = undefined;
+
+      const rename = runPackagedMachineCli(profile, [
+        'project',
+        'rename',
+        projectId,
+        renamed,
+        '--expected-revision',
+        before,
+        '--idempotency-key',
+        'packaged-native-rename',
+        '--apply',
+      ]) as { resultingRevision: string };
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(original) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      expect(await readHead()).toMatchObject({
+        revision: rename.resultingRevision,
+        bundle: { visual: { title: renamed } },
+      });
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.locator('.project-library-card', { hasText: renamed })).toHaveCount(1);
+      await expect(page.locator('.project-library-card', { hasText: original })).toHaveCount(0);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('removes a Desktop-placed asset clip through the bundled CLI and reopens exact Undo', async () => {
     test.setTimeout(150_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-remove-'));

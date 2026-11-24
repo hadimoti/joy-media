@@ -263,7 +263,7 @@ it('publishes project rename syntax in command help', async () => {
     result: {
       machineActions: ['list', 'create', 'show', 'open', 'rename', 'export', 'import'],
       notes: [
-        'Rename changes the native saved bundle title and native project listing. Existing browser-local catalog labels are not synchronized by this CLI.',
+        'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
       ],
     },
   });

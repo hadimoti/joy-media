@@ -253,7 +253,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--json', 'Machine-readable output where supported'],
     ],
     notes: [
-      'Rename changes the native saved bundle title and native project listing. Existing browser-local catalog labels are not synchronized by this CLI.',
+      'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
     ],
   },
   timeline: {

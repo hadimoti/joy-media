@@ -12,7 +12,11 @@ import { DesktopProjectOpenGate } from './desktop-project-open.js';
 import type { DesktopProjectSaveStatus } from './desktop-project-open.js';
 import type { ProjectHeadLifecycle } from './project-head-lifecycle.js';
 import { TIMELINE_PROJECT_LOG_KEY, VISUAL_OBJECT_PROJECT_LOG_KEY } from './editor-session.js';
-import type { ProjectCatalogEntry } from './project-catalog.js';
+import {
+  getCatalogProject,
+  upsertCatalogProject,
+  type ProjectCatalogEntry,
+} from './project-catalog.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 import { loadAdoptedNativeEditorSessionDraft } from './native-editor-draft-adoption.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
@@ -79,6 +83,12 @@ afterEach(() => {
 describe('Desktop project open adoption', () => {
   it('adopts native-newer into writable namespaced session and keeps legacy rows byte exact', async () => {
     const storage = new MemoryStorage();
+    const existingCard = {
+      ...entry,
+      canvas: { width: 640, height: 360 },
+      durationUs: 4_000_000,
+    };
+    upsertCatalogProject(storage, existingCard);
     storage.setItem(DUAL_LENS_FLAG_KEY, 'on');
     storage.setItem(TIMELINE_PROJECT_LOG_KEY, '{"legacy":"timeline"}');
     storage.setItem(VISUAL_OBJECT_PROJECT_LOG_KEY, '{"legacy":"visual"}');
@@ -150,6 +160,10 @@ describe('Desktop project open adoption', () => {
     });
     expect(mounted.querySelector('output')?.textContent).toBe('External edit');
     expect(mounted.querySelector('output')?.getAttribute('data-adopted')).toBe('true');
+    expect(getCatalogProject(storage, entry.id)).toEqual({
+      ...existingCard,
+      title: 'External edit',
+    });
     expect(verify.open).toHaveBeenCalledOnce();
     if (activeDraft === undefined || saveStatus === undefined)
       throw new Error('adopted workspace did not mount');

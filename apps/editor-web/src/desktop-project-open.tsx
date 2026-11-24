@@ -1,7 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { triggerBrowserDownload } from '@joy-media/renderer-pixi/browser-export';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
-import type { ProjectCatalogEntry } from './project-catalog.js';
+import {
+  getCatalogProject,
+  upsertCatalogProject,
+  type ProjectCatalogEntry,
+} from './project-catalog.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 import type { ProjectHeadLifecycle } from './project-head-lifecycle.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
@@ -137,7 +141,26 @@ export function DesktopProjectOpenGate({
           }
           // The re-open binds the confirmed native revision before the editor mounts.
           lifecycle = verifyLifecycle;
-          mountNative(verifyLifecycle, verified.revision, draft);
+          let catalogNotice: string | undefined;
+          try {
+            const card = getCatalogProject(storage, entry.id);
+            const title = draft.bundle.visual.title;
+            if (
+              card !== undefined &&
+              card.id === entry.id &&
+              card.trashedAt === undefined &&
+              card.timelineProjectId === entry.timelineProjectId &&
+              card.visualProjectId === entry.visualProjectId &&
+              card.title === entry.title &&
+              card.title !== title
+            ) {
+              writer.assertActive();
+              upsertCatalogProject(storage, { ...card, title });
+            }
+          } catch {
+            catalogNotice = 'The saved project reopened. Its library title could not be updated.';
+          }
+          mountNative(verifyLifecycle, verified.revision, draft, catalogNotice);
           return;
         }
         if (
@@ -181,6 +204,7 @@ export function DesktopProjectOpenGate({
           nativeLifecycle: ProjectHeadLifecycle,
           initialRevision: string,
           draft?: AdoptedNativeDraftSession,
+          initialNotice?: string,
         ): void {
           let queued = false;
           let saving = false;
@@ -234,6 +258,7 @@ export function DesktopProjectOpenGate({
             kind: 'native',
             confirmedRevision: initialRevision,
             ...(draft === undefined ? {} : { draft }),
+            ...(initialNotice === undefined ? {} : { notice: initialNotice }),
             requestSave: () => {
               queued = true;
               void drain();
