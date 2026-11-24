@@ -15,6 +15,7 @@ import { StickerImageCache } from '../sticker-image-cache.js';
 const mocks = vi.hoisted(() => ({
   createRenderer: vi.fn(),
   waitFonts: vi.fn(async () => undefined),
+  waitFrameFonts: vi.fn(async () => undefined),
   loadDetachedVideo: vi.fn(async (video: HTMLVideoElement) => {
     Object.defineProperty(video, 'readyState', { configurable: true, value: 2 });
   }),
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@joy-media/renderer-pixi/browser', () => ({
   createBrowserPixiRenderer: mocks.createRenderer,
+  waitForFrameTextFonts: mocks.waitFrameFonts,
 }));
 vi.mock('../font-readiness.js', () => ({ waitForContentFonts: mocks.waitFonts }));
 vi.mock('../export-preload.js', async (importOriginal) => {
@@ -323,9 +325,29 @@ afterEach(() => {
   mocks.readSourceFrameTimingWithin.mockReset().mockResolvedValue(undefined);
   mocks.createDecoder.mockClear();
   mocks.waitFonts.mockReset().mockResolvedValue(undefined);
+  mocks.waitFrameFonts.mockReset().mockResolvedValue(undefined);
 });
 
 describe('isolated composition capture', () => {
+  it('refuses to paint or read pixels when the actual frame font request fails', async () => {
+    const renderer = fakeRenderer();
+    const capture = createIsolatedCompositionCapture({
+      visualProject: visualProject(),
+      timelineProject: timelineProject(),
+      loadProjectAssetBlob: async () => undefined,
+    });
+    mocks.waitFrameFonts.mockRejectedValueOnce(new Error('Frame fonts unavailable'));
+    try {
+      await expect(capture.paintFrame(0, new AbortController().signal)).rejects.toThrow(
+        'Frame fonts unavailable',
+      );
+      expect(renderer.render).not.toHaveBeenCalled();
+      expect(renderer.readPixels).not.toHaveBeenCalled();
+    } finally {
+      capture.release();
+    }
+  });
+
   it('refuses an unavailable custom LUT when authored color is required', async () => {
     const sha256 = 'a'.repeat(64);
     const project: JoyProjectV1 = {
