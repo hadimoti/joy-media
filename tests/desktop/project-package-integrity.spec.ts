@@ -1474,6 +1474,109 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('duplicates a Desktop project through the bundled CLI and opens the saved copy', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-duplicate-'));
+    const originalTitle = 'Desktop duplicate source';
+    const copyTitle = 'Editable copy שלום';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, originalTitle);
+      await placePackagedVideo(page, 'DuplicateSource.mp4');
+      const sourceId = await activeCatalogId(page);
+      const clipId = await page
+        .locator('.timeline-clip[aria-label^="DuplicateSource,"]')
+        .first()
+        .getAttribute('data-clip-id');
+      if (clipId === null) throw new Error('The placed media has no clip identity.');
+
+      type Head = {
+        revision: string;
+        bundle: {
+          timeline: {
+            id: string;
+            rootCompositionId: string;
+            compositions: Record<string, { tracks: { clips: { id: string }[] }[] }>;
+          };
+          visual: { id: string; title: string; assets: Record<string, unknown> };
+          lookInstances: { id: string };
+          graph?: unknown;
+          artifacts?: unknown;
+        };
+      };
+      const readHead = (projectId: string) =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<Head>;
+      const hasClip = (head: Head) => {
+        const timeline = head.bundle?.timeline;
+        return timeline?.compositions[timeline.rootCompositionId]?.tracks.some((track) =>
+          track.clips.some(({ id }) => id === clipId),
+        );
+      };
+      await expect.poll(async () => hasClip(await readHead(sourceId))).toBe(true);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const source = await readHead(sourceId);
+      await app.close();
+      app = undefined;
+
+      const duplicate = [
+        'project',
+        'duplicate',
+        sourceId,
+        copyTitle,
+        '--expected-revision',
+        source.revision,
+        '--idempotency-key',
+        'packaged-desktop-duplicate',
+        '--apply',
+      ];
+      const receipt = runPackagedMachineCli(profile, duplicate) as {
+        projectId: string;
+        resultingRevision: string;
+      };
+      expect(receipt).toMatchObject({
+        sourceProjectId: sourceId,
+        title: copyTitle,
+        replayed: false,
+      });
+      expect(receipt.projectId).not.toBe(sourceId);
+      expect(runPackagedMachineCli(profile, duplicate)).toEqual({ ...receipt, replayed: true });
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page.getByRole('button', { name: 'Open saved project', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Open saved project' });
+      await dialog.getByRole('textbox').fill(receipt.projectId);
+      await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+      await expect(page.locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toBeVisible();
+      expect(await activeCatalogId(page)).toBe(receipt.projectId);
+      const copy = await readHead(receipt.projectId);
+      expect(copy.revision).toBe(receipt.resultingRevision);
+      expect(copy.bundle.timeline).toEqual({ ...source.bundle.timeline, id: receipt.projectId });
+      expect(copy.bundle.visual).toMatchObject({
+        id: receipt.projectId,
+        title: copyTitle,
+        assets: source.bundle.visual.assets,
+      });
+      expect(copy.bundle.lookInstances).toEqual({
+        ...source.bundle.lookInstances,
+        id: receipt.projectId,
+      });
+      expect(copy.bundle.graph).toEqual(source.bundle.graph);
+      expect(copy.bundle.artifacts).toEqual(source.bundle.artifacts);
+      expect(await readHead(sourceId)).toEqual(source);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('button', { name: new RegExp(copyTitle) }).first()).toBeVisible();
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
   test('refreshes an existing Desktop library title after CLI rename and verified reopen', async () => {
     test.setTimeout(100_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-rename-'));
