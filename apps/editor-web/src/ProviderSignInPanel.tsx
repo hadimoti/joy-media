@@ -52,11 +52,13 @@ export function ProviderSignInPanel({
   onSignedIn,
   onSaved,
   signedInProviderIds,
+  xaiSignIn,
 }: {
   readonly onSignedIn: (profile: DesktopProviderProfile) => void;
   readonly onSaved?: (profile: DesktopProviderProfile) => void;
   /** Providers with a saved profile the person can use. Their sign-in route shows that it is signed in. */
   readonly signedInProviderIds?: readonly string[] | undefined;
+  readonly xaiSignIn?: { readonly profileId: string; readonly expiresAt: number } | undefined;
 }) {
   const [busy, setBusy] = useState<RegistryProviderId | undefined>(undefined);
   const [signInStatus, setSignInStatus] = useState<
@@ -72,6 +74,14 @@ export function ProviderSignInPanel({
     const tick = setInterval(() => setClock(Date.now()), 1000);
     return () => clearInterval(tick);
   }, [busy]);
+  const xaiExpiresAt = xaiSignIn?.expiresAt;
+  const xaiExpired = xaiExpiresAt !== undefined && xaiExpiresAt <= Math.max(clock, Date.now());
+  useEffect(() => {
+    if (xaiExpiresAt === undefined || xaiExpired) return undefined;
+    const delay = Math.max(1, xaiExpiresAt - Date.now());
+    const timeout = setTimeout(() => setClock(Date.now()), Math.min(delay, 2_147_483_647));
+    return () => clearTimeout(timeout);
+  }, [clock, xaiExpiresAt, xaiExpired]);
   const providers = [...signInProviders()]
     .sort((first, second) => rank(first) - rank(second))
     .map((provider) => findRegistryProvider(provider))
@@ -87,7 +97,10 @@ export function ProviderSignInPanel({
     setClock(startedAt);
     setSignInStatus(undefined);
     try {
-      const profile = await signInDesktopProviderProfile({ provider: target });
+      const profile = await signInDesktopProviderProfile({
+        provider: target,
+        ...(target === 'xai' && xaiSignIn !== undefined ? { id: xaiSignIn.profileId } : {}),
+      });
       onSignedIn(profile);
       setSignInStatus({
         provider: target,
@@ -142,7 +155,11 @@ export function ProviderSignInPanel({
           provider={provider}
           signInBusy={busy === provider.id}
           signInDisabled={busy !== undefined}
-          signedIn={signedInProviderIds?.includes(provider.id) === true}
+          signedIn={
+            signedInProviderIds?.includes(provider.id) === true ||
+            (provider.id === 'xai' && xaiSignIn !== undefined && !xaiExpired)
+          }
+          signInExpired={provider.id === 'xai' && xaiExpired}
           signInMessage={signInStatus?.provider === provider.id ? signInStatus.message : undefined}
           signInRemainingMs={
             busy === provider.id && waitingSince !== undefined
@@ -178,6 +195,7 @@ function ProviderRouteAccordion({
   signInBusy,
   signInDisabled,
   signedIn,
+  signInExpired,
   signInMessage,
   signInRemainingMs,
   onSignIn,
@@ -190,6 +208,7 @@ function ProviderRouteAccordion({
   readonly signInDisabled: boolean;
   /** A saved profile for this provider exists, so the sign-in is already done. */
   readonly signedIn: boolean;
+  readonly signInExpired: boolean;
   readonly signInMessage?: string | undefined;
   /** Time left in the wait for the browser, while this provider's sign-in runs. */
   readonly signInRemainingMs?: number | undefined;
@@ -428,6 +447,7 @@ function ProviderRouteAccordion({
             {signedIn && (
               <p className="joy-provider-signed-in">{SETTINGS_PROVIDER_SIGN_IN.signedInLine}</p>
             )}
+            {signInExpired && <p role="status">{SETTINGS_PROVIDER_SIGN_IN.signInExpiredLine}</p>}
             <button
               type="button"
               className="button-secondary"
@@ -436,7 +456,7 @@ function ProviderRouteAccordion({
             >
               {(signInBusy
                 ? SETTINGS_PROVIDER_SIGN_IN.signInButtonBusy
-                : signedIn
+                : signedIn || signInExpired
                   ? SETTINGS_PROVIDER_SIGN_IN.signInAgainButton
                   : SETTINGS_PROVIDER_SIGN_IN.signInButton
               ).replace('{provider}', () => label)}

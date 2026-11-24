@@ -31,6 +31,7 @@ import { resolveSlotRequest } from './agent-slot-request.js';
 import { AgentRequestRegistry } from './agent-requests.js';
 import { OAuthFlowError } from './oauth/errors.js';
 import { decodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
+import { decodeXaiTokenRecord } from './oauth/xai.js';
 import type {
   ProviderSignInCall,
   ProviderSignInContext,
@@ -586,21 +587,40 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
       return { ok: true, data: listedProfile(profile, isBound(profile, versionOf)) };
     },
-    'desktop.provider-profile.list': (): IpcResult => {
-      // Metadata only: no key, and no field that could carry one.
+    'desktop.provider-profile.list': async (): Promise<IpcResult> => {
       const states = new Map(deps.localDatabase.listProfileStates().map((s) => [s.profileId, s]));
       const versionOf = (handleId: string): string => deps.localDatabase.secretVersion(handleId);
-      return {
-        ok: true,
-        data: deps.localDatabase.listProviderProfiles().map((profile) => {
+      const profiles = await Promise.all(
+        deps.localDatabase.listProviderProfiles().map(async (profile) => {
           const state = states.get(profile.id);
+          const bound = isBound(profile, versionOf);
+          // xAI's API key and OAuth use the same URL. Inspect the bound credential in main,
+          // then expose only the access expiration to the renderer.
+          let xaiAuthorizationExpiresAt: number | undefined;
+          if (profile.provider === 'xai' && bound && (state?.state ?? 'active') === 'active') {
+            try {
+              const stored = await deps.secretStore.get(profile.secretHandleId);
+              const latest = deps.localDatabase.getProviderProfile(profile.id);
+              if (
+                stored !== null &&
+                latest?.secretHandleId === profile.secretHandleId &&
+                isBound(latest, versionOf)
+              ) {
+                xaiAuthorizationExpiresAt = decodeXaiTokenRecord(stored)?.accessExpiresAt;
+              }
+            } catch {
+              // A failed credential read cannot confirm that this profile is signed in.
+            }
+          }
           return {
-            ...listedProfile(profile, isBound(profile, versionOf)),
+            ...listedProfile(profile, bound),
             state: state?.state ?? 'active',
             ...(state?.decision === undefined ? {} : { decision: state.decision }),
+            ...(xaiAuthorizationExpiresAt === undefined ? {} : { xaiAuthorizationExpiresAt }),
           };
         }),
-      };
+      );
+      return { ok: true, data: profiles };
     },
     'desktop.provider-profile.later': (payload): IpcResult => {
       const id = asProfileId(payload);

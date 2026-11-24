@@ -119,8 +119,7 @@ const SIGN_IN_PROVIDER_IDS = new Set(signInProviders());
 /**
  * A saved profile counts as signed in when its provider can only be signed in to (ChatGPT), or when its
  * base URL is a sign-in (OAuth) region of its provider. An API-key profile of the same provider never does.
- * Caveat: xAI's OAuth and API-key regions share one base URL, so the first matching region (API key) wins
- * and an xAI sign-in is not recognised here. Recognising it needs the desktop to report the route per profile.
+ * xAI is handled separately using the Desktop credential metadata because the URL is shared.
  */
 function isSignInProfile(profile: DesktopProviderProfile): boolean {
   if (findRegistryProvider(profile.provider)?.signInOnly === true) return true;
@@ -366,6 +365,23 @@ export function JoyAgentSettingsDialog({
 
   // Multi-profile state
   const [profiles, setProfiles] = useState<readonly DesktopProviderProfileState[]>([]);
+  const xaiSignIn = profiles.reduce<{ profileId: string; expiresAt: number } | undefined>(
+    (latest, profile) => {
+      const expiresAt = profile.xaiAuthorizationExpiresAt;
+      if (
+        profile.provider !== 'xai' ||
+        profile.bound !== true ||
+        (profile.state ?? 'active') !== 'active' ||
+        expiresAt === undefined ||
+        !Number.isFinite(expiresAt)
+      )
+        return latest;
+      return latest === undefined || expiresAt > latest.expiresAt
+        ? { profileId: profile.id, expiresAt }
+        : latest;
+    },
+    undefined,
+  );
   const [savedProfile, setSavedProfile] = useState<DesktopProviderProfileState | undefined>(
     undefined,
   );
@@ -1341,8 +1357,14 @@ export function JoyAgentSettingsDialog({
                         <ProviderSignInPanel
                           onSignedIn={() => void loadProfiles()}
                           onSaved={() => void loadProfiles()}
+                          xaiSignIn={xaiSignIn}
                           signedInProviderIds={profiles
-                            .filter((p) => (p.state ?? 'active') === 'active' && isSignInProfile(p))
+                            .filter(
+                              (p) =>
+                                p.provider !== 'xai' &&
+                                (p.state ?? 'active') === 'active' &&
+                                isSignInProfile(p),
+                            )
                             .map((p) => p.provider)}
                         />
 

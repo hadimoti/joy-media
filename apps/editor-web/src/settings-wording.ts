@@ -415,6 +415,7 @@ export const SETTINGS_PROVIDER_SIGN_IN = {
   signInButtonBusy: 'Sign in with {provider}…',
   /** Shown on the sign-in route once a saved profile for the provider exists. */
   signedInLine: 'Signed in.',
+  signInExpiredLine: 'The saved access token has expired. Sign in again to reconnect.',
   /** The sign-in button's label once a saved profile for the provider exists. Same action as "Sign in with". */
   signInAgainButton: 'Sign in again',
   apiKeyRouteLabel: '{provider} API-key route',

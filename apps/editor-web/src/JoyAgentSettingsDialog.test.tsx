@@ -2395,6 +2395,60 @@ describe('JOY Agent Settings sign-in state', () => {
     expect(chatGptRoute?.querySelector('button')?.textContent?.trim()).toBe('Sign in again');
   });
 
+  it.each([
+    { remainingMs: 60_000, active: true },
+    { remainingMs: -1_000, active: false },
+    { remainingMs: undefined, active: false },
+  ])(
+    'shows the saved xAI OAuth route according to credential expiry $remainingMs',
+    async ({ remainingMs, active }) => {
+      const profile = {
+        id: 'xai-fixture',
+        provider: 'xai',
+        baseUrl: 'https://api.x.ai/v1',
+        modelId: 'grok-synthetic',
+        bound: true,
+        createdAt: '2026-11-18T00:00:00.000Z',
+        updatedAt: '2026-11-18T00:00:00.000Z',
+        ...(remainingMs === undefined
+          ? {}
+          : { xaiAuthorizationExpiresAt: Date.now() + remainingMs }),
+      };
+      const invoke = vi
+        .fn()
+        .mockImplementation(async (channel: string) =>
+          channel === 'desktop.provider-profile.list' ? [profile] : profile,
+        );
+      window.joyDesktop = {
+        channels: ['desktop.provider-profile.list', 'desktop.provider-profile.sign-in'],
+        invoke,
+      } as unknown as NonNullable<typeof window.joyDesktop>;
+      const rendered = await render(client());
+      const toggle = rendered.querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle xAI connection routes"]',
+      );
+      expect(toggle).not.toBeNull();
+      await act(async () => toggle!.click());
+      const route = rendered.querySelector<HTMLElement>('section[aria-label="xAI OAuth route"]');
+      expect(route).not.toBeNull();
+      expect(route?.querySelector('.joy-provider-signed-in')?.textContent ?? '').toBe(
+        active ? 'Signed in.' : '',
+      );
+      expect(route?.textContent?.includes('saved access token has expired')).toBe(
+        remainingMs !== undefined && remainingMs < 0,
+      );
+      if (remainingMs !== undefined) {
+        const action = route?.querySelector('button');
+        expect(action?.textContent?.trim()).toBe('Sign in again');
+        await act(async () => action?.click());
+        expect(invoke).toHaveBeenCalledWith('desktop.provider-profile.sign-in', {
+          provider: 'xai',
+          id: profile.id,
+        });
+      }
+    },
+  );
+
   it('does not show Signed in. for a saved Kimi API-key profile on the sign-in route', async () => {
     window.joyDesktop = {
       channels: ['desktop.provider-profile.list'],

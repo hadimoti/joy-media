@@ -11,6 +11,7 @@ import { createMemorySecretStore, findRegistryProvider } from '@joy-media/provid
 import { createProviderBroker } from './providers/provider-broker.js';
 import { createElectronSecretStore } from './secrets/electron-secret-store.js';
 import { encodeTokenRecord, type ChatGptTokenRecord } from './oauth/chatgpt.js';
+import { encodeXaiTokenRecord } from './oauth/xai.js';
 import type { GenerationJobs } from './generation-jobs.js';
 import { MEDIA_CHANNELS } from './media-channel.js';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
@@ -855,6 +856,65 @@ describe('IPC dispatch', () => {
     });
     expect(list.ok).toBe(true);
     expect(JSON.stringify(list.data)).not.toContain('sk-secret');
+  });
+
+  it('lists only credential expiration for bound xAI OAuth, including after rebuilding handlers', async () => {
+    const d = deps();
+    const origin = 'joy-media-app://renderer';
+    const baseUrl = 'https://api.x.ai/v1';
+    const accessExpiresAt = Date.now() + 60_000;
+    const providerSignIn = vi.fn(async () => ({
+      provider: 'xai' as const,
+      modelId: 'synthetic-grok',
+      baseUrl,
+      secret: encodeXaiTokenRecord({
+        version: 1,
+        clientId: 'fixture-client',
+        accessToken: 'synthetic-access-sentinel',
+        refreshToken: 'synthetic-refresh-sentinel',
+        accessExpiresAt,
+        scope: 'api:access',
+      }),
+    }));
+    let handlers = createIpcHandlers({ ...d, providerSignIn });
+    const key = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.provider-profile.save',
+      payload: { provider: 'xai', baseUrl, modelId: 'key-model', apiKey: 'synthetic-key-sentinel' },
+    });
+    const oauth = await dispatchIpcRequest(handlers, {
+      origin,
+      channel: 'desktop.provider-profile.sign-in',
+      payload: { provider: 'xai' },
+    });
+    expect(key.ok).toBe(true);
+    expect(oauth.ok).toBe(true);
+    const keyId = (key.data as { id: string }).id;
+    const oauthId = (oauth.data as { id: string }).id;
+    expect(oauthId).not.toBe(keyId);
+    handlers = createIpcHandlers(d);
+    const list = () =>
+      dispatchIpcRequest(handlers, { origin, channel: 'desktop.provider-profile.list' });
+    const reopened = await list();
+    expect(reopened.ok).toBe(true);
+    const profiles = reopened.data as Array<{ id: string; xaiAuthorizationExpiresAt?: number }>;
+    expect(profiles.find(({ id }) => id === keyId)?.xaiAuthorizationExpiresAt).toBeUndefined();
+    expect(profiles.find(({ id }) => id === oauthId)?.xaiAuthorizationExpiresAt).toBe(
+      accessExpiresAt,
+    );
+    expect(JSON.stringify(reopened)).not.toContain('sentinel');
+    expect(JSON.stringify(reopened)).not.toContain('fixture-client');
+    expect(
+      await dispatchIpcRequest(handlers, {
+        origin,
+        channel: 'desktop.provider-profile.delete',
+        payload: { id: oauthId },
+      }),
+    ).toMatchObject({ ok: true });
+    const afterRemoval = await list();
+    expect(afterRemoval.data).toMatchObject([{ id: keyId, provider: 'xai' }]);
+    expect(JSON.stringify(afterRemoval)).not.toContain('xaiAuthorizationExpiresAt');
+    expect(d.providerFetch).not.toHaveBeenCalled();
   });
 
   it('provider-profile.delete removes both the profile and its secret', async () => {

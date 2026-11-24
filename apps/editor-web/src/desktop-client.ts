@@ -145,6 +145,8 @@ export interface DesktopProviderProfile {
   readonly createdAt: string;
   readonly updatedAt: string;
   /** False until the saved key is confirmed for this endpoint. Such a profile asks for its key again. */
+  /** Main-process metadata for a bound xAI sign-in. API-key profiles have no expiration here. */
+  readonly xaiAuthorizationExpiresAt?: number | undefined;
   readonly bound?: boolean | undefined;
 }
 
