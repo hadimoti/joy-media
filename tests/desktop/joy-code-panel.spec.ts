@@ -15,6 +15,8 @@ import { authenticate } from '../e2e/wp29-r5-harness.js';
 // menu-actions.spec.ts; that spec is not imported because it carries an
 // unrelated test that is still open.
 
+import { packagedUserHome, verifyPackagedLibraryRoot } from './support/packaged-profile.js';
+
 const desktopRoot = resolve('apps/desktop');
 const unpackedPackage = resolve(desktopRoot, 'dist/joy-media-unpacked');
 const apiBaseUrl = `http://127.0.0.1:${process.env.JOY_MEDIA_E2E_API_PORT ?? '4174'}`;
@@ -31,7 +33,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
   for (const name of ['downloads', 'temp', 'appdata', 'localappdata']) {
     if (!existsSync(join(profile, name))) mkdirSync(join(profile, name));
   }
-  return electron.launch({
+  const application = await electron.launch({
     executablePath: installedExecutable ?? electronExecutable,
     cwd: process.env.JOY_MEDIA_TEST_WORKING_DIRECTORY ?? unpackedPackage,
     args: [
@@ -41,6 +43,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
     ],
     env: {
       ...process.env,
+      ...packagedUserHome(profile),
       NODE_ENV: 'production',
       JOY_MEDIA_TEST_API_BASE_URL: apiBaseUrl,
       JOY_MEDIA_TEST_DOWNLOAD_DIRECTORY: join(profile, 'downloads'),
@@ -50,6 +53,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
       TMP: join(profile, 'temp'),
     },
   });
+  return verifyPackagedLibraryRoot(application, profile);
 }
 
 async function openEditorPage(app: ElectronApplication): Promise<Page> {

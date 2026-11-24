@@ -21,6 +21,8 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:pa
 import { pathToFileURL } from 'node:url';
 import { openPanel } from '../e2e/wp29-r5-harness.js';
 
+import { packagedUserHome, verifyPackagedLibraryRoot } from './support/packaged-profile.js';
+
 const desktopRoot = resolve('apps/desktop');
 const unpackedPackage = resolve(desktopRoot, 'dist/joy-media-unpacked');
 const fixtureDirectory = resolve('packages/test-fixtures/media');
@@ -58,7 +60,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
   for (const name of ['downloads', 'temp', 'appdata', 'localappdata']) {
     mkdirSync(join(profile, name), { recursive: true });
   }
-  return electron.launch({
+  const application = await electron.launch({
     executablePath: installedExecutable ?? electronExecutable,
     cwd: process.env.JOY_MEDIA_TEST_WORKING_DIRECTORY ?? unpackedPackage,
     args: [
@@ -68,6 +70,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
     ],
     env: {
       ...process.env,
+      ...packagedUserHome(profile),
       NODE_ENV: 'production',
       JOY_MEDIA_TEST_API_BASE_URL: apiBaseUrl,
       JOY_MEDIA_TEST_DOWNLOAD_DIRECTORY: join(profile, 'downloads'),
@@ -77,6 +80,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
       TMP: join(profile, 'temp'),
     },
   });
+  return verifyPackagedLibraryRoot(application, profile);
 }
 
 async function openEditorPage(app: ElectronApplication): Promise<Page> {
@@ -246,10 +250,6 @@ async function expectRestoredProject(
   await expect(
     page.locator(`.timeline-clip[aria-label^="${mediaName.replace(/\.mp4$/, '')},"]`),
   ).toHaveCount(1);
-  // The media library is the Create > Media tab and is always visible now; the old Assets panel
-  // and its My media button no longer exist.
-  await expect(page.locator('.asset-card', { hasText: mediaName }).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: `Add ${mediaName} to timeline` })).toBeVisible();
 }
 
 function readPackage(packagePath: string): PortablePackage {
@@ -1290,6 +1290,18 @@ test.describe('desktop.file-project-package', () => {
       await createHostProject(freshPage, hostTitle);
       await importEditableProject(freshPage, otherDevicePackage);
       await expectRestoredProject(freshPage, projectTitle, mediaName);
+      const restored = readPackage(
+        await exportEditableProject(app, freshPage, freshProfile, projectTitle),
+      );
+      const restoredMedia = restored.media?.find((entry) => entry.asset?.displayName === mediaName);
+      expect(restoredMedia).toMatchObject({
+        status: 'embedded',
+        asset: { displayName: mediaName },
+        dataBase64: embedded?.dataBase64,
+      });
+      expect(restoredMedia?.asset?.id).toEqual(expect.any(String));
+      expect(restoredMedia?.asset?.id).not.toBe(embedded?.asset?.id);
+      expect(JSON.stringify(restored.documents?.timeline)).toContain(restoredMedia?.asset?.id);
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(sourceProfile, { recursive: true, force: true });

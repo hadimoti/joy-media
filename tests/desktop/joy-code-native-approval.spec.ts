@@ -12,6 +12,8 @@ import {
 } from '@playwright/test';
 import { CAPTION_BURN_IN_KEY } from '../../apps/editor-web/src/caption-burn-in.js';
 
+import { packagedUserHome, verifyPackagedLibraryRoot } from './support/packaged-profile.js';
+
 const desktopRoot = resolve('apps/desktop');
 const defaultUnpacked = resolve(desktopRoot, 'dist/joy-media-unpacked');
 const unpackedPackage = resolve(process.env.JOY_MEDIA_TEST_WORKING_DIRECTORY ?? defaultUnpacked);
@@ -137,7 +139,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
     throw new Error(`Missing unpacked Desktop package at ${unpackedPackage}.`);
   for (const name of ['downloads', 'temp', 'appdata', 'localappdata'])
     mkdirSync(join(profile, name), { recursive: true });
-  return electron.launch({
+  const application = await electron.launch({
     executablePath: installedExecutable ?? electronExecutable,
     cwd: unpackedPackage,
     args: [
@@ -147,6 +149,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
     ],
     env: {
       ...process.env,
+      ...packagedUserHome(profile),
       NODE_ENV: 'production',
       JOY_MEDIA_TEST_API_BASE_URL: apiBaseUrl,
       JOY_MEDIA_TEST_DOWNLOAD_DIRECTORY: join(profile, 'downloads'),
@@ -156,6 +159,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
       TMP: join(profile, 'temp'),
     },
   });
+  return verifyPackagedLibraryRoot(application, profile);
 }
 
 async function openEditorPage(app: ElectronApplication, resumesProject = false): Promise<Page> {
