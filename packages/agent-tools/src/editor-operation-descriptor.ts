@@ -55,6 +55,11 @@ export interface JoyEditorOperationDescriptorContract {
     readonly availability: 'available';
     readonly example: string;
   }[];
+  readonly nativeOnlyCli: readonly {
+    readonly id: string;
+    readonly description: string;
+    readonly preparedCli: NonNullable<JoyEditorOperationDescriptor['preparedCli']>;
+  }[];
   readonly deliveryCli: readonly {
     readonly id: string;
     readonly example: string;
@@ -161,9 +166,12 @@ function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<strin
   return units;
 }
 
-const PREPARED_CLI: Readonly<
-  Record<string, { readonly args: string; readonly coverage?: string }>
-> = {
+interface PreparedCliArguments {
+  readonly args: string;
+  readonly coverage?: string;
+}
+
+const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   'caption.setSegmentText': {
     args: '--clip <caption-clip-id> <segment-id> <text>',
     coverage: 'A text override on a segment in the saved caption clip.',
@@ -191,6 +199,40 @@ const PREPARED_CLI: Readonly<
   },
 };
 
+function preparedCliRoute(
+  id: string,
+  prepared: PreparedCliArguments,
+): NonNullable<JoyEditorOperationDescriptor['preparedCli']> {
+  return {
+    planVersion: 1,
+    scope: 'saved-native-project',
+    prepare: `joy-media edit prepare ${id} ${prepared.args} --project <catalog-id> --json`,
+    ...(prepared.coverage === undefined ? {} : { coverage: prepared.coverage }),
+    apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
+    undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+  };
+}
+
+const NATIVE_ONLY_CLI = [
+  [
+    'text.setStyle',
+    '<object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
+    'Set the font size or color of a saved title.',
+  ],
+  [
+    'timeline.setTrackLocked',
+    '<track-id> <true|false>',
+    'Lock or unlock a saved root timeline track.',
+  ],
+  ['timeline.setTrackMuted', '<track-id> <true|false>', 'Mute or unmute a saved root audio track.'],
+  [
+    'property.setTrackEnabled',
+    '<track-id> <true|false>',
+    'Set the visibility or activity of one saved root track.',
+  ],
+  ['timeline.reorderTracks', '<track-id>...', 'Reorder the complete saved root track deck.'],
+] as const;
+
 function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {
   const prepared = PREPARED_CLI[definition.kind];
   return {
@@ -213,14 +255,7 @@ function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOpera
     ...(prepared === undefined
       ? {}
       : {
-          preparedCli: {
-            planVersion: 1 as const,
-            scope: 'saved-native-project' as const,
-            prepare: `joy-media edit prepare ${definition.kind} ${prepared.args} --project <catalog-id> --json`,
-            ...(prepared.coverage === undefined ? {} : { coverage: prepared.coverage }),
-            apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
-            undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
-          },
+          preparedCli: preparedCliRoute(definition.kind, prepared),
         }),
   };
 }
@@ -277,6 +312,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         example: 'joy-media assets list --kind audio --json',
       },
     ],
+    nativeOnlyCli: NATIVE_ONLY_CLI.map(([id, args, description]) => ({
+      id,
+      description,
+      preparedCli: preparedCliRoute(id, { args }),
+    })),
     deliveryCli: [
       {
         id: 'project.create-native',

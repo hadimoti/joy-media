@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -79,6 +81,15 @@ describe('versioned machine interface at the normal process entry point', () => 
         },
       },
     });
+    const style = await sandbox.run(['capabilities', 'show', 'text.setStyle', '--format=json']);
+    expect(style.json()).toMatchObject({
+      result: {
+        entry: {
+          id: 'text.setStyle',
+          preparedCli: { prepare: expect.stringContaining('--font-size') },
+        },
+      },
+    });
     const missing = await sandbox.run(['capabilities', 'show', 'asset.unknown', '--format=json']);
     expect(missing.code).toBe(1);
     expect(missing.json()).toMatchObject({ error: { code: 'CAPABILITY_NOT_FOUND' } });
@@ -89,6 +100,97 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(schema.code, schema.all).toBe(0);
     expect(schema.json()).toMatchObject({ command: 'schema', result: expected });
     expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
+
+  it('reads a live publication and an exited local job without replaying the work', async () => {
+    const databasePath = sandbox.path('worker lifecycle.sqlite3');
+    const database = ['--sqlite-path', databasePath, '--format=json'];
+    const created = await sandbox.run([
+      'project',
+      'create',
+      'Job lifecycle',
+      '--native',
+      ...database,
+    ]);
+    expect(created.code, created.all).toBe(0);
+    const { projectId, revision } = created.json<{ result: Head }>().result;
+    const deadPid = Number(
+      execFileSync(process.execPath, ['-e', 'console.log(process.pid)'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      }).trim(),
+    );
+    const db = new DatabaseSync(databasePath);
+    try {
+      db.exec(`CREATE TABLE local_render_jobs(
+        id TEXT, project_id TEXT, request_key TEXT, revision TEXT, preset TEXT, output TEXT,
+        state TEXT, publication_claimed INTEGER, worker_pid INTEGER, created_at INTEGER,
+        updated_at INTEGER, result_json TEXT, error_code TEXT
+      )`);
+      const add = db.prepare(
+        'INSERT INTO local_render_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)',
+      );
+      const now = Date.now();
+      const output = sandbox.path('must stay empty.mp4');
+      add.run(
+        'still-publishing',
+        projectId,
+        'live',
+        revision,
+        'mp4',
+        output,
+        'running',
+        1,
+        process.pid,
+        now - 65_000,
+        now - 60_000,
+      );
+      add.run(
+        'known-exit',
+        projectId,
+        'dead',
+        revision,
+        'mp4',
+        output,
+        'running',
+        1,
+        deadPid,
+        now,
+        now,
+      );
+      add.run(
+        'cancelled-exit',
+        projectId,
+        'cancelled',
+        revision,
+        'mp4',
+        output,
+        'cancelling',
+        0,
+        deadPid,
+        now,
+        now,
+      );
+    } finally {
+      db.close();
+    }
+    const scope = ['--project', projectId, ...database];
+    const live = await sandbox.run(['job', 'show', 'still-publishing', ...scope]);
+    const knownExit = await sandbox.run([
+      'job',
+      'wait',
+      'known-exit',
+      '--timeout-ms',
+      '3000',
+      ...scope,
+    ]);
+    const cancelledExit = await sandbox.run(['job', 'show', 'cancelled-exit', ...scope]);
+    expect(live.json()).toMatchObject({ result: { state: 'publishing' } });
+    expect(knownExit.json()).toMatchObject({
+      result: { state: 'interrupted', failureCode: 'OUTCOME_UNKNOWN' },
+    });
+    expect(cancelledExit.json()).toMatchObject({ result: { state: 'cancelled' } });
+    expect(existsSync(sandbox.path('must stay empty.mp4'))).toBe(false);
   });
 
   it('reviews, applies and undoes a BOM-enabled proposal without a model or implicit write', async () => {

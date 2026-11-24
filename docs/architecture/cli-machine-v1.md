@@ -104,8 +104,10 @@ The command returns a job ID and the exact base revision. The local child
 continues after the initiating command exits. Use the same project and
 `job show`, `job list`, `job wait` or `job cancel` to inspect or stop it.
 A wait reports the saved terminal state separately from the status of the
-wait command itself. Interrupted jobs report `OUTCOME_UNKNOWN` after a stale
-heartbeat. A repeated start with the same key returns the tracked job.
+wait command itself. An exited worker reports `OUTCOME_UNKNOWN` immediately
+unless it accepted cancellation before publication. Older rows without a
+worker ID use the stale-heartbeat threshold. Repeating the same start key
+reads the tracked job and preserves the original delivery intent.
 Cancellation before publication can move the job to `cancelling` or
 `cancelled`. Once the verified bytes reach the publication claim, cancellation
 returns `publishing` or the settled result. Permanent project deletion can

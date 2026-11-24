@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
+import { isLocalProcessAlive, readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { logStep, withStructuredCliOutput } from '../utils/logger.js';
 import {
@@ -89,18 +89,26 @@ function readJob(db: DatabaseSync, projectId: string, id: string): JobRow | unde
 
 function snapshot(row: JobRow) {
   const active = row.state === 'queued' || row.state === 'running' || row.state === 'cancelling';
-  const interrupted = active && Date.now() - row.updated_at > INTERRUPTED_AFTER_MS;
+  const workerExited =
+    active && typeof row.worker_pid === 'number' && !isLocalProcessAlive(row.worker_pid);
+  const cancelled = workerExited && row.state === 'cancelling' && row.publication_claimed !== 1;
+  const interrupted =
+    !cancelled &&
+    (workerExited ||
+      (active && row.worker_pid == null && Date.now() - row.updated_at > INTERRUPTED_AFTER_MS));
   return {
     version: 1,
     kind: 'local-render-job',
     jobId: row.id,
     projectId: row.project_id,
     baseRevision: row.revision,
-    state: interrupted
-      ? ('interrupted' as const)
-      : row.state === 'running' && row.publication_claimed === 1
-        ? ('publishing' as const)
-        : row.state,
+    state: cancelled
+      ? ('cancelled' as const)
+      : interrupted
+        ? ('interrupted' as const)
+        : row.state === 'running' && row.publication_claimed === 1
+          ? ('publishing' as const)
+          : row.state,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     output: row.output,

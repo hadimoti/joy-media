@@ -3,6 +3,7 @@
 export {
   acquireAssetCatalogLock,
   createAssetCatalogLockToken,
+  isLocalProcessAlive,
   ASSET_CATALOG_LOCK_POLL_MS,
   ASSET_CATALOG_LOCK_WAIT_MS,
   ASSET_CATALOG_STALE_LOCK_MS,

@@ -34,6 +34,7 @@ function knownOwnerPid(lockToken: Buffer): number | undefined {
 }
 
 export function isLocalProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return true;
   try {
     process.kill(pid, 0);
     return true;

@@ -56,12 +56,16 @@ export function handleCapabilityCommand(args: string[], flags: CliFlags): number
           schemaVersion: 1,
           kind: 'capability-inventory',
           operations,
+          nativeOnlyCli: descriptor.nativeOnlyCli,
           readOnlyCli: descriptor.readOnlyCli,
           deliveryCli: descriptor.deliveryCli,
         });
       } else {
         for (const { id, description, availability } of operations) {
           console.log(`${id} [${availability.deterministicCli}] ${description}`);
+        }
+        for (const route of descriptor.nativeOnlyCli) {
+          console.log(`${route.id} [prepared-native] ${route.description}`);
         }
         for (const route of [...descriptor.readOnlyCli, ...descriptor.deliveryCli])
           console.log(`${route.id}  ${route.example}`);
@@ -74,9 +78,10 @@ export function handleCapabilityCommand(args: string[], flags: CliFlags): number
     const operation = descriptor.operations.find((entry) => entry.id === id);
     const read = descriptor.readOnlyCli.find((entry) => entry.id === id);
     const delivery = descriptor.deliveryCli.find((entry) => entry.id === id);
-    if (operation === undefined && read === undefined && delivery === undefined)
+    const nativeOnly = descriptor.nativeOnlyCli.find((entry) => entry.id === id);
+    const entry = operation ?? nativeOnly ?? read ?? delivery;
+    if (entry === undefined)
       throw new CommandFailure('CAPABILITY_NOT_FOUND', 'The requested capability is not listed.');
-    const entry = operation ?? read ?? delivery;
     if (flags.json) emitJson({ schemaVersion: 1, kind: 'capability', entry });
     else console.log(JSON.stringify(entry, null, 2));
     return 0;
