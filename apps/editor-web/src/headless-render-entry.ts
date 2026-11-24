@@ -1,9 +1,15 @@
 import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
+import { renderHeadlessFrame } from './headless-frame-render.js';
 
 type HeadlessRequest =
   | { readonly kind: 'render'; readonly bundle: ProjectDocumentBundle; readonly preset: string }
+  | {
+      readonly kind: 'sample-frame';
+      readonly bundle: ProjectDocumentBundle;
+      readonly timeUs: number;
+    }
   | { readonly kind: 'verify-export'; readonly inputUrl: string };
 
 interface HeadlessRenderBridge {
@@ -25,6 +31,23 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
         new AbortController().signal,
       );
       await transport.finish(verification);
+      return;
+    }
+    if (request.kind === 'sample-frame') {
+      const { blob, width, height } = await renderHeadlessFrame({
+        bundle: request.bundle,
+        timeUs: request.timeUs,
+        loadAsset: async (id, signal) => {
+          const response = await fetch('/headless-asset/' + encodeURIComponent(id), { signal });
+          return response.ok ? response.blob() : undefined;
+        },
+        signal: new AbortController().signal,
+      });
+      const bytes = await blob.arrayBuffer();
+      await transport.append(bytes);
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      await transport.finish({ width, height, bytes: blob.size, sha256 });
       return;
     }
     const { blob, verification } = await renderHeadlessMp4({

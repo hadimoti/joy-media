@@ -1,0 +1,59 @@
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { createIsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
+
+const MAX_PIXELS = 1920 * 1080;
+const MAX_PNG_BYTES = 32 * 1024 * 1024;
+
+interface HeadlessFrameInput {
+  readonly bundle: ProjectDocumentBundle;
+  readonly timeUs: number;
+  readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
+  readonly signal: AbortSignal;
+}
+
+/** Samples the saved project through the same isolated Pixi composition capture used for preview evidence. */
+export async function renderHeadlessFrame({
+  bundle,
+  timeUs,
+  loadAsset,
+  signal,
+}: HeadlessFrameInput): Promise<{
+  readonly blob: Blob;
+  readonly width: number;
+  readonly height: number;
+}> {
+  if (!Number.isSafeInteger(timeUs) || timeUs < 0)
+    throw new Error('The requested frame time is invalid.');
+  const root = bundle.visual.compositions[bundle.visual.rootCompositionId];
+  if (root === undefined) throw new Error('The saved composition is missing.');
+  if (root.width <= 0 || root.height <= 0 || root.width * root.height > MAX_PIXELS)
+    throw new Error('The requested frame exceeds the offscreen capture limit.');
+  const capture = createIsolatedCompositionCapture({
+    timelineProject: bundle.timeline,
+    visualProject: bundle.visual,
+    loadProjectAssetBlob: (id) => loadAsset(id, signal),
+    cspSafe: true,
+    requireCustomLuts: true,
+  });
+  try {
+    const ready = await capture.composition.readiness.check(capture.composition.snapshot, signal);
+    if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
+    if (ready.asset !== 'ready')
+      throw new Error('A custom color LUT could not be loaded or verified.');
+    const canvas = await capture.paintFrame(timeUs, signal);
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (value) =>
+          value === null
+            ? reject(new Error('The sampled frame could not be encoded as PNG.'))
+            : resolve(value),
+        'image/png',
+      );
+    });
+    if (blob.type !== 'image/png' || blob.size === 0 || blob.size > MAX_PNG_BYTES)
+      throw new Error('The sampled PNG is empty or exceeds the size limit.');
+    return { blob, width: canvas.width, height: canvas.height };
+  } finally {
+    capture.release();
+  }
+}

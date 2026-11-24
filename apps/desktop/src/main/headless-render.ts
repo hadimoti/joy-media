@@ -38,13 +38,22 @@ interface RenderRequest {
   readonly preset: string;
 }
 
+interface SampleFrameRequest {
+  readonly version: 1;
+  readonly kind: 'sample-frame';
+  readonly databasePath: string;
+  readonly projectId: string;
+  readonly expectedRevision: string;
+  readonly timeUs: number;
+}
+
 interface VerifyExportRequest {
   readonly version: 1;
   readonly kind: 'verify-export';
   readonly inputPath: string;
 }
 
-type HeadlessRequest = RenderRequest | VerifyExportRequest;
+type HeadlessRequest = RenderRequest | SampleFrameRequest | VerifyExportRequest;
 
 function readRequest(requestPath: string): HeadlessRequest {
   const request: unknown = JSON.parse(readFileSync(requestPath, 'utf8'));
@@ -60,6 +69,35 @@ function readRequest(requestPath: string): HeadlessRequest {
     request.inputPath === resolve(request.inputPath)
   )
     return { version: 1, kind: 'verify-export', inputPath: request.inputPath };
+  if (
+    request !== null &&
+    typeof request === 'object' &&
+    'version' in request &&
+    request.version === 1 &&
+    'kind' in request &&
+    request.kind === 'sample-frame' &&
+    'databasePath' in request &&
+    typeof request.databasePath === 'string' &&
+    request.databasePath === resolve(request.databasePath) &&
+    'projectId' in request &&
+    typeof request.projectId === 'string' &&
+    ID.test(request.projectId) &&
+    'expectedRevision' in request &&
+    typeof request.expectedRevision === 'string' &&
+    request.expectedRevision.length > 0 &&
+    request.expectedRevision.length <= 256 &&
+    'timeUs' in request &&
+    Number.isSafeInteger(request.timeUs) &&
+    (request.timeUs as number) >= 0
+  )
+    return {
+      version: 1,
+      kind: 'sample-frame',
+      databasePath: request.databasePath,
+      projectId: request.projectId,
+      expectedRevision: request.expectedRevision,
+      timeUs: request.timeUs as number,
+    };
   if (
     !request ||
     typeof request !== 'object' ||
@@ -148,6 +186,29 @@ function checkedExistingVerification(value: unknown): Record<string, unknown> {
   return report;
 }
 
+function checkedSampledFrame(
+  value: unknown,
+  outputBytes: number,
+  outputPath: string,
+): { readonly width: number; readonly height: number } {
+  if (value === null || typeof value !== 'object')
+    throw new Error('The sampled frame receipt is missing.');
+  const receipt = value as Record<string, unknown>;
+  if (
+    !Number.isSafeInteger(receipt.width) ||
+    !Number.isSafeInteger(receipt.height) ||
+    (receipt.width as number) <= 0 ||
+    (receipt.height as number) <= 0 ||
+    (receipt.width as number) * (receipt.height as number) > 1920 * 1080 ||
+    receipt.bytes !== outputBytes ||
+    outputBytes <= 0 ||
+    outputBytes > 32 * 1024 * 1024 ||
+    statSync(outputPath).size !== outputBytes
+  )
+    throw new Error('The sampled frame receipt is invalid.');
+  return { width: receipt.width as number, height: receipt.height as number };
+}
+
 /** Run before single-instance locking or reading Desktop's ordinary profile. */
 export function startHeadlessRender(requestArgument: string, rendererRoot: string): void {
   const requestPath = resolve(requestArgument);
@@ -161,8 +222,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   app.setPath('userData', chromiumProfile);
   app.commandLine.appendSwitch('disable-background-networking');
 
-  const outputPath = join(directory, 'encoded.mp4');
+  let outputPath = join(directory, 'encoded.mp4');
   const receiptPath = join(directory, 'result.json');
+  let head: ReturnType<typeof readSavedProjectHead>;
   let completed = false;
   const settle = async (data: object, code: number) => {
     if (completed) return;
@@ -178,12 +240,18 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     .then(async () => {
       if (statSync(requestPath).size > 8192) throw new Error('Invalid offscreen render request.');
       const request = readRequest(requestPath);
-      let head: ReturnType<typeof readSavedProjectHead>;
-      if (request.kind === 'render') {
+      if (request.kind !== 'verify-export')
         head = readSavedProjectHead(request.databasePath, request.projectId);
+      if (request.kind !== 'verify-export') {
         if (head === undefined) throw new Error('The saved project was not found.');
         if (head.revision !== request.expectedRevision)
           throw new Error('The saved project revision changed.');
+        if (request.kind === 'sample-frame') {
+          const root = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+          if (root === undefined || request.timeUs >= root.durationUs)
+            throw new Error('The requested sample time is outside the saved composition.');
+          outputPath = join(directory, 'frame.png');
+        }
       } else {
         head = undefined;
         const inputStats = statSync(request.inputPath, { throwIfNoEntry: false });
@@ -222,7 +290,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       >();
       async function loadAsset(id: string) {
         if (
-          request.kind !== 'render' ||
+          request.kind === 'verify-export' ||
           !ID.test(id) ||
           head === undefined ||
           !Object.hasOwn(head.bundle.visual.assets, id)
@@ -317,6 +385,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         if (request.kind === 'verify-export')
           return { kind: 'verify-export', inputUrl: '/headless-input.mp4' };
         if (head === undefined) throw new Error('The saved project is unavailable.');
+        if (request.kind === 'sample-frame')
+          return { kind: 'sample-frame', bundle: head.bundle, timeUs: request.timeUs };
         return { kind: 'render', bundle: head.bundle, preset: request.preset };
       });
       ipcMain.handle('joy.headless-render.append', async (event, bytes: ArrayBuffer) => {
@@ -346,6 +416,49 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           void settle({ version: 1, kind: 'verified-export', verification: report }, 0);
           return;
         }
+        if (request.kind === 'sample-frame') {
+          const frame = checkedSampledFrame(verification, outputBytes, outputPath);
+          if (head === undefined) throw new Error('The saved project disappeared during capture.');
+          const root = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
+          if (root === undefined || root.width !== frame.width || root.height !== frame.height)
+            throw new Error('The sampled dimensions do not match the saved composition.');
+          const signature = Buffer.alloc(24);
+          const descriptor = openSync(outputPath, 'r');
+          try {
+            if (readSync(descriptor, signature, 0, signature.length, 0) !== signature.length)
+              throw new Error('The sampled PNG is truncated.');
+          } finally {
+            closeSync(descriptor);
+          }
+          const outputHash = hash.digest('hex');
+          if (
+            signature.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+            signature.toString('ascii', 12, 16) !== 'IHDR' ||
+            signature.readUInt32BE(16) !== frame.width ||
+            signature.readUInt32BE(20) !== frame.height ||
+            !isRecord(verification) ||
+            verification.bytes !== outputBytes ||
+            typeof verification.sha256 !== 'string' ||
+            !/^[a-f0-9]{64}$/u.test(verification.sha256) ||
+            verification.sha256 !== outputHash
+          )
+            throw new Error('The sampled output is not a matching PNG frame.');
+          void settle(
+            {
+              version: 1,
+              kind: 'sampled-frame',
+              projectId: request.projectId,
+              revision: head.revision,
+              timeUs: request.timeUs,
+              bytes: outputBytes,
+              sha256: outputHash,
+              width: frame.width,
+              height: frame.height,
+            },
+            0,
+          );
+          return;
+        }
         if (outputBytes === 0 || appending) throw new Error('The encoded artifact is incomplete.');
         if (head === undefined) throw new Error('The saved project disappeared during encoding.');
         const result = checkedVerification(verification);
@@ -369,12 +482,20 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           typeof message === 'string'
             ? publicMessage(new Error(message))
             : 'The offscreen renderer failed.',
-          request.kind === 'verify-export' ? 'decode_failed' : 'renderer_failed',
+          request.kind === 'verify-export'
+            ? 'decode_failed'
+            : request.kind === 'sample-frame'
+              ? 'frame_failed'
+              : 'renderer_failed',
         );
       });
       await window.loadURL(RENDER_PAGE);
     })
     .catch((error: unknown) => fail(publicMessage(error)));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function headlessInputResponse(

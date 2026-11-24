@@ -49,6 +49,7 @@ export { CLI_VERSION } from './version.js';
 
 import { handleRenderEncodeCommand } from './commands/render-encode.js';
 import { handleStudioCommand } from './commands/studio.js';
+import { handleMonitorFrameCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
   machine?: {
@@ -305,6 +306,21 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--allow-missing', 'Render even when a used clip has no file (it renders black and silent)'],
       ['--sqlite-path <path>', 'Project database'],
       ['--json', 'Newline-delimited JSON progress events'],
+    ],
+  },
+  monitor: {
+    summary: 'Read-only saved timeline frame sampling',
+    usage: 'joy-media monitor frame --project <id> --start <seconds> --output <new.png>',
+    subcommands: [
+      ['frame', 'Sample one offline PNG frame from the selected saved project revision'],
+    ],
+    options: [
+      ['--project, -p <id>', 'Saved Desktop project (required)'],
+      ['--start <seconds>', 'Timeline sample time (required)'],
+      ['--output <new.png>', 'New PNG destination; existing files are never replaced'],
+      ['--sqlite-path <path>', 'Project database'],
+      ['--expected-revision <id>', 'Require this exact saved revision'],
+      ['--json', 'One JSON result document'],
     ],
   },
   verify: {
@@ -854,6 +870,8 @@ async function dispatchParsed(
         if (subArgs[0] === 'encode')
           return await handleRenderEncodeCommand(subArgs.slice(1), flags);
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
+      case 'monitor':
+        return await handleMonitorFrameCommand(subArgs, flags);
       case 'verify':
         return await handleVerifyExportCommand(subArgs, flags);
       case 'job':

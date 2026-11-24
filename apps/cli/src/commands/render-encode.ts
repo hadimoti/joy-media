@@ -207,7 +207,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   if (current === 'file' && originalDestination === undefined)
     throw new RenderEncodeError('artifact_changed', 'The destination changed before encoding.');
   const destinationWitness = originalDestination ?? null;
-  const runtime = resolveRuntime();
+  const runtime = resolveHeadlessRenderRuntime();
   const directory = await mkdtemp(join(parentPath, RENDER_DIR_PREFIX));
   let keepRecoveryFiles = false;
   try {
@@ -224,7 +224,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
       { flag: 'wx' },
     );
     emitStructuredCliValue({ type: 'encoding' });
-    const exit = await runRenderer(runtime, requestPath, signal);
+    const exit = await runHeadlessRenderer(runtime, requestPath, signal);
     const result = await readResult(join(directory, 'result.json'), exit);
     const staged = join(directory, 'encoded.mp4');
     if (
@@ -449,17 +449,17 @@ async function readResult(path: string, exit: number | null): Promise<VerifiedEn
   throw new RenderEncodeError('renderer_failed', message);
 }
 
-function resolveRuntime(): WindowsRenderRuntime {
+export function resolveHeadlessRenderRuntime(): WindowsRenderRuntime {
   const runtime = resolveWindowsRenderRuntime(import.meta.url);
   if (runtime === undefined)
     throw new RenderEncodeError(
       'encoder_unavailable',
-      'Run render encode from the JOY Media Windows package.',
+      'Run this command from the JOY Media Windows package.',
     );
   return runtime;
 }
 
-async function runRenderer(
+export async function runHeadlessRenderer(
   runtime: WindowsRenderRuntime,
   requestPath: string,
   signal?: AbortSignal,
