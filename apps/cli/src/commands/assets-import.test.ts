@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -450,6 +458,67 @@ describe('assets import', () => {
       expect(competing.readHead(fixture.projectId)?.bundle.visual.title).toBe('Competing winner');
     } finally {
       competing.close();
+    }
+  });
+
+  it('preserves a live catalog lock and reclaims an aged lock on retry', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'Theme.wav');
+    const bytes = pcmWav();
+    writeFileSync(sourcePath, bytes);
+    mkdirSync(fixture.libraryPath, { recursive: true });
+    const lockPath = join(fixture.libraryPath, 'catalog.json.lock');
+    const liveOwner = 'active-owner-token';
+    writeFileSync(lockPath, liveOwner);
+    const firstOutput = captureOutput();
+
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(1);
+    expect(parseLastJson(firstOutput)).toMatchObject({ code: 'ASSET_LIBRARY_BUSY' });
+    expect(readFileSync(lockPath, 'utf8')).toBe(liveOwner);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const originalPath = join(fixture.profile, 'media', 'originals', `${sha256}.bin`);
+    expect(readFileSync(originalPath)).toEqual(bytes);
+
+    const staleTime = new Date(Date.now() - 61_000);
+    await utimes(lockPath, staleTime, staleTime);
+    const retryOutput = captureOutput();
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(parseLastJson(retryOutput)).toMatchObject({
+      kind: 'asset-imported',
+      sha256,
+      deduplicated: false,
+    });
+    expect(existsSync(lockPath)).toBe(false);
+    expect(readFileSync(join(fixture.libraryPath, 'audio', `joylib-${sha256}`))).toEqual(bytes);
+    const saved = new SqliteProjectHeadStore(fixture.databasePath);
+    try {
+      expect(Object.keys(saved.readHead(fixture.projectId)!.bundle.visual.assets)).toContain(
+        `joylib-${sha256}`,
+      );
+    } finally {
+      saved.close();
     }
   });
 });
