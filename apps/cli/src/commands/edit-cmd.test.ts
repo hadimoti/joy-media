@@ -6,6 +6,7 @@ import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   createEmptyEditorProject,
+  createIdentityColorGrade,
   emptyLookInstancesDocument,
   normalizeUniversalTimeline,
 } from '@joy-media/project-schema';
@@ -262,6 +263,116 @@ function bundleWithRenamedRootMovieClip(
   return { ...bundle, timeline, visual };
 }
 describe('native edit command', () => {
+  it('prepares and applies bounded clip color grade edits while preserving untouched grade channels', async () => {
+    const initial = store.readHead(projectId)!;
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, 'grade-footage');
+    const identity = createIdentityColorGrade();
+    const prior = {
+      ...identity,
+      enabled: false,
+      adjust: { ...identity.adjust!, exposure: 0.35, saturation: 1.2 },
+      wheels: { ...identity.wheels!, lift: { ...identity.wheels!.lift, r: 0.12, master: 0.05 } },
+      lut: { builtIn: 'clean-contrast' as const, intensity: 0.6 },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-color-grade',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-color-grade',
+      bundle: {
+        ...renamed,
+        visual: { ...renamed.visual, clipColorGrades: { 'grade-footage': prior } },
+      },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'color.setClipGrade',
+      '--clip',
+      'grade-footage',
+      '--track',
+      'movie-track',
+      '--lift',
+      '-0.2',
+      '--gamma',
+      '1.15',
+      '--gain',
+      '1.08',
+      '--saturation',
+      '0.8',
+      '--enabled',
+      'true',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value.operation).toMatchObject({
+      kind: 'color.setClipGrade',
+      clipId: 'grade-footage',
+      trackId: 'movie-track',
+      lift: -0.2,
+      gamma: 1.15,
+      gain: 1.08,
+      saturation: 0.8,
+      enabled: true,
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    const grade = after.bundle.visual.clipColorGrades?.['grade-footage'];
+    expect(grade).toMatchObject({
+      version: 2,
+      enabled: true,
+      adjust: { exposure: 0.35, saturation: 0.8 },
+      wheels: {
+        lift: { r: 0.12, master: -0.2 },
+        gamma: { master: expect.closeTo(0.15, 10) },
+        gain: { master: expect.closeTo(0.08, 10) },
+      },
+      lut: { builtIn: 'clean-contrast', intensity: 0.6 },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
+
+    const stable = store.readHead(projectId)!;
+    expect(
+      await runCli([
+        'edit',
+        'prepare',
+        'color.setClipGrade',
+        '--clip',
+        'grade-footage',
+        '--track',
+        'movie-track',
+        '--gamma',
+        '9',
+        '--project',
+        projectId,
+        '--json',
+      ]),
+    ).toBe(2);
+    expect(
+      await invoke([
+        'prepare',
+        'color.setClipGrade',
+        '--clip',
+        'missing-clip',
+        '--track',
+        'movie-track',
+        '--gain',
+        '1.1',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_COLOR_GRADE_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(stable);
+  });
+
   let profile: string;
   let database: string;
   let planFile: string;

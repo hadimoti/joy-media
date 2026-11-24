@@ -10,9 +10,10 @@ import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
-import type { ClipV1, JsonValue, Track, TrackV1 } from '@joy-media/project-schema';
+import type { ClipV1, ColorGradeV2, JsonValue, Track, TrackV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
+  createIdentityColorGrade,
   normalizeUniversalTimeline,
   textDocumentFromString,
   universalTimelineForProject,
@@ -42,6 +43,17 @@ interface TextContentOperation {
   readonly kind: 'text.setContent';
   readonly objectId: string;
   readonly content: string;
+}
+
+interface ClipGradeOperation {
+  readonly kind: 'color.setClipGrade';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly lift?: number;
+  readonly gamma?: number;
+  readonly gain?: number;
+  readonly saturation?: number;
+  readonly enabled?: boolean;
 }
 
 interface TextStyleOperation {
@@ -148,6 +160,7 @@ type EditOperation =
   | AudioMixOperation
   | TextContentOperation
   | TextStyleOperation
+  | ClipGradeOperation
   | TextInsertTemplateOperation
   | TimelineSplitOperation
   | TimelineRemoveOperation
@@ -360,6 +373,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         2,
       );
     }
+  }
+
+  if (operation.kind === 'color.setClipGrade') {
+    return compileClipGrade(head, operation);
   }
 
   if (operation.kind === 'text.setContent') {
@@ -801,6 +818,125 @@ function compileTitleInsertion(
     },
   };
   return { ...head.bundle, timeline, visual };
+}
+
+function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
+  const compositionMatches = Object.entries(head.bundle.timeline.compositions).flatMap(
+    ([compositionId, composition]) =>
+      composition.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => clip.id === operation.clipId)
+          .map((clip) => ({ compositionId, track, clip })),
+      ),
+  );
+  const match = compositionMatches.find(
+    (candidate) =>
+      candidate.compositionId === head.bundle.timeline.rootCompositionId &&
+      candidate.track.id === operation.trackId,
+  );
+  if (compositionMatches.length !== 1 || match === undefined || match.clip.kind !== 'video')
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'Choose one ordinary visual asset clip by its exact track and clip IDs.',
+      2,
+    );
+  const timelineTrack = match.track;
+  const visual = head.bundle.visual;
+  const visualComposition = visual.compositions[match.compositionId];
+  const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
+  const visualClip = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const deckRow = visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === match.compositionId && row.trackId === operation.trackId,
+  );
+  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+      2,
+    );
+  if (timelineTrack.family !== undefined && timelineTrack.family !== 'visual')
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'Color grade edits require a visual track.',
+      2,
+    );
+  if (
+    visualClip !== undefined &&
+    (visualClip.kind !== 'video' || visualClip.assetId !== match.clip.assetId)
+  )
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'The saved render clip disagrees with the selected timeline clip.',
+      2,
+    );
+  const asset = visual.assets[match.clip.assetId];
+  if (asset === undefined || (asset.kind !== 'video' && asset.kind !== 'image'))
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_UNSUPPORTED',
+      'Only ordinary video or image asset clips support native grading.',
+      2,
+    );
+  const universal = normalizeUniversalTimeline(visual).document;
+  const bindings = universal.items.filter((item) => item.id === operation.clipId);
+  const binding = bindings[0];
+  if (
+    bindings.length !== 1 ||
+    binding?.compositionId !== match.compositionId ||
+    binding.trackId !== operation.trackId ||
+    binding.startUs !== match.clip.startUs ||
+    binding.durationUs !== match.clip.durationUs ||
+    binding.source.kind !== 'asset' ||
+    binding.source.id !== match.clip.assetId ||
+    binding.sourceInUs !== match.clip.sourceInUs
+  )
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'The clip has no exact canonical render timeline binding.',
+      2,
+    );
+  const previous = visual.clipColorGrades?.[operation.clipId];
+  if (previous !== undefined && !('version' in previous && previous.version === 2))
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_UNSUPPORTED',
+      'Upgrade this legacy grade before editing its channels.',
+      2,
+    );
+  const identity = createIdentityColorGrade();
+  const base: ColorGradeV2 = previous ?? identity;
+  const wheels = base.wheels ?? identity.wheels!;
+  const adjust = base.adjust ?? identity.adjust!;
+  const grade: ColorGradeV2 = {
+    ...base,
+    ...(operation.enabled === undefined ? {} : { enabled: operation.enabled }),
+    ...(operation.lift === undefined &&
+    operation.gamma === undefined &&
+    operation.gain === undefined
+      ? {}
+      : {
+          wheels: {
+            ...wheels,
+            ...(operation.lift === undefined
+              ? {}
+              : { lift: { ...wheels.lift, master: operation.lift } }),
+            ...(operation.gamma === undefined
+              ? {}
+              : { gamma: { ...wheels.gamma, master: operation.gamma - 1 } }),
+            ...(operation.gain === undefined
+              ? {}
+              : { gain: { ...wheels.gain, master: operation.gain - 1 } }),
+          },
+        }),
+    ...(operation.saturation === undefined
+      ? {}
+      : { adjust: { ...adjust, saturation: operation.saturation } }),
+  };
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      clipColorGrades: { ...(visual.clipColorGrades ?? {}), [operation.clipId]: grade },
+    },
+  };
 }
 
 function applyEditTransaction(head: ProjectHead, label: string, commands: readonly SpikeCommand[]) {
@@ -2277,6 +2413,31 @@ function parseOperation(
       'Usage: joy-media edit prepare audio.mixClip --clip <clip-id> --track <track-id> [--gain <0..2>] [--pan <-1..1>] [--mute|--unmute] --project <catalog-id>.',
     );
   }
+  if (kind === 'color.setClipGrade') {
+    const clipId = flags.clip;
+    const trackId = flags.track;
+    const values = [flags.lift, flags.gamma, flags.gain, flags.saturation, flags.enabled];
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(clipId) &&
+      isSafeIdentifier(trackId) &&
+      values.some((value) => value !== undefined) &&
+      (flags.enabled === undefined || flags.enabled === 'true' || flags.enabled === 'false')
+    )
+      return {
+        kind,
+        clipId,
+        trackId,
+        ...(flags.lift === undefined ? {} : { lift: flags.lift }),
+        ...(flags.gamma === undefined ? {} : { gamma: flags.gamma }),
+        ...(flags.gain === undefined ? {} : { gain: flags.gain }),
+        ...(flags.saturation === undefined ? {} : { saturation: flags.saturation }),
+        ...(flags.enabled === undefined ? {} : { enabled: flags.enabled === 'true' }),
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare color.setClipGrade --clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] --project <catalog-id>.',
+    );
+  }
   if (kind === 'text.setContent') {
     const operation = textContentOperation(kind, args[2], args[3]);
     if (args.length === 4 && operation !== undefined) return operation;
@@ -2490,7 +2651,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -2560,6 +2721,49 @@ function operationFromPlan(
 
   if (Object.keys(value).length === 3 && value.kind === 'text.setContent')
     return textContentOperation(value.kind, value.objectId, value.content);
+
+  if (
+    value.kind === 'color.setClipGrade' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    Object.keys(value).every((key) =>
+      ['kind', 'clipId', 'trackId', 'lift', 'gamma', 'gain', 'saturation', 'enabled'].includes(key),
+    ) &&
+    (value.lift === undefined ||
+      (typeof value.lift === 'number' &&
+        Number.isFinite(value.lift) &&
+        value.lift >= -1 &&
+        value.lift <= 1)) &&
+    (value.gamma === undefined ||
+      (typeof value.gamma === 'number' &&
+        Number.isFinite(value.gamma) &&
+        value.gamma >= 0.1 &&
+        value.gamma <= 4)) &&
+    (value.gain === undefined ||
+      (typeof value.gain === 'number' &&
+        Number.isFinite(value.gain) &&
+        value.gain >= 0.1 &&
+        value.gain <= 4)) &&
+    (value.saturation === undefined ||
+      (typeof value.saturation === 'number' &&
+        Number.isFinite(value.saturation) &&
+        value.saturation >= 0 &&
+        value.saturation <= 2)) &&
+    (value.enabled === undefined || typeof value.enabled === 'boolean') &&
+    [value.lift, value.gamma, value.gain, value.saturation, value.enabled].some(
+      (entry) => entry !== undefined,
+    )
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      ...(value.lift === undefined ? {} : { lift: value.lift as number }),
+      ...(value.gamma === undefined ? {} : { gamma: value.gamma as number }),
+      ...(value.gain === undefined ? {} : { gain: value.gain as number }),
+      ...(value.saturation === undefined ? {} : { saturation: value.saturation as number }),
+      ...(value.enabled === undefined ? {} : { enabled: value.enabled as boolean }),
+    };
 
   if (
     value.kind === 'text.setStyle' &&

@@ -87,6 +87,10 @@ export interface CliFlags {
   unmute?: boolean | undefined;
   fontSize?: number | undefined;
   color?: string | undefined;
+  lift?: number | undefined;
+  gamma?: number | undefined;
+  saturation?: number | undefined;
+  enabled?: string | undefined;
   sqlitePath: string | undefined;
   preset: string | undefined;
   out: string | undefined;
@@ -157,6 +161,10 @@ export const CLI_OPTIONS = {
   unmute: { type: 'boolean' },
   'font-size': { type: 'string', numeric: true },
   color: { type: 'string' },
+  lift: { type: 'string', numeric: true },
+  gamma: { type: 'string', numeric: true },
+  saturation: { type: 'string', numeric: true },
+  enabled: { type: 'string' },
   'sqlite-path': { type: 'string' },
   preset: { type: 'string' },
   out: { type: 'string' },
@@ -668,12 +676,16 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     end: parseFloatFlag('end', v.end, NUMERIC_RANGES.end),
     at: parseFloatFlag('at', v.at, NUMERIC_RANGES.at),
     scale: parseIntFlag('scale', v.scale, NUMERIC_RANGES.scale),
-    gain: parseFloatFlag('gain', v.gain),
     pan: parseFloatFlag('pan', v.pan),
     mute: v.mute === true,
     unmute: v.unmute === true,
     fontSize: parseIntFlag('font-size', v['font-size'], { min: 8, max: 512 }),
     color: str('color'),
+    lift: parseFloatFlag('lift', v.lift, { min: -1, max: 1 }),
+    gamma: parseFloatFlag('gamma', v.gamma, { min: 0.1, max: 4 }),
+    gain: parseFloatFlag('gain', v.gain, { min: 0.1, max: 4 }),
+    saturation: parseFloatFlag('saturation', v.saturation, { min: 0, max: 2 }),
+    enabled: str('enabled'),
     sqlitePath: str('sqlite-path'),
     preset: str('preset'),
     out: str('out'),
