@@ -1456,6 +1456,131 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('removes a Desktop-placed asset clip through the bundled CLI and reopens exact Undo', async () => {
+    test.setTimeout(150_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-remove-'));
+    const title = 'CrossHostClipRemovalFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, title);
+      await placePackagedVideo(page, 'NativeRemoveSource.mp4');
+      const projectId = await activeCatalogId(page);
+      type SavedMediaHead = {
+        revision: string;
+        bundle: {
+          timeline: {
+            rootCompositionId: string;
+            compositions: Record<
+              string,
+              { tracks: { id: string; clips: { id: string; assetId?: string }[] }[] }
+            >;
+          };
+          visual: { assets: Record<string, unknown> };
+        };
+      };
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<SavedMediaHead>;
+      const placed = () =>
+        page.locator('.timeline-clip[aria-label^="NativeRemoveSource,"]').first();
+      await expect(placed()).toBeVisible();
+      const clipId = await placed().getAttribute('data-clip-id');
+      if (clipId === null) throw new Error('The placed media has no clip identity.');
+      const containingTrack = (head: SavedMediaHead) => {
+        const timeline = head.bundle?.timeline;
+        return timeline?.compositions[timeline.rootCompositionId]?.tracks.find(({ clips }) =>
+          clips.some(({ id }) => id === clipId),
+        );
+      };
+      await expect.poll(async () => containingTrack(await readHead())?.id).toBeTruthy();
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = await readHead();
+      const track = containingTrack(before)!;
+      expect(track).toBeDefined();
+      await app.close();
+      app = undefined;
+
+      const scope = ['--project', projectId];
+      const reviewed = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'timeline.removeClip',
+        '--clip',
+        clipId,
+        '--track',
+        track.id,
+        '--expected-revision',
+        before.revision,
+        ...scope,
+      ]);
+      expect(reviewed).toMatchObject({
+        kind: 'prepared-edit',
+        baseRevision: before.revision,
+        operation: { clipId, trackId: track.id, ripple: false },
+      });
+      const planPath = join(profile, 'Reviewed native removal.json');
+      writeFileSync(planPath, JSON.stringify(reviewed), 'utf8');
+      const apply = [
+        'edit',
+        'apply',
+        planPath,
+        '--expected-revision',
+        before.revision,
+        '--apply',
+        ...scope,
+      ];
+      const removal = runPackagedMachineCli(profile, apply) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, apply)).toEqual(removal);
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await expect(placed()).toHaveCount(0);
+      const removed = await readHead();
+      expect(removed.revision).toBe(removal.receipt.resultingRevision);
+      expect(containingTrack(removed)).toBeUndefined();
+      expect(removed.bundle.visual.assets).toEqual(before.bundle.visual.assets);
+      await app.close();
+      app = undefined;
+
+      const undo = [
+        'edit',
+        'undo',
+        planPath,
+        '--expected-revision',
+        removal.receipt.resultingRevision,
+        '--apply',
+        ...scope,
+      ];
+      const restored = runPackagedMachineCli(profile, undo) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, undo)).toEqual(restored);
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await expect(placed()).toBeVisible();
+      expect(await readHead()).toMatchObject({ revision: restored.receipt.resultingRevision });
+      expect((await readHead()).bundle).toEqual(before.bundle);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('reopens CLI-imported captions on the editable Classic timeline and exports a Desktop cue edit', async () => {
     test.setTimeout(120_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-caption-'));

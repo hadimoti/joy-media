@@ -442,98 +442,108 @@ test.describe('packaged Desktop JOY Code native approval', () => {
     }
   });
 
-  test('reports a local provider server error without changing the saved project', async () => {
-    test.setTimeout(180_000);
-    const profile = mkdtempSync(join(tmpdir(), 'joy-native-provider-fault-'));
-    let stub: LocalStub | undefined;
-    let app: ElectronApplication | undefined;
-    try {
-      const marker = 'STUB-SERVER-FAULT';
-      stub = await startLocalStub(profile, { marker, status: 503 });
-      app = await launchPackagedEditor(profile);
-      const page = await openEditorPage(app);
-      await createProject(page, `JoyCodeProviderFault${Date.now()}`);
-      await openJoyCode(page);
-      await configureLocalModel(page, stub.baseUrl);
+  for (const { status, message, diagnostic } of [
+    { status: 401, message: /sign-in has expired/iu, diagnostic: 'JOY_AGENT_AUTH_FAILED' },
+    { status: 429, message: /usage limit reached/iu, diagnostic: 'JOY_AGENT_RATE_LIMITED' },
+    {
+      status: 503,
+      message: /provider returned a server error/iu,
+      diagnostic: 'JOY_AGENT_PROVIDER_UNAVAILABLE',
+    },
+  ]) {
+    test(`reports a local provider HTTP ${status} error without changing the saved project`, async () => {
+      test.setTimeout(180_000);
+      const profile = mkdtempSync(join(tmpdir(), 'joy-native-provider-fault-'));
+      let stub: LocalStub | undefined;
+      let app: ElectronApplication | undefined;
+      try {
+        const marker = `STUB-PROVIDER-FAULT-${status}`;
+        stub = await startLocalStub(profile, { marker, status });
+        app = await launchPackagedEditor(profile);
+        const page = await openEditorPage(app);
+        await createProject(page, `JoyCodeProviderFault${Date.now()}`);
+        await openJoyCode(page);
+        await configureLocalModel(page, stub.baseUrl);
 
-      const readHead = async () =>
-        page.evaluate(async () => {
-          const active = JSON.parse(
-            localStorage.getItem('joy-media.active-project.v1') ?? 'null',
-          ) as { projectId?: string } | null;
-          if (active?.projectId === undefined) return undefined;
-          return window.joyDesktop!.invoke('desktop.media.project.head.get', {
-            version: 1,
-            projectId: active.projectId,
-          }) as Promise<NativeHead>;
+        const readHead = async () =>
+          page.evaluate(async () => {
+            const active = JSON.parse(
+              localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+            ) as { projectId?: string } | null;
+            if (active?.projectId === undefined) return undefined;
+            return window.joyDesktop!.invoke('desktop.media.project.head.get', {
+              version: 1,
+              projectId: active.projectId,
+            }) as Promise<NativeHead>;
+          });
+        await expect.poll(async () => (await readHead())?.kind).toBe('found');
+        const before = await readHead();
+        const log = () => readFileSync(join(profile, 'stub-requests.jsonl'), 'utf8');
+        const countPosts = () =>
+          log()
+            .split(/\r?\n/u)
+            .filter((line) => line.includes('"method":"POST"')).length;
+        const priorDispatches = countPosts();
+        const composer = page.getByLabel('Message Joy Code');
+        await composer.fill(`${marker} Keep the saved edit intact.`);
+        await composer.press('Enter');
+        await expect(page.getByText(message).first()).toBeVisible({
+          timeout: 30_000,
         });
-      await expect.poll(async () => (await readHead())?.kind).toBe('found');
-      const before = await readHead();
-      const log = () => readFileSync(join(profile, 'stub-requests.jsonl'), 'utf8');
-      const countPosts = () =>
-        log()
-          .split(/\r?\n/u)
-          .filter((line) => line.includes('"method":"POST"')).length;
-      const priorDispatches = countPosts();
-      const composer = page.getByLabel('Message Joy Code');
-      await composer.fill(`${marker} Keep the saved edit intact.`);
-      await composer.press('Enter');
-      await expect(page.getByText(/provider returned a server error/iu).first()).toBeVisible({
-        timeout: 30_000,
-      });
-      await expect(composer).toBeEditable();
-      await composer.fill('Preserved after the provider fault.');
-      await expect(composer).toHaveValue('Preserved after the provider fault.');
-      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
-      expect(await readHead()).toEqual(before);
-      expect(countPosts()).toBe(priorDispatches + 1);
-      expect(log()).not.toContain('synthetic-local-test-key');
-      await page.getByRole('button', { name: 'Support info' }).click();
-      const report = page.getByLabel('Redacted support report');
-      const lifecycleAuthority = await page.evaluate(() => {
-        const keys = Object.keys(localStorage);
-        const sessions = keys
-          .filter((key) => key.startsWith('joy-media.joy-code-session-index.v1:'))
-          .flatMap((key) => {
-            const record = JSON.parse(localStorage.getItem(key) ?? 'null');
-            return record === null
-              ? []
-              : [{ projectId: record.projectId, sessionId: record.activeSessionId }];
-          });
-        return keys
-          .filter((key) => key.startsWith('joy-media.joy-agent-run-checkpoint.v1:'))
-          .flatMap((key) => {
-            const snapshot = JSON.parse(localStorage.getItem(key) ?? 'null')?.snapshot;
-            return snapshot === undefined
-              ? []
-              : [
-                  {
-                    state: snapshot.state,
-                    errorCode: snapshot.run?.errorCode,
-                    projectMatchesSession: sessions.some(
-                      (session) => session.projectId === snapshot.projectId,
-                    ),
-                    sessionMatchesCheckpoint: sessions.some(
-                      (session) => session.sessionId === snapshot.conversationId,
-                    ),
-                  },
-                ];
-          });
-      });
-      await test.info().attach('redacted-lifecycle-authority', {
-        body: JSON.stringify(lifecycleAuthority),
-        contentType: 'application/json',
-      });
-      await expect(report).toContainText('JOY_AGENT_PROVIDER_UNAVAILABLE');
-      await expect(report).not.toContainText(
-        /provider-body-redaction-sentinel|STUB-SERVER-FAULT|synthetic-local-test-key/iu,
-      );
-    } finally {
-      await app?.close().catch(() => undefined);
-      await stub?.stop().catch(() => undefined);
-      rmSync(profile, { recursive: true, force: true });
-    }
-  });
+        await expect(composer).toBeEditable();
+        await composer.fill('Preserved after the provider fault.');
+        await expect(composer).toHaveValue('Preserved after the provider fault.');
+        await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+        expect(await readHead()).toEqual(before);
+        expect(countPosts()).toBe(priorDispatches + 1);
+        expect(log()).not.toContain('synthetic-local-test-key');
+        await page.getByRole('button', { name: 'Support info' }).click();
+        const report = page.getByLabel('Redacted support report');
+        const lifecycleAuthority = await page.evaluate(() => {
+          const keys = Object.keys(localStorage);
+          const sessions = keys
+            .filter((key) => key.startsWith('joy-media.joy-code-session-index.v1:'))
+            .flatMap((key) => {
+              const record = JSON.parse(localStorage.getItem(key) ?? 'null');
+              return record === null
+                ? []
+                : [{ projectId: record.projectId, sessionId: record.activeSessionId }];
+            });
+          return keys
+            .filter((key) => key.startsWith('joy-media.joy-agent-run-checkpoint.v1:'))
+            .flatMap((key) => {
+              const snapshot = JSON.parse(localStorage.getItem(key) ?? 'null')?.snapshot;
+              return snapshot === undefined
+                ? []
+                : [
+                    {
+                      state: snapshot.state,
+                      errorCode: snapshot.run?.errorCode,
+                      projectMatchesSession: sessions.some(
+                        (session) => session.projectId === snapshot.projectId,
+                      ),
+                      sessionMatchesCheckpoint: sessions.some(
+                        (session) => session.sessionId === snapshot.conversationId,
+                      ),
+                    },
+                  ];
+            });
+        });
+        await test.info().attach('redacted-lifecycle-authority', {
+          body: JSON.stringify(lifecycleAuthority),
+          contentType: 'application/json',
+        });
+        await expect(report).toContainText(diagnostic);
+        await expect(report).not.toContainText(
+          /provider-body-redaction-sentinel|STUB-PROVIDER-FAULT|synthetic-local-test-key/iu,
+        );
+      } finally {
+        await app?.close().catch(() => undefined);
+        await stub?.stop().catch(() => undefined);
+        rmSync(profile, { recursive: true, force: true });
+      }
+    });
+  }
 
   test('approves a local synthetic proposal through the real native project-head route', async () => {
     test.setTimeout(240_000);
