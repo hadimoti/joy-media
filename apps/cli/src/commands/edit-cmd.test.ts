@@ -1119,9 +1119,12 @@ describe('native edit command', () => {
   it('prepares a native clip removal, mirrors metadata cleanup, rejects stale apply, then replays and undoes', async () => {
     const initial = store.readHead(projectId)!;
     const targetClipId = 'remove-target';
+    const unownedId = `media-controller-${targetClipId}`;
     const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const unowned = { ...renamed.visual.visualObjects['title']!, id: unownedId };
     const visual = {
       ...renamed.visual,
+      visualObjects: { ...renamed.visual.visualObjects, [unownedId]: unowned },
       compositions: {
         ...renamed.visual.compositions,
         root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
@@ -1143,7 +1146,8 @@ describe('native edit command', () => {
       },
       pluginData: {
         ...renamed.visual.pluginData,
-        ['joy.timelineElementKinds']: { 'remove-target': 'video' },
+        ['joy.timelineElementKinds']: { 'remove-target': 'video', other: { futureKind: 'keep' } },
+        ['joy.clipObjects']: { other: { futureBinding: 'keep' } },
       },
     };
     const seeded = store.commit({
@@ -1203,9 +1207,13 @@ describe('native edit command', () => {
     );
     expect(removed.bundle.visual.audio?.clips).not.toHaveProperty(targetClipId);
     expect(removed.bundle.visual.clipColorGrades).not.toHaveProperty(targetClipId);
-    expect(removed.bundle.visual.pluginData['joy.timelineElementKinds']).not.toHaveProperty(
-      targetClipId,
-    );
+    expect(removed.bundle.visual.visualObjects[unownedId]).toEqual(unowned);
+    expect(removed.bundle.visual.pluginData['joy.timelineElementKinds']).toEqual({
+      other: { futureKind: 'keep' },
+    });
+    expect(removed.bundle.visual.pluginData['joy.clipObjects']).toEqual({
+      other: { futureBinding: 'keep' },
+    });
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
     const undone = await invoke(['undo', planFile, '--apply']);
     expect(undone.code).toBe(0);
@@ -1215,18 +1223,50 @@ describe('native edit command', () => {
     });
   });
 
-  it.each(['audio effect', 'owned object', 'effect layer'])(
+  it.each(['audio effect', 'owned object', 'effect layer', 'shared controller', 'saved Look'])(
     'refuses clip removal with a dependent %s without writing',
     async (dependency) => {
       const initial = store.readHead(projectId)!;
       const targetClipId = 'remove-target';
       const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+      const controllerId = `media-controller-${targetClipId}`;
+      const controller = {
+        id: controllerId,
+        kind: 'null' as const,
+        assetId: 'movie-source',
+        transform: renamed.visual.visualObjects['title']!.transform,
+      };
+      const hasGenerated = dependency === 'shared controller' || dependency === 'saved Look';
+      const universalTimeline = renamed.visual.universalTimeline!;
       const visual = {
         ...renamed.visual,
         compositions: {
           ...renamed.visual.compositions,
           root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
         },
+        ...(hasGenerated
+          ? { visualObjects: { ...renamed.visual.visualObjects, [controllerId]: controller } }
+          : {}),
+        ...(dependency === 'shared controller'
+          ? {
+              universalTimeline: {
+                ...universalTimeline,
+                items: [
+                  ...universalTimeline.items,
+                  {
+                    id: 'shared-dependent-layer',
+                    compositionId: 'root',
+                    trackId: 'movie-track',
+                    elementKind: 'overlay' as const,
+                    startUs: 7_000_000,
+                    durationUs: 1_000_000,
+                    source: { kind: 'object' as const, id: controllerId },
+                    withinTrackOrder: 1,
+                  },
+                ],
+              },
+            }
+          : {}),
         audio: {
           clips: { 'remove-target': { gain: 1, pan: 0, mute: false, solo: false } },
           buses: [],
@@ -1240,6 +1280,7 @@ describe('native edit command', () => {
           ...(dependency === 'owned object'
             ? { 'joy.clipObjects': { [targetClipId]: 'title' } }
             : {}),
+          ...(hasGenerated ? { 'joy.clipObjects': { [targetClipId]: controllerId } } : {}),
           ...(dependency === 'effect layer'
             ? { 'joy.effectLayerTargets': { title: targetClipId } }
             : {}),
@@ -1251,7 +1292,29 @@ describe('native edit command', () => {
         expectedRevision: baseRevision,
         policyDigest: 'fixture',
         operationDigest: 'seed-removal-dependency',
-        bundle: { ...renamed, visual },
+        bundle: {
+          ...renamed,
+          visual,
+          ...(dependency === 'saved Look'
+            ? {
+                lookInstances: {
+                  ...renamed.lookInstances,
+                  instances: {
+                    'retained-look': {
+                      id: 'retained-look',
+                      definitionId: 'editorial-clean',
+                      definitionVersion: 1,
+                      compositionId: 'root',
+                      entityBindings: { image: controllerId },
+                      controlValues: {},
+                      overriddenBindingIds: [],
+                      createdEntityIds: [],
+                    },
+                  },
+                },
+              }
+            : {}),
+        },
       });
       baseRevision = seeded.resultingRevision;
       const before = store.readHead(projectId)!;

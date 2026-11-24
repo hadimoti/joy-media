@@ -4,7 +4,7 @@ import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
-import type { ClipV1, Track, TrackV1 } from '@joy-media/project-schema';
+import type { ClipV1, JsonValue, Track, TrackV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
   normalizeUniversalTimeline,
@@ -765,9 +765,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     timelineComposition === undefined ||
     visualComposition === undefined ||
     timelineTrack === undefined ||
-    visualTrack === undefined ||
-    source === undefined ||
-    visualSource === undefined
+    source === undefined
   )
     throw new CommandFailure(
       'EDIT_REMOVE_SCOPE_MISMATCH',
@@ -777,18 +775,24 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
   );
-  if (timelineTrack.locked === true || visualTrack.locked === true || deckRow?.locked === true)
+  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
       2,
     );
   const timelineFamily = timelineTrack.family ?? 'visual';
-  const visualFamily = visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual');
+  const visualFamily =
+    visualTrack === undefined
+      ? deckRow?.family
+      : (visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual'));
   if (
-    timelineFamily !== visualFamily ||
-    timelineTrack.enabled !== visualTrack.enabled ||
-    timelineTrack.order !== visualTrack.order ||
+    (visualFamily !== undefined && timelineFamily !== visualFamily) ||
+    (visualTrack !== undefined && timelineTrack.enabled !== visualTrack.enabled) ||
+    (visualTrack !== undefined && timelineTrack.order !== visualTrack.order) ||
+    (deckRow !== undefined && deckRow.family !== timelineFamily) ||
+    (deckRow !== undefined && deckRow.enabled !== timelineTrack.enabled) ||
+    (deckRow !== undefined && deckRow.order !== timelineTrack.order) ||
     timelineComposition.width !== visualComposition.width ||
     timelineComposition.height !== visualComposition.height ||
     timelineComposition.durationUs !== visualComposition.durationUs
@@ -798,7 +802,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       'The saved timeline and render project disagree about the target track or composition.',
       2,
     );
-  if (source.kind !== 'video' || visualSource.kind !== 'video')
+  if (source.kind !== 'video' || (visualSource !== undefined && visualSource.kind !== 'video'))
     throw new CommandFailure(
       'EDIT_REMOVE_UNSUPPORTED',
       'Only ordinary asset clips can be removed by this CLI operation.',
@@ -815,14 +819,15 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       2,
     );
   if (
-    source.assetId !== visualSource.assetId ||
-    source.startUs !== visualSource.startUs ||
-    source.durationUs !== visualSource.durationUs ||
-    source.sourceInUs !== visualSource.sourceInUs ||
-    (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
-    (source.reversed === true) !== (visualSource.reversed === true) ||
-    JSON.stringify(source.timeRemap ?? null) !==
-      JSON.stringify(Reflect.get(visualSource as object, 'timeRemap') ?? null)
+    visualSource !== undefined &&
+    (source.assetId !== visualSource.assetId ||
+      source.startUs !== visualSource.startUs ||
+      source.durationUs !== visualSource.durationUs ||
+      source.sourceInUs !== visualSource.sourceInUs ||
+      (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
+      (source.reversed === true) !== (visualSource.reversed === true) ||
+      JSON.stringify(source.timeRemap ?? null) !==
+        JSON.stringify(Reflect.get(visualSource as object, 'timeRemap') ?? null))
   )
     throw new CommandFailure(
       'EDIT_REMOVE_SCOPE_MISMATCH',
@@ -843,8 +848,9 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   const sharedClipId = timelineMatches.length > 1 || visualMatches.length > 1;
 
   const visual = head.bundle.visual;
-  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
-  const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  const originalClipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const clipObjects = stringRecord(originalClipObjects);
+  const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']) ?? {};
   const normalized = normalizeUniversalTimeline(visual).document;
   const sourceItems = normalized.items.filter((item) => item.id === operation.clipId);
   const item = sourceItems[0];
@@ -854,6 +860,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     item.trackId !== operation.trackId ||
     item.startUs !== source.startUs ||
     item.durationUs !== source.durationUs ||
+    item.elementKind !== (timelineFamily === 'audio' ? 'audio' : 'video') ||
     item.source.kind !== 'asset' ||
     item.source.id !== source.assetId ||
     item.sourceInUs !== source.sourceInUs
@@ -863,8 +870,65 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       'The target clip does not have one exact render-project timeline binding.',
       2,
     );
+  const generatedControllerId = `media-controller-${operation.clipId}`;
+  const attachedObjectId = clipObjects[operation.clipId];
+  const generatedController = visual.visualObjects[generatedControllerId];
+  const controllerKeys = generatedController === undefined ? [] : Object.keys(generatedController);
+  const transformKeys =
+    generatedController === undefined ? [] : Object.keys(generatedController.transform);
+  const isGeneratedController =
+    attachedObjectId === generatedControllerId &&
+    generatedController?.id === generatedControllerId &&
+    generatedController.assetId === source.assetId &&
+    generatedController.kind === (asset.kind === 'image' ? 'image' : 'null') &&
+    controllerKeys.every((key) => ['id', 'kind', 'assetId', 'transform'].includes(key)) &&
+    transformKeys.every((key) =>
+      [
+        'x',
+        'y',
+        'scaleX',
+        'scaleY',
+        'rotationDeg',
+        'opacity',
+        'crop',
+        'anchorX',
+        'anchorY',
+      ].includes(key),
+    );
+  const hasControllerReference =
+    Object.values(visual.visualObjects).some(
+      (object) => object.id !== generatedControllerId && object.parentId === generatedControllerId,
+    ) ||
+    Object.values(visual.compositions).some(
+      (composition) => composition.activeCameraId === generatedControllerId,
+    ) ||
+    normalized.items.some(
+      ({ source }) =>
+        (source.kind === 'object' || source.kind === 'controller') &&
+        source.id === generatedControllerId,
+    ) ||
+    (visual.audio?.effects ?? []).some((effect) => effect.targetId === generatedControllerId) ||
+    Object.hasOwn(visual.audio?.clips ?? {}, generatedControllerId) ||
+    Object.hasOwn(visual.clipColorGrades ?? {}, generatedControllerId) ||
+    Object.hasOwn(elementKinds, generatedControllerId) ||
+    Object.values(stringRecord(visual.pluginData['joy.effectLayerTargets'])).includes(
+      generatedControllerId,
+    ) ||
+    Object.entries(clipObjects).some(
+      ([clipId, objectId]) => clipId !== operation.clipId && objectId === generatedControllerId,
+    );
+  const removedEntities = isGeneratedController
+    ? new Set([operation.clipId, generatedControllerId])
+    : new Set([operation.clipId]);
+  const hasLookReference = Object.values(head.bundle.lookInstances.instances).some(
+    (look) =>
+      Object.values(look.entityBindings).some((id) => removedEntities.has(id)) ||
+      look.createdEntityIds.some((id) => removedEntities.has(id)),
+  );
   const hasAnimation = Object.values(visual.propertyAnimations ?? {}).some(
-    (animation) => animation.binding.ownerId === operation.clipId,
+    (animation) =>
+      animation.binding.ownerId === operation.clipId ||
+      (isGeneratedController && animation.binding.ownerId === generatedControllerId),
   );
   const hasTransition = (visual.transitions ?? []).some(
     (transition) =>
@@ -894,16 +958,24 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     hasTransition ||
     hasAudioEffect ||
     hasEffectLayer ||
-    hasAttachedObject ||
+    hasLookReference ||
+    (hasAttachedObject && !isGeneratedController) ||
+    (isGeneratedController && hasControllerReference) ||
     hasAuxiliaryBinding ||
     (sharedClipId && hasSharedMetadata)
   )
     throw new CommandFailure(
       'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
-      'The clip has animation, transition, effect, or shared-object references the CLI cannot remove safely.',
+      'The clip has animation, transition, effect, Look, or shared-object references the CLI cannot remove safely.',
       2,
     );
 
+  if (operation.ripple && (visualTrack === undefined || visualSource === undefined))
+    throw new CommandFailure(
+      'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
+      'Ripple removal needs mirrored visual clips so their generated controllers can be preserved safely.',
+      2,
+    );
   const downstream = operation.ripple
     ? timelineTrack.clips
         .filter((clip) => clip.startUs >= source.startUs + source.durationUs)
@@ -919,7 +991,7 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
         'A ripple target has an attached object the CLI cannot move safely.',
         2,
       );
-    const visualClip = visualTrack.clips.find((candidate) => candidate.id === clip.id);
+    const visualClip = visualTrack?.clips.find((candidate) => candidate.id === clip.id);
     const bindings = normalized.items.filter(
       (binding) =>
         binding.id === clip.id &&
@@ -1036,6 +1108,18 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     return withinTrackOrder === undefined ? binding : { ...binding, withinTrackOrder };
   });
   const { [operation.clipId]: _removedElementKind, ...remainingElementKinds } = elementKinds;
+  const pluginData = { ...visual.pluginData };
+  if (Object.hasOwn(elementKinds, operation.clipId))
+    pluginData['joy.timelineElementKinds'] = remainingElementKinds;
+  if (isGeneratedController && originalClipObjects !== undefined) {
+    const { [operation.clipId]: _removedClipObject, ...remainingClipObjects } = originalClipObjects;
+    pluginData['joy.clipObjects'] = remainingClipObjects;
+  }
+  const visualObjects = isGeneratedController
+    ? Object.fromEntries(
+        Object.entries(visual.visualObjects).filter(([id]) => id !== generatedControllerId),
+      )
+    : visual.visualObjects;
   const audio =
     visual.audio === undefined
       ? undefined
@@ -1058,13 +1142,9 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     visual: {
       ...visual,
       compositions,
+      visualObjects,
       universalTimeline: { ...normalized, items },
-      pluginData: {
-        ...visual.pluginData,
-        ...(Object.hasOwn(visual.pluginData, 'joy.timelineElementKinds')
-          ? { ['joy.timelineElementKinds']: remainingElementKinds }
-          : {}),
-      },
+      pluginData,
       ...(audio === undefined ? {} : { audio }),
       ...(remainingColorGrades === undefined ? {} : { clipColorGrades: remainingColorGrades }),
     },
@@ -1706,6 +1786,13 @@ function addMediaPlacement(
       ],
     },
   };
+}
+
+function projectMetadataRecord(
+  value: JsonValue | undefined,
+): Readonly<Record<string, JsonValue>> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  return value as Readonly<Record<string, JsonValue>>;
 }
 
 function stringRecord(value: unknown): Record<string, string> {
