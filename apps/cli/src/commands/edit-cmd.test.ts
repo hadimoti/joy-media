@@ -2763,6 +2763,72 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(before);
   });
 
+  it.each([
+    { fault: 'root', code: 'EDIT_AUDIO_MIX_SCOPE_MISMATCH' },
+    { fault: 'creative-duplicate', code: 'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP' },
+    { fault: 'reversed-twin', code: 'EDIT_AUDIO_MIX_SCOPE_MISMATCH' },
+  ])('refuses conflicting audio projections ($fault)', async ({ fault, code }) => {
+    const targetProject = `desktop-mix-${fault}`;
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject);
+    const timeline = before.bundle.timeline;
+    const visual = before.bundle.visual;
+    const root = visual.compositions[visual.rootCompositionId]!;
+    const clip = timeline.compositions[timeline.rootCompositionId]?.tracks
+      .find((track) => track.id === trackId)
+      ?.clips.find((item) => item.id === target);
+    expect(clip?.kind).toBe('video');
+    if (clip?.kind !== 'video') throw new Error('Expected an ordinary saved video clip.');
+    const matchingTrack = {
+      id: trackId,
+      kind: 'video' as const,
+      family: 'visual' as const,
+      name: 'Video',
+      order: 0,
+      enabled: true,
+      locked: false,
+      clips: [fault === 'reversed-twin' ? { ...clip, reversed: true } : clip],
+    };
+    const compositions = {
+      ...visual.compositions,
+      [root.id]: {
+        ...root,
+        tracks:
+          fault === 'reversed-twin'
+            ? [...root.tracks.filter((track) => track.id !== trackId), matchingTrack]
+            : root.tracks,
+      },
+      other: {
+        ...root,
+        id: 'other',
+        name: 'Another composition',
+        tracks: fault === 'creative-duplicate' ? [matchingTrack] : [],
+      },
+    };
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-conflicting-audio-projections',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-conflicting-audio-projections',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...visual,
+          rootCompositionId: fault === 'root' ? 'other' : root.id,
+          compositions,
+        },
+      },
+    });
+    const savedConflict = store.readHead(targetProject)!;
+    expect(
+      await invoke(
+        ['prepare', 'audio.mixClip', '--clip', target, '--track', trackId, '--gain', '0.4'],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code } });
+    expect(store.readHead(targetProject)).toEqual(savedConflict);
+  });
+
   it('refuses invalid clip mix ranges and locked tracks without writing', async () => {
     makeAudioTargetIdsUnique();
     expect(

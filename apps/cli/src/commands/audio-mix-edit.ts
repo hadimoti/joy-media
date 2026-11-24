@@ -70,13 +70,38 @@ export function compileAudioMixEdit(
       'Audio mix edits are supported only on the saved root composition.',
     );
 
-  const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
-  const visualComposition = head.bundle.visual.compositions[operation.compositionId];
+  const { timeline, visual } = head.bundle;
+  if (visual.rootCompositionId !== timeline.rootCompositionId)
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
+      'The saved render and timeline roots disagree.',
+    );
+  const visualMatches = Object.entries(visual.compositions).flatMap(
+    ([compositionId, composition]) =>
+      composition.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => clip.id === operation.clipId)
+          .map(() => ({ compositionId, trackId: track.id })),
+      ),
+  );
+  if (
+    visualMatches.length > 1 ||
+    visualMatches.some(
+      (match) =>
+        match.compositionId !== operation.compositionId || match.trackId !== operation.trackId,
+    )
+  )
+    throw new AudioMixEditError(
+      'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP',
+      'The saved render document uses this audio clip ID outside the selected track.',
+    );
+  const timelineComposition = timeline.compositions[operation.compositionId];
+  const visualComposition = visual.compositions[operation.compositionId];
   const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
   const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
   const timelineClip = timelineTrack?.clips.find((clip) => clip.id === operation.clipId);
   const visualClip = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
-  const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
+  const deckRow = visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
   );
   if (
@@ -107,20 +132,18 @@ export function compileAudioMixEdit(
       'The native track and saved editor track disagree about the target family.',
     );
 
-  const asset = head.bundle.visual.assets[timelineClip.assetId];
+  const asset = visual.assets[timelineClip.assetId];
   if (asset === undefined || (asset.kind !== 'audio' && asset.kind !== 'video'))
     throw new AudioMixEditError(
       'EDIT_AUDIO_MIX_UNSUPPORTED_TARGET',
       'The target must be a saved audio asset or video clip with an audio source.',
     );
-  const existing = head.bundle.visual.audio;
+  const existing = visual.audio;
   const detachedAudioRow =
     timelineTrack.family === 'audio' && existing?.clips[operation.clipId] !== undefined;
   const expectedElementKind =
     timelineTrack.family === 'audio' || asset.kind === 'audio' ? 'audio' : 'video';
-  const binding = head.bundle.visual.universalTimeline?.items.filter(
-    (item) => item.id === operation.clipId,
-  );
+  const binding = visual.universalTimeline?.items.filter((item) => item.id === operation.clipId);
   const canonicalBinding = binding?.length === 1 ? binding[0] : undefined;
   const bindingMatches =
     canonicalBinding !== undefined &&
@@ -144,7 +167,8 @@ export function compileAudioMixEdit(
       visualClip.startUs !== timelineClip.startUs ||
       visualClip.durationUs !== timelineClip.durationUs ||
       visualClip.sourceInUs !== timelineClip.sourceInUs ||
-      visualClip.playbackRate !== timelineClip.playbackRate)
+      (visualClip.playbackRate ?? 1) !== (timelineClip.playbackRate ?? 1) ||
+      (visualClip.reversed === true) !== (timelineClip.reversed === true))
   )
     throw new AudioMixEditError(
       'EDIT_AUDIO_MIX_SCOPE_MISMATCH',
@@ -188,5 +212,5 @@ export function compileAudioMixEdit(
     buses: next.buses,
     effects: next.effects as ProjectAudioV1['effects'],
   };
-  return { ...head.bundle, visual: { ...head.bundle.visual, audio } };
+  return { ...head.bundle, visual: { ...visual, audio } };
 }
