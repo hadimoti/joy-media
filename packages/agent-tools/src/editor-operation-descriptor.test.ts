@@ -43,7 +43,18 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(setContent?.availability).toEqual({
       editor: 'approval-preview',
       joyCodeCli: 'not-supported',
+      deterministicCli: 'prepared-native',
     });
+    expect(setContent?.preparedCli).toMatchObject({
+      planVersion: 1,
+      scope: 'saved-native-project',
+      undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+    });
+    expect(
+      descriptor.operations
+        .filter(({ preparedCli }) => preparedCli !== undefined)
+        .map(({ id }) => id),
+    ).toEqual(['text.setContent']);
     expect(setContent?.resultSchema.oneOf).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -99,6 +110,11 @@ describe('JOY editor operation discovery descriptor', () => {
         id: 'project.show',
         availability: 'available',
         example: 'joy-media project show <project-id> --json',
+      },
+      {
+        id: 'project.open',
+        availability: 'available',
+        example: 'joy-media project open <catalog-id> --json',
       },
       {
         id: 'assets.list.audio',

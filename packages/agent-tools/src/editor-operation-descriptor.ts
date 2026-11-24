@@ -23,6 +23,14 @@ export interface JoyEditorOperationDescriptor {
     readonly editor: 'approval-preview' | 'not-supported';
     /** This exact Joy Code operation schema is not accepted by the CLI. */
     readonly joyCodeCli: 'not-supported';
+    readonly deterministicCli: 'prepared-native' | 'not-supported';
+  };
+  readonly preparedCli?: {
+    readonly planVersion: 1;
+    readonly scope: 'saved-native-project';
+    readonly prepare: string;
+    readonly apply: string;
+    readonly undo: string;
   };
 }
 
@@ -148,6 +156,7 @@ function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<strin
 }
 
 function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOperationDescriptor {
+  const preparedText = definition.kind === 'text.setContent';
   return {
     id: definition.kind,
     domain: definition.domain,
@@ -163,7 +172,20 @@ function descriptorFor(definition: JoyEditorOperationDefinition): JoyEditorOpera
     availability: {
       editor: definition.evidence.status === 'verified' ? 'approval-preview' : 'not-supported',
       joyCodeCli: 'not-supported',
+      deterministicCli: preparedText ? 'prepared-native' : 'not-supported',
     },
+    ...(preparedText
+      ? {
+          preparedCli: {
+            planVersion: 1 as const,
+            scope: 'saved-native-project' as const,
+            prepare:
+              'joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id> --json',
+            apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
+            undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+          },
+        }
+      : {}),
   };
 }
 
@@ -197,6 +219,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         id: 'project.show',
         availability: 'available',
         example: 'joy-media project show <project-id> --json',
+      },
+      {
+        id: 'project.open',
+        availability: 'available',
+        example: 'joy-media project open <catalog-id> --json',
       },
       {
         id: 'assets.list.audio',

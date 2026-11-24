@@ -54,9 +54,14 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
       expect(descriptor.schemaVersion).toBe(1);
       expect(
         descriptor.operations.find((operation) => operation.id === 'text.setContent')?.availability,
-      ).toEqual({ editor: 'approval-preview', joyCodeCli: 'not-supported' });
+      ).toEqual({
+        editor: 'approval-preview',
+        joyCodeCli: 'not-supported',
+        deterministicCli: 'prepared-native',
+      });
       expect(descriptor.readOnlyCli.map(({ id }) => id)).toEqual([
         'project.show',
+        'project.open',
         'assets.list.audio',
       ]);
     } finally {

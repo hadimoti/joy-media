@@ -21,7 +21,7 @@ export async function handleOperationsCommand(args: string[], flags: CliFlags): 
   console.log(`Operations: ${descriptor.operations.length}`);
   for (const operation of descriptor.operations) {
     console.log(
-      `${operation.id} [${operation.domain}] editor=${operation.availability.editor}; Joy Code CLI=${operation.availability.joyCodeCli}`,
+      `${operation.id} [${operation.domain}] editor=${operation.availability.editor}, Joy Code CLI=${operation.availability.joyCodeCli}, deterministic CLI=${operation.availability.deterministicCli}`,
     );
   }
   console.log('Read-only CLI context:');
