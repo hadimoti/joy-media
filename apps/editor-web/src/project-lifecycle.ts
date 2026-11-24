@@ -156,6 +156,14 @@ export function readProjectBundle(
   entry: ProjectCatalogEntry,
 ): ProjectDocumentBundle {
   const session = openSession(storage, entry);
+  if (session.graphDocumentState === 'corrupt' || session.graphDocumentState === 'unreadable')
+    throw new Error(
+      'The workflow graph log is corrupt or unreadable; restore access or repair it before reading the complete project bundle.',
+    );
+  if (session.artifactDocumentState === 'corrupt' || session.artifactDocumentState === 'unreadable')
+    throw new Error(
+      'The creative artifact log is corrupt or unreadable; restore access or repair it before reading the complete project bundle.',
+    );
   const bundle: ProjectDocumentBundle = {
     timeline: session.timelineProject,
     visual: session.visualProject,

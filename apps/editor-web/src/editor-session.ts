@@ -262,8 +262,8 @@ export class EditorSession {
   /** Dual Lens graph editing (ADR-0023). Off unless the flag says otherwise. */
   readonly graphEnabled: boolean;
   /** A loaded document can be empty; unavailable means no log or explicit seed exists. */
-  readonly graphDocumentState: 'loaded' | 'unavailable';
-  readonly artifactDocumentState: 'loaded' | 'unavailable';
+  readonly graphDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
+  readonly artifactDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
   readonly #graphPersistence?: LocalProjectPersistence<PersistedGraphDocument, GraphTransaction>;
   /**
    * Per-family record stacks, like `EditorCommandController` and
@@ -392,17 +392,19 @@ export class EditorSession {
       graph: initialSeed.graph ?? EMPTY_WORKFLOW_GRAPH,
     };
     this.#graphPersistence = new LocalProjectPersistence(
-      new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY),
+      new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY, true),
       graphAdapter,
     );
     const graph = recoverOptionalDocument(
       this.#graphPersistence,
       emptyGraphDocument,
       this.graphEnabled || initialSeed.graph !== undefined,
+      !this.graphEnabled && initialSeed.graph === undefined,
+      'Workflow graph',
     );
     this.#graphDocument = graph.project;
     this.#graphRevision = graph.revision;
-    this.graphDocumentState = graph.loaded ? 'loaded' : 'unavailable';
+    this.graphDocumentState = graph.state;
     recoveryWarnings.push(...graph.warnings);
 
     const emptyArtifactDocument: PersistedArtifactDocument = {
@@ -411,17 +413,19 @@ export class EditorSession {
       store: initialSeed.artifacts ?? EMPTY_ARTIFACT_STORE,
     };
     this.#artifactPersistence = new LocalProjectPersistence(
-      new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY),
+      new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY, true),
       artifactAdapter,
     );
     const artifacts = recoverOptionalDocument(
       this.#artifactPersistence,
       emptyArtifactDocument,
       this.graphEnabled || initialSeed.artifacts !== undefined,
+      !this.graphEnabled && initialSeed.artifacts === undefined,
+      'Creative artifacts',
     );
     this.#artifactDocument = artifacts.project;
     this.#artifactRevision = artifacts.revision;
-    this.artifactDocumentState = artifacts.loaded ? 'loaded' : 'unavailable';
+    this.artifactDocumentState = artifacts.state;
     recoveryWarnings.push(...artifacts.warnings);
     this.recoveryWarnings = recoveryWarnings;
   }
@@ -1939,21 +1943,48 @@ function recoverOptionalDocument<P, T>(
   persistence: LocalProjectPersistence<P, T>,
   initial: P,
   initializeWhenMissing: boolean,
+  allowCorruptFallback: boolean,
+  label: string,
 ): {
   readonly project: P;
   readonly revision: number;
   readonly warnings: readonly string[];
-  readonly loaded: boolean;
+  readonly state: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
 } {
   try {
     const recovered = persistence.recover(persistenceProjectId(initial));
-    return { ...recovered, loaded: true };
+    const state = recovered.recoveredWithWarnings ? 'corrupt' : 'loaded';
+    return {
+      project: recovered.project,
+      revision: recovered.revision,
+      state,
+      warnings: recovered.warnings.map((warning) => `${label} recovery: ${warning}`),
+    };
   } catch (error) {
-    if (!(error instanceof PersistenceError) || error.code !== 'PERSISTENCE_NOT_FOUND') throw error;
-    if (!initializeWhenMissing)
-      return { project: initial, revision: 0, warnings: [], loaded: false };
-    persistence.initialize(initial);
-    return { project: initial, revision: 0, warnings: [], loaded: true };
+    if (!(error instanceof PersistenceError)) throw error;
+    if (error.code === 'PERSISTENCE_NOT_FOUND') {
+      if (!initializeWhenMissing)
+        return { project: initial, revision: 0, warnings: [], state: 'unavailable' };
+      persistence.initialize(initial);
+      return { project: initial, revision: 0, warnings: [], state: 'loaded' };
+    }
+    if (
+      allowCorruptFallback &&
+      (error.code === 'PERSISTENCE_SNAPSHOT_CORRUPT' ||
+        error.code === 'PERSISTENCE_DATABASE_CORRUPT' ||
+        error.code === 'PERSISTENCE_READ_FAILED')
+    ) {
+      const unreadable = error.code === 'PERSISTENCE_READ_FAILED';
+      return {
+        project: initial,
+        revision: 0,
+        state: unreadable ? 'unreadable' : 'corrupt',
+        warnings: [
+          `${label} data could not be recovered (${error.message}); its saved log was left untouched. Restore read access or repair that log before exporting the complete project bundle.`,
+        ],
+      };
+    }
+    throw error;
   }
 }
 

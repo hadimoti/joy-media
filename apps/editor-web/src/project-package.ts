@@ -1,5 +1,5 @@
 import type { ArtifactStore } from '@joy-media/commands';
-import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
+import { BrowserProjectStore, type BrowserKeyValueStore } from '@joy-media/project-persistence';
 import type {
   AssetRecordV1,
   JoyProjectV1,
@@ -13,11 +13,19 @@ import {
   validateSpikeProject,
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
-import { EditorSession, validateArtifactStore } from './editor-session.js';
+import {
+  CREATIVE_ARTIFACT_LOG_KEY,
+  EditorSession,
+  LOOK_INSTANCES_LOG_KEY,
+  WORKFLOW_GRAPH_LOG_KEY,
+  validateArtifactStore,
+} from './editor-session.js';
 import {
   getCatalogProject,
+  TIMELINE_LOG_KEY,
   upsertCatalogProject,
   type ProjectCatalogEntry,
+  VISUAL_LOG_KEY,
 } from './project-catalog.js';
 import { readProjectBundle } from './project-lifecycle.js';
 import {
@@ -162,6 +170,7 @@ export async function importProjectPackage(
     // Replace has no effect when the source id is not present.
     id = requestedId;
   }
+  assertImportTargetAvailable(storage, id);
 
   const assetIdMap: Record<string, string> = {};
   for (const media of pkg.media) assetIdMap[media.asset.id] = createProjectId('asset');
@@ -248,8 +257,14 @@ export async function importProjectPackage(
   // private-cache write fails, the catalog and project logs remain untouched
   // rather than exposing a half-imported project to the user.
   for (const asset of verifiedAssets) await options.assetWriter!(asset);
+  // The asset writer may await external cache I/O. Recheck the ID immediately
+  // before staging so a competing import cannot make this one adopt its logs.
+  if (getCatalogProject(storage, id) !== undefined)
+    throw new Error(`Project “${id}” was created while this package import was being prepared.`);
+  assertImportTargetAvailable(storage, id);
+  const stagedStorage = new StagedBrowserKeyValueStore(storage);
   new EditorSession(
-    storage,
+    stagedStorage,
     timeline,
     visual,
     graph === undefined && artifacts === undefined && lookInstances === undefined
@@ -260,12 +275,29 @@ export async function importProjectPackage(
           ...(lookInstances === undefined ? {} : { lookInstances }),
         },
   );
-  upsertCatalogProject(storage, entry);
+  upsertCatalogProject(stagedStorage, entry);
+  stagedStorage.commit();
   return {
     entry,
     missingAssetIds,
     assetIdMap,
   };
+}
+
+function assertImportTargetAvailable(storage: BrowserKeyValueStore, projectId: string): void {
+  const projectStores = [
+    [TIMELINE_LOG_KEY, 'timeline'],
+    [VISUAL_LOG_KEY, 'visual document'],
+    [WORKFLOW_GRAPH_LOG_KEY, 'workflow graph'],
+    [CREATIVE_ARTIFACT_LOG_KEY, 'creative artifacts'],
+    [LOOK_INSTANCES_LOG_KEY, 'Look Instances'],
+  ] as const;
+  for (const [key, label] of projectStores) {
+    if (new BrowserProjectStore(storage, key, true).listProjectIds().includes(projectId))
+      throw new Error(
+        `Project storage already contains ${label} data for “${projectId}” without a catalog entry; recover it or choose a new project id before importing.`,
+      );
+  }
 }
 
 function assertImportedDocumentsValid(
@@ -303,6 +335,81 @@ function assertImportedDocumentsValid(
   ];
   const first = diagnostics[0];
   if (first !== undefined) throw new Error(`${first.document}.${first.path}: ${first.message}`);
+}
+
+/** Buffers a package's project-log and catalog writes until all validation succeeds. */
+class StagedBrowserKeyValueStore implements BrowserKeyValueStore {
+  readonly #originalValues = new Map<string, string | null>();
+  readonly #stagedValues = new Map<string, string | null>();
+
+  constructor(private readonly storage: BrowserKeyValueStore) {}
+
+  getItem(key: string): string | null {
+    if (this.#stagedValues.has(key)) return this.#stagedValues.get(key) ?? null;
+    return this.#readOriginal(key);
+  }
+
+  setItem(key: string, value: string): void {
+    this.#readOriginal(key);
+    this.#stagedValues.set(key, value);
+  }
+
+  removeItem(key: string): void {
+    this.#readOriginal(key);
+    this.#stagedValues.set(key, null);
+  }
+
+  commit(): void {
+    const pending = [...this.#stagedValues.entries()].filter(
+      ([key, value]) => this.#originalValues.get(key) !== value,
+    );
+    for (const [key] of pending) {
+      if (this.storage.getItem(key) !== this.#originalValues.get(key))
+        throw new Error(
+          `Project import storage changed while preparing key “${key}”; retry import.`,
+        );
+    }
+
+    const touched: string[] = [];
+    try {
+      for (const [key, value] of pending) {
+        touched.push(key);
+        this.#writeOriginal(key, value);
+      }
+    } catch (error) {
+      const rollbackFailures: string[] = [];
+      for (const key of touched.reverse()) {
+        try {
+          const original = this.#originalValues.get(key) ?? null;
+          if (this.storage.getItem(key) === original) continue;
+          this.#writeOriginal(key, original);
+        } catch {
+          rollbackFailures.push(key);
+        }
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      if (rollbackFailures.length > 0)
+        throw new Error(
+          `Project import storage commit failed (${detail}); rollback also failed for ${rollbackFailures.join(', ')}. Restore those original storage keys before retrying.`,
+        );
+      throw new Error(`Project import storage commit failed and was rolled back: ${detail}`);
+    }
+  }
+
+  #readOriginal(key: string): string | null {
+    if (!this.#originalValues.has(key)) this.#originalValues.set(key, this.storage.getItem(key));
+    return this.#originalValues.get(key) ?? null;
+  }
+
+  #writeOriginal(key: string, value: string | null): void {
+    if (value === null) {
+      if (this.storage.removeItem === undefined)
+        throw new Error(`storage adapter cannot remove newly created key “${key}” during rollback`);
+      this.storage.removeItem(key);
+    } else {
+      this.storage.setItem(key, value);
+    }
+  }
 }
 
 function requireTitle(title: string): string {
