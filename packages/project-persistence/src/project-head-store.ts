@@ -1,0 +1,347 @@
+/** Atomic SQLite head and idempotency-receipt storage for the desktop host. */
+import { createHash, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  validateArtifactContentRef,
+  validateArtifactProvenance,
+  validateCreativeArtifact,
+  validateJoyProjectV1,
+  validateLookInstancesDocument,
+  validateSpikeProject,
+  validateWorkflowGraph,
+} from '@joy-media/project-schema';
+import type { ProjectDocumentBundle } from './project-package.js';
+
+export interface ProjectHeadCommitRequest {
+  readonly projectId: string;
+  readonly requestKey: string;
+  /** Explicitly null for the first project head. */
+  readonly expectedRevision: string | null;
+  readonly bundle: ProjectDocumentBundle;
+  readonly policyDigest: string;
+  readonly operationDigest: string;
+}
+
+/** The receipt contains identities and revisions only, never project content. */
+export interface ProjectHeadReceipt {
+  readonly projectId: string;
+  readonly baseRevision: string | null;
+  readonly resultingRevision: string;
+}
+
+export interface ProjectHead {
+  readonly projectId: string;
+  readonly revision: string;
+  readonly bundle: ProjectDocumentBundle;
+}
+
+export class InvalidProjectHeadInputError extends Error {
+  readonly code = 'PROJECT_HEAD_INVALID_INPUT';
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidProjectHeadInputError';
+  }
+}
+
+export class ProjectHeadRequestConflictError extends Error {
+  readonly code = 'PROJECT_HEAD_REQUEST_CONFLICT';
+  constructor() {
+    super('The request key is already bound to different project input.');
+    this.name = 'ProjectHeadRequestConflictError';
+  }
+}
+
+export class StaleProjectHeadError extends Error {
+  readonly code = 'PROJECT_HEAD_STALE';
+  constructor(readonly currentRevision: string | null) {
+    super('The expected project head is stale.');
+    this.name = 'StaleProjectHeadError';
+  }
+}
+
+interface ReceiptRow {
+  readonly project_id: string;
+  readonly request_key_digest: string;
+  readonly base_revision: string | null;
+  readonly input_digest: string;
+  readonly policy_digest_hash: string;
+  readonly operation_digest_hash: string;
+  readonly resulting_revision: string;
+}
+
+interface HeadRow {
+  readonly project_id: string;
+  readonly revision: string;
+  readonly bundle_json: string;
+}
+
+/**
+ * Desktop-only atomic project head primitive. Request content identity is the
+ * SHA-256 of the exact UTF-8 bytes emitted by JSON.stringify(bundle); replay
+ * also compares the base revision and both supplied policy/operation digests.
+ */
+export class SqliteProjectHeadStore {
+  private readonly db: DatabaseSync;
+
+  constructor(filePath: string) {
+    this.db = new DatabaseSync(filePath);
+    this.db.exec('PRAGMA busy_timeout = 5000');
+    this.db.exec('PRAGMA journal_mode = WAL');
+    this.db.exec('PRAGMA foreign_keys = ON');
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_heads (
+      project_id TEXT PRIMARY KEY NOT NULL,
+      revision TEXT NOT NULL,
+      bundle_json TEXT NOT NULL
+    )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_receipts (
+      project_id TEXT NOT NULL,
+      request_key_digest TEXT NOT NULL,
+      base_revision TEXT,
+      input_digest TEXT NOT NULL,
+      policy_digest_hash TEXT NOT NULL,
+      operation_digest_hash TEXT NOT NULL,
+      resulting_revision TEXT NOT NULL,
+      PRIMARY KEY (project_id, request_key_digest)
+    )`);
+  }
+
+  commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
+    const { serializedBundle, inputDigest } = validateRequest(request);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const previous = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                  operation_digest_hash, resulting_revision
+           FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+      if (previous !== undefined) {
+        if (
+          previous.base_revision !== request.expectedRevision ||
+          previous.input_digest !== inputDigest ||
+          previous.policy_digest_hash !== hash(request.policyDigest) ||
+          previous.operation_digest_hash !== hash(request.operationDigest)
+        ) {
+          throw new ProjectHeadRequestConflictError();
+        }
+        this.db.exec('COMMIT');
+        return receiptFromRow(previous);
+      }
+
+      const head = this.db
+        .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+        .get(request.projectId) as unknown as HeadRow | undefined;
+      const currentRevision = head?.revision ?? null;
+      if (currentRevision !== request.expectedRevision) {
+        throw new StaleProjectHeadError(currentRevision);
+      }
+
+      const resultingRevision = `revision-${randomUUID()}`;
+      if (head === undefined) {
+        this.db
+          .prepare('INSERT INTO project_heads (project_id, revision, bundle_json) VALUES (?, ?, ?)')
+          .run(request.projectId, resultingRevision, serializedBundle);
+      } else {
+        this.db
+          .prepare('UPDATE project_heads SET revision = ?, bundle_json = ? WHERE project_id = ?')
+          .run(resultingRevision, serializedBundle, request.projectId);
+      }
+      this.db
+        .prepare(
+          `INSERT INTO project_head_receipts
+             (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+              operation_digest_hash, resulting_revision)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          request.projectId,
+          hash(request.requestKey),
+          request.expectedRevision,
+          inputDigest,
+          hash(request.policyDigest),
+          hash(request.operationDigest),
+          resultingRevision,
+        );
+      this.db.exec('COMMIT');
+      return {
+        projectId: request.projectId,
+        baseRevision: request.expectedRevision,
+        resultingRevision,
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  readHead(projectId: string): ProjectHead | undefined {
+    validateProjectId(projectId);
+    const row = this.db
+      .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+      .get(projectId) as unknown as HeadRow | undefined;
+    if (row === undefined) return undefined;
+    return {
+      projectId: row.project_id,
+      revision: row.revision,
+      bundle: JSON.parse(row.bundle_json) as ProjectDocumentBundle,
+    };
+  }
+
+  readReceipt(projectId: string, requestKey: string): ProjectHeadReceipt | undefined {
+    validateProjectId(projectId);
+    validateBoundedString(requestKey, 'requestKey', 256);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                operation_digest_hash, resulting_revision
+         FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+      )
+      .get(projectId, hash(requestKey)) as unknown as ReceiptRow | undefined;
+    return row === undefined ? undefined : receiptFromRow(row);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+}
+
+function validateRequest(request: ProjectHeadCommitRequest): {
+  readonly serializedBundle: string;
+  readonly inputDigest: string;
+} {
+  if (typeof request !== 'object' || request === null) {
+    throw new InvalidProjectHeadInputError('Commit request must be an object.');
+  }
+  validateProjectId(request.projectId);
+  validateBoundedString(request.requestKey, 'requestKey', 256);
+  if (
+    request.expectedRevision !== null &&
+    (typeof request.expectedRevision !== 'string' || request.expectedRevision.length === 0)
+  ) {
+    throw new InvalidProjectHeadInputError(
+      'expectedRevision must be null or a non-empty revision.',
+    );
+  }
+  validateBoundedString(request.policyDigest, 'policyDigest', 256);
+  validateBoundedString(request.operationDigest, 'operationDigest', 256);
+
+  let serializedBundle: string;
+  try {
+    serializedBundle = JSON.stringify(request.bundle);
+  } catch {
+    throw new InvalidProjectHeadInputError('Project bundle must be JSON serializable.');
+  }
+  if (serializedBundle === undefined) {
+    throw new InvalidProjectHeadInputError('Project bundle must be a JSON object.');
+  }
+  let diagnostics: readonly string[];
+  try {
+    diagnostics = validateBundle(JSON.parse(serializedBundle) as unknown);
+  } catch {
+    throw new InvalidProjectHeadInputError('Project bundle could not be validated.');
+  }
+  if (diagnostics.length > 0) {
+    throw new InvalidProjectHeadInputError(`Invalid project bundle: ${diagnostics[0]}`);
+  }
+  const inputDigest = createHash('sha256').update(serializedBundle, 'utf8').digest('hex');
+  return { serializedBundle, inputDigest };
+}
+
+function validateBundle(value: unknown): readonly string[] {
+  if (!isRecord(value)) return ['bundle must be an object'];
+  const diagnostics: string[] = [];
+  const timeline = value.timeline;
+  const visual = value.visual;
+  const lookInstances = value.lookInstances;
+  if (!isRecord(timeline) || typeof timeline.id !== 'string' || timeline.id.length === 0) {
+    diagnostics.push('timeline document is missing or has no embedded id');
+  } else diagnostics.push(...validateSpikeProject(timeline as never).map((item) => item.message));
+  diagnostics.push(...validateJoyProjectV1(visual).map((item) => item.message));
+  diagnostics.push(...validateLookInstancesDocument(lookInstances).map((item) => item.message));
+  if (value.graph !== undefined) {
+    diagnostics.push(...validateWorkflowGraph(value.graph, 'graph').map((item) => item.message));
+  }
+  if (value.artifacts !== undefined) diagnostics.push(...validateArtifactStore(value.artifacts));
+  return diagnostics;
+}
+
+function validateArtifactStore(value: unknown): readonly string[] {
+  if (!isRecord(value) || !isRecord(value.artifacts) || !isRecord(value.versions)) {
+    return ['artifacts document must contain artifacts and versions maps'];
+  }
+  const diagnostics: string[] = [];
+  for (const [id, artifact] of Object.entries(value.artifacts)) {
+    if (!isRecord(artifact) || artifact.id !== id) {
+      diagnostics.push(`artifact ${id} must be keyed by its id`);
+      continue;
+    }
+    diagnostics.push(
+      ...validateCreativeArtifact(artifact, `artifacts.${id}`).map((item) => item.message),
+    );
+  }
+  for (const [artifactId, versions] of Object.entries(value.versions)) {
+    if (!Array.isArray(versions)) {
+      diagnostics.push(`versions.${artifactId} must be an array`);
+      continue;
+    }
+    for (const version of versions) {
+      if (
+        !isRecord(version) ||
+        version.artifactId !== artifactId ||
+        typeof version.id !== 'string' ||
+        version.id.length === 0 ||
+        !Number.isInteger(version.revision) ||
+        (version.revision as number) < 0 ||
+        typeof version.createdAt !== 'string'
+      ) {
+        diagnostics.push(`versions.${artifactId} contains an invalid version`);
+        continue;
+      }
+      diagnostics.push(
+        ...validateArtifactContentRef(version.contentRef, `versions.${artifactId}.contentRef`).map(
+          (item) => item.message,
+        ),
+        ...validateArtifactProvenance(version.provenance, `versions.${artifactId}.provenance`).map(
+          (item) => item.message,
+        ),
+      );
+    }
+  }
+  return diagnostics;
+}
+
+function receiptFromRow(row: ReceiptRow): ProjectHeadReceipt {
+  return {
+    projectId: row.project_id,
+    baseRevision: row.base_revision,
+    resultingRevision: row.resulting_revision,
+  };
+}
+
+function hash(value: string): string {
+  return createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function validateProjectId(projectId: unknown): asserts projectId is string {
+  validateBoundedString(projectId, 'projectId', 256);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/.test(projectId)) {
+    throw new InvalidProjectHeadInputError('projectId must be an opaque catalog identifier.');
+  }
+}
+
+function validateBoundedString(
+  value: unknown,
+  name: string,
+  maxLength: number,
+): asserts value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
+    throw new InvalidProjectHeadInputError(
+      `${name} must be a non-empty string of at most ${maxLength} characters.`,
+    );
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}

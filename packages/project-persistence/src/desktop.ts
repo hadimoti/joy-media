@@ -2,3 +2,14 @@
 
 export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
+export {
+  InvalidProjectHeadInputError,
+  ProjectHeadRequestConflictError,
+  SqliteProjectHeadStore,
+  StaleProjectHeadError,
+} from './project-head-store.js';
+export type {
+  ProjectHead,
+  ProjectHeadCommitRequest,
+  ProjectHeadReceipt,
+} from './project-head-store.js';

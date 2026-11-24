@@ -1,0 +1,235 @@
+import { describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  CreativeArtifactV2,
+  LookInstancesDocument,
+  WorkflowGraphV2,
+} from '@joy-media/project-schema';
+import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
+import type { ProjectDocumentBundle } from './project-package.js';
+import {
+  InvalidProjectHeadInputError,
+  ProjectHeadRequestConflictError,
+  SqliteProjectHeadStore,
+  StaleProjectHeadError,
+} from './project-head-store.js';
+
+function bundle(title = 'Initial'): ProjectDocumentBundle {
+  const timeline = { ...emptySpikeProject(), id: 'embedded-timeline-id' };
+  const visual = { ...createLegacyAnimationFixture(), id: 'embedded-visual-id', title };
+  const artifact: CreativeArtifactV2 = {
+    id: 'script-a',
+    kind: 'script',
+    schemaVersion: 1,
+    revision: 1,
+    label: 'Opening line',
+    contentRef: { type: 'inline', value: title },
+    binding: { type: 'none' },
+    provenance: {
+      sourceArtifactIds: [],
+      inputHashes: [],
+      createdBy: { type: 'human', id: 'test' },
+    },
+    createdAt: '2026-11-24T00:00:00.000Z',
+    updatedAt: '2026-11-24T00:00:00.000Z',
+  };
+  const graph: WorkflowGraphV2 = {
+    schemaVersion: 1,
+    nodes: [
+      {
+        id: 'trim-a',
+        type: 'transform.trim',
+        schemaVersion: 1,
+        label: 'Trim opening',
+        inputs: [],
+        outputs: [],
+        config: {},
+        executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+      },
+    ],
+    edges: [],
+  };
+  const lookInstances: LookInstancesDocument = {
+    id: 'embedded-looks-id',
+    schemaVersion: 1,
+    instances: {
+      'look-a': {
+        id: 'look-a',
+        definitionId: 'editorial-clean',
+        definitionVersion: 1,
+        compositionId: 'root',
+        entityBindings: { headline: 'title-a' },
+        controlValues: { energy: 0.5 },
+        overriddenBindingIds: [],
+        createdEntityIds: ['title-a'],
+      },
+    },
+  };
+  return {
+    timeline,
+    visual,
+    graph,
+    artifacts: {
+      artifacts: { [artifact.id]: artifact },
+      versions: {
+        [artifact.id]: [
+          {
+            id: 'script-a-version-0',
+            artifactId: artifact.id,
+            revision: 0,
+            contentRef: { type: 'inline', value: 'Earlier line' },
+            provenance: artifact.provenance,
+            createdAt: '2026-11-23T00:00:00.000Z',
+          },
+        ],
+      },
+    },
+    lookInstances,
+  };
+}
+
+function request(
+  projectId: string,
+  bundleValue: ProjectDocumentBundle,
+  requestKey: string,
+  expectedRevision: string | null,
+) {
+  return {
+    projectId,
+    bundle: bundleValue,
+    requestKey,
+    expectedRevision,
+    policyDigest: 'policy-sha256',
+    operationDigest: 'operation-sha256',
+  };
+}
+
+describe('SqliteProjectHeadStore', () => {
+  it('reopens a complete bundle and replays the original receipt without mutation', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-')), 'head.sqlite3');
+    const first = new SqliteProjectHeadStore(filePath);
+    const initial = bundle();
+    const receipt1 = first.commit(request('catalog-a', initial, 'request-one', null));
+    const receipt2 = first.commit(
+      request('catalog-a', bundle('Later'), 'request-two', receipt1.resultingRevision),
+    );
+
+    expect(first.commit(request('catalog-a', initial, 'request-one', null))).toEqual(receipt1);
+    expect(first.readHead('catalog-a')).toMatchObject({
+      revision: receipt2.resultingRevision,
+      bundle: bundle('Later'),
+    });
+    first.close();
+
+    const reopened = new SqliteProjectHeadStore(filePath);
+    expect(reopened.readHead('catalog-a')).toEqual({
+      projectId: 'catalog-a',
+      revision: receipt2.resultingRevision,
+      bundle: bundle('Later'),
+    });
+    expect(reopened.readReceipt('catalog-a', 'request-one')).toEqual(receipt1);
+    reopened.close();
+  });
+
+  it('rejects reuse of a project request key with changed input', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    store.commit(request('catalog-a', bundle(), 'request-one', null));
+
+    expect(() =>
+      store.commit(request('catalog-a', bundle('Changed'), 'request-one', null)),
+    ).toThrow(ProjectHeadRequestConflictError);
+    expect(() =>
+      store.commit({
+        ...request('catalog-a', bundle(), 'request-one', null),
+        policyDigest: 'different-policy',
+      }),
+    ).toThrow(ProjectHeadRequestConflictError);
+    expect(() =>
+      store.commit({
+        ...request('catalog-a', bundle(), 'request-one', null),
+        operationDigest: 'different-operation',
+      }),
+    ).toThrow(ProjectHeadRequestConflictError);
+    store.close();
+  });
+
+  it('serializes competing stores and reports the winning head to a stale writer', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-race-')), 'head.sqlite3');
+    const first = new SqliteProjectHeadStore(filePath);
+    const second = new SqliteProjectHeadStore(filePath);
+    const initialReceipt = first.commit(request('catalog-a', bundle(), 'initial', null));
+    const winner = first.commit(
+      request('catalog-a', bundle('Winner'), 'winner', initialReceipt.resultingRevision),
+    );
+
+    let staleError: unknown;
+    try {
+      second.commit(
+        request('catalog-a', bundle('Loser'), 'loser', initialReceipt.resultingRevision),
+      );
+    } catch (error) {
+      staleError = error;
+    }
+    expect(staleError).toBeInstanceOf(StaleProjectHeadError);
+    expect(staleError).toMatchObject({ currentRevision: winner.resultingRevision });
+    expect(second.readHead('catalog-a')?.revision).toBe(winner.resultingRevision);
+    first.close();
+    second.close();
+  });
+
+  it('keeps a catalog project identity distinct from embedded document IDs and isolates scope', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    const receiptA = store.commit(request('catalog-a', bundle(), 'same-key', null));
+    const receiptB = store.commit(request('catalog-b', bundle('Other'), 'same-key', null));
+
+    expect(receiptA.resultingRevision).not.toBe(receiptB.resultingRevision);
+    expect(store.readHead('catalog-a')?.bundle.timeline.id).toBe('embedded-timeline-id');
+    expect(store.readHead('catalog-a')?.bundle.visual.id).toBe('embedded-visual-id');
+    expect(store.readReceipt('catalog-b', 'same-key')).toEqual(receiptB);
+    store.close();
+  });
+
+  it('rolls back the head update when inserting the receipt fails', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-rollback-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    const first = store.commit(request('catalog-a', bundle(), 'first', null));
+    const fault = new DatabaseSync(filePath);
+    fault.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON project_head_receipts
+      WHEN 1
+      BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END`);
+
+    expect(() =>
+      store.commit(
+        request('catalog-a', bundle('Must Roll Back'), 'fault', first.resultingRevision),
+      ),
+    ).toThrow('injected receipt fault');
+    expect(store.readHead('catalog-a')).toMatchObject({
+      revision: first.resultingRevision,
+      bundle: bundle(),
+    });
+    expect(store.readReceipt('catalog-a', 'fault')).toBeUndefined();
+    fault.close();
+    store.close();
+  });
+
+  it('rejects invalid targets and bundles without writing either table', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    expect(() => store.commit(request('', bundle(), 'bad-target', null))).toThrow(
+      InvalidProjectHeadInputError,
+    );
+    expect(() =>
+      store.commit(request('C:\\Users\\private', bundle(), 'path-target', null)),
+    ).toThrow(InvalidProjectHeadInputError);
+    expect(() =>
+      store.commit(
+        request('catalog-a', { ...bundle(), timeline: {} } as never, 'bad-bundle', null),
+      ),
+    ).toThrow(InvalidProjectHeadInputError);
+    expect(store.readHead('catalog-a')).toBeUndefined();
+    expect(store.readReceipt('catalog-a', 'bad-bundle')).toBeUndefined();
+    store.close();
+  });
+});
