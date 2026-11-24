@@ -238,14 +238,29 @@ import {
 } from './joy-agent/prepared-change-store.js';
 import {
   applyPreparedJoyCodeChange,
+  getDurableReceiptForPreparedChange,
   type PreparedJoyCodeApplyOutcome,
 } from './joy-agent/prepared-apply-outcome.js';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { canonicalJson } from '@joy-media/workflow-engine';
+import type { createDesktopJoyCodeNativeApprovalHost } from './desktop-joy-code-native-approval-host.js';
 import { inferJoyAgentTaskKind, targetForJoyAgentTask } from './agent-ui-targets.js';
 import type { JoyCodeJobState, JoyCodeMessagePart } from './joy-code-history.js';
 
 /** Every edit this panel commits is attributed to the built-in JOY engine. */
 const AGENT_ACTOR: AgentActor = { type: 'agent', id: 'joy-agent' };
 const THINKING_REVEAL_MS = 320;
+
+export interface AgentPanelNativeApproval {
+  readonly host: ReturnType<typeof createDesktopJoyCodeNativeApprovalHost>;
+  readonly catalogProjectId: string;
+  readonly observedRevision: string;
+  readonly beginApprovedWrite: () => (() => void) | undefined;
+  readonly acceptProjectedHead: (
+    bundle: ProjectDocumentBundle,
+    revision: string,
+  ) => Promise<boolean>;
+}
 const MAX_COMPOSER_PROMPT_CHARS = 8_000;
 const CREDENTIAL_LIKE_PROMPT =
   /(?:bearer\s+[A-Za-z0-9._~-]{16,}|(?:api[_-]?key|secret|token)\s*[:=]\s*\S{12,}|sk-[A-Za-z0-9_-]{20,})/i;
@@ -639,6 +654,8 @@ export function AgentPanel({
   loadProjectAssetBlob,
   storage,
   migrateNativeSession,
+  nativeApprovalRequired,
+  nativeApproval,
   onOpenSettings,
   generatedMedia,
   generationAdapter,
@@ -686,6 +703,8 @@ export function AgentPanel({
   /** Writer-fenced browser persistence owned by the writable editor root. */
   readonly storage: ProjectWriterStorage;
   readonly migrateNativeSession?: (editorProjectId: string, signal: AbortSignal) => Promise<void>;
+  readonly nativeApprovalRequired?: boolean;
+  readonly nativeApproval?: AgentPanelNativeApproval;
   readonly onOpenSettings?: () => void;
   /**
    * Picture and video messages: the bytes reader (by job id, never by path) and
@@ -1644,6 +1663,65 @@ export function AgentPanel({
     modelView !== undefined &&
     runLifecycle.run?.scope.runId === sourceRunIdForPreparedPlan(modelView.planId) &&
     runLifecycle.run.state === 'awaiting-approval';
+  const candidateId = modelView?.changeSetId;
+  const candidateBrowserRevision = modelView?.baseRevision;
+  const nativeHost = nativeApproval?.host;
+  const observedNativeRevision = nativeApproval?.observedRevision;
+  const mountedForNativeApproval = useRef(true);
+  const [nativeApprovalBase, setNativeApprovalBase] = useState<{
+    readonly changeSetId: string;
+    readonly browserRevision: string;
+    readonly nativeRevision: string;
+    readonly observedRevision: string;
+  }>();
+  useEffect(() => {
+    mountedForNativeApproval.current = true;
+    return () => {
+      mountedForNativeApproval.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (
+      nativeHost === undefined ||
+      candidateId === undefined ||
+      candidateBrowserRevision === undefined ||
+      observedNativeRevision === undefined
+    )
+      return;
+    let active = true;
+    const isCurrent = () =>
+      active &&
+      mountedForNativeApproval.current &&
+      modelChangeSetIdRef.current === candidateId &&
+      session.projectRevisionId === candidateBrowserRevision;
+    void nativeHost
+      .captureBase(candidateBrowserRevision, isCurrent)
+      .then((resolved) => {
+        if (
+          resolved.kind === 'captured' &&
+          resolved.capture.nativeRevision === observedNativeRevision &&
+          isCurrent()
+        ) {
+          setNativeApprovalBase({
+            changeSetId: candidateId,
+            browserRevision: resolved.capture.browserRevision,
+            nativeRevision: resolved.capture.nativeRevision,
+            observedRevision: observedNativeRevision,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [candidateBrowserRevision, candidateId, nativeHost, observedNativeRevision, session]);
+  const canApproveModelDraft =
+    modelAwaitingApproval &&
+    (!nativeApprovalRequired ||
+      (nativeApproval !== undefined &&
+        nativeApprovalBase?.changeSetId === candidateId &&
+        nativeApprovalBase?.browserRevision === candidateBrowserRevision &&
+        nativeApprovalBase?.observedRevision === observedNativeRevision));
 
   function currentPreparedAuthority(hostRunId: string): PreparedChangeAuthority {
     return {
@@ -4011,10 +4089,10 @@ export function AgentPanel({
     agentPresenceStore?.clear();
   }
 
-  function applyModelDraft() {
+  async function applyModelDraft() {
     const changeSetId = modelChangeSetIdRef.current;
     const prepared = changeSetId === undefined ? undefined : preparedChanges.getView(changeSetId);
-    if (changeSetId === undefined || prepared === undefined || !modelAwaitingApproval) return;
+    if (changeSetId === undefined || prepared === undefined || !canApproveModelDraft) return;
     const sourceRunId = sourceRunIdForPreparedPlan(prepared.planId);
     const lifecycleRecord = runController.getSnapshot().run;
     const lifecycleRun =
@@ -4022,22 +4100,139 @@ export function AgentPanel({
         ? { runId: lifecycleRecord.scope.runId, epoch: lifecycleRecord.scope.epoch }
         : undefined;
     if (lifecycleRun === undefined) return;
+    const releaseApprovedWrite = nativeApprovalRequired
+      ? nativeApproval?.beginApprovedWrite()
+      : undefined;
+    if (nativeApprovalRequired && releaseApprovedWrite === undefined) {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'The saved project is busy. Wait for it to finish saving, then apply the preview again.',
+      );
+      return;
+    }
     const commitAccepted = acceptRunLifecycle(lifecycleRun, 'committing', {
       display: 'JOY is applying the approved edit.',
     });
-    if (commitAccepted?.accepted !== true) return;
+    if (commitAccepted?.accepted !== true) {
+      releaseApprovedWrite?.();
+      return;
+    }
     setAgentPhase('applying');
     let outcome: PreparedJoyCodeApplyOutcome;
     try {
       const authority = currentPreparedAuthority(prepared.hostRunId);
-      outcome = applyPreparedJoyCodeChange({
-        session,
-        preparedChanges,
-        prepared,
-        authority,
-        runner: modelRunnerRef.current,
-      });
+      if (nativeApprovalRequired) {
+        if (nativeApproval === undefined || nativeApprovalBase === undefined) return;
+        const { host } = nativeApproval;
+        const policy = canonicalJson(authority.policy);
+        const isRunCurrent = () => {
+          const live = runController.getSnapshot().run;
+          return (
+            mountedForNativeApproval.current &&
+            modelChangeSetIdRef.current === changeSetId &&
+            preparedScopeRef.current.session === session &&
+            preparedScopeRef.current.epoch === authority.sessionEpoch &&
+            live?.scope.runId === lifecycleRun.runId &&
+            live.scope.epoch === lifecycleRun.epoch &&
+            live.state === 'committing'
+          );
+        };
+        const canDispatch = () =>
+          isRunCurrent() &&
+          session.projectRevisionId === authority.revision &&
+          canonicalJson(latestSettingsRef.current) === policy;
+        const recordNativeOutcome = (display: string) => {
+          if (!isRunCurrent()) return;
+          acceptRunLifecycle(lifecycleRun, 'failed', { display });
+          discardPreparedModelChange(sourceRunId);
+          if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
+          void joyAgentEngineClient?.cancel(sourceRunId);
+          finishRecipeInvocation(sourceRunId);
+          setAgentPhase('failed');
+          appendMessage(activeThread.id, 'assistant', display);
+        };
+        const { commitApprovedJoyCodeNativeEdit } =
+          await import('./joy-code-native-edit-coordinator.js');
+        if (!canDispatch()) {
+          recordNativeOutcome('The active review changed. Review a fresh preview before applying.');
+          return;
+        }
+        const approval = preparedChanges.approve(prepared.changeSetId, authority);
+        const committed = await commitApprovedJoyCodeNativeEdit({
+          runner: modelRunnerRef.current,
+          session,
+          preparedChanges,
+          approval,
+          authority,
+          nativeProjectId: nativeApproval.catalogProjectId,
+          nativeBaseRevision: nativeApprovalBase.nativeRevision,
+          isCurrent: canDispatch,
+          assertNativeBinding: (source, native, bundle) =>
+            host.assertNativeBinding(source, native, bundle),
+          submit: (request) => host.submit(request, canDispatch),
+          confirmCurrentNativeHead: (receipt) => host.confirmCurrentNativeHead(receipt),
+        });
+        if (committed.kind === 'applied') {
+          const accepted = await nativeApproval.acceptProjectedHead(
+            committed.request.bundle,
+            committed.receipt.resultingRevision,
+          );
+          if (!accepted) {
+            recordNativeOutcome(
+              `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
+            );
+            return;
+          }
+          if (!isRunCurrent()) return;
+          outcome = { result: committed.browser, recoveredFromReceipt: false };
+        } else if (committed.kind === 'replayed') {
+          if (!isRunCurrent()) return;
+          const receipt = getDurableReceiptForPreparedChange(session, prepared);
+          if (receipt === undefined)
+            throw new Error('JOY_CODE_VERIFICATION_FAILED: missing durable receipt');
+          outcome = {
+            result: { applied: false, replayed: true, revisionId: committed.revisionId, receipt },
+            recoveredFromReceipt: false,
+          };
+        } else {
+          if (committed.kind === 'projection-pending') {
+            recordNativeOutcome(
+              `The approved edit was saved as revision ${committed.receipt.resultingRevision}. Reopen the project to recover the updated draft.`,
+            );
+          } else if (committed.kind === 'not-committed' && committed.result.kind === 'stale') {
+            recordNativeOutcome(
+              'The saved revision changed. Reopen the project to review a fresh preview.',
+            );
+          } else if (
+            committed.kind === 'cancelled' ||
+            (committed.kind === 'not-committed' && committed.result.kind === 'cancelled')
+          ) {
+            recordNativeOutcome(
+              'The active review changed. Review a fresh preview before applying.',
+            );
+          } else {
+            recordNativeOutcome(
+              'The approved save could not be confirmed. Reopen the project to check the saved receipt.',
+            );
+          }
+          return;
+        }
+      } else {
+        outcome = applyPreparedJoyCodeChange({
+          session,
+          preparedChanges,
+          prepared,
+          authority,
+          runner: modelRunnerRef.current,
+        });
+      }
     } catch (error) {
+      if (
+        nativeApprovalRequired &&
+        (!mountedForNativeApproval.current || modelChangeSetIdRef.current !== changeSetId)
+      )
+        return;
       if (isTerminalPreparedChangeError(error)) {
         discardPreparedModelChange(sourceRunId);
         if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
@@ -4049,6 +4244,8 @@ export function AgentPanel({
       setAgentPhase('failed');
       appendFailure(activeThread.id, joyCodeKeyForThrown(error), joyCodeCodeOfThrown(error));
       return;
+    } finally {
+      releaseApprovedWrite?.();
     }
     const applied = outcome.result;
     // Derive the next-turn targets from the host's verified receipt and the
@@ -4894,12 +5091,16 @@ export function AgentPanel({
                     <button
                       type="button"
                       className="is-primary"
-                      onClick={applyModelDraft}
-                      disabled={!modelAwaitingApproval}
+                      onClick={() => {
+                        void applyModelDraft();
+                      }}
+                      disabled={!canApproveModelDraft}
                       title={
-                        modelAwaitingApproval
+                        canApproveModelDraft
                           ? undefined
-                          : 'Waiting for the live preview and approval state'
+                          : modelAwaitingApproval
+                            ? 'Waiting to verify the saved project revision'
+                            : 'Waiting for the live preview and approval state'
                       }
                     >
                       <CheckIcon /> Approve &amp; apply

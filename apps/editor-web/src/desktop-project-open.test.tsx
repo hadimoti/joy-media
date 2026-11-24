@@ -112,7 +112,10 @@ describe('Desktop project open adoption', () => {
         bundle: nativeBundle,
         localState: 'matched',
       })),
-      save: vi.fn(async () => ({ kind: 'saved', revision: 'rev-3' })),
+      save: vi
+        .fn()
+        .mockResolvedValueOnce({ kind: 'saved', revision: 'rev-3' })
+        .mockResolvedValueOnce({ kind: 'saved', revision: 'rev-approved' }),
       confirmProjectedHead: vi.fn(async () => true),
       cancel: vi.fn(),
     } as unknown as ProjectHeadLifecycle;
@@ -175,7 +178,16 @@ describe('Desktop project open adoption', () => {
       throw new Error('missing test draft');
     const confirmedBundle = reopened.draft.bundle;
     await act(async () => {
+      expect(await saveStatus?.acceptProjectedHead(confirmedBundle, 'rev-approved')).toBe(false);
+      const release = saveStatus?.beginApprovedWrite();
+      expect(release).toBeTypeOf('function');
+      expect(saveStatus?.beginApprovedWrite()).toBeUndefined();
+      saveStatus?.requestSave();
+      expect(verify.save).toHaveBeenCalledOnce();
       expect(await saveStatus?.acceptProjectedHead(confirmedBundle, 'rev-approved')).toBe(true);
+      expect(verify.save).toHaveBeenCalledOnce();
+      release?.();
+      release?.();
     });
     expect(saveStatus.confirmedRevision).toBe('rev-approved');
     expect(verify.confirmProjectedHead).toHaveBeenCalledWith(
@@ -183,7 +195,7 @@ describe('Desktop project open adoption', () => {
       'rev-approved',
       expect.any(Function),
     );
-    expect(verify.save).toHaveBeenCalledOnce();
+    expect(verify.save).toHaveBeenCalledTimes(2);
     expect([
       storage.getItem(TIMELINE_PROJECT_LOG_KEY),
       storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY),

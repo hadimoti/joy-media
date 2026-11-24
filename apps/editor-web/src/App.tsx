@@ -445,6 +445,7 @@ import {
   AgentPanel,
   type AgentPanelCommand,
   type AgentPanelCommandType,
+  type AgentPanelNativeApproval,
   type JoyAgentAttachedAsset,
 } from './AgentPanel.js';
 import { openJoyCodeOpfsAssetCache } from './joycode-opfs-assets.js';
@@ -1992,6 +1993,74 @@ function EditorWorkspace({
   useEffect(() => {
     requestNativeSave?.();
   }, [requestNativeSave, session.projectRevisionId]);
+  const nativeApprovalRequired = nativeSave !== undefined;
+  const [nativeApprovalHost, setNativeApprovalHost] = useState<AgentPanelNativeApproval['host']>();
+  useEffect(() => {
+    const bridge = window.joyDesktop;
+    if (
+      !nativeApprovalRequired ||
+      !bridge?.channels?.includes('desktop.media.project.head.commit-approved') ||
+      !bridge.channels.includes('desktop.media.project.head.receipt') ||
+      !bridge.channels.includes('desktop.media.project.head.retire-approved')
+    )
+      return;
+    const entry = getCatalogProject(storage, projectId);
+    if (entry === undefined) return;
+    let active = true;
+    const isCurrent = () => {
+      writer.assertActive();
+      return (
+        active &&
+        session.timelineProject.id === entry.timelineProjectId &&
+        session.visualProject.id === entry.visualProjectId
+      );
+    };
+    void Promise.all([
+      import('./desktop-joy-code-native-approval-host.js'),
+      import('./project-head-client.js'),
+      import('./native-approved-project-head-client.js'),
+    ])
+      .then(async ([hosts, scopes, clients]) => {
+        if (!isCurrent()) return;
+        const heads = new scopes.ProjectHeadClient({
+          transport: scopes.createDesktopProjectHeadTransport(bridge),
+          store: new scopes.IndexedDbPendingProjectHeadStore(),
+        });
+        const approved = clients.createDesktopNativeApprovedProjectHeadClient(bridge);
+        setNativeApprovalHost(
+          hosts.createDesktopJoyCodeNativeApprovalHost({
+            entry,
+            session,
+            writer,
+            native: {
+              get: (id) => heads.get(id),
+              submit: (request, canDispatch) => approved.submit(request, canDispatch),
+              reconcile: (id, canRead) => approved.reconcile(id, canRead),
+            },
+          }),
+        );
+
+        // The pending request predates this mount and may already be committed. Check
+        // its exact receipt before any new review captures this mount's current head.
+        const recovery = await approved.reconcile(projectId, isCurrent);
+        if (!isCurrent()) return;
+        if (recovery.kind === 'needs-approval') {
+          showToast(
+            'A Joy Code edit still needs confirmation. Review a fresh preview to apply it.',
+            'info',
+          );
+        } else if (recovery.kind === 'request-conflict' || recovery.kind === 'unresolved') {
+          showToast(
+            'Could not confirm the previous Joy Code approval. Reopen the project to check again.',
+            'info',
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [nativeApprovalRequired, projectId, session, showToast, storage, writer]);
   const migrateNativeJoyCodeSession = useCallback(
     async (editorProjectId: string, signal: AbortSignal) => {
       const bridge = window.joyDesktop;
@@ -8039,7 +8108,21 @@ function EditorWorkspace({
           storage={context.storage}
           {...(nativeSave === undefined
             ? {}
-            : { migrateNativeSession: migrateNativeJoyCodeSession })}
+            : {
+                migrateNativeSession: migrateNativeJoyCodeSession,
+                nativeApprovalRequired,
+                ...(nativeApprovalHost === undefined
+                  ? {}
+                  : {
+                      nativeApproval: {
+                        host: nativeApprovalHost,
+                        catalogProjectId: projectId,
+                        observedRevision: nativeSave.confirmedRevision,
+                        beginApprovedWrite: nativeSave.beginApprovedWrite,
+                        acceptProjectedHead: nativeSave.acceptProjectedHead,
+                      },
+                    }),
+              })}
           loadProjectAssetBlob={context.loadProjectAssetBlob}
           project={context.timelineProject}
           selectedClipIds={state.selectedIds}

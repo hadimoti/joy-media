@@ -22,6 +22,7 @@ type OpenState =
       readonly kind: 'native';
       readonly requestSave: () => void;
       readonly confirmedRevision: string;
+      readonly beginApprovedWrite: () => (() => void) | undefined;
       readonly acceptProjectedHead: (
         bundle: ProjectDocumentBundle,
         revision: string,
@@ -39,6 +40,7 @@ type OpenState =
 export interface DesktopProjectSaveStatus {
   readonly requestSave: () => void;
   readonly confirmedRevision: string;
+  readonly beginApprovedWrite: () => (() => void) | undefined;
   readonly acceptProjectedHead: (
     bundle: ProjectDocumentBundle,
     revision: string,
@@ -183,6 +185,7 @@ export function DesktopProjectOpenGate({
           let queued = false;
           let saving = false;
           let reconciling = false;
+          let approvedWrite = false;
           let stopped = false;
           const reportFailure = (message: string) => {
             if (!isWriterCurrent()) return;
@@ -199,7 +202,7 @@ export function DesktopProjectOpenGate({
             );
           };
           const drain = async () => {
-            if (saving || reconciling || stopped) return;
+            if (saving || reconciling || approvedWrite || stopped) return;
             saving = true;
             try {
               while (queued && isWriterCurrent()) {
@@ -235,8 +238,21 @@ export function DesktopProjectOpenGate({
               queued = true;
               void drain();
             },
+            beginApprovedWrite: () => {
+              if (!isWriterCurrent() || saving || reconciling || approvedWrite || stopped)
+                return undefined;
+              approvedWrite = true;
+              let released = false;
+              return () => {
+                if (released) return;
+                released = true;
+                approvedWrite = false;
+                if (queued) void drain();
+              };
+            },
             acceptProjectedHead: async (bundle, revision) => {
-              if (!isWriterCurrent() || stopped || reconciling || saving) return false;
+              if (!isWriterCurrent() || stopped || reconciling || saving || !approvedWrite)
+                return false;
               reconciling = true;
               let accepted = false;
               try {
@@ -286,6 +302,7 @@ export function DesktopProjectOpenGate({
       {
         requestSave: state.requestSave,
         confirmedRevision: state.confirmedRevision,
+        beginApprovedWrite: state.beginApprovedWrite,
         acceptProjectedHead: state.acceptProjectedHead,
         ...(state.notice === undefined ? {} : { notice: state.notice }),
         reopen,
