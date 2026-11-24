@@ -77,19 +77,17 @@ export function trackLayerOrder(
     Object.values(timeline.compositions)[0];
   if (root === undefined) return {};
   const order: Record<string, number> = {};
+  const fractions = monitorVisualLayerFractions(project, timeline);
   for (const track of root.tracks) {
     const layer = track.order + 1;
+    const trackFractions = fractions.get(track.id);
     for (const clip of track.clips) {
       if (timeUs < clip.startUs || timeUs >= clip.startUs + clip.durationUs) continue;
       const objectId = objectByClipId[clip.id];
       if (typeof objectId !== 'string') continue;
-      order[objectId] = Math.max(order[objectId] ?? 0, layer);
+      const fraction = trackFractions?.get(objectId) ?? 0;
+      order[objectId] = Math.max(order[objectId] ?? 0, layer + fraction);
     }
-  }
-  const fractions = monitorVisualLayerFractions(project, timeline);
-  for (const [objectId, fraction] of Object.entries(fractions)) {
-    const layer = order[objectId];
-    if (layer !== undefined) order[objectId] = layer + fraction;
   }
   return order;
 }

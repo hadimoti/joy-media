@@ -88,6 +88,34 @@ describe('trackLayerOrder', () => {
     expect(order['a']).toBeLessThan(order['c']!);
   });
 
+  it('uses only the rank of the track whose clip is active for a shared visual object', () => {
+    const tl = timeline([
+      { order: 0, clips: [{ id: 'early' }, { id: 'peer' }] },
+      {
+        order: 3,
+        clips: [
+          { id: 'later', startUs: 2_000_000 },
+          { id: 'later-peer', startUs: 2_000_000 },
+        ],
+      },
+    ]);
+    const document = {
+      ...project({ early: 'shared', later: 'shared', peer: 'low', 'later-peer': 'high' }),
+      visualObjects: { shared: { id: 'shared' }, low: { id: 'low' }, high: { id: 'high' } },
+      pluginData: {
+        'joy.clipObjects': { early: 'shared', later: 'shared', peer: 'low', 'later-peer': 'high' },
+        'joy.monitor.layerOrder': {
+          version: 1,
+          tracks: { t0: ['low', 'shared'], t1: 'malformed-row' },
+        },
+      },
+    } as unknown as JoyProjectV1;
+    const first = trackLayerOrder(document, tl, 500_000);
+    expect(first.shared).toBeGreaterThan(first.low!);
+    const second = trackLayerOrder(document, tl, 2_500_000);
+    expect(second).toEqual({ shared: 4, high: 4 });
+  });
+
   it('reads only the root composition and tolerates a project without bindings', () => {
     const nested = timeline([{ order: 5, clips: [{ id: 'child' }] }], 'merged');
     expect(trackLayerOrder(project({ child: 'x' }, 'root'), nested)['x']).toBe(6);

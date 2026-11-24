@@ -14,7 +14,10 @@ interface RootTrack {
 
 function rootTracks(project: JoyProjectV1, timeline: SpikeProject): readonly RootTrack[] {
   const rootId = project.rootCompositionId;
-  const root = timeline.compositions[rootId] ?? timeline.compositions.root;
+  const root =
+    timeline.compositions[rootId] ??
+    timeline.compositions.root ??
+    Object.values(timeline.compositions)[0];
   return root?.tracks ?? [];
 }
 
@@ -58,10 +61,10 @@ function trackObjectIds(
   const allowed = new Set<string>();
   for (const clip of track.clips) {
     const objectId = bindings[clip.id];
-    if (typeof objectId === 'string' && project.visualObjects[objectId] !== undefined)
+    if (typeof objectId === 'string' && Object.hasOwn(project.visualObjects, objectId))
       allowed.add(objectId);
   }
-  if (project.visualObjects[selectedObjectId] !== undefined) allowed.add(selectedObjectId);
+  if (Object.hasOwn(project.visualObjects, selectedObjectId)) allowed.add(selectedObjectId);
   // The renderer walks visualObjects in document order; this is the stable legacy order.
   return Object.keys(project.visualObjects).filter((id) => allowed.has(id));
 }
@@ -75,11 +78,7 @@ export function monitorVisualLayerOrder(
   const track = trackForClip(project, timeline, clipId);
   if (track === undefined) return [];
   const members = trackObjectIds(project, track, objectId);
-  const memberSet = new Set(members);
-  const persisted = storedOrder(project)?.tracks[track.id];
-  const order = persisted?.filter((id) => memberSet.has(id)) ?? [];
-  for (const id of members) if (!order.includes(id)) order.push(id);
-  return order;
+  return orderedMembers(storedOrder(project), track.id, members);
 }
 
 export function moveMonitorVisualLayer(
@@ -108,25 +107,40 @@ export function moveMonitorVisualLayer(
   };
 }
 
-/** Fractional ranks stay inside the track's existing z-index band. */
+function orderedMembers(
+  document: LayerOrderDocument | undefined,
+  trackId: string,
+  members: readonly string[],
+): string[] {
+  const memberSet = new Set(members);
+  const stored =
+    document !== undefined && Object.hasOwn(document.tracks, trackId)
+      ? document.tracks[trackId]
+      : undefined;
+  const prior = Array.isArray(stored)
+    ? stored.filter(
+        (entry: unknown): entry is string => typeof entry === 'string' && memberSet.has(entry),
+      )
+    : [];
+  return [...new Set([...prior, ...members])];
+}
+
+/** Each persisted rank belongs to one track's z-index band. */
 export function monitorVisualLayerFractions(
   project: JoyProjectV1,
   timeline: SpikeProject,
-): Readonly<Record<string, number>> {
+): ReadonlyMap<string, ReadonlyMap<string, number>> {
+  const result = new Map<string, ReadonlyMap<string, number>>();
   const document = storedOrder(project);
-  if (document === undefined) return {};
-  const fractions: Record<string, number> = {};
+  if (document === undefined) return result;
   for (const track of rootTracks(project, timeline)) {
-    const persisted = document.tracks[track.id];
-    if (persisted === undefined) continue;
-    const members = trackObjectIds(project, track, '');
-    const memberSet = new Set(members);
-    const order = persisted.filter((id) => memberSet.has(id));
-    for (const id of members) if (!order.includes(id)) order.push(id);
-    order.forEach((id, index) => {
-      // Leave a full 0.5-unit gap before the next timeline track.
-      fractions[id] = ((index + 1) / (order.length + 1)) * 0.5;
-    });
+    if (!Object.hasOwn(document.tracks, track.id) || !Array.isArray(document.tracks[track.id]))
+      continue;
+    const order = orderedMembers(document, track.id, trackObjectIds(project, track, ''));
+    result.set(
+      track.id,
+      new Map(order.map((id, index) => [id, ((index + 1) / (order.length + 1)) * 0.5])),
+    );
   }
-  return fractions;
+  return result;
 }
