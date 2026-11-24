@@ -7,6 +7,11 @@ import { captionCuesAt } from '@joy-media/captions-core';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { describe, expect, it } from 'vitest';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
+import {
+  buildTimelineClipGroupMoveTransaction,
+  buildTimelineClipMoveTransaction,
+} from './timeline-clip-interaction.js';
 import { audioStateFromProject, prepareTimelinePresentation } from './timeline-presentation.js';
 import { readClipObjectMap } from './sticker-bindings.js';
 
@@ -431,5 +436,247 @@ describe('shared timeline presentation preparation', () => {
         },
       ),
     ).toThrow(/does not match its saved caption placement/);
+  });
+
+  it('moves caption cues with a built group move and refuses a built cross-row move', () => {
+    const source = {
+      ...INITIAL_EDITOR_PROJECT,
+      captionDocuments: {
+        captions: {
+          id: 'captions',
+          language: 'en-US',
+          direction: 'auto' as const,
+          speakers: [],
+          words: {
+            word: { id: 'word', text: 'hello', startUs: 500_000, endUs: 1_000_000 },
+          },
+          segments: [{ id: 'segment', startUs: 500_000, endUs: 1_000_000, wordIds: ['word'] }],
+        },
+      },
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: {
+          ...INITIAL_EDITOR_PROJECT.compositions.root!,
+          tracks: [
+            ...INITIAL_EDITOR_PROJECT.compositions.root!.tracks,
+            {
+              id: 'caption-track-group',
+              kind: 'caption' as const,
+              name: 'CC',
+              order: 10,
+              enabled: true,
+              locked: false,
+              clips: [
+                {
+                  id: 'caption-group',
+                  kind: 'caption' as const,
+                  startUs: 2_000_000,
+                  durationUs: 2_000_000,
+                  captionDocumentId: 'captions',
+                },
+              ],
+            },
+          ],
+        },
+      },
+    };
+    const placement = addClassicCaptionTimelinePlacement({
+      timeline: buildReferenceSpikeProject(),
+      project: source,
+      clipId: 'caption-group',
+      documentId: 'captions',
+      controllerId: 'caption-controller-group',
+      trackId: 'classic-group',
+      startUs: 2_000_000,
+      durationUs: 2_000_000,
+    });
+    const root = placement.timeline.compositions.root!;
+    const classicTrack = root.tracks.find((track) => track.id === 'classic-group')!;
+    const timeline = {
+      ...placement.timeline,
+      compositions: {
+        ...placement.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [
+            ...root.tracks.map((track) =>
+              track.id === classicTrack.id
+                ? {
+                    ...track,
+                    clips: [
+                      ...track.clips,
+                      {
+                        id: 'ordinary-group-member',
+                        kind: 'video' as const,
+                        assetId: 'ordinary',
+                        startUs: 8_000_000,
+                        durationUs: 1_000_000,
+                        sourceInUs: 0,
+                      },
+                    ],
+                  }
+                : track,
+            ),
+            {
+              id: 'target-track',
+              kind: 'video' as const,
+              family: 'visual' as const,
+              order: 99,
+              enabled: true,
+              clips: [],
+            },
+          ],
+        },
+      },
+    };
+    const groupMove = buildTimelineClipGroupMoveTransaction({
+      compositionId: 'root',
+      moves: [
+        {
+          sourceTrackId: 'classic-group',
+          targetTrackId: 'classic-group',
+          clipId: 'caption-group',
+          newStartUs: 5_000_000,
+        },
+        {
+          sourceTrackId: 'classic-group',
+          targetTrackId: 'target-track',
+          clipId: 'ordinary-group-member',
+          newStartUs: 20_000_000,
+        },
+      ],
+    })!;
+    const movedTimeline = applyTransaction(timeline, groupMove).project;
+    expect(
+      movedTimeline.compositions
+        .root!.tracks.find((track) => track.id === 'target-track')!
+        .clips.find((candidate) => candidate.id === 'ordinary-group-member')?.startUs,
+    ).toBe(20_000_000);
+    const moved = prepareTimelinePresentation(
+      placement.project,
+      audioStateFromProject(placement.project),
+      timeline,
+      groupMove,
+    ).project;
+    expect(
+      captionCuesAt(moved.compositions.root!, moved.captionDocuments, 5_500_000).map(
+        (cue) => cue.clipId,
+      ),
+    ).toEqual(['caption-group']);
+    expect(captionCuesAt(moved.compositions.root!, moved.captionDocuments, 2_500_000)).toEqual([]);
+
+    const inverse = buildTimelineClipGroupMoveTransaction({
+      compositionId: 'root',
+      moves: [
+        {
+          sourceTrackId: 'classic-group',
+          targetTrackId: 'classic-group',
+          clipId: 'caption-group',
+          newStartUs: 2_000_000,
+        },
+        {
+          sourceTrackId: 'target-track',
+          targetTrackId: 'classic-group',
+          clipId: 'ordinary-group-member',
+          newStartUs: 8_000_000,
+        },
+      ],
+    })!;
+    const restored = prepareTimelinePresentation(
+      moved,
+      audioStateFromProject(moved),
+      movedTimeline,
+      inverse,
+    ).project;
+    expect(
+      captionCuesAt(restored.compositions.root!, restored.captionDocuments, 2_500_000).map(
+        (cue) => cue.clipId,
+      ),
+    ).toEqual(['caption-group']);
+    expect(
+      restored.universalTimeline!.items.find((item) => item.id === 'caption-group'),
+    ).toMatchObject({ trackId: 'classic-group', startUs: 2_000_000 });
+
+    const crossRow = buildTimelineClipMoveTransaction({
+      compositionId: 'root',
+      sourceTrackId: 'classic-group',
+      targetTrackId: 'target-track',
+      clip: classicTrack.clips[0]!,
+      targetClips: [],
+      newStartUs: 5_000_000,
+    })!;
+    const movedRow = prepareTimelinePresentation(
+      placement.project,
+      audioStateFromProject(placement.project),
+      timeline,
+      crossRow,
+    ).project;
+    expect(
+      captionCuesAt(movedRow.compositions.root!, movedRow.captionDocuments, 5_500_000).map(
+        (cue) => cue.clipId,
+      ),
+    ).toEqual(['caption-group']);
+    expect(
+      captionCuesAt(movedRow.compositions.root!, movedRow.captionDocuments, 2_500_000),
+    ).toEqual([]);
+    expect(
+      movedRow.universalTimeline!.items.find((item) => item.id === 'caption-group'),
+    ).toMatchObject({
+      trackId: 'target-track',
+      startUs: 5_000_000,
+    });
+    const crossRowUndo = buildTimelineClipMoveTransaction({
+      compositionId: 'root',
+      sourceTrackId: 'target-track',
+      targetTrackId: 'classic-group',
+      clip: { ...classicTrack.clips[0]!, startUs: 5_000_000 },
+      targetClips: [],
+      newStartUs: 2_000_000,
+    })!;
+    const restoredRow = prepareTimelinePresentation(
+      movedRow,
+      audioStateFromProject(movedRow),
+      applyTransaction(timeline, crossRow).project,
+      crossRowUndo,
+    ).project;
+    expect(
+      captionCuesAt(restoredRow.compositions.root!, restoredRow.captionDocuments, 2_500_000).map(
+        (cue) => cue.clipId,
+      ),
+    ).toEqual(['caption-group']);
+    expect(
+      restoredRow.universalTimeline!.items.find((item) => item.id === 'caption-group'),
+    ).toMatchObject({
+      trackId: 'classic-group',
+      startUs: 2_000_000,
+    });
+  });
+
+  it('keeps the explicit legacy Timeline Elements caption move working', () => {
+    const { timeline, visual } = buildTimelineElementsShowcase();
+    const trackId = 'Captions';
+    const classicTrack = timeline.compositions.root!.tracks.find((track) => track.id === trackId)!;
+    const clip = classicTrack.clips.find((candidate) => candidate.id === 'showcase-caption')!;
+    const move = buildTimelineClipMoveTransaction({
+      compositionId: 'root',
+      sourceTrackId: trackId,
+      targetTrackId: trackId,
+      clip,
+      targetClips: classicTrack.clips,
+      newStartUs: 1_000_000,
+    })!;
+    const prepared = prepareTimelinePresentation(
+      visual,
+      audioStateFromProject(visual),
+      timeline,
+      move,
+    );
+    expect(
+      prepared.project.compositions.root!.tracks.find((track) => track.kind === 'caption')!
+        .clips[0]!.startUs,
+    ).toBe(1_000_000);
+    expect(
+      prepared.project.universalTimeline!.items.find((item) => item.id === clip.id)?.startUs,
+    ).toBe(1_000_000);
   });
 });
