@@ -2454,6 +2454,65 @@ describe('native edit command', () => {
     });
   });
 
+  it('creates a saved audio row in the timeline and editor deck with exact replay and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const command = [
+      'prepare',
+      'timeline.addTrack',
+      'audio',
+      'Dialogue takes',
+      '--track',
+      'dialogue',
+    ];
+    const prepared = await invoke(command);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value).toMatchObject({
+      baseRevision: before.revision,
+      operation: {
+        kind: 'timeline.addTrack',
+        compositionId: 'root',
+        family: 'audio',
+        name: 'Dialogue takes',
+        trackId: 'dialogue',
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value), 'utf8');
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const saved = store.readHead(projectId)!;
+    const tracks = saved.bundle.timeline.compositions.root!.tracks;
+    expect(tracks.filter(({ id }) => id !== 'dialogue')).toEqual(
+      before.bundle.timeline.compositions.root!.tracks,
+    );
+    const inserted = tracks.find(({ id }) => id === 'dialogue')!;
+    expect(inserted).toMatchObject({
+      family: 'audio',
+      name: 'Dialogue takes',
+      enabled: true,
+      clips: [],
+    });
+    expect(saved.bundle.visual.timelineTrackDeck?.rows).toContainEqual({
+      compositionId: 'root',
+      trackId: 'dialogue',
+      family: 'audio',
+      name: 'Dialogue takes',
+      order: inserted.order,
+      enabled: true,
+      locked: false,
+    });
+    expect(saved.bundle.visual.compositions).toEqual(before.bundle.visual.compositions);
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_TRACK_ID_COLLISION' },
+    });
+    expect(store.readHead(projectId)).toEqual(saved);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
   it('prepares, commits, replays, and undoes native track flags through shared commands', async () => {
     const locked = await invoke(['prepare', 'timeline.setTrackLocked', 'movie-track', 'true']);
     expect(locked.code).toBe(0);

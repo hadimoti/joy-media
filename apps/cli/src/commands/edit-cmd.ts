@@ -99,6 +99,14 @@ interface TimelineInsertAssetOperation {
   readonly clipId: string;
 }
 
+interface AddTrackOperation {
+  readonly kind: 'timeline.addTrack';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly family: 'audio' | 'visual';
+  readonly name: string;
+}
+
 interface TrackFlagOperation {
   readonly kind: 'track.setFlag';
   readonly field: 'locked' | 'muted' | 'enabled';
@@ -139,6 +147,7 @@ type EditOperation =
   | TimelineTrimOperation
   | TimelineMoveOperation
   | TimelineInsertAssetOperation
+  | AddTrackOperation
   | TrackFlagOperation
   | ReorderTracksOperation
   | CaptionTextOperation
@@ -421,6 +430,58 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         operation.sourceTrackId,
         operation.clipId,
       ),
+    };
+  }
+
+  if (operation.kind === 'timeline.addTrack') {
+    const composition = head.bundle.timeline.compositions[operation.compositionId];
+    const visual = head.bundle.visual;
+    const creative = visual.compositions[operation.compositionId];
+    if (
+      composition === undefined ||
+      creative === undefined ||
+      operation.compositionId !== head.bundle.timeline.rootCompositionId ||
+      operation.compositionId !== visual.rootCompositionId
+    )
+      throw new CommandFailure(
+        'EDIT_TRACK_DECK_MISMATCH',
+        'The saved root timeline is unavailable.',
+        2,
+      );
+    const deck = (visual.timelineTrackDeck?.rows ?? [])
+      .filter(({ compositionId }) => compositionId === operation.compositionId)
+      .map(({ trackId: id, order }) => ({ id, order }));
+    const existing = [...composition.tracks, ...creative.tracks, ...deck];
+    if (existing.some(({ id }) => id === operation.trackId))
+      throw new CommandFailure('EDIT_TRACK_ID_COLLISION', 'Choose an unused track ID.', 2);
+    const order = existing.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+    if (!Number.isSafeInteger(order))
+      throw new CommandFailure(
+        'EDIT_TRACK_DECK_MISMATCH',
+        'The saved track order cannot be extended.',
+        2,
+      );
+    const timeline = applyEditTransaction(head, `Add ${operation.name}`, [
+      {
+        type: 'timeline.addTrack',
+        payload: {
+          compositionId: operation.compositionId,
+          track: {
+            id: operation.trackId,
+            kind: 'video',
+            family: operation.family,
+            name: operation.name,
+            order,
+            enabled: true,
+            clips: [],
+          },
+        },
+      },
+    ]);
+    return {
+      ...head.bundle,
+      timeline,
+      visual: updateTrackMetadata(visual, timeline, operation.compositionId, [operation.trackId]),
     };
   }
 
@@ -2320,6 +2381,26 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.insertExistingAsset --asset <asset-id> --track <track-id> --start <seconds> --duration <seconds> --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.addTrack') {
+    const family = args[2];
+    const name = args[3]?.trim();
+    if (
+      args.length === 4 &&
+      (family === 'audio' || family === 'visual') &&
+      isTrackName(name) &&
+      isSafeIdentifier(flags.track)
+    )
+      return {
+        kind,
+        compositionId: head.bundle.timeline.rootCompositionId,
+        trackId: flags.track,
+        family,
+        name,
+      };
+    throw usageFailure(
+      'Use edit prepare timeline.addTrack <visual|audio> <name> --track <new-track-id> --project <catalog-id>.',
+    );
+  }
   if (
     kind === 'timeline.setTrackLocked' ||
     kind === 'timeline.setTrackMuted' ||
@@ -2362,7 +2443,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -2541,6 +2622,22 @@ function operationFromPlan(
 
   if (
     Object.keys(value).length === 5 &&
+    value.kind === 'timeline.addTrack' &&
+    (value.family === 'audio' || value.family === 'visual') &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isTrackName(value.name)
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      family: value.family,
+      name: value.name,
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
     value.kind === 'track.setFlag' &&
     (value.field === 'locked' || value.field === 'muted' || value.field === 'enabled') &&
     isSafeIdentifier(value.compositionId) &&
@@ -2569,6 +2666,16 @@ function operationFromPlan(
       trackIds: value.trackIds,
     };
   return undefined;
+}
+
+function isTrackName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    value.trim() === value &&
+    !/\p{Cc}/u.test(value)
+  );
 }
 
 function textContentOperation(

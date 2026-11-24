@@ -223,6 +223,11 @@ function preparedCliRoute(
 
 const NATIVE_ONLY_CLI = [
   [
+    'timeline.addTrack',
+    '<visual|audio> <name> --track <new-track-id>',
+    'Add an enabled visual or audio row to the saved root timeline.',
+  ],
+  [
     'text.setStyle',
     '<object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
     'Set the font size or color of a saved title.',

@@ -12,6 +12,28 @@ describe('saved timeline CLI queries', () => {
   });
   afterEach(() => sandbox.cleanup());
 
+  it('lists both editor rows before the first edit on a native project', async () => {
+    const database = sandbox.path('unedited native project.sqlite3');
+    const flags = ['--sqlite-path', database, '--format=json'];
+    const created = await sandbox.run(['project', 'create', 'Empty editor', '--native', ...flags]);
+    expect(created.code, created.all).toBe(0);
+    const { projectId, revision } = created.json<{
+      result: { projectId: string; revision: string };
+    }>().result;
+    const queried = await sandbox.run(['track', 'list', '--project', projectId, ...flags]);
+    expect(queried.code, queried.all).toBe(0);
+    expect(queried.json()).toMatchObject({
+      result: {
+        baseRevision: revision,
+        items: expect.arrayContaining([
+          expect.objectContaining({ id: 'track-0', family: 'visual', enabled: true }),
+          expect.objectContaining({ id: 'track-1', family: 'audio', enabled: true }),
+        ]),
+      },
+    });
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(revision);
+  });
+
   it('lists saved Desktop projects independently of the legacy snapshot listing', async () => {
     const database = sandbox.path('project list.sqlite3');
     const flags = ['--sqlite-path', database];
@@ -165,16 +187,28 @@ describe('saved timeline CLI queries', () => {
       ]);
       expect(filtered.code, filtered.all).toBe(0);
       expect(filtered.json()).toMatchObject({ result: { total: 1, items: [{ id: 'clip-0005' }] } });
-      const rows = await sandbox.run(['track', 'list', '--limit', '3', '--format=json', ...scope]);
+      const trackQuery = ['track', 'list', '--limit', '3', '--format=json', ...scope];
+      const rows = await sandbox.run(trackQuery);
       expect(rows.code, rows.all).toBe(0);
-      expect(rows.json()).toMatchObject({
+      type TrackPage = {
         result: {
-          kind: 'track-list',
-          items: expect.arrayContaining([
-            expect.objectContaining({ id: template.trackId, family: 'visual', locked: false }),
-          ]),
-        },
-      });
+          kind: 'track-list';
+          items: Array<{ id: string; family: string; locked: boolean }>;
+          nextCursor: string | null;
+        };
+      };
+      const firstTracks = rows.json<TrackPage>().result;
+      expect(firstTracks.kind).toBe('track-list');
+      expect(firstTracks.items).toHaveLength(3);
+      expect(firstTracks.nextCursor).toBeTruthy();
+      const nextTracks = await sandbox.run([...trackQuery, '--cursor', firstTracks.nextCursor!]);
+      expect(nextTracks.code, nextTracks.all).toBe(0);
+      expect([...firstTracks.items, ...nextTracks.json<TrackPage>().result.items]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: template.trackId, family: 'visual', locked: false }),
+          expect.objectContaining({ id: 'track-1', family: 'audio' }),
+        ]),
+      );
 
       const initial = await sandbox.run(query);
       const cursor = initial.json<{ result: { nextCursor: string } }>().result.nextCursor;

@@ -145,6 +145,18 @@ export function handleSavedTimelineQuery(
         },
       ]),
     );
+    for (const track of spike?.tracks ?? []) {
+      if (tracks.has(track.id)) continue;
+      tracks.set(track.id, {
+        id: track.id,
+        order: track.order,
+        name: track.name ?? track.id,
+        enabled: track.enabled,
+        locked: track.locked === true,
+        family: track.family ?? 'visual',
+        muted: track.muted === true,
+      });
+    }
     if (deck !== undefined) {
       for (const { trackId, order, name, enabled, locked, family } of deck) {
         tracks.set(trackId, {

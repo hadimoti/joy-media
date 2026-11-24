@@ -487,6 +487,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a caption cue timing edit',
       ],
       [
+        'prepare timeline.addTrack <visual|audio> <name> --track <new-track-id>',
+        'Prepare a new empty root timeline track',
+      ],
+      [
         'prepare timeline.setTrackLocked <track-id> <bool>',
         'Prepare a durable timeline lock change',
       ],

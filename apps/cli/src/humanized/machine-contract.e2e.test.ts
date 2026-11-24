@@ -90,6 +90,16 @@ describe('versioned machine interface at the normal process entry point', () => 
         },
       },
     });
+    const track = await sandbox.run(['capabilities', 'show', 'timeline.addTrack', '--format=json']);
+    expect(track.code, track.all).toBe(0);
+    expect(track.json()).toMatchObject({
+      result: {
+        entry: {
+          id: 'timeline.addTrack',
+          preparedCli: { prepare: expect.stringContaining('--track <new-track-id>') },
+        },
+      },
+    });
     const missing = await sandbox.run(['capabilities', 'show', 'asset.unknown', '--format=json']);
     expect(missing.code).toBe(1);
     expect(missing.json()).toMatchObject({ error: { code: 'CAPABILITY_NOT_FOUND' } });
