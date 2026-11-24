@@ -71,15 +71,21 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       emitJson({ ...intent, operationDigest: digest(intent) } satisfies PreparedEdit);
       return 0;
     }
-    if (args[0] === 'apply' && args.length === 2 && args[1] !== undefined && flags.apply) {
+    const action = args[0];
+    if (
+      (action === 'apply' || action === 'undo') &&
+      args.length === 2 &&
+      args[1] !== undefined &&
+      flags.apply
+    ) {
       const plan = loadPlan(args[1], projectId);
-      const receipt = applyEdit(database, plan);
+      const receipt = commitEdit(database, plan, action);
       if (flags.json) emitJson({ version: 1, kind: 'edit-receipt', receipt });
       else logStep('Saved revision', receipt.resultingRevision);
       return 0;
     }
     throw usageFailure(
-      'Use edit prepare to generate a plan or edit apply <plan.json> --project <catalog-id> --apply to approve it.',
+      'Use edit prepare, or edit apply/undo <plan.json> --project <catalog-id> --apply.',
     );
   } catch (error) {
     return reportFailure(error, flags.json, 'edit');
@@ -104,7 +110,11 @@ function compileEdit(head: ProjectHead, operation: TextOperation) {
   return { ...head.bundle, visual: result.document };
 }
 
-function applyEdit(database: string, plan: PreparedEdit): ProjectHeadReceipt {
+function commitEdit(
+  database: string,
+  plan: PreparedEdit,
+  action: 'apply' | 'undo',
+): ProjectHeadReceipt {
   const head = readHead(database, plan.projectId);
   const identity = {
     projectId: plan.projectId,
@@ -117,9 +127,39 @@ function applyEdit(database: string, plan: PreparedEdit): ProjectHeadReceipt {
   try {
     store = new SqliteProjectHeadStore(database);
     const existing = store.readOperationReceipt(identity);
+    if (action === 'undo') {
+      if (existing === undefined) {
+        throw new CommandFailure('EDIT_NOT_APPLIED', 'This edit plan has no committed receipt.');
+      }
+      const undo = {
+        ...identity,
+        requestKey: `undo-${identity.requestKey}`,
+        expectedRevision: existing.resultingRevision,
+        operationDigest: createHash('sha256')
+          .update(`undo:${identity.operationDigest}`)
+          .digest('hex'),
+      };
+      const previousUndo = store.readOperationReceipt(undo);
+      if (previousUndo !== undefined) return previousUndo;
+      if (head.revision !== undo.expectedRevision) throw new StaleProjectHeadError(head.revision);
+      const inverse = store.readUndoHead(plan.projectId, undo.expectedRevision);
+      if (inverse === undefined || inverse.revision !== existing.baseRevision) {
+        const replay = store.readOperationReceipt(undo);
+        if (replay !== undefined) return replay;
+        const current = store.inspectHead(plan.projectId);
+        if (current.kind !== 'found' || current.revision !== undo.expectedRevision) {
+          throw new StaleProjectHeadError(current.kind === 'found' ? current.revision : null);
+        }
+        throw new CommandFailure(
+          'EDIT_UNDO_UNAVAILABLE',
+          'The reviewed edit has no matching undo snapshot.',
+        );
+      }
+      return store.commit({ ...undo, bundle: inverse.bundle });
+    }
     if (existing !== undefined) return existing;
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-    return store.commit({ ...identity, bundle: compileEdit(head, plan.operation) });
+    return store.commitWithUndo({ ...identity, bundle: compileEdit(head, plan.operation) });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (

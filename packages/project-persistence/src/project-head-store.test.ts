@@ -108,19 +108,22 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
-  it('permanently removes the checked head and receipts without letting pending writers restore it', () => {
+  it('permanently removes the checked head, undo state and receipts without allowing resurrection', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-purge-')), 'head.sqlite3');
     const store = new SqliteProjectHeadStore(filePath);
     const initial = request('catalog-purge', bundle(), 'initial', null);
     const first = store.commit(initial);
     const peer = store.commit(request('catalog-peer', bundle('Peer'), 'peer', null));
-    const second = store.commit(
+    const second = store.commitWithUndo(
       request(initial.projectId, bundle('Newer'), 'next', first.resultingRevision),
     );
     expect(() => store.purgeHead(initial.projectId, first.resultingRevision)).toThrow(
       StaleProjectHeadError,
     );
     expect(store.readHead(initial.projectId)?.revision).toBe(second.resultingRevision);
+    expect(store.readUndoHead(initial.projectId, second.resultingRevision)?.revision).toBe(
+      first.resultingRevision,
+    );
     store.purgeHead(initial.projectId, second.resultingRevision);
     store.close();
 
@@ -136,6 +139,7 @@ describe('SqliteProjectHeadStore', () => {
       expect(reopened.inspectHead('unknown')).toEqual({ kind: 'missing' });
       expect(reopened.readReceipt(initial.projectId, initial.requestKey)).toBeUndefined();
       expect(reopened.readReceipt(initial.projectId, 'next')).toBeUndefined();
+      expect(reopened.readUndoHead(initial.projectId, second.resultingRevision)).toBeUndefined();
       expect(() => reopened.commit(initial)).toThrow(StaleProjectHeadError);
       expect(reopened.readHead('catalog-peer')?.revision).toBe(peer.resultingRevision);
     } finally {
@@ -250,21 +254,28 @@ describe('SqliteProjectHeadStore', () => {
     store.close();
   });
 
-  it('rolls back the head update when inserting the receipt fails', () => {
+  it('rolls back the head and keeps the prior inverse when receipt insertion fails', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-rollback-')), 'head.sqlite3');
     const store = new SqliteProjectHeadStore(filePath);
     const first = store.commit(request('catalog-a', bundle(), 'first', null));
+    const second = store.commitWithUndo(
+      request('catalog-a', bundle('Current'), 'second', first.resultingRevision),
+    );
     const fault = new DatabaseSync(filePath);
     fault.exec(`CREATE TRIGGER fail_receipt BEFORE INSERT ON project_head_receipts
       WHEN 1
       BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END`);
 
     expect(() =>
-      store.commit(
-        request('catalog-a', bundle('Must Roll Back'), 'fault', first.resultingRevision),
+      store.commitWithUndo(
+        request('catalog-a', bundle('Must Roll Back'), 'fault', second.resultingRevision),
       ),
     ).toThrow('injected receipt fault');
     expect(store.readHead('catalog-a')).toMatchObject({
+      revision: second.resultingRevision,
+      bundle: bundle('Current'),
+    });
+    expect(store.readUndoHead('catalog-a', second.resultingRevision)).toMatchObject({
       revision: first.resultingRevision,
       bundle: bundle(),
     });

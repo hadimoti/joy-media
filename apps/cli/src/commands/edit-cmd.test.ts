@@ -48,6 +48,8 @@ function studioBundle(): ProjectDocumentBundle {
       },
     },
     lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+    graph: { schemaVersion: 1, nodes: [], edges: [] },
+    artifacts: { artifacts: {}, versions: {} },
   };
 }
 
@@ -197,5 +199,56 @@ describe('native edit command', () => {
     });
     expect(store.readHead(projectId)?.revision).toBe(previous.resultingRevision);
     expect(store.readReceipt(projectId, preview.value.requestKey)).toBeUndefined();
+  });
+
+  it('undoes the reviewed edit as a new head and replays the same undo receipt', async () => {
+    const before = store.readHead(projectId)!;
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'Temporary title']);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(await invoke(['undo', planFile])).toMatchObject({ code: 2 });
+    expect(store.readHead(projectId)?.revision).toBe(applied.value.receipt.resultingRevision);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone).toMatchObject({
+      code: 0,
+      value: {
+        version: 1,
+        kind: 'edit-receipt',
+        receipt: { projectId, baseRevision: applied.value.receipt.resultingRevision },
+      },
+    });
+    expect(undone.value.receipt.resultingRevision).not.toBe(before.revision);
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
+    expect(await invoke(['undo', planFile, '--apply'])).toEqual(undone);
+  });
+
+  it('does not undo an uncommitted plan or overwrite a later edit', async () => {
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'First edit']);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect(await invoke(['undo', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'EDIT_NOT_APPLIED' },
+    });
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const head = store.readHead(projectId)!;
+    const later = store.commit({
+      projectId,
+      requestKey: 'later',
+      expectedRevision: head.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'later',
+      bundle: { ...head.bundle, visual: { ...head.bundle.visual, title: 'Later edit' } },
+    });
+    expect(await invoke(['undo', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
   });
 });

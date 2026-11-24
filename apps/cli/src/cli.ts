@@ -279,15 +279,16 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   edit: {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
-    usage: 'joy-media edit <prepare|apply> --project <catalog-id> [options]',
+    usage: 'joy-media edit <prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       ['apply <plan.json> --apply', 'Approve and apply a checked plan'],
+      ['undo <plan.json> --apply', 'Restore the exact prior state if this edit is still current'],
     ],
     options: [
       ['--project <catalog-id>', 'Select the saved native project explicitly'],
       ['--sqlite-path <path>', 'Use the selected local project profile'],
-      ['--json', 'Emit the versioned apply receipt or structured error'],
+      ['--json', 'Emit the versioned edit receipt or structured error'],
     ],
   },
   help: {
@@ -315,7 +316,7 @@ export function printHelp(): void {
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
   );
   console.log(
-    `    ${c('edit', 'cyan')} [prepare|apply]                      Revision-checked local edit`,
+    `    ${c('edit', 'cyan')} [prepare|apply|undo]                 Revision-checked local edit`,
   );
   console.log(
     `    ${c('timeline', 'cyan')} [add-clip|split|trim|remove-clip] Direct scriptable timeline operations`,

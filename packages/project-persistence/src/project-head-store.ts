@@ -113,9 +113,24 @@ export class SqliteProjectHeadStore {
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_tombstones (
       project_id TEXT PRIMARY KEY NOT NULL
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_undo (
+      project_id TEXT PRIMARY KEY NOT NULL,
+      applied_revision TEXT NOT NULL,
+      base_revision TEXT NOT NULL,
+      bundle_json TEXT NOT NULL
+    )`);
   }
 
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
+    return this.#commit(request, false);
+  }
+
+  /** Record an exact inverse snapshot for the latest reviewed edit in the receipt transaction. */
+  commitWithUndo(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
+    return this.#commit(request, true);
+  }
+
+  #commit(request: ProjectHeadCommitRequest, keepUndo: boolean): ProjectHeadReceipt {
     const { serializedBundle, inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -147,6 +162,11 @@ export class SqliteProjectHeadStore {
       if (currentRevision !== request.expectedRevision) {
         throw new StaleProjectHeadError(currentRevision);
       }
+      if (keepUndo && head === undefined) {
+        throw new InvalidProjectHeadInputError(
+          'An existing project revision is required for undo.',
+        );
+      }
 
       const resultingRevision = `revision-${randomUUID()}`;
       if (head === undefined) {
@@ -157,6 +177,22 @@ export class SqliteProjectHeadStore {
         this.db
           .prepare('UPDATE project_heads SET revision = ?, bundle_json = ? WHERE project_id = ?')
           .run(resultingRevision, serializedBundle, request.projectId);
+      }
+      if (keepUndo && head !== undefined) {
+        this.db
+          .prepare(
+            `INSERT INTO project_head_undo (project_id, applied_revision, base_revision, bundle_json)
+          VALUES (?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET
+            applied_revision = excluded.applied_revision,
+            base_revision = excluded.base_revision,
+            bundle_json = excluded.bundle_json
+        `,
+          )
+          .run(request.projectId, resultingRevision, head.revision, head.bundle_json);
+      } else if (head !== undefined) {
+        this.db
+          .prepare('DELETE FROM project_head_undo WHERE project_id = ?')
+          .run(request.projectId);
       }
       this.db
         .prepare(
@@ -189,6 +225,18 @@ export class SqliteProjectHeadStore {
   readHead(projectId: string): ProjectHead | undefined {
     validateProjectId(projectId);
     return readProjectHeadRow(this.db, projectId);
+  }
+
+  readUndoHead(projectId: string, appliedRevision: string): ProjectHead | undefined {
+    validateProjectId(projectId);
+    validateBoundedString(appliedRevision, 'appliedRevision', 256);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, base_revision AS revision, bundle_json
+      FROM project_head_undo WHERE project_id = ? AND applied_revision = ?`,
+      )
+      .get(projectId, appliedRevision) as unknown as HeadRow | undefined;
+    return decodeProjectHeadRow(row, projectId);
   }
 
   inspectHead(projectId: string): ProjectHeadStatus {
@@ -224,6 +272,7 @@ export class SqliteProjectHeadStore {
           .prepare('INSERT INTO project_head_tombstones (project_id) VALUES (?)')
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_receipts WHERE project_id = ?').run(projectId);
+        this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
         this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
       }
       this.db.exec('COMMIT');
@@ -301,6 +350,13 @@ function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | 
   const row = db
     .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
     .get(projectId) as unknown as HeadRow | undefined;
+  return decodeProjectHeadRow(row, projectId);
+}
+
+function decodeProjectHeadRow(
+  row: HeadRow | undefined,
+  projectId: string,
+): ProjectHead | undefined {
   if (row === undefined) return undefined;
   const bundle: unknown = JSON.parse(row.bundle_json);
   if (validateBundle(bundle).length !== 0) throw new Error('Stored project bundle is invalid.');
