@@ -6,7 +6,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { CliFlags } from '../cli.js';
-import { logError, logSuccess, printJson } from '../utils/logger.js';
+import { emitStructuredCliValue, logError, logSuccess, printJson } from '../utils/logger.js';
 
 const MAX_RESULT_BYTES = 128 * 1024;
 const VERIFY_DIR_PREFIX = 'joy-verify-export-';
@@ -41,6 +41,8 @@ class VerifyExportError extends Error {
 
 export async function handleVerifyExportCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
+    const signal = flags.machine?.signal;
+    signal?.throwIfAborted();
     if (
       args.length !== 2 ||
       args[0] !== 'export' ||
@@ -55,7 +57,7 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
     const inputPath = await realpath(requestedPath).catch(() => undefined);
     if (inputPath === undefined)
       throw new VerifyExportError('input_missing', 'The MP4 file could not be opened.');
-    const before = await digestInput(inputPath);
+    const before = await digestInput(inputPath, signal);
     const runtime = resolveRuntime();
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
@@ -65,9 +67,10 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
         JSON.stringify({ version: 1, kind: 'verify-export', inputPath }),
         { flag: 'wx' },
       );
-      const exit = await runRenderer(runtime, requestPath);
+      emitStructuredCliValue({ type: 'verifying' });
+      const exit = await runRenderer(runtime, requestPath, signal);
       const result = await readResult(join(directory, 'result.json'), exit);
-      const after = await digestInput(inputPath);
+      const after = await digestInput(inputPath, signal);
       if (!sameInput(before, after))
         throw new VerifyExportError('input_changed', 'The MP4 file changed during verification.');
       if (!isVerificationReport(result.verification))
@@ -102,7 +105,7 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
   }
 }
 
-async function digestInput(path: string): Promise<InputDigest> {
+async function digestInput(path: string, signal?: AbortSignal): Promise<InputDigest> {
   let file;
   try {
     const details = await lstat(path);
@@ -118,7 +121,11 @@ async function digestInput(path: string): Promise<InputDigest> {
     const before = await file.stat();
     const hash = createHash('sha256');
     let bytes = 0;
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
+    for await (const chunk of file.createReadStream({
+      autoClose: false,
+      start: 0,
+      ...(signal !== undefined && { signal }),
+    })) {
       const buffer = chunk as Buffer;
       hash.update(buffer);
       bytes += buffer.byteLength;
@@ -274,7 +281,12 @@ function resolveRuntime(): Runtime {
   );
 }
 
-async function runRenderer(runtime: Runtime, requestPath: string): Promise<number | null> {
+async function runRenderer(
+  runtime: Runtime,
+  requestPath: string,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  signal?.throwIfAborted();
   const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production' };
   delete env['ELECTRON_RUN_AS_NODE'];
   const child = spawn(
@@ -288,8 +300,10 @@ async function runRenderer(runtime: Runtime, requestPath: string): Promise<numbe
     child.kill();
   };
   const timer = setTimeout(interrupt, 5 * 60_000);
-  process.on('SIGINT', interrupt);
-  process.on('SIGTERM', interrupt);
+  if (signal === undefined) {
+    process.on('SIGINT', interrupt);
+    process.on('SIGTERM', interrupt);
+  } else signal.addEventListener('abort', interrupt, { once: true });
   try {
     const status = await new Promise<number | null>((resolveExit, reject) => {
       child.once('error', reject);
@@ -304,5 +318,6 @@ async function runRenderer(runtime: Runtime, requestPath: string): Promise<numbe
     clearTimeout(timer);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
+    signal?.removeEventListener('abort', interrupt);
   }
 }

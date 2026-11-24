@@ -26,6 +26,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   render: ['plan', 'encode'],
+  verify: ['export'],
 };
 const DEFAULT_ACTION: Readonly<Record<string, string>> = {
   project: 'list',
@@ -137,6 +138,12 @@ const SPECIFIC_FAILURES = new Set([
   'INVALID_OUTPUT',
   'OUTPUT_EXISTS',
   'REQUEST_CONFLICT',
+  'INPUT_CHANGED',
+  'INPUT_MISSING',
+  'INPUT_UNREADABLE',
+  'INVALID_SIGNATURE',
+  'INVALID_REPORT',
+  'RENDERER_UNAVAILABLE',
   'MEDIA_CHANGED',
   'MEDIA_MISSING',
 ]);
@@ -319,8 +326,8 @@ export async function runMachineCommand(
         emit(value) {
           const event = record(value);
           if (
-            entry === 'render' &&
-            ['start', 'track', 'clip', 'encoding'].includes(String(event?.type))
+            (entry === 'render' || entry === 'verify') &&
+            ['start', 'track', 'clip', 'encoding', 'verifying'].includes(String(event?.type))
           ) {
             const now = Date.now();
             if (streaming && now - lastProgress >= 100 && !process.stdout.writableNeedDrain) {

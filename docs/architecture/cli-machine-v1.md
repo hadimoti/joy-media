@@ -54,3 +54,6 @@ and revision may be resubmitted for the exact receipt.
 encodes, fully decodes, and publishes an MP4 from the installed or portable
 Windows package. It uses the exact saved project revision and refuses to
 overwrite a file without `--replace`.
+
+Run `joy-media verify export "output.mp4" --format json` to independently
+decode that file and obtain its SHA-256 and video and audio stream data.

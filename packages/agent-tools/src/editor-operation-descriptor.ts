@@ -277,6 +277,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         use: 'Encode and fully decode H.264/AAC on the packaged Windows renderer.',
       },
       {
+        id: 'verify.export-mp4',
+        example: 'joy-media verify export <file.mp4> --format json',
+        use: 'Independently decode an existing MP4 and report media streams and its file digest.',
+      },
+      {
         id: 'render.plan',
         example: 'joy-media render plan --project <legacy-id> --out <directory> --json',
         use: 'Write the legacy plan manifest.',
