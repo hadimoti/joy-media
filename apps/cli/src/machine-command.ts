@@ -28,6 +28,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
+  caption: ['export'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
   render: ['plan', 'encode'],
@@ -153,6 +154,10 @@ const SPECIFIC_FAILURES = new Set([
   'ASSET_NOT_FOUND',
   'CAPABILITY_NOT_FOUND',
   'CATALOG_ENTRY_NOT_FOUND',
+  'CAPTION_CLIP_NOT_FOUND',
+  'CAPTION_DOCUMENT_EMPTY',
+  'CAPTION_EXPORT_FAILED',
+  'CAPTION_EXPORT_LIMIT',
   'ASSET_RELINK_MISMATCH',
   'ASSET_RELINK_RETRY',
   'ASSET_ORIGINAL_UNAVAILABLE',
@@ -368,6 +373,7 @@ export async function runMachineCommand(
       ((entry !== 'edit' &&
         !timelineRead &&
         !assetRevision &&
+        command !== 'caption export' &&
         command !== 'render encode' &&
         command !== 'job start') ||
         typeof values['expected-revision'] !== 'string' ||

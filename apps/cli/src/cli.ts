@@ -1,3 +1,4 @@
+import { handleCaptionCommand } from './commands/caption-cmd.js';
 import { handleCatalogCommand } from './commands/catalog.js';
 /* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
@@ -386,6 +387,11 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--sqlite-path <path>', 'Native Desktop project database'],
       ['--json', 'Machine-readable output'],
     ],
+  },
+  caption: {
+    summary: 'Export saved subtitle cues as SRT or WebVTT',
+    usage: 'joy-media caption export --project <id> --clip <id> --output <file.srt|file.vtt>',
+    subcommands: [['export', 'Write clip-relative caption text and timing']],
   },
   catalog: {
     summary: 'Discover bundled fonts, caption templates, motion presets, and Looks',
@@ -819,6 +825,8 @@ async function dispatchParsed(
         return await handleAssetsCommand(subArgs, flags);
       case 'operations':
         return await handleOperationsCommand(subArgs, flags);
+      case 'caption':
+        return await handleCaptionCommand(subArgs, flags);
       case 'catalog':
         return handleCatalogCommand(subArgs, flags);
       case 'capabilities':

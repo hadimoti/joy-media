@@ -338,6 +338,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         use: 'Import a bounded static non-interlaced 8-bit RGB or RGBA image.',
       },
       {
+        id: 'caption.export-subtitles',
+        example:
+          'joy-media caption export --project <catalog-id> --clip <id> --output captions.srt --format json',
+        use: 'Write the saved caption clip as SRT or WebVTT with clip-relative times.',
+      },
+      {
         id: 'render.encode-mp4',
         example:
           'joy-media render encode --project <catalog-id> --preset mp4 --output <file.mp4> --json',
