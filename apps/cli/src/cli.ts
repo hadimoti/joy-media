@@ -412,6 +412,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       [
+        'prepare timeline.splitClip --clip <id> --track <id> --at <seconds>',
+        'Prepare a source-continuous asset split',
+      ],
+      [
         'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
         'Prepare bounded title font size and/or solid color',
       ],

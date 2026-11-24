@@ -344,6 +344,263 @@ describe('native edit command', () => {
       revision: undone.value.receipt.resultingRevision,
     });
   });
+  it('prepares a source-continuous visual split and replays or undoes the exact mirrored edit', async () => {
+    const initial = store.readHead(projectId)!;
+    const timelineRoot = initial.bundle.timeline.compositions.root!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const timeline = {
+      ...initial.bundle.timeline,
+      compositions: {
+        ...initial.bundle.timeline.compositions,
+        root: {
+          ...timelineRoot,
+          tracks: timelineRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, enabled: false } : track,
+          ),
+        },
+      },
+    };
+    const audioConfig = {
+      gain: 0.65,
+      pan: -0.25,
+      mute: false,
+      solo: true,
+      fadeOutUs: 250_000,
+    };
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: {
+          ...visualRoot,
+          width: 1920,
+          height: 1080,
+          tracks: visualRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, enabled: false } : track,
+          ),
+        },
+      },
+      audio: { clips: { movie: audioConfig }, buses: [], effects: [] },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-audio-state',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-audio-state',
+      bundle: { ...initial.bundle, timeline, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+
+    const preview = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision,
+      operation: {
+        kind: 'timeline.splitClip',
+        compositionId: 'root',
+        trackId: 'movie-track',
+        clipId: 'movie',
+        atUs: 3_000_000,
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const winner = store.commit({
+      projectId,
+      requestKey: 'split-race-winner',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'split-race-winner',
+      bundle: before.bundle,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    const current = store.readHead(projectId)!;
+    expect(current).toEqual({ ...before, revision: winner.resultingRevision });
+
+    const approved = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(approved.code).toBe(0);
+    expect(approved.value.baseRevision).toBe(current.revision);
+    const secondId = approved.value.operation.newClipId;
+    expect(secondId).toBe(`${approved.value.requestKey}-split-1`);
+    expect(store.readHead(projectId)).toEqual(current);
+    writeFileSync(planFile, JSON.stringify(approved.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    expect(
+      saved.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toMatchObject([
+      { id: 'movie', startUs: 2_000_000, durationUs: 1_000_000, sourceInUs: 1_000_000 },
+      {
+        id: secondId,
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 3_000_000,
+        playbackRate: 2,
+      },
+    ]);
+    expect(
+      saved.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toEqual(
+      saved.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    );
+    expect(
+      saved.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.enabled,
+    ).toBe(false);
+    expect(
+      saved.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.enabled,
+    ).toBe(false);
+    expect(saved.bundle.visual.audio?.clips).toEqual({
+      movie: audioConfig,
+      [secondId]: audioConfig,
+    });
+    expect(saved.bundle.visual.universalTimeline?.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'movie',
+          startUs: 2_000_000,
+          durationUs: 1_000_000,
+          sourceInUs: 1_000_000,
+        }),
+        expect.objectContaining({
+          id: secondId,
+          startUs: 3_000_000,
+          durationUs: 2_000_000,
+          sourceInUs: 3_000_000,
+        }),
+      ]),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
+  });
+
+  it('refuses a locked split without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const timelineRoot = initial.bundle.timeline.compositions.root!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const timeline = {
+      ...initial.bundle.timeline,
+      compositions: {
+        ...initial.bundle.timeline.compositions,
+        root: {
+          ...timelineRoot,
+          tracks: timelineRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    };
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: {
+          ...visualRoot,
+          width: 1920,
+          height: 1080,
+          tracks: visualRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-locked-track',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-locked-track',
+      bundle: { ...initial.bundle, timeline, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+  it('refuses a split that would drop clip-targeted audio effects without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: { ...visualRoot, width: 1920, height: 1080 },
+      },
+      audio: {
+        clips: { movie: { gain: 1, pan: 0, mute: false, solo: false } },
+        buses: [],
+        effects: [{ id: 'movie-eq', targetId: 'movie', effect: { kind: 'eq' } }],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-audio-effect',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-audio-effect',
+      bundle: { ...initial.bundle, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
   it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {
     const text = 'می‌خواهم بروم';
     const preview = await invoke([

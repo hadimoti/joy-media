@@ -7,6 +7,7 @@ import type { SpikeCommand } from '@joy-media/commands';
 import type { ClipV1, Track, TrackV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
+  normalizeUniversalTimeline,
   textDocumentFromString,
   universalTimelineForProject,
 } from '@joy-media/project-schema';
@@ -51,6 +52,15 @@ interface TextInsertTemplateOperation {
   readonly startUs: number;
   readonly durationUs: number;
   readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
+}
+
+interface TimelineSplitOperation {
+  readonly kind: 'timeline.splitClip';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly atUs: number;
+  readonly newClipId: string;
 }
 
 interface TimelineTrimOperation {
@@ -116,6 +126,7 @@ type EditOperation =
   | TextContentOperation
   | TextStyleOperation
   | TextInsertTemplateOperation
+  | TimelineSplitOperation
   | TimelineTrimOperation
   | TimelineMoveOperation
   | TimelineInsertAssetOperation
@@ -329,6 +340,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'text.insertTemplate') {
     return compileTitleInsertion(head, operation, planId);
+  }
+
+  if (operation.kind === 'timeline.splitClip') {
+    return compileTimelineSplit(head, operation, planId);
   }
 
   if (operation.kind === 'timeline.trimClip') {
@@ -726,6 +741,305 @@ function assertTimelineTrackEditable(
     );
 }
 
+function compileTimelineSplit(
+  head: ProjectHead,
+  operation: TimelineSplitOperation,
+  requestKey: string,
+) {
+  const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
+  const visualComposition = head.bundle.visual.compositions[operation.compositionId];
+  const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
+  const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
+  const source = timelineTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const visualSource = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
+  if (
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineTrack === undefined ||
+    visualTrack === undefined ||
+    source === undefined ||
+    visualSource === undefined
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_SCOPE_MISMATCH',
+      'The saved timeline and render project do not share the requested composition, track, and clip.',
+      2,
+    );
+  if (timelineTrack.locked === true || visualTrack.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+      2,
+    );
+  const timelineFamily = timelineTrack.family ?? 'visual';
+  const visualFamily = visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual');
+  if (
+    timelineFamily !== visualFamily ||
+    timelineTrack.enabled !== visualTrack.enabled ||
+    timelineTrack.order !== visualTrack.order ||
+    timelineComposition.width !== visualComposition.width ||
+    timelineComposition.height !== visualComposition.height ||
+    timelineComposition.durationUs !== visualComposition.durationUs
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_SCOPE_MISMATCH',
+      'The saved timeline and render project disagree about the target track or composition.',
+      2,
+    );
+  if (source.kind !== 'video' || visualSource.kind !== 'video')
+    throw new CommandFailure(
+      'EDIT_SPLIT_UNSUPPORTED',
+      'Only ordinary asset clips can be split by this CLI operation.',
+      2,
+    );
+  if (
+    source.assetId !== visualSource.assetId ||
+    source.startUs !== visualSource.startUs ||
+    source.durationUs !== visualSource.durationUs ||
+    source.sourceInUs !== visualSource.sourceInUs ||
+    (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
+    (source.reversed === true) !== (visualSource.reversed === true)
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_SCOPE_MISMATCH',
+      'The source clip has different timing in the saved timeline and render project.',
+      2,
+    );
+  const asset = head.bundle.visual.assets[source.assetId];
+  if (
+    asset === undefined ||
+    (timelineFamily === 'audio' ? asset.kind !== 'audio' : !['video', 'image'].includes(asset.kind))
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_MEDIA_MISMATCH',
+      'The source asset does not match the target timeline family.',
+      2,
+    );
+  const endUs = source.startUs + source.durationUs;
+  if (
+    !Number.isSafeInteger(operation.atUs) ||
+    operation.atUs <= source.startUs ||
+    operation.atUs >= endUs
+  )
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      'The split point must be strictly inside the source clip.',
+      2,
+    );
+  const visual = head.bundle.visual;
+  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
+  const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  if (
+    Object.values(head.bundle.timeline.compositions).some((composition) =>
+      composition.tracks.some((track) =>
+        track.clips.some((clip) => clip.id === operation.newClipId),
+      ),
+    ) ||
+    Object.values(visual.compositions).some((composition) =>
+      composition.tracks.some((track) =>
+        track.clips.some((clip) => clip.id === operation.newClipId),
+      ),
+    ) ||
+    Object.hasOwn(visual.audio?.clips ?? {}, operation.newClipId) ||
+    Object.hasOwn(visual.clipColorGrades ?? {}, operation.newClipId) ||
+    Object.hasOwn(clipObjects, operation.newClipId) ||
+    Object.hasOwn(elementKinds, operation.newClipId)
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_ID_COLLISION',
+      'The deterministic split clip ID already exists in this project.',
+      2,
+    );
+
+  const propertyAnimationOwners = new Set(['clip', 'color-clip', 'audio-clip', 'caption-clip']);
+  const hasClipAnimation = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) =>
+      animation.binding.ownerId === operation.clipId &&
+      propertyAnimationOwners.has(animation.binding.ownerKind),
+  );
+  const hasClipTransition = (visual.transitions ?? []).some(
+    (transition) =>
+      transition.trackId === operation.trackId &&
+      (transition.leftClipId === operation.clipId || transition.rightClipId === operation.clipId),
+  );
+  const hasTargetedAudioEffect = (visual.audio?.effects ?? []).some(
+    (effect) => effect.targetId === operation.clipId,
+  );
+  if (hasClipAnimation || hasClipTransition || hasTargetedAudioEffect)
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'This clip has animation, transition, or audio-effect dependencies that the CLI cannot remap safely.',
+      2,
+    );
+
+  const newItemId = `${operation.newClipId}:object:`;
+  const normalized = normalizeUniversalTimeline(visual).document;
+  if (
+    normalized.items.some(
+      (item) => item.id === operation.newClipId || item.id.startsWith(newItemId),
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_ID_COLLISION',
+      'The deterministic split clip ID already exists in the render project.',
+      2,
+    );
+  const sourceItems = normalized.items.filter(
+    (item) => item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`),
+  );
+  const sourceClipItems = sourceItems.filter(
+    (item) =>
+      item.id === operation.clipId &&
+      item.compositionId === operation.compositionId &&
+      item.trackId === operation.trackId,
+  );
+  if (sourceClipItems.length !== 1)
+    throw new CommandFailure(
+      'EDIT_SPLIT_SCOPE_MISMATCH',
+      'The source clip does not have one exact render-project timeline binding.',
+      2,
+    );
+
+  const command: SpikeCommand = {
+    type: 'timeline.splitClip',
+    payload: {
+      compositionId: operation.compositionId,
+      trackId: operation.trackId,
+      clipId: operation.clipId,
+      atUs: operation.atUs,
+      newClipId: operation.newClipId,
+    },
+  };
+  const timeline = applyEditTransaction(head, `Split ${operation.clipId}`, [command]);
+  const timelineAfterTrack = timeline.compositions[operation.compositionId]?.tracks.find(
+    (track) => track.id === operation.trackId,
+  );
+  const firstAfter = timelineAfterTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const secondAfter = timelineAfterTrack?.clips.find((clip) => clip.id === operation.newClipId);
+  if (firstAfter?.kind !== 'video' || secondAfter?.kind !== 'video')
+    throw new CommandFailure(
+      'EDIT_SPLIT_COMMAND_MISMATCH',
+      'The shared timeline command did not produce both asset clip halves.',
+      2,
+    );
+
+  const updateItem = (
+    item: (typeof normalized.items)[number],
+    clip: typeof firstAfter,
+    id = item.id,
+  ) => ({
+    ...item,
+    id,
+    startUs: clip.startUs,
+    durationUs: clip.durationUs,
+    ...(item.id === operation.clipId ? { sourceInUs: clip.sourceInUs } : {}),
+  });
+  let items = normalized.items.flatMap((item) => {
+    const isSourceItem =
+      item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`);
+    if (!isSourceItem) return [item];
+    const suffix = item.id.slice(operation.clipId.length);
+    return [
+      updateItem(item, firstAfter),
+      updateItem(item, secondAfter, `${operation.newClipId}${suffix}`),
+    ];
+  });
+  const targetItems = items
+    .filter(
+      (item) =>
+        item.compositionId === operation.compositionId && item.trackId === operation.trackId,
+    )
+    .sort(
+      (left, right) =>
+        left.startUs - right.startUs ||
+        left.withinTrackOrder - right.withinTrackOrder ||
+        left.id.localeCompare(right.id),
+    );
+  const order = new Map(targetItems.map((item, index) => [item.id, index]));
+  items = items.map((item) => {
+    const withinTrackOrder = order.get(item.id);
+    return withinTrackOrder === undefined ? item : { ...item, withinTrackOrder };
+  });
+
+  const visualCompositions = {
+    ...visual.compositions,
+    [operation.compositionId]: {
+      ...visualComposition,
+      tracks: visualComposition.tracks.map((track) =>
+        track.id !== operation.trackId
+          ? track
+          : {
+              ...track,
+              clips: track.clips
+                .flatMap((clip) =>
+                  clip.id !== operation.clipId
+                    ? [clip]
+                    : [
+                        {
+                          ...clip,
+                          startUs: firstAfter.startUs,
+                          durationUs: firstAfter.durationUs,
+                          sourceInUs: firstAfter.sourceInUs,
+                        },
+                        {
+                          ...clip,
+                          id: operation.newClipId,
+                          startUs: secondAfter.startUs,
+                          durationUs: secondAfter.durationUs,
+                          sourceInUs: secondAfter.sourceInUs,
+                        },
+                      ],
+                )
+                .sort((left, right) => left.startUs - right.startUs),
+            },
+      ),
+    },
+  };
+  const pluginData = {
+    ...visual.pluginData,
+    ...(clipObjects[operation.clipId] === undefined
+      ? {}
+      : {
+          ['joy.clipObjects']: {
+            ...clipObjects,
+            [operation.newClipId]: clipObjects[operation.clipId]!,
+          },
+        }),
+    ...(elementKinds[operation.clipId] === undefined
+      ? {}
+      : {
+          ['joy.timelineElementKinds']: {
+            ...elementKinds,
+            [operation.newClipId]: elementKinds[operation.clipId]!,
+          },
+        }),
+  };
+  const audioConfig = visual.audio?.clips[operation.clipId];
+  const audio =
+    visual.audio === undefined || audioConfig === undefined
+      ? visual.audio
+      : {
+          ...visual.audio,
+          clips: { ...visual.audio.clips, [operation.newClipId]: { ...audioConfig } },
+        };
+  const clipColorGrade = visual.clipColorGrades?.[operation.clipId];
+  const clipColorGrades =
+    clipColorGrade === undefined
+      ? visual.clipColorGrades
+      : { ...visual.clipColorGrades, [operation.newClipId]: clipColorGrade };
+  return {
+    ...head.bundle,
+    timeline,
+    visual: {
+      ...visual,
+      compositions: visualCompositions,
+      pluginData,
+      ...(audio === undefined ? {} : { audio }),
+      ...(clipColorGrades === undefined ? {} : { clipColorGrades }),
+      universalTimeline: { ...normalized, items },
+    },
+  };
+}
 function updateTrackMetadata(
   visual: ProjectHead['bundle']['visual'],
   timeline: ProjectHead['bundle']['timeline'],
@@ -1293,6 +1607,28 @@ function parseOperation(
       'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|bottom|lower-third] --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.splitClip') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    const atUs = secondsToMicroseconds(flags.at);
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      target !== undefined &&
+      atUs !== undefined
+    )
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        atUs,
+        newClipId: `${requestKey}-split-1`,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.splitClip --clip <clip-id> --track <track-id> --at <seconds> --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.trimClip') {
     const startUs = secondsToMicroseconds(flags.start);
     const endUs = secondsToMicroseconds(flags.end);
@@ -1395,7 +1731,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -1481,6 +1817,24 @@ function operationFromPlan(
       startUs: value.startUs,
       durationUs: value.durationUs,
       placementPreset: value.placementPreset as TextInsertTemplateOperation['placementPreset'],
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'timeline.splitClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isNonNegativeInteger(value.atUs) &&
+    value.newClipId === `${requestKey}-split-1`
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      atUs: value.atUs,
+      newClipId: value.newClipId,
     };
 
   if (
