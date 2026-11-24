@@ -3,15 +3,19 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Buffer } from 'node:buffer';
 import {
   existsSync,
-  mkdirSync,
+  lstatSync,
+  mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteProjectStore } from '@joy-media/project-persistence/desktop';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
@@ -118,10 +122,17 @@ function sleepSync(ms: number): void {
  * Write a file so a crash or a full disk can never leave it half-written:
  * write a sibling temp file, then rename over the target.
  */
-export function writeFileAtomic(path: string, data: string): void {
+export function writeFileAtomic(path: string, data: string, beforeReplace?: () => void): void {
   const tmp = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, data, 'utf8');
+    if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new CommandFailure(
+        'IO_ERROR',
+        `Refusing to replace symbolic link ${path}. Choose its target or a regular file.`,
+      );
+    }
+    beforeReplace?.();
     renameSync(tmp, path);
   } catch (err) {
     try {
@@ -133,38 +144,108 @@ export function writeFileAtomic(path: string, data: string): void {
   }
 }
 
-const LOCK_STALE_MS = 15_000;
+const LEGACY_LOCK_STALE_MS = 15_000;
 const LOCK_WAIT_MS = 30_000;
 const heldLocks = new Set<string>();
 
+/** Resolve directory aliases without following a final file symlink that a rename would replace. */
+function projectFilePath(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return join(realpathSync(dirname(absolute)), basename(absolute));
+  } catch {
+    return absolute;
+  }
+}
+
+function pathKey(path: string): string {
+  return process.platform === 'win32' ? path.toLowerCase() : path;
+}
+
+export function sameProjectFilePath(left: string, right: string): boolean {
+  return pathKey(projectFilePath(left)) === pathKey(projectFilePath(right));
+}
+
+function writerHasExited(owner: string): boolean {
+  const match = /^owner-([1-9][0-9]*)-[a-f0-9]{16}$/u.exec(owner);
+  if (match === null) return false;
+  try {
+    process.kill(Number(match[1]), 0);
+    return false;
+  } catch (err) {
+    // An inaccessible process can still own the lock. Only ESRCH proves it is gone.
+    return (err as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
+function removeOwnedLock(directory: string, owner: string): void {
+  try {
+    unlinkSync(join(directory, owner));
+    rmdirSync(directory);
+  } catch {
+    // A contender may have recovered a dead owner's marker. Never delete a different marker.
+  }
+}
+
+function recoverExitedWriter(lockDir: string): void {
+  try {
+    const entries = readdirSync(lockDir);
+    const owner = entries.length === 1 ? entries[0] : undefined;
+    if (owner !== undefined && writerHasExited(owner)) {
+      removeOwnedLock(lockDir, owner);
+    } else if (
+      entries.length === 0 &&
+      Date.now() - statSync(lockDir).mtimeMs > LEGACY_LOCK_STALE_MS
+    ) {
+      // Empty legacy locks predate owner tracking. A newly published lock always has a marker.
+      rmdirSync(lockDir);
+    }
+  } catch {
+    // The lock can disappear between reads or become owned again before removal.
+  }
+}
+
 /**
- * Serialise read-modify-write cycles from concurrent CLI processes (an agent
- * firing several `timeline` calls at once). The lock is a directory next to the
- * target (`mkdir` is atomic); a lock older than {@link LOCK_STALE_MS} belongs to
- * a process that was killed and is taken over. Re-entrant within one process.
+ * Serialize cooperating CLI writers. Publish the owner marker and lock directory
+ * together. An expired timer cannot reclaim a lock while its process is alive.
  */
 export function withExclusiveLock<T>(targetPath: string, run: () => T): T {
-  const lockDir = `${targetPath}.lock`;
-  if (heldLocks.has(lockDir)) return run();
+  const lockDir = `${projectFilePath(targetPath)}.lock`;
+  const key = pathKey(lockDir);
+  if (heldLocks.has(key)) return run();
 
-  const startedAt = Date.now();
-  for (;;) {
-    try {
-      mkdirSync(lockDir);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
-        // Cannot lock here (missing/read-only folder): let the real operation
-        // fail with its own, more precise error.
-        return run();
-      }
-      try {
-        if (Date.now() - statSync(lockDir).mtimeMs > LOCK_STALE_MS) {
-          rmdirSync(lockDir);
-          continue;
+  let claim: string;
+  try {
+    claim = mkdtempSync(`${lockDir}.claim-`);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return run();
+    throw new CommandFailure('IO_ERROR', `Cannot lock ${targetPath}: ${errorMessage(err)}`);
+  }
+
+  const owner = `owner-${process.pid}-${randomBytes(8).toString('hex')}`;
+  let acquired = false;
+  try {
+    writeFileSync(join(claim, owner), '', { flag: 'wx' });
+    const startedAt = Date.now();
+    while (!acquired) {
+      if (existsSync(lockDir)) recoverExitedWriter(lockDir);
+      if (!existsSync(lockDir)) {
+        try {
+          renameSync(claim, lockDir);
+          acquired = true;
+          break;
+        } catch (err) {
+          if (!existsSync(lockDir)) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code !== 'EEXIST' && code !== 'ENOTEMPTY') {
+              throw new CommandFailure(
+                'IO_ERROR',
+                `Cannot lock ${targetPath}: ${errorMessage(err)}`,
+              );
+            }
+          }
         }
-      } catch {
-        continue; // the holder released it between our calls: try again
       }
       if (Date.now() - startedAt > LOCK_WAIT_MS) {
         throw new CommandFailure(
@@ -175,17 +256,20 @@ export function withExclusiveLock<T>(targetPath: string, run: () => T): T {
       }
       sleepSync(15 + Math.floor(Math.random() * 35));
     }
-  }
 
-  heldLocks.add(lockDir);
-  try {
+    heldLocks.add(key);
     return run();
   } finally {
-    heldLocks.delete(lockDir);
-    try {
-      rmdirSync(lockDir);
-    } catch {
-      /* already gone */
+    if (acquired) {
+      heldLocks.delete(key);
+      removeOwnedLock(lockDir, owner);
+    } else {
+      removeOwnedLock(claim, owner);
+      try {
+        rmdirSync(claim);
+      } catch {
+        // Already removed or the filesystem cannot clean up the unpublished claim.
+      }
     }
   }
 }
@@ -498,6 +582,25 @@ export function latestRevision(projectId: string, sqlitePath?: string): number {
   });
 }
 
+/** Recheck a file witness immediately before an in-place replacement. Caller holds the lock. */
+export function assertProjectFileUnchanged(
+  target: Extract<ProjectRevision, { source: 'file' }>,
+): void {
+  const conflict = () =>
+    new CommandFailure(
+      'REVISION_CONFLICT',
+      `Project file ${target.path} changed after revision ${target.revision} was read; nothing was written. Reopen the file and retry.`,
+    );
+  let current: Buffer;
+  try {
+    current = readProjectFile(target.path);
+  } catch (err) {
+    if (err instanceof CommandFailure && err.code === 'PROJECT_NOT_FOUND') throw conflict();
+    throw err;
+  }
+  if (projectFileHash(current) !== target.contentHash) throw conflict();
+}
+
 export function saveProject(project: JoyProjectV1, target: ProjectRevision): ProjectRevision {
   const nextRevision = target.revision + 1;
   const updatedProject = {
@@ -507,20 +610,6 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
 
   if (target.source === 'file') {
     return withExclusiveLock(target.path, () => {
-      const conflict = () =>
-        new CommandFailure(
-          'REVISION_CONFLICT',
-          `Project file ${target.path} changed after revision ${target.revision} was read; nothing was written. Reopen the file and retry.`,
-        );
-      let current: Buffer;
-      try {
-        current = readProjectFile(target.path);
-      } catch (err) {
-        if (err instanceof CommandFailure && err.code === 'PROJECT_NOT_FOUND') throw conflict();
-        throw err;
-      }
-      if (projectFileHash(current) !== target.contentHash) throw conflict();
-
       const contents = JSON.stringify(
         {
           format: 'joy-media-project',
@@ -535,8 +624,9 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
         2,
       );
       try {
-        writeFileAtomic(target.path, contents);
+        writeFileAtomic(target.path, contents, () => assertProjectFileUnchanged(target));
       } catch (err) {
+        if (err instanceof CommandFailure) throw err;
         throw new CommandFailure('IO_ERROR', `Cannot write ${target.path}: ${errorMessage(err)}`);
       }
       return {

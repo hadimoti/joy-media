@@ -15,6 +15,7 @@ import {
 } from '../utils/logger.js';
 import {
   CommandFailure,
+  assertProjectFileUnchanged,
   createDefaultProject,
   emitJson,
   errorMessage,
@@ -25,6 +26,7 @@ import {
   loadProject,
   readProjectJson,
   reportFailure,
+  sameProjectFilePath,
   saveProject,
   usageFailure,
   withExclusiveLock,
@@ -256,8 +258,15 @@ function runExport(args: string[], flags: CliFlags, json: boolean): number {
   };
 
   try {
-    withExclusiveLock(outPath, () => writeFileAtomic(outPath, JSON.stringify(exported, null, 2)));
+    withExclusiveLock(outPath, () =>
+      writeFileAtomic(outPath, JSON.stringify(exported, null, 2), () => {
+        if (res.source === 'file' && sameProjectFilePath(res.path, outPath)) {
+          assertProjectFileUnchanged(res);
+        }
+      }),
+    );
   } catch (err) {
+    if (err instanceof CommandFailure) throw err;
     throw new CommandFailure('IO_ERROR', `Export failed: cannot write ${outPath}: ${reason(err)}`);
   }
 

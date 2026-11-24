@@ -3,8 +3,17 @@
  * Every test drives the real binary in a throw-away HOME and reads the result
  * back with a second, fresh process.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSandbox, describeRun, hasAnsi, type Sandbox } from './harness.js';
 import {
@@ -418,6 +427,69 @@ describe('showing one project', () => {
 });
 
 describe('exporting and importing', () => {
+  it('in-place export refuses to replace a file changed since its input read', async () => {
+    const id = await createProject(sb, 'Original export');
+    await exportAndValidate(sb, id, 'edit.json');
+    const source = sb.path('edit.json');
+    const edited = readFileSync(source, 'utf8').replaceAll('Original export', 'Changed export');
+    const hook = sb.path('change-source.mjs');
+    writeFileSync(
+      hook,
+      `
+        import fs from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        import { resolve } from 'node:path';
+        const read = fs.readFileSync;
+        let changed = false;
+        fs.readFileSync = function(path, ...args) {
+          const value = read(path, ...args);
+          if (!changed && typeof path === 'string' && resolve(path) === ${JSON.stringify(source)}) {
+            changed = true;
+            fs.writeFileSync(path, ${JSON.stringify(edited)});
+          }
+          return value;
+        };
+        syncBuiltinESMExports();
+      `,
+    );
+    const result = await sb.run(
+      ['project', 'export', 'edit.json', '--output', './edit.json', '--json'],
+      {
+        env: { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` },
+      },
+    );
+    expect(jsonError(result, 1).code).toBe('REVISION_CONFLICT');
+    expect(readFileSync(source, 'utf8')).toBe(edited);
+  });
+
+  it('allows an unchanged in-place export', async () => {
+    const id = await createProject(sb, 'In-place');
+    await exportAndValidate(sb, id, 'edit.json');
+    expectOk(await sb.run(['project', 'export', 'edit.json', '--output', './edit.json']));
+    expect((await showProject(sb, 'edit.json')).revision).toBe(1);
+  });
+
+  it('leaves a project file symlink and its target intact when asked to save through it', async ({
+    skip,
+  }) => {
+    const id = await createProject(sb, 'Linked');
+    await exportAndValidate(sb, id, 'target.json');
+    const target = sb.path('target.json');
+    const link = sb.path('link.json');
+    try {
+      symlinkSync(target, link, 'file');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EPERM' || code === 'EACCES') skip('File symlinks are unavailable');
+      throw error;
+    }
+    const before = readFileSync(target);
+    const result = await sb.run(['timeline', 'add-clip', '--project', 'link.json', '--json']);
+    expect(jsonError(result, 1).message).toMatch(/symbolic link/);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target)).toEqual(before);
+  });
+
   it('writes <id>.json in the working folder by default, and the file is a valid project', async () => {
     const id = await createProject(sb, 'Export me');
     await addClip(sb, id, { duration: 5 });
