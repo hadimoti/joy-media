@@ -3468,6 +3468,101 @@ describe('native edit command', () => {
     ).toHaveLength(2);
   });
 
+  it('accepts split Classic and render caption tracks with the matching canonical Deck row', async () => {
+    const before = store.readHead(projectId)!;
+    const timeline = before.bundle.timeline;
+    const root = timeline.compositions.root!;
+    const clip = {
+      id: 'caption-clip',
+      kind: 'video' as const,
+      assetId: 'joy-caption-layer',
+      sourceInUs: 0,
+      startUs: 0,
+      durationUs: 10_000_000,
+    };
+    store.commit({
+      projectId,
+      requestKey: 'caption-distinct-track-ids',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'caption-distinct-track-ids',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...timeline,
+          compositions: {
+            ...timeline.compositions,
+            root: {
+              ...root,
+              tracks: [
+                ...root.tracks,
+                {
+                  id: 'classic-caption-lane',
+                  kind: 'video',
+                  family: 'visual',
+                  name: 'Captions',
+                  order: 2,
+                  enabled: true,
+                  locked: false,
+                  clips: [clip],
+                },
+              ],
+            },
+          },
+        },
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            ['joy.timelineElementKinds']: { ['caption-clip']: 'caption' },
+          },
+          timelineTrackDeck: {
+            schemaVersion: 1,
+            rows: [
+              {
+                compositionId: 'root',
+                trackId: 'classic-caption-lane',
+                family: 'visual',
+                name: 'Captions',
+                order: 2,
+                enabled: true,
+                locked: false,
+              },
+            ],
+          },
+          universalTimeline: {
+            schemaVersion: 1,
+            items: [
+              ...before.bundle.visual.universalTimeline!.items,
+              {
+                id: 'caption-clip',
+                compositionId: 'root',
+                trackId: 'classic-caption-lane',
+                elementKind: 'caption',
+                startUs: 0,
+                durationUs: 10_000_000,
+                source: { kind: 'caption', id: 'fa-doc' },
+                withinTrackOrder: 0,
+              },
+            ],
+          },
+        },
+      },
+    });
+    const prepared = await invoke([
+      'prepare',
+      'caption.splitCue',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      'fa-segment-next',
+      '6',
+      'hello🙂 world',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)?.revision).toBe(prepared.value.baseRevision);
+  });
+
   it('refuses caption cue edits on an authoritative locked caption track without writing', async () => {
     const before = store.readHead(projectId)!;
     const visual = before.bundle.visual;

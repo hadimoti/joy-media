@@ -510,35 +510,67 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
             .map((clip) => ({ composition, track, clip })),
         ),
     );
+    const timelineMatch = timelineMatches[0];
+    const universalItems = normalizeUniversalTimeline(head.bundle.visual).document.items.filter(
+      (item) => item.id === operation.captionClipId,
+    );
+    const universal = universalItems[0];
+    const hasNativeBinding = timelineMatches.length > 0 || universalItems.length > 0;
+    const rootsAgree =
+      head.bundle.timeline.rootCompositionId === head.bundle.visual.rootCompositionId &&
+      selected.composition.id === head.bundle.visual.rootCompositionId;
     if (
-      timelineMatches.length > 1 ||
-      (timelineMatches.length === 1 &&
-        (timelineMatches[0]!.composition.id !== selected.composition.id ||
-          timelineMatches[0]!.track.id !== selected.track.id))
+      !rootsAgree ||
+      (hasNativeBinding &&
+        (timelineMatches.length !== 1 ||
+          timelineMatch?.composition.id !== selected.composition.id ||
+          timelineMatch.clip.kind !== 'video' ||
+          timelineMatch.clip.assetId !== 'joy-caption-layer' ||
+          stringRecord(head.bundle.visual.pluginData['joy.timelineElementKinds'])?.[
+            operation.captionClipId
+          ] !== 'caption' ||
+          universalItems.length !== 1 ||
+          universal?.compositionId !== timelineMatch.composition.id ||
+          universal.trackId !== timelineMatch.track.id ||
+          universal.source.kind !== 'caption' ||
+          universal.source.id !== operation.captionDocumentId ||
+          universal.startUs !== timelineMatch.clip.startUs ||
+          universal.durationUs !== timelineMatch.clip.durationUs))
     )
       throw new CommandFailure(
         'EDIT_CAPTION_SCOPE_MISMATCH',
-        'The caption clip has a conflicting native timeline binding.',
+        'The Classic timeline, render clip, and canonical caption binding do not agree.',
         2,
       );
+    const authoritativeTrackId = timelineMatch?.track.id ?? selected.track.id;
     const deck = head.bundle.visual.timelineTrackDeck?.rows.find(
-      (row) => row.compositionId === selected.composition.id && row.trackId === selected.track.id,
+      (row) =>
+        row.compositionId === selected.composition.id && row.trackId === authoritativeTrackId,
     );
     if (
       selected.track.locked === true ||
-      timelineMatches[0]?.track.locked === true ||
+      timelineMatch?.track.locked === true ||
       deck?.locked === true
     )
       throw new CommandFailure(
         'EDIT_TRACK_LOCKED',
-        `Unlock track "${selected.track.id}" before editing it.`,
+        `Unlock track "${authoritativeTrackId}" before editing it.`,
         2,
       );
     const document = head.bundle.visual.captionDocuments[operation.captionDocumentId];
-    if (document === undefined)
+    if (document === undefined || document.id !== operation.captionDocumentId)
       throw new CommandFailure(
         'EDIT_CAPTION_TARGET_MISSING',
-        'The caption document is unavailable.',
+        'The caption document is unavailable or has a mismatched ID.',
+        2,
+      );
+    if (
+      timelineMatch !== undefined &&
+      document.segments.some((cue) => cue.endUs > timelineMatch.clip.durationUs)
+    )
+      throw new CommandFailure(
+        'EDIT_CAPTION_RANGE_INVALID',
+        'A saved caption cue extends beyond its native caption clip.',
         2,
       );
     let nextDocument: typeof document;
