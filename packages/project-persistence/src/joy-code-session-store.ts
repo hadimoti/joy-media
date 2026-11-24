@@ -326,14 +326,18 @@ function validateRequest(request: JoyCodeSessionCommitRequest): void {
     throw new Error('JOY_CODE_SESSION_INVALID_PROJECT_REVISION');
 }
 
-/** Delete project session rows while the caller holds its project-head transaction. */
+/** Delete the validated native project's session data inside its head transaction. */
 export function deleteJoyCodeSessionProjectRowsInTransaction(
   db: DatabaseSync,
   projectId: string,
 ): void {
-  assertScope(projectId, 'project ID');
-  db.prepare('DELETE FROM joy_code_session_receipts WHERE project_id = ?').run(projectId);
-  db.prepare('DELETE FROM joy_code_session_records WHERE project_id = ?').run(projectId);
+  const table = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
+  if (table.get('joy_code_session_receipts') !== undefined) {
+    db.prepare('DELETE FROM joy_code_session_receipts WHERE project_id = ?').run(projectId);
+  }
+  if (table.get('joy_code_session_records') !== undefined) {
+    db.prepare('DELETE FROM joy_code_session_records WHERE project_id = ?').run(projectId);
+  }
 }
 
 function assertScope(value: string, label: string): void {

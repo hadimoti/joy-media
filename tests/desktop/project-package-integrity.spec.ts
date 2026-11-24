@@ -247,16 +247,24 @@ async function invokeProjectHead(
   action: 'get' | 'put',
   payload: object,
 ): Promise<unknown> {
+  return invokeDesktopChannel(page, `desktop.media.project.head.${action}`, payload);
+}
+
+async function invokeDesktopChannel(
+  page: Page,
+  channel: string,
+  payload: object,
+): Promise<unknown> {
   return page.evaluate(
-    ({ action, payload }) => {
+    ({ channel, payload }) => {
       const bridge = (
         window as unknown as {
           joyDesktop: { invoke(channel: string, payload: object): Promise<unknown> };
         }
       ).joyDesktop;
-      return bridge.invoke(`desktop.media.project.head.${action}`, payload);
+      return bridge.invoke(channel, payload);
     },
-    { action, payload },
+    { channel, payload },
   );
 }
 
@@ -292,20 +300,30 @@ function commitHeadInSeparateProcess(
 }
 
 function readSavedHeadFromCli(profile: string, projectId: string): unknown {
+  return runFixtureCli(profile, ['project', 'open', projectId]);
+}
+
+function runFixtureCli(profile: string, args: readonly string[], standalone = false): unknown {
   const output = execFileSync(
     process.execPath,
     [
-      resolve('apps/cli/bin/joy-media.mjs'),
-      'project',
-      'open',
-      projectId,
+      resolve(standalone ? 'apps/cli/dist/joy-media-bundle.mjs' : 'apps/cli/bin/joy-media.mjs'),
+      ...args,
       '--sqlite-path',
       join(profile, 'joy-media.sqlite3'),
       '--json',
     ],
     {
       encoding: 'utf8',
-      env: { ...process.env, JOY_MEDIA_HOME: profile },
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        WINDIR: process.env.WINDIR,
+        JOY_MEDIA_HOME: profile,
+        TEMP: join(profile, 'temp'),
+        TMP: join(profile, 'temp'),
+      },
+      timeout: 20_000,
+      windowsHide: true,
     },
   );
   return JSON.parse(output);
@@ -1146,6 +1164,255 @@ test.describe('desktop.file-project-package', () => {
       await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
       expect(await libraryProjectCount(page)).toBe(startCount + 1);
       await expect(page.locator('.project-library-card', { hasText: hostTitle })).toHaveCount(1);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('applies a prepared CLI edit offline and reopens its editable title in Desktop', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-edit-'));
+    const title = 'CrossHostTitleFixture';
+    const content = 'عنوان صادر شده از خط فرمان';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      await openPanel(page, 'Text');
+      await page.getByRole('button', { name: 'Add Clean Title', exact: true }).click();
+
+      type TextObject = { readonly kind: string; readonly id: string; readonly text?: string };
+      const readTextHead = async () => {
+        const head = (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+          revision?: string;
+          bundle?: { visual: { visualObjects: Record<string, TextObject> } };
+        };
+        return {
+          revision: head.revision,
+          object: Object.values(head.bundle?.visual.visualObjects ?? {}).find(
+            (object) => object.kind === 'text',
+          ),
+        };
+      };
+      await expect.poll(async () => (await readTextHead()).object?.kind).toBe('text');
+      const initial = await readTextHead();
+      if (initial.object === undefined || initial.revision === undefined)
+        throw new Error('Fixture title was not saved');
+      await expect
+        .poll(() =>
+          page.evaluate((id) => {
+            const raw = localStorage.getItem('joy-media.project-head-binding.v1:' + id);
+            return raw === null ? undefined : (JSON.parse(raw) as { revision: string }).revision;
+          }, projectId),
+        )
+        .toBe(initial.revision);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const readLegacyVisual = (window: Page) =>
+        window.evaluate(() => localStorage.getItem('joy-media.visual-object-project-log.v1'));
+      const legacyVisual = await readLegacyVisual(page);
+      await app.close();
+      app = undefined;
+
+      const plan = runFixtureCli(profile, [
+        'edit',
+        'prepare',
+        'text.setContent',
+        initial.object.id,
+        content,
+        '--project',
+        projectId,
+      ]);
+      expect(plan).toMatchObject({
+        kind: 'prepared-edit',
+        projectId,
+        baseRevision: initial.revision,
+      });
+      const planPath = join(profile, 'Approved title edit.json');
+      writeFileSync(planPath, '\ufeff' + JSON.stringify(plan));
+      const apply = ['edit', 'apply', planPath, '--project', projectId, '--apply'];
+      const saved = runFixtureCli(profile, apply, true) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(saved).toMatchObject({
+        kind: 'edit-receipt',
+        receipt: { projectId, baseRevision: initial.revision },
+      });
+      expect(runFixtureCli(profile, apply)).toEqual(saved);
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      await reopened
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(reopened.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      const editable = readPackage(await exportEditableProject(app, reopened, profile, title));
+      expect(editable.documents?.visual).toMatchObject({
+        visualObjects: {
+          [initial.object.id]: {
+            text: content,
+            textDocument: { blocks: [{ runs: [{ text: content }] }] },
+          },
+        },
+      });
+      expect(await readLegacyVisual(reopened)).toBe(legacyVisual);
+      expect(readSavedHeadFromCli(profile, projectId)).toMatchObject({
+        revision: saved.receipt.resultingRevision,
+      });
+      await reopened.getByRole('button', { name: 'File', exact: true }).click();
+      await reopened.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+
+      const actions = (name: string) =>
+        reopened.getByRole('button', { name: `Project actions for ${name}`, exact: true });
+      const renamed = 'RenamedCrossHostTitle';
+      await actions(title).click();
+      await reopened.getByRole('menuitem', { name: 'Rename' }).click();
+      const rename = reopened.getByRole('dialog', { name: 'Rename project' });
+      await rename.getByRole('textbox').fill(renamed);
+      await rename.getByRole('button', { name: 'Rename' }).click();
+      await expect(reopened.getByText('Project renamed.', { exact: true })).toBeVisible();
+      expect(readSavedHeadFromCli(profile, projectId)).toMatchObject({ title: renamed });
+      expect(await readLegacyVisual(reopened)).toBe(legacyVisual);
+
+      const copyTitle = 'CrossHostEditableCopy';
+      await actions(renamed).click();
+      await reopened.getByRole('menuitem', { name: 'Duplicate' }).click();
+      const duplicate = reopened.getByRole('dialog', { name: 'Duplicate project' });
+      await duplicate.getByRole('textbox').fill(copyTitle);
+      await duplicate.getByRole('button', { name: 'Duplicate' }).click();
+      await expect(reopened.getByText('Project duplicated.', { exact: true })).toBeVisible();
+      await reopened
+        .getByRole('button', { name: new RegExp(copyTitle) })
+        .first()
+        .click();
+      const copy = readPackage(await exportEditableProject(app, reopened, profile, copyTitle));
+      expect(copy.source?.id).not.toBe(projectId);
+      expect(copy.documents?.visual).toMatchObject({
+        visualObjects: { [initial.object.id]: { text: content } },
+      });
+      await reopened.getByRole('button', { name: 'File', exact: true }).click();
+      await reopened.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+
+      const adoptedKeys = () =>
+        reopened.evaluate((id) => {
+          const segment = encodeURIComponent(id);
+          return Object.keys(localStorage).filter(
+            (key) =>
+              key === `joy-media.native-editor-draft.v1:pointer:${segment}` ||
+              key.startsWith(`joy-media.native-editor-draft.v1:data:${segment}:`),
+          );
+        }, projectId);
+      expect((await adoptedKeys()).length).toBeGreaterThan(1);
+      await actions(renamed).click();
+      await reopened.getByRole('menuitem', { name: 'Move to Trash' }).click();
+      await reopened.getByRole('button', { name: 'Move to Trash' }).click();
+      await expect(reopened.getByText('Project moved to Trash.', { exact: true })).toBeVisible();
+      await reopened.getByRole('button', { name: /^Trash/ }).click();
+      await actions(renamed).click();
+      await reopened.getByRole('menuitem', { name: 'Delete permanently' }).click();
+      const purge = reopened.getByRole('dialog', { name: new RegExp(`Delete “${renamed}”`) });
+      await purge.getByRole('textbox').fill(renamed);
+      await purge.getByRole('button', { name: 'Delete permanently' }).click();
+      await expect(
+        reopened.getByText('Project permanently deleted.', { exact: true }),
+      ).toBeVisible();
+      expect(await adoptedKeys()).toEqual([]);
+      expect(await invokeProjectHead(reopened, 'get', { version: 1, projectId })).toMatchObject({
+        kind: 'missing',
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('scopes native Joy Code session commits to the current project revision and recovers after restart', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-joy-code-session-'));
+    const title = 'JoyCodeScopeFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const head = (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+        revision: string;
+      };
+      expect(head.revision).toMatch(/^revision-/);
+      const sessionId = 'synthetic-session';
+      const timestamp = '2026-11-24T10:00:00.000Z';
+      const record = {
+        schemaVersion: 3,
+        projectId,
+        revision: 0,
+        activeSessionId: sessionId,
+        sessions: [
+          {
+            id: sessionId,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            conversation: {
+              version: 1,
+              id: sessionId,
+              status: 'draft',
+              messages: [],
+              updatedAt: timestamp,
+            },
+          },
+        ],
+        events: [],
+      };
+      const scope = {
+        schemaVersion: 1,
+        projectId,
+        sessionId,
+        expectedProjectRevision: head.revision,
+      };
+      const commit = {
+        ...scope,
+        expectedSessionRevision: null,
+        sessionRevision: 'session-revision-one',
+        operationId: 'synthetic-session-op',
+        record,
+      };
+      expect(
+        await invokeDesktopChannel(page, 'desktop.joy-code.session.commit', {
+          ...commit,
+          expectedProjectRevision: 'revision-outdated',
+        }),
+      ).toMatchObject({ status: 'stale-project' });
+      expect(
+        await invokeDesktopChannel(page, 'desktop.joy-code.session.read', scope),
+      ).toMatchObject({ status: 'missing' });
+      expect(
+        await invokeDesktopChannel(page, 'desktop.joy-code.session.commit', commit),
+      ).toMatchObject({ status: 'committed', projectId, sessionId });
+      expect(
+        await invokeDesktopChannel(page, 'desktop.joy-code.session.commit', commit),
+      ).toMatchObject({ status: 'replayed', projectId, sessionId });
+      await app.close();
+      app = undefined;
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      expect(
+        await invokeDesktopChannel(reopened, 'desktop.joy-code.session.read', scope),
+      ).toMatchObject({
+        status: 'ready',
+        projectId,
+        sessionId,
+        projectRevision: head.revision,
+        sessionRevision: commit.sessionRevision,
+        record,
+      });
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });

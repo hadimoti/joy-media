@@ -381,9 +381,14 @@ import {
 } from './project-lifecycle.js';
 import {
   createProjectPackage,
+  createProjectPackageFromBundle,
   importProjectPackage,
   parseProjectPackage,
 } from './project-package.js';
+import {
+  hydrateLegacyEditorSessionDraft,
+  readCompleteEditorSessionBundle,
+} from './editor-session-hydration.js';
 import {
   CAPTION_BURN_IN_KEY,
   withCaptionBurnIn,
@@ -909,7 +914,9 @@ function guardBrowserStorage(
       guarded.removeItem!(key);
       flush.current?.markDirty();
     },
-    ...(guarded.length === undefined ? {} : { length: guarded.length }),
+    get length() {
+      return guarded.length ?? 0;
+    },
     ...(guarded.key === undefined ? {} : { key: (index: number) => guarded.key!(index) }),
   };
 }
@@ -1130,27 +1137,114 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     [storage, writer],
   );
 
+  const resolveLibraryDraft = useCallback(
+    async (entry: ProjectCatalogEntry) => {
+      const lifecycle = await createDesktopProjectLifecycle?.(entry.id);
+      if (lifecycle === undefined) return undefined;
+      const isWriterCurrent = () => {
+        try {
+          writer.assertActive();
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      let keep = false;
+      try {
+        const adoption = await import('./native-editor-draft-adoption.js');
+        writer.assertActive();
+        const loaded = adoption.loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
+        if (loaded.kind !== 'found' && loaded.kind !== 'missing') {
+          throw new Error(
+            'Could not read the current draft. Open the project to check saved recovery copies.',
+          );
+        }
+        let adopted = loaded.kind === 'found' ? loaded.draft : undefined;
+        const readLocal = () =>
+          adopted === undefined
+            ? hydrateLegacyEditorSessionDraft(storage, entry, writer).bundle
+            : readCompleteEditorSessionBundle(adopted.session);
+        let result = await lifecycle.open(entry, readLocal, isWriterCurrent);
+        if (result.kind === 'native-newer') {
+          const latestRevision = result.headRevision;
+          adopted = adoption.adoptNativeEditorSessionDraft(
+            storage,
+            entry,
+            result.headBundle,
+            writer,
+          );
+          result = await lifecycle.open(entry, readLocal, isWriterCurrent);
+          if (result.kind !== 'bound' || result.revision !== latestRevision) {
+            throw new Error('The saved revision changed while opening the draft. Try again.');
+          }
+        }
+        if (result.kind === 'legacy-recovery' && adopted === undefined) return undefined;
+        if (
+          (result.kind !== 'bound' || result.localState !== 'matched') &&
+          result.kind !== 'promoted' &&
+          result.kind !== 'local-draft'
+        ) {
+          throw new Error(
+            'Could not verify the current draft. Open the project to check saved recovery copies.',
+          );
+        }
+        writer.assertActive();
+        const seeds = seedsForCatalogEntry(entry);
+        const session =
+          adopted?.session ??
+          new EditorSession(
+            storage,
+            seeds.timeline,
+            seeds.visual,
+            { preserveOptionalAbsence: true },
+            writer,
+          );
+        const bundle = readCompleteEditorSessionBundle(session);
+        if (bundle === undefined) throw new Error('The current draft is incomplete.');
+        keep = true;
+        return { lifecycle, session, bundle, isWriterCurrent };
+      } finally {
+        if (!keep) lifecycle.cancel();
+      }
+    },
+    [createDesktopProjectLifecycle, storage, writer],
+  );
   const renameProject = useCallback(
     async (entry: ProjectCatalogEntry, title: string) => {
-      const adoption = await import('./native-editor-draft-adoption.js');
-      if (adoption.hasAdoptedNativeEditorSessionDraftPointer(storage, entry.id))
-        throw new Error(
-          'Rename is unavailable while this project uses an adopted saved revision. Export a recovery package first.',
-        );
-      return renameProjectLifecycle(storage, entry, title);
+      const current = await resolveLibraryDraft(entry);
+      if (current === undefined) return renameProjectLifecycle(storage, entry, title);
+      try {
+        const renamed = await renameProjectLifecycle(storage, entry, title, current.session);
+        const bundle = readCompleteEditorSessionBundle(current.session);
+        const saved =
+          bundle === undefined
+            ? undefined
+            : await current.lifecycle.save(bundle, current.isWriterCurrent);
+        if (saved?.kind !== 'saved') {
+          throw new Error(
+            'The rename is kept in your local draft. Open the project to check the saved revision.',
+          );
+        }
+        return renamed;
+      } finally {
+        current.lifecycle.cancel();
+      }
     },
-    [storage],
+    [resolveLibraryDraft, storage],
   );
   const duplicateProject = useCallback(
     async (entry: ProjectCatalogEntry, title: string) => {
-      const adoption = await import('./native-editor-draft-adoption.js');
-      if (adoption.hasAdoptedNativeEditorSessionDraftPointer(storage, entry.id))
-        throw new Error(
-          'Duplicate is unavailable while this project uses an adopted saved revision. Export a recovery package first.',
-        );
-      return duplicateProjectLifecycle(storage, entry, title);
+      const current = await resolveLibraryDraft(entry);
+      if (current === undefined) return duplicateProjectLifecycle(storage, entry, title);
+      try {
+        return await duplicateProjectLifecycle(storage, entry, title, {
+          sourceBundle: current.bundle,
+        });
+      } finally {
+        current.lifecycle.cancel();
+      }
     },
-    [storage],
+    [resolveLibraryDraft, storage],
   );
   const trashProject = useCallback(
     (entry: ProjectCatalogEntry) => trashProjectLifecycle(storage, entry),
@@ -2400,9 +2494,16 @@ function EditorWorkspace({
       return;
     }
     try {
-      const pkg = await createProjectPackage(entry, storage, {
-        assetBlobLoader: loadProjectAssetBlob,
-      });
+      const options = { assetBlobLoader: loadProjectAssetBlob };
+      const adoptedBundle =
+        initialSession === undefined ? undefined : readCompleteEditorSessionBundle(session);
+      if (initialSession !== undefined && adoptedBundle === undefined) {
+        throw new Error('The adopted draft is incomplete. Recover it before exporting.');
+      }
+      const pkg =
+        adoptedBundle === undefined
+          ? await createProjectPackage(entry, storage, options)
+          : await createProjectPackageFromBundle(entry, adoptedBundle, options);
       const filename = `${entry.title.replace(/[^a-z0-9._-]+/gi, '-').replace(/^-|-$/g, '') || 'joy-project'}.joyproject.json`;
       triggerBrowserDownload(
         new Blob([JSON.stringify(pkg, null, 2)], {
@@ -2425,7 +2526,7 @@ function EditorWorkspace({
         'error',
       );
     }
-  }, [loadProjectAssetBlob, projectId, showToast, storage]);
+  }, [initialSession, loadProjectAssetBlob, projectId, session, showToast, storage]);
   const agentCommandBusRef = useRef<ReturnType<typeof createAgentCommandBus> | null>(null);
   if (agentCommandBusRef.current === null)
     agentCommandBusRef.current = createAgentCommandBus(session, () =>

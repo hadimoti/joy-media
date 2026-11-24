@@ -89,6 +89,53 @@ describe('project lifecycle', () => {
     expect(reopened.historyEntries[0]?.label).toBe('Document');
   });
 
+  it('uses a verified draft for rename and duplicate while retaining the archived source rows', () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const original = storage.getItem('joy-media.visual-object-project-log.v1');
+    const draftStorage = memoryStorage();
+    const seeds = createBlankProjectDocuments(entry.id, entry.title);
+    const draft = new EditorSession(draftStorage, seeds.timeline, {
+      ...seeds.visual,
+      pluginData: { fixture: { updated: true } },
+    });
+
+    const renamed = renameLocalProject(storage, entry, 'Verified draft', draft);
+    expect(getCatalogProject(storage, entry.id)?.title).toBe('Verified draft');
+    expect(draft.visualProject.title).toBe('Verified draft');
+    expect(storage.getItem('joy-media.visual-object-project-log.v1')).toBe(original);
+
+    const sourceBundle = {
+      timeline: draft.timelineProject,
+      visual: draft.visualProject,
+      lookInstances: draft.lookInstances,
+    };
+    const duplicate = duplicateLocalProject(storage, renamed, 'Verified copy', { sourceBundle });
+    const copySeeds = createBlankProjectDocuments(duplicate.id, duplicate.title);
+    const copied = new EditorSession(storage, copySeeds.timeline, copySeeds.visual);
+    expect(copied.visualProject.pluginData).toEqual({ fixture: { updated: true } });
+    expect(copied.visualProject.title).toBe('Verified copy');
+    expect(draft.visualProject.title).toBe('Verified draft');
+  });
+
+  it('rejects a draft bound to a different library entry', () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const foreign = createBlankProjectDocuments('foreign', 'Other project');
+    const draft = new EditorSession(memoryStorage(), foreign.timeline, foreign.visual);
+    expect(() => renameLocalProject(storage, entry, 'Changed', draft)).toThrow(/project binding/i);
+    expect(() =>
+      duplicateLocalProject(storage, entry, 'Copied', {
+        sourceBundle: {
+          timeline: draft.timelineProject,
+          visual: draft.visualProject,
+          lookInstances: draft.lookInstances,
+        },
+      }),
+    ).toThrow(/project binding/i);
+    expect(getCatalogProject(storage, entry.id)?.title).toBe('Source project');
+  });
+
   it('moves a project to Trash, restores it, and purges only the target data', () => {
     const storage = memoryStorage();
     const first = createEntry(storage, 'first-project');

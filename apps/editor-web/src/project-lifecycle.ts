@@ -26,6 +26,8 @@ import { removeJoyCodeConversationData } from './joy-code-conversation.js';
 export type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
 export interface DuplicateLocalProjectOptions {
+  /** Complete source already resolved by the caller under its project authority. */
+  readonly sourceBundle?: ProjectDocumentBundle;
   readonly assetIdMap?: Readonly<Record<string, string>>;
   readonly derivativeIdMap?: Readonly<Record<string, string>>;
   readonly createId?: () => string;
@@ -36,16 +38,18 @@ export async function renameProject(
   storage: BrowserKeyValueStore,
   entry: ProjectCatalogEntry,
   title: string,
+  verifiedSession?: EditorSession,
 ): Promise<ProjectCatalogEntry> {
-  return renameLocalProject(storage, entry, title);
+  return renameLocalProject(storage, entry, title, verifiedSession);
 }
 
 export async function duplicateProject(
   storage: BrowserKeyValueStore,
   entry: ProjectCatalogEntry,
   title: string,
+  options?: DuplicateLocalProjectOptions,
 ): Promise<ProjectCatalogEntry> {
-  return duplicateLocalProject(storage, entry, title);
+  return duplicateLocalProject(storage, entry, title, options);
 }
 
 export async function trashProject(
@@ -73,9 +77,18 @@ export function renameLocalProject(
   storage: BrowserKeyValueStore,
   entry: ProjectCatalogEntry,
   title: string,
+  verifiedSession?: EditorSession,
 ): ProjectCatalogEntry {
   const cleanTitle = requireTitle(title);
-  const session = openSession(storage, entry);
+  const session = verifiedSession ?? openSession(storage, entry);
+  if (verifiedSession !== undefined) {
+    assertProjectBinding(
+      entry,
+      session.timelineProject.id,
+      session.visualProject.id,
+      session.lookInstances.id,
+    );
+  }
   session.renameProjectTitle(cleanTitle);
   const next = { ...entry, title: cleanTitle, updatedAt: new Date().toISOString() };
   upsertCatalogProject(storage, next);
@@ -89,7 +102,10 @@ export function duplicateLocalProject(
   options: DuplicateLocalProjectOptions = {},
 ): ProjectCatalogEntry {
   const cleanTitle = requireTitle(title);
-  const source = readProjectBundle(storage, entry);
+  const source = options.sourceBundle ?? readProjectBundle(storage, entry);
+  if (options.sourceBundle !== undefined) {
+    assertProjectBinding(entry, source.timeline.id, source.visual.id, source.lookInstances.id);
+  }
   const id = options.createId?.() ?? createProjectId();
   const now = options.now?.() ?? new Date().toISOString();
   const assetIdMap = options.assetIdMap ?? {};
@@ -204,6 +220,21 @@ export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectC
 function openSession(storage: BrowserKeyValueStore, entry: ProjectCatalogEntry): EditorSession {
   const seeds = seedsForCatalogEntry(entry);
   return new EditorSession(storage, seeds.timeline, seeds.visual);
+}
+
+function assertProjectBinding(
+  entry: ProjectCatalogEntry,
+  timelineId: string,
+  visualId: string,
+  looksId: string,
+): void {
+  if (
+    timelineId !== entry.timelineProjectId ||
+    visualId !== entry.visualProjectId ||
+    looksId !== timelineId
+  ) {
+    throw new Error('The selected draft does not match this project binding.');
+  }
 }
 
 function requireTitle(title: string): string {

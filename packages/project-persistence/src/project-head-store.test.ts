@@ -10,6 +10,7 @@ import type {
 } from '@joy-media/project-schema';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from './project-package.js';
+import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
@@ -108,6 +109,48 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
+  it('purges the scoped Joy Code record and receipt with the native project', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-session-purge-')),
+      'head.sqlite3',
+    );
+    const heads = new SqliteProjectHeadStore(filePath);
+    const sessions = new SqliteJoyCodeSessionStore(filePath);
+    try {
+      for (const projectId of ['target', 'other']) {
+        const saved = heads.commit(request(projectId, bundle(), 'create', null));
+        expect(
+          sessions.commit({
+            projectId,
+            sessionId: 'session-one',
+            operationId: 'seed',
+            expectedRevision: null,
+            revision: 'session-revision',
+            expectedProjectRevision: saved.resultingRevision,
+            payload: '{"fixture":true}',
+          }),
+        ).toMatchObject({ status: 'committed' });
+      }
+      expect(() => heads.purgeHead('target', 'stale')).toThrow(StaleProjectHeadError);
+      expect(sessions.read('target', 'session-one')).toBeDefined();
+      heads.purgeHead('target', heads.readHead('target')!.revision);
+      expect(sessions.read('target', 'session-one')).toBeUndefined();
+      expect(sessions.read('other', 'session-one')).toBeDefined();
+      const audit = new DatabaseSync(filePath, { readOnly: true });
+      try {
+        const receiptOwnerIds = audit
+          .prepare('SELECT project_id FROM joy_code_session_receipts')
+          .all();
+        expect(receiptOwnerIds).toEqual([{ project_id: 'other' }]);
+      } finally {
+        audit.close();
+      }
+    } finally {
+      sessions.close();
+      heads.close();
+    }
+  });
+
   it('permanently removes the checked head, undo state and receipts without allowing resurrection', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-purge-')), 'head.sqlite3');
     const store = new SqliteProjectHeadStore(filePath);

@@ -13,6 +13,7 @@ import {
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
+import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
 
 export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
 
@@ -273,6 +274,7 @@ export class SqliteProjectHeadStore {
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_receipts WHERE project_id = ?').run(projectId);
         this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
+        deleteJoyCodeSessionProjectRowsInTransaction(this.db, projectId);
         this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
       }
       this.db.exec('COMMIT');
