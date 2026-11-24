@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest';
 import {
   createJoyCodeConversation,
   joyCodeConversationKey,
+  loadJoyCodeConversation,
   saveJoyCodeConversation,
 } from './joy-code-conversation.js';
 import {
   appendJoyCodeSessionEvent,
+  createBrowserJoyCodeSessionMigrationAdapter,
+  joyCodeProjectSessionRecordKey,
   migrateJoyCodeSessionToAdapter,
   projectJoyCodeSessionDiagnostic,
+  readJoyCodeProjectSessionMirror,
   type JoyCodeSessionMigrationAdapter,
   type JoyCodeSessionMigrationRequest,
 } from './joy-code-session-contract.js';
@@ -50,6 +54,244 @@ function migrationAdapter(): JoyCodeSessionMigrationAdapter & {
 }
 
 describe('Joy Code project session lifecycle contract', () => {
+  it('commits a guarded v3 mirror and bounded replay receipt in one project row', async () => {
+    const projectId = 'project-browser-adapter';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-browser-adapter', '2026-11-24T10:00:00.000Z'),
+    );
+    const adapter = createBrowserJoyCodeSessionMigrationAdapter(storage);
+
+    const first = await migrateJoyCodeSessionToAdapter(storage, projectId, adapter);
+    const replay = await migrateJoyCodeSessionToAdapter(storage, projectId, adapter);
+    const rawRecord = storage.getItem(joyCodeProjectSessionRecordKey(projectId));
+
+    expect(first.status).toBe('committed');
+    expect(replay.status).toBe('replayed');
+    expect(rawRecord).not.toBeNull();
+    expect(JSON.parse(rawRecord!)).toMatchObject({
+      schemaVersion: 1,
+      mode: 'migration-mirror',
+      projectId,
+      contract: { schemaVersion: 3, projectId },
+      migrationReceipts: [{ schemaVersion: 1 }],
+    });
+    expect(
+      [...storage.entries].filter(([key]) => key.includes('joy-code-project-sessions.v3')),
+    ).toHaveLength(1);
+    expect(readJoyCodeProjectSessionMirror(storage, projectId).status).toBe('ready');
+    expect(loadJoyCodeConversation(storage, projectId)?.id).toBe('thread-browser-adapter');
+  });
+
+  it('refuses a stale source compare and preserves the updated legacy source', async () => {
+    const projectId = 'project-stale-adapter';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-stale-adapter', '2026-11-24T10:00:00.000Z'),
+    );
+    let request: JoyCodeSessionMigrationRequest | undefined;
+    const capture: JoyCodeSessionMigrationAdapter = {
+      async commitMigration(value) {
+        request = value;
+        return 'committed';
+      },
+    };
+    await migrateJoyCodeSessionToAdapter(storage, projectId, capture);
+    storage.setItem(joyCodeConversationKey(projectId), '{updated source bytes}');
+    const updated = storage.getItem(joyCodeConversationKey(projectId));
+
+    await expect(
+      createBrowserJoyCodeSessionMigrationAdapter(storage).commitMigration(request!),
+    ).rejects.toThrow(/source.*changed/i);
+    expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(updated);
+    expect(storage.getItem(joyCodeProjectSessionRecordKey(projectId))).toBeNull();
+  });
+
+  it('rechecks legacy source immediately before staging the project row', async () => {
+    const projectId = 'project-source-race';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-source-race', '2026-11-24T10:00:00.000Z'),
+    );
+    const original = storage.getItem(joyCodeConversationKey(projectId))!;
+    let request: JoyCodeSessionMigrationRequest | undefined;
+    await migrateJoyCodeSessionToAdapter(storage, projectId, {
+      async commitMigration(value) {
+        request = value;
+        return 'committed';
+      },
+    });
+    let sourceReads = 0;
+    const racingStorage = {
+      getItem(key: string) {
+        if (key === joyCodeConversationKey(projectId)) {
+          sourceReads += 1;
+          return sourceReads === 1 ? original : '{changed during adapter preparation}';
+        }
+        return storage.getItem(key);
+      },
+      setItem(key: string, value: string) {
+        storage.setItem(key, value);
+      },
+    };
+
+    await expect(
+      createBrowserJoyCodeSessionMigrationAdapter(racingStorage).commitMigration(request!),
+    ).rejects.toThrow(/source.*changed/i);
+    expect(sourceReads).toBe(2);
+    expect(storage.getItem(joyCodeProjectSessionRecordKey(projectId))).toBeNull();
+  });
+
+  it('does not overwrite a project row that appears during migration preparation', async () => {
+    const projectId = 'project-row-race';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-row-race', '2026-11-24T10:00:00.000Z'),
+    );
+    let request: JoyCodeSessionMigrationRequest | undefined;
+    await migrateJoyCodeSessionToAdapter(storage, projectId, {
+      async commitMigration(value) {
+        request = value;
+        return 'committed';
+      },
+    });
+    const key = joyCodeProjectSessionRecordKey(projectId);
+    let rowReads = 0;
+    const racingStorage = {
+      getItem(requestedKey: string) {
+        if (requestedKey === key) {
+          rowReads += 1;
+          return rowReads === 1 ? null : '{other writer staged row}';
+        }
+        return storage.getItem(requestedKey);
+      },
+      setItem(writeKey: string, value: string) {
+        storage.setItem(writeKey, value);
+      },
+    };
+
+    await expect(
+      createBrowserJoyCodeSessionMigrationAdapter(racingStorage).commitMigration(request!),
+    ).rejects.toThrow(/project session row changed/i);
+    expect(rowReads).toBe(2);
+    expect(storage.getItem(key)).toBeNull();
+  });
+
+  it('rejects a duplicate migration ID whose payload does not match its receipt', async () => {
+    const projectId = 'project-conflict';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-conflict', '2026-11-24T10:00:00.000Z'),
+    );
+    let request: JoyCodeSessionMigrationRequest | undefined;
+    const capture: JoyCodeSessionMigrationAdapter = {
+      async commitMigration(value) {
+        request = value;
+        return 'committed';
+      },
+    };
+    await migrateJoyCodeSessionToAdapter(storage, projectId, capture);
+    const adapter = createBrowserJoyCodeSessionMigrationAdapter(storage);
+    await adapter.commitMigration(request!);
+    const originalRow = storage.getItem(joyCodeProjectSessionRecordKey(projectId));
+    const modified: JoyCodeSessionMigrationRequest = {
+      ...request!,
+      contract: {
+        ...request!.contract,
+        sessions: request!.contract.sessions.map((session) => ({ ...session, title: 'changed' })),
+      },
+    };
+
+    await expect(adapter.commitMigration(modified)).rejects.toThrow(/MIGRATION_CONFLICT/);
+    expect(storage.getItem(joyCodeProjectSessionRecordKey(projectId))).toBe(originalRow);
+  });
+
+  it('retains corrupt project row and legacy source instead of overwriting it', async () => {
+    const projectId = 'project-corrupt-row';
+    const source = createJoyCodeConversation('thread-corrupt-row', '2026-11-24T10:00:00.000Z');
+    const rawSource = JSON.stringify(source);
+    const corruptRow = '{broken v3 row';
+    const storage = memoryStorage({
+      [joyCodeConversationKey(projectId)]: rawSource,
+      [joyCodeProjectSessionRecordKey(projectId)]: corruptRow,
+    });
+    const adapter = createBrowserJoyCodeSessionMigrationAdapter(storage);
+
+    await expect(migrateJoyCodeSessionToAdapter(storage, projectId, adapter)).rejects.toThrow(
+      /invalid.*project session row/i,
+    );
+    expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(rawSource);
+    expect(storage.getItem(joyCodeProjectSessionRecordKey(projectId))).toBe(corruptRow);
+  });
+
+  it('preserves source and reports a storage-full write without creating a row', async () => {
+    const projectId = 'project-quota';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-quota', '2026-11-24T10:00:00.000Z'),
+    );
+    const original = storage.getItem(joyCodeConversationKey(projectId));
+    const blockedStorage = {
+      getItem: storage.getItem,
+      setItem(key: string, value: string) {
+        if (key === joyCodeProjectSessionRecordKey(projectId))
+          throw new Error('QuotaExceededError');
+        storage.setItem(key, value);
+      },
+    };
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(
+        blockedStorage,
+        projectId,
+        createBrowserJoyCodeSessionMigrationAdapter(blockedStorage),
+      ),
+    ).rejects.toThrow(/storage.*write/i);
+    expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(original);
+    expect(storage.getItem(joyCodeProjectSessionRecordKey(projectId))).toBeNull();
+  });
+
+  it('requires exact readback before reporting a successful commit', async () => {
+    const projectId = 'project-readback';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(
+      storage,
+      projectId,
+      createJoyCodeConversation('thread-readback', '2026-11-24T10:00:00.000Z'),
+    );
+    const original = storage.getItem(joyCodeConversationKey(projectId));
+    const alteredReadback = {
+      getItem: storage.getItem,
+      setItem(key: string, value: string) {
+        storage.setItem(
+          key,
+          key === joyCodeProjectSessionRecordKey(projectId) ? `${value} ` : value,
+        );
+      },
+    };
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(
+        alteredReadback,
+        projectId,
+        createBrowserJoyCodeSessionMigrationAdapter(alteredReadback),
+      ),
+    ).rejects.toThrow(/readback mismatch/i);
+    expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(original);
+  });
+
   it('prepares a project-scoped versioned migration without writing or deleting browser records', async () => {
     const projectId = 'project-a';
     const conversation = createJoyCodeConversation('thread-a', '2026-11-24T10:00:00.000Z');

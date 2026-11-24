@@ -12,6 +12,8 @@ export const JOY_CODE_SESSION_DIAGNOSTIC_VERSION = 1 as const;
 const MAX_SESSIONS = 20;
 const MAX_EVENTS = 200;
 const MAX_SESSION_BYTES = 512 * 1024;
+const MAX_MIGRATION_RECEIPTS = 16;
+const MAX_PROJECT_RECORD_BYTES = 768 * 1024;
 const MAX_ID_CHARS = 128;
 const MAX_TITLE_CHARS = 120;
 const MAX_TIMESTAMP_CHARS = 64;
@@ -93,6 +95,28 @@ export interface JoyCodeSessionMigrationAdapter {
   commitMigration(request: JoyCodeSessionMigrationRequest): Promise<'committed' | 'replayed'>;
 }
 
+export interface JoyCodeProjectSessionMigrationReceipt {
+  readonly schemaVersion: 1;
+  readonly migrationId: string;
+  readonly sourceKey: string;
+  readonly sourceHash: string;
+  readonly requestHash: string;
+}
+
+/** A browser copy produced by migration; it is not an authoritative v3 writer. */
+export interface JoyCodeProjectSessionMirrorRecord {
+  readonly schemaVersion: 1;
+  readonly mode: 'migration-mirror';
+  readonly projectId: string;
+  readonly contract: JoyCodeProjectSessionContract;
+  readonly migrationReceipts: readonly JoyCodeProjectSessionMigrationReceipt[];
+}
+
+export type JoyCodeProjectSessionMirrorRead =
+  | { readonly status: 'missing' }
+  | { readonly status: 'corrupt' | 'unreadable' }
+  | { readonly status: 'ready'; readonly record: JoyCodeProjectSessionMirrorRecord };
+
 export type JoyCodeSessionMigrationResult =
   | {
       readonly status: 'committed' | 'replayed';
@@ -106,6 +130,159 @@ export class JoyCodeSessionScopeError extends Error {
     super(message);
     this.name = 'JoyCodeSessionScopeError';
   }
+}
+
+export function joyCodeProjectSessionRecordKey(projectId: string): string {
+  return `joy-media.joy-code-project-sessions.v3:${encodeURIComponent(projectId)}`;
+}
+
+/** Read the mirror row without treating it as the authoritative conversation. */
+export function readJoyCodeProjectSessionMirror(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): JoyCodeProjectSessionMirrorRead {
+  if (!isBoundedProjectId(projectId)) return { status: 'corrupt' };
+  let raw: string | null;
+  try {
+    raw = storage.getItem(joyCodeProjectSessionRecordKey(projectId));
+  } catch {
+    return { status: 'unreadable' };
+  }
+  if (raw === null) return { status: 'missing' };
+  if (raw.length * 2 > MAX_PROJECT_RECORD_BYTES) return { status: 'corrupt' };
+  try {
+    const value: unknown = JSON.parse(raw);
+    return isJoyCodeProjectSessionMirrorRecord(value, projectId)
+      ? { status: 'ready', record: value }
+      : { status: 'corrupt' };
+  } catch {
+    return { status: 'corrupt' };
+  }
+}
+
+/**
+ * Guarded browser adapter. The v3 mirror and migration receipt share one
+ * project-local storage row, so one synchronous setItem is the commit point.
+ */
+export function createBrowserJoyCodeSessionMigrationAdapter(
+  storage: JoyCodeHistoryStorage,
+): JoyCodeSessionMigrationAdapter {
+  return {
+    async commitMigration(request) {
+      if (!isValidMigrationRequest(request))
+        throw new Error('invalid project session migration request');
+      const sourceKey = joyCodeConversationKey(request.projectId);
+      if (request.source.key !== sourceKey)
+        throw new Error('project session migration source key is out of scope');
+      let currentSource: string | null;
+      try {
+        currentSource = storage.getItem(sourceKey);
+      } catch {
+        throw new Error('project session source read failed');
+      }
+      if (currentSource === null) throw new Error('project session source is missing');
+      if (currentSource !== request.source.raw)
+        throw new Error('project session source changed before migration commit');
+
+      const key = joyCodeProjectSessionRecordKey(request.projectId);
+      let rawRecord: string | null;
+      try {
+        rawRecord = storage.getItem(key);
+      } catch {
+        throw new Error('project session row read failed');
+      }
+      let existing: JoyCodeProjectSessionMirrorRecord | undefined;
+      if (rawRecord !== null) {
+        if (rawRecord.length * 2 > MAX_PROJECT_RECORD_BYTES)
+          throw new Error('invalid project session row: size limit exceeded');
+        try {
+          const parsed: unknown = JSON.parse(rawRecord);
+          if (!isJoyCodeProjectSessionMirrorRecord(parsed, request.projectId))
+            throw new Error('invalid project session row');
+          existing = parsed;
+        } catch {
+          throw new Error('invalid project session row; original bytes retained');
+        }
+      }
+
+      const requestHash = await sha256Hex(JSON.stringify(request));
+      const sourceHash = await sha256Hex(request.source.raw);
+      const priorReceipt = existing?.migrationReceipts.find(
+        (receipt) => receipt.migrationId === request.migrationId,
+      );
+      if (priorReceipt !== undefined) {
+        if (
+          priorReceipt.sourceKey !== sourceKey ||
+          priorReceipt.sourceHash !== sourceHash ||
+          priorReceipt.requestHash !== requestHash
+        )
+          throw new Error('JOY_CODE_SESSION_MIGRATION_CONFLICT');
+        const readback = readJoyCodeProjectSessionMirror(storage, request.projectId);
+        if (readback.status !== 'ready' || JSON.stringify(readback.record) !== rawRecord)
+          throw new Error('project session migration replay readback mismatch');
+        return 'replayed';
+      }
+      if ((existing?.migrationReceipts.length ?? 0) >= MAX_MIGRATION_RECEIPTS)
+        throw new Error('project session migration receipt limit reached');
+
+      const mergedContract = existing
+        ? mergeMirroredSessionContracts(existing.contract, request.contract)
+        : request.contract;
+      if (mergedContract === undefined)
+        throw new Error('project session migration would exceed session bounds');
+      const record: JoyCodeProjectSessionMirrorRecord = {
+        schemaVersion: 1,
+        mode: 'migration-mirror',
+        projectId: request.projectId,
+        contract: mergedContract,
+        migrationReceipts: [
+          ...(existing?.migrationReceipts ?? []),
+          {
+            schemaVersion: 1,
+            migrationId: request.migrationId,
+            sourceKey,
+            sourceHash,
+            requestHash,
+          },
+        ],
+      };
+      const serialized = JSON.stringify(record);
+      if (serialized.length * 2 > MAX_PROJECT_RECORD_BYTES)
+        throw new Error('project session row exceeds storage bounds');
+      // Hashing yielded to the event loop; confirm the exact source once more
+      // immediately before the synchronous single-row staging operation.
+      let finalSource: string | null;
+      try {
+        finalSource = storage.getItem(sourceKey);
+      } catch {
+        throw new Error('project session source recheck failed');
+      }
+      if (finalSource !== request.source.raw)
+        throw new Error('project session source changed before migration staging');
+      let finalRecord: string | null;
+      try {
+        finalRecord = storage.getItem(key);
+      } catch {
+        throw new Error('project session row recheck failed');
+      }
+      if (finalRecord !== rawRecord)
+        throw new Error('project session row changed before migration staging');
+      try {
+        storage.setItem(key, serialized);
+      } catch {
+        throw new Error('project session storage write failed; legacy source retained');
+      }
+      let readback: string | null;
+      try {
+        readback = storage.getItem(key);
+      } catch {
+        throw new Error('project session storage readback failed; legacy source retained');
+      }
+      if (readback !== serialized)
+        throw new Error('project session storage readback mismatch; legacy source retained');
+      return 'committed';
+    },
+  };
 }
 
 /**
@@ -144,7 +321,7 @@ export async function migrateJoyCodeSessionToAdapter(
 
   const request: JoyCodeSessionMigrationRequest = {
     schemaVersion: 1,
-    migrationId: `joy-code-session-v1-v3:${encodeURIComponent(conversation.id)}`,
+    migrationId: migrationIdForConversation(conversation.id),
     projectId,
     source: { key: sourceKey, raw },
     contract,
@@ -203,6 +380,127 @@ function contractFromV2Projection(
     sessions,
     events: [],
   };
+}
+
+function mergeMirroredSessionContracts(
+  existing: JoyCodeProjectSessionContract,
+  incoming: JoyCodeProjectSessionContract,
+): JoyCodeProjectSessionContract | undefined {
+  if (existing.projectId !== incoming.projectId) return undefined;
+  const byId = new Map(incoming.sessions.map((session) => [session.id, session]));
+  for (const session of existing.sessions) if (!byId.has(session.id)) byId.set(session.id, session);
+  if (byId.size > MAX_SESSIONS) return undefined;
+  const active = byId.get(incoming.activeSessionId);
+  if (active === undefined) return undefined;
+  const sessions = [active, ...[...byId.values()].filter((session) => session.id !== active.id)];
+  return {
+    schemaVersion: JOY_CODE_SESSION_CONTRACT_VERSION,
+    projectId: incoming.projectId,
+    revision: existing.revision,
+    activeSessionId: incoming.activeSessionId,
+    sessions,
+    events: existing.events,
+  };
+}
+
+function isValidMigrationRequest(value: unknown): value is JoyCodeSessionMigrationRequest {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['schemaVersion', 'migrationId', 'projectId', 'source', 'contract']) ||
+    value.schemaVersion !== 1 ||
+    !isBoundedProjectId(value.projectId) ||
+    !isSafeMigrationId(value.migrationId) ||
+    !isRecord(value.source) ||
+    !hasExactKeys(value.source, ['key', 'raw']) ||
+    typeof value.source.key !== 'string' ||
+    typeof value.source.raw !== 'string' ||
+    value.source.raw.length * 2 > MAX_SESSION_BYTES ||
+    !isJoyCodeProjectSessionContract(value.contract)
+  )
+    return false;
+  if (value.contract.projectId !== value.projectId) return false;
+  if (value.contract.revision !== 0 || value.contract.events.length !== 0) return false;
+  const conversation = parseJoyCodeConversation(value.source.raw);
+  return (
+    conversation !== undefined &&
+    value.migrationId === migrationIdForConversation(conversation.id) &&
+    value.contract.activeSessionId === conversation.id &&
+    value.contract.sessions.some((session) => session.id === conversation.id)
+  );
+}
+
+function migrationIdForConversation(conversationId: string): string {
+  return `joy-code-session-v1-v3:${conversationId}`;
+}
+
+function isSafeMigrationId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= 'joy-code-session-v1-v3:'.length + MAX_ID_CHARS &&
+    value.startsWith('joy-code-session-v1-v3:')
+  );
+}
+
+function isJoyCodeProjectSessionMirrorRecord(
+  value: unknown,
+  expectedProjectId: string,
+): value is JoyCodeProjectSessionMirrorRecord {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['schemaVersion', 'mode', 'projectId', 'contract', 'migrationReceipts']) ||
+    value.schemaVersion !== 1 ||
+    value.mode !== 'migration-mirror' ||
+    value.projectId !== expectedProjectId ||
+    !isJoyCodeProjectSessionContract(value.contract) ||
+    value.contract.projectId !== expectedProjectId ||
+    !Array.isArray(value.migrationReceipts) ||
+    value.migrationReceipts.length === 0 ||
+    value.migrationReceipts.length > MAX_MIGRATION_RECEIPTS
+  )
+    return false;
+  const receipts = value.migrationReceipts;
+  if (
+    !receipts.every(
+      (receipt) =>
+        isJoyCodeProjectSessionMigrationReceipt(receipt) &&
+        receipt.sourceKey === joyCodeConversationKey(expectedProjectId),
+    )
+  )
+    return false;
+  return new Set(receipts.map((receipt) => receipt.migrationId)).size === receipts.length;
+}
+
+function isJoyCodeProjectSessionMigrationReceipt(
+  value: unknown,
+): value is JoyCodeProjectSessionMigrationReceipt {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      'schemaVersion',
+      'migrationId',
+      'sourceKey',
+      'sourceHash',
+      'requestHash',
+    ]) &&
+    value.schemaVersion === 1 &&
+    isSafeMigrationId(value.migrationId) &&
+    typeof value.sourceKey === 'string' &&
+    value.sourceKey.length <= 512 &&
+    isSha256(value.sourceHash) &&
+    isSha256(value.requestHash)
+  );
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  if (globalThis.crypto?.subtle === undefined)
+    throw new Error('project session migration requires browser SHA-256 support');
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /** Append a bounded event only when the project, session, sequence and revision match. */
