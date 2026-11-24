@@ -28,6 +28,7 @@ import type { AssetLibraryPort } from '../store/asset-library.js';
 import {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
+  ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   StaleProjectHeadError,
@@ -1337,6 +1338,8 @@ export function createMediaChannelHandlers(
           data: { ...request, kind: 'stale', currentRevision: error.currentRevision },
         };
       }
+      if (error instanceof ProjectHeadPublicationInProgressError)
+        return { ok: true, data: { ...request, kind: 'publication-in-progress' } };
       return { ok: false, error: 'Project head could not be purged' };
     }
   };

@@ -32,6 +32,7 @@ interface JobRow {
   readonly output: string;
   readonly state: State;
   readonly publication_claimed?: number;
+  readonly worker_pid?: number | null;
   readonly created_at: number;
   readonly updated_at: number;
   readonly result_json: string | null;
@@ -54,6 +55,7 @@ function ensureJobsTable(db: DatabaseSync): void {
       result_json TEXT,
       error_code TEXT,
       publication_claimed INTEGER NOT NULL DEFAULT 0,
+      worker_pid INTEGER,
       UNIQUE(project_id, request_key)
     )`);
     const columns = db.prepare('PRAGMA table_info(local_render_jobs)').all();
@@ -61,6 +63,8 @@ function ensureJobsTable(db: DatabaseSync): void {
       db.exec(
         'ALTER TABLE local_render_jobs ADD COLUMN publication_claimed INTEGER NOT NULL DEFAULT 0',
       );
+    if (!columns.some((column) => column['name'] === 'worker_pid'))
+      db.exec('ALTER TABLE local_render_jobs ADD COLUMN worker_pid INTEGER');
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');
@@ -331,9 +335,9 @@ async function runWorker(
 ): Promise<number> {
   const claimed = db
     .prepare(
-      "UPDATE local_render_jobs SET state = 'running', updated_at = ? WHERE project_id = ? AND id = ? AND state = 'queued'",
+      "UPDATE local_render_jobs SET state = 'running', updated_at = ?, worker_pid = ? WHERE project_id = ? AND id = ? AND state = 'queued'",
     )
-    .run(Date.now(), job.project_id, job.id);
+    .run(Date.now(), process.pid, job.project_id, job.id);
   if (claimed.changes !== 1) return 0;
 
   const controller = new AbortController();

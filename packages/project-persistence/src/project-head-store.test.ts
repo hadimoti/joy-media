@@ -13,6 +13,7 @@ import type { ProjectDocumentBundle } from './project-package.js';
 import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import {
   InvalidProjectHeadInputError,
+  ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   SqliteProjectHeadStore,
@@ -149,6 +150,37 @@ describe('SqliteProjectHeadStore', () => {
     } finally {
       sessions.close();
       heads.close();
+    }
+  });
+
+  it('keeps projects and their job status until active publication has settled', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-publishing-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    const db = new DatabaseSync(filePath);
+    try {
+      const active = store.commit(request('project-publishing', bundle(), 'create', null));
+      const peer = store.commit(request('unrelated-project', bundle(), 'create', null));
+      db.exec(`CREATE TABLE local_render_jobs(
+        project_id TEXT, state TEXT, publication_claimed INTEGER, worker_pid INTEGER
+      );`);
+      const addJob = db.prepare('INSERT INTO local_render_jobs VALUES (?, ?, ?, ?)');
+      addJob.run(active.projectId, 'running', 1, process.pid);
+      addJob.run(peer.projectId, 'running', 0, process.pid);
+      expect(() => store.purgeHead(active.projectId, active.resultingRevision)).toThrow(
+        ProjectHeadPublicationInProgressError,
+      );
+      expect(store.readHead(active.projectId)?.revision).toBe(active.resultingRevision);
+      expect(db.prepare('SELECT project_id FROM local_render_jobs').all()).toHaveLength(2);
+
+      store.purgeHead(peer.projectId, peer.resultingRevision);
+      expect(store.inspectHead(peer.projectId)).toEqual({ kind: 'purged' });
+      db.prepare("UPDATE local_render_jobs SET state = 'succeeded'").run();
+      store.purgeHead(active.projectId, active.resultingRevision);
+      expect(store.inspectHead(active.projectId)).toEqual({ kind: 'purged' });
+      expect(db.prepare('SELECT project_id FROM local_render_jobs').all()).toHaveLength(0);
+    } finally {
+      db.close();
+      store.close();
     }
   });
 

@@ -13,6 +13,7 @@ export { SqliteProjectStore } from './sqlite-store.js';
 export {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
+  ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   readSavedProjectHead,

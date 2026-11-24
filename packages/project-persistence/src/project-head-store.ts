@@ -13,6 +13,7 @@ import {
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
 import type { ProjectDocumentBundle } from './project-package.js';
+import { isLocalProcessAlive } from './asset-catalog-lock.js';
 import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
 
 export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
@@ -72,6 +73,14 @@ export class StaleProjectHeadError extends Error {
   constructor(readonly currentRevision: string | null) {
     super('The expected project head is stale.');
     this.name = 'StaleProjectHeadError';
+  }
+}
+
+export class ProjectHeadPublicationInProgressError extends Error {
+  readonly code = 'PROJECT_HEAD_PUBLICATION_IN_PROGRESS';
+  constructor() {
+    super('An active render is publishing its output. Try again when it finishes.');
+    this.name = 'ProjectHeadPublicationInProgressError';
   }
 }
 
@@ -375,6 +384,24 @@ export class SqliteProjectHeadStore {
           )
           .get();
         if (renderJobs !== undefined) {
+          const columns = this.db.prepare('PRAGMA table_info(local_render_jobs)').all();
+          if (columns.some((column) => column['name'] === 'publication_claimed')) {
+            const ownerColumn = columns.some((column) => column['name'] === 'worker_pid')
+              ? 'worker_pid'
+              : 'NULL';
+            const publications = this.db
+              .prepare(
+                `SELECT ${ownerColumn} AS owner FROM local_render_jobs
+                WHERE project_id = ? AND state = 'running' AND publication_claimed = 1`,
+              )
+              .all(projectId);
+            if (
+              publications.some(
+                ({ owner }) => typeof owner !== 'number' || isLocalProcessAlive(owner),
+              )
+            )
+              throw new ProjectHeadPublicationInProgressError();
+          }
           this.db.prepare('DELETE FROM local_render_jobs WHERE project_id = ?').run(projectId);
         }
         this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);

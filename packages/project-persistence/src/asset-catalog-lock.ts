@@ -24,15 +24,16 @@ function isErrno(error: unknown, code: string): boolean {
 }
 
 function knownOwnerPid(lockToken: Buffer): number | undefined {
-  const match = /^joy-media-catalog-lock-v1:(\d+):[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.exec(
-    lockToken.toString('utf8'),
-  );
+  const match =
+    /^joy-media-catalog-lock-v1:(\d+):[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.exec(
+      lockToken.toString('utf8'),
+    );
   if (match === null) return undefined;
   const pid = Number(match[1]);
   return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
 }
 
-function ownerProcessIsAlive(pid: number): boolean {
+export function isLocalProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -47,7 +48,7 @@ function lockIsReclaimable(lockToken: Buffer, modifiedAtMs: number, now: number)
   const ownerPid = knownOwnerPid(lockToken);
   // Raw UUID tokens are the legacy format. Unknown/partial stale tokens retain the
   // established age-based fallback; current tokens require a demonstrably dead PID.
-  return ownerPid === undefined || !ownerProcessIsAlive(ownerPid);
+  return ownerPid === undefined || !isLocalProcessAlive(ownerPid);
 }
 
 /** Shared Desktop/CLI lock acquisition, including conservative stale-owner recovery. */

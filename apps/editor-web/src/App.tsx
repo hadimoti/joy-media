@@ -1342,6 +1342,15 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             projectId: entry.id,
             expectedRevision: head.kind === 'found' ? head.revision : null,
           })) as { version?: number; projectId?: string; kind?: string } | null;
+          if (
+            result?.version === 1 &&
+            result.projectId === entry.id &&
+            result.kind === 'publication-in-progress'
+          ) {
+            throw new Error(
+              'This project has a render that is publishing. Try again when it finishes.',
+            );
+          }
           if (result?.version !== 1 || result.projectId !== entry.id || result.kind !== 'purged') {
             throw new Error('Could not confirm deletion of the saved revision. Try again.');
           }
