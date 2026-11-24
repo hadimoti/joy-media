@@ -1,0 +1,413 @@
+import { describe, expect, it } from 'vitest';
+import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
+  ProjectHeadClient,
+  createDesktopProjectHeadTransport,
+  type PendingProjectHeadStore,
+  type ProjectHeadTransport,
+} from './project-head-client.js';
+
+function bundle(title: string): ProjectDocumentBundle {
+  return {
+    timeline: { ...emptySpikeProject(), id: 'timeline-1' },
+    visual: { ...createLegacyAnimationFixture(), id: 'visual-1', title },
+    lookInstances: { id: 'looks-1', schemaVersion: 1, instances: {} },
+  };
+}
+
+function memoryStore(): PendingProjectHeadStore & { values: Map<string, string> } {
+  const values = new Map<string, string>();
+  return {
+    values,
+    async read(projectId) {
+      return values.get(projectId);
+    },
+    async stage(projectId, bytes) {
+      if (values.has(projectId)) return false;
+      values.set(projectId, bytes);
+      return true;
+    },
+    async remove(projectId, expectedBytes) {
+      if (values.get(projectId) !== expectedBytes) return false;
+      values.delete(projectId);
+      return true;
+    },
+  };
+}
+
+function saved(request: Record<string, unknown>, revision: string) {
+  return {
+    version: 1,
+    kind: 'saved',
+    receipt: {
+      projectId: request['projectId'],
+      baseRevision: request['expectedRevision'],
+      resultingRevision: revision,
+    },
+  };
+}
+
+function transport(put: ProjectHeadTransport['put']): ProjectHeadTransport {
+  return {
+    async get(projectId) {
+      return { version: 1, kind: 'missing', projectId };
+    },
+    put,
+  };
+}
+
+describe('ProjectHeadClient', () => {
+  it('stages exact request bytes and replays them after restart before accepting a newer head', async () => {
+    const store = memoryStore();
+    const sends: string[] = [];
+    const response: unknown = new Error('ack lost');
+    const first = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) => {
+        sends.push(JSON.stringify(request));
+        if (response instanceof Error) throw response;
+        return response;
+      }),
+      createRequestKey: () => 'request-1',
+    });
+    const attempted = await first.save({
+      projectId: 'catalog-1',
+      expectedRevision: null,
+      bundle: bundle('Before'),
+      policyDigest: 'policy-v1',
+      operationDigest: 'op-v1',
+    });
+    expect(attempted.kind).toBe('pending');
+    const exactBytes = store.values.get('catalog-1');
+    expect(exactBytes).toBeDefined();
+
+    const restarted = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) => {
+        sends.push(JSON.stringify(request));
+        return saved(request as unknown as Record<string, unknown>, 'head-1');
+      }),
+    });
+    // A second writer has already advanced the catalog head. Idempotent replay still returns
+    // the original receipt, which settles this exact request without a rebase.
+    await expect(restarted.resumePending('catalog-1')).resolves.toEqual({
+      kind: 'saved',
+      receipt: { projectId: 'catalog-1', baseRevision: null, resultingRevision: 'head-1' },
+    });
+    expect(sends[1]).toBe(exactBytes);
+    expect(store.values.has('catalog-1')).toBe(false);
+
+    const second = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) =>
+        saved(request as unknown as Record<string, unknown>, 'head-3'),
+      ),
+      createRequestKey: () => 'request-2',
+    });
+    await expect(
+      second.save({
+        projectId: 'catalog-1',
+        expectedRevision: 'head-2',
+        bundle: bundle('After'),
+        policyDigest: 'policy-v1',
+        operationDigest: 'op-v1',
+      }),
+    ).resolves.toMatchObject({ kind: 'saved', receipt: { resultingRevision: 'head-3' } });
+  });
+
+  it('queues writes per project in call order and freezes each bundle before awaiting', async () => {
+    const store = memoryStore();
+    const order: string[] = [];
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let nextRevision = 0;
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) => {
+        const title = (request as { bundle: ProjectDocumentBundle }).bundle.visual.title;
+        order.push(title);
+        if (title === 'First') await blocked;
+        return saved(request as unknown as Record<string, unknown>, `head-${++nextRevision}`);
+      }),
+      createRequestKey: (() => {
+        let id = 0;
+        return () => `request-${++id}`;
+      })(),
+    });
+    const first = client.save({
+      projectId: 'catalog-queue',
+      expectedRevision: null,
+      bundle: bundle('First'),
+      policyDigest: 'p',
+      operationDigest: 'o',
+    });
+    const mutable = JSON.parse(JSON.stringify(bundle('Second'))) as {
+      visual: { title: string };
+    } & ProjectDocumentBundle;
+    const second = client.save({
+      projectId: 'catalog-queue',
+      expectedRevision: 'head-1',
+      bundle: mutable,
+      policyDigest: 'p',
+      operationDigest: 'o',
+    });
+    (mutable.visual as { title: string }).title = 'Mutated after save call';
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(order).toEqual(['First']);
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(['First', 'Second']);
+  });
+
+  it('does not call the host when durable staging fails', async () => {
+    let sends = 0;
+    const store: PendingProjectHeadStore = {
+      async read() {
+        return undefined;
+      },
+      async stage() {
+        throw new Error('quota');
+      },
+      async remove() {
+        return true;
+      },
+    };
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        sends += 1;
+        return {};
+      }),
+      createRequestKey: () => 'request-1',
+    });
+    await expect(
+      client.save({
+        projectId: 'catalog-1',
+        expectedRevision: null,
+        bundle: bundle('No write'),
+        policyDigest: 'p',
+        operationDigest: 'o',
+      }),
+    ).resolves.toMatchObject({ kind: 'local-error' });
+    expect(sends).toBe(0);
+  });
+
+  it('retains stale, request-conflicting, and malformed acknowledgements', async () => {
+    for (const [reply, expectedKind] of [
+      [{ version: 1, kind: 'stale', currentRevision: 'head-newer' }, 'stale'],
+      [{ version: 1, kind: 'request-conflict' }, 'request-conflict'],
+      [
+        {
+          version: 1,
+          kind: 'saved',
+          receipt: { projectId: 'wrong', baseRevision: null, resultingRevision: 'head-1' },
+        },
+        'pending',
+      ],
+    ]) {
+      const store = memoryStore();
+      const client = new ProjectHeadClient({
+        store,
+        transport: transport(async () => reply),
+        createRequestKey: () => 'request-1',
+      });
+      const result = await client.save({
+        projectId: 'catalog-1',
+        expectedRevision: null,
+        bundle: bundle('Pending'),
+        policyDigest: 'p',
+        operationDigest: 'o',
+      });
+      expect(result.kind).toBe(expectedKind);
+      expect(store.values.has('catalog-1')).toBe(true);
+    }
+  });
+
+  it('distinguishes a missing head from a transport error or project-mismatched response', async () => {
+    const store = memoryStore();
+    const missing = new ProjectHeadClient({ store, transport: transport(async () => ({})) });
+    await expect(missing.get('catalog-1')).resolves.toEqual({
+      kind: 'missing',
+      projectId: 'catalog-1',
+    });
+    const unavailable = new ProjectHeadClient({
+      store,
+      transport: {
+        async get() {
+          throw new Error('offline');
+        },
+        async put() {
+          return {};
+        },
+      },
+    });
+    await expect(unavailable.get('catalog-1')).resolves.toEqual({
+      kind: 'error',
+      reason: 'transport',
+    });
+    const mismatched = new ProjectHeadClient({
+      store,
+      transport: {
+        async get() {
+          return { version: 1, kind: 'missing', projectId: 'other-project' };
+        },
+        async put() {
+          return {};
+        },
+      },
+    });
+    await expect(mismatched.get('catalog-1')).resolves.toEqual({
+      kind: 'error',
+      reason: 'invalid-response',
+    });
+
+    const found = new ProjectHeadClient({
+      store,
+      transport: {
+        async get(projectId) {
+          return {
+            version: 1,
+            kind: 'found',
+            projectId,
+            revision: 'head-1',
+            bundle: bundle('Loaded'),
+          };
+        },
+        async put() {
+          return {};
+        },
+      },
+    });
+    await expect(found.get('catalog-1')).resolves.toMatchObject({
+      kind: 'found',
+      projectId: 'catalog-1',
+      revision: 'head-1',
+      bundle: { visual: { title: 'Loaded' } },
+    });
+
+    const futureSchema = new ProjectHeadClient({
+      store,
+      transport: {
+        async get(projectId) {
+          return {
+            version: 1,
+            kind: 'found',
+            projectId,
+            revision: 'head-1',
+            bundle: {
+              ...bundle('Unsupported'),
+              timeline: { ...emptySpikeProject(), schemaVersion: 999 },
+            },
+          };
+        },
+        async put() {
+          return {};
+        },
+      },
+    });
+    await expect(futureSchema.get('catalog-1')).resolves.toEqual({
+      kind: 'error',
+      reason: 'invalid-response',
+    });
+  });
+
+  it('maps the actual versioned desktop channels and consumes the preload DTO directly', async () => {
+    const calls: Array<{ channel: string; payload: unknown }> = [];
+    const client = new ProjectHeadClient({
+      store: memoryStore(),
+      transport: createDesktopProjectHeadTransport({
+        async invoke(channel, payload) {
+          calls.push({ channel, payload });
+          return { version: 1, kind: 'missing', projectId: 'catalog-1' };
+        },
+      }),
+    });
+    await expect(client.get('catalog-1')).resolves.toEqual({
+      kind: 'missing',
+      projectId: 'catalog-1',
+    });
+    await expect(
+      client.save({
+        projectId: 'catalog-1',
+        expectedRevision: null,
+        bundle: bundle('IPC'),
+        policyDigest: 'policy-v1',
+        operationDigest: 'operation-v1',
+      }),
+    ).resolves.toMatchObject({ kind: 'pending', reason: 'invalid-response' });
+    expect(calls[0]).toEqual({
+      channel: 'desktop.media.project.head.get',
+      payload: { version: 1, projectId: 'catalog-1' },
+    });
+    expect(calls[1]?.channel).toBe('desktop.media.project.head.put');
+    expect(calls[1]?.payload).toMatchObject({
+      version: 1,
+      projectId: 'catalog-1',
+      expectedRevision: null,
+      policyDigest: 'policy-v1',
+      operationDigest: 'operation-v1',
+    });
+  });
+
+  it('does not clear a newer pending request when a delayed duplicate replay is acknowledged', async () => {
+    const store = memoryStore();
+    const oldRequest = {
+      version: 1,
+      projectId: 'catalog-race',
+      requestKey: 'old-request',
+      expectedRevision: null,
+      policyDigest: 'policy-v1',
+      operationDigest: 'operation-v1',
+      bundle: bundle('Old'),
+    };
+    const oldBytes = JSON.stringify(oldRequest);
+    store.values.set('catalog-race', oldBytes);
+    const releases: Array<() => void> = [];
+    const racingTransport = (): ProjectHeadTransport => ({
+      async get() {
+        return {};
+      },
+      async put(request) {
+        return new Promise((resolve) => {
+          releases.push(() =>
+            resolve(saved(request as unknown as Record<string, unknown>, 'old-receipt')),
+          );
+        });
+      },
+    });
+    const replayA = new ProjectHeadClient({ store, transport: racingTransport() });
+    const replayB = new ProjectHeadClient({ store, transport: racingTransport() });
+    const ackA = replayA.resumePending('catalog-race');
+    const ackB = replayB.resumePending('catalog-race');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(releases).toHaveLength(2);
+
+    releases[0]!();
+    await expect(ackA).resolves.toMatchObject({ kind: 'saved' });
+    const newer = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        throw new Error('ack lost');
+      }),
+      createRequestKey: () => 'new-request',
+    });
+    await expect(
+      newer.save({
+        projectId: 'catalog-race',
+        expectedRevision: 'old-receipt',
+        bundle: bundle('New'),
+        policyDigest: 'policy-v1',
+        operationDigest: 'operation-v1',
+      }),
+    ).resolves.toMatchObject({ kind: 'pending', reason: 'transport' });
+    const newerBytes = store.values.get('catalog-race');
+    expect(newerBytes).not.toBe(oldBytes);
+
+    releases[1]!();
+    await expect(ackB).resolves.toMatchObject({ kind: 'saved' });
+    expect(store.values.get('catalog-race')).toBe(newerBytes);
+  });
+});

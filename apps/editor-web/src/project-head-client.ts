@@ -1,0 +1,483 @@
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
+  validateArtifactContentRef,
+  validateArtifactProvenance,
+  validateCreativeArtifact,
+  validateJoyProjectV1,
+  validateLookInstancesDocument,
+  validateSpikeProject,
+  validateWorkflowGraph,
+} from '@joy-media/project-schema';
+
+const MAX_PROJECT_HEAD_JSON_BYTES = 32 * 1024 * 1024;
+
+export interface ProjectHeadWriteRequest {
+  readonly version: 1;
+  readonly projectId: string;
+  readonly requestKey: string;
+  readonly expectedRevision: string | null;
+  readonly policyDigest: string;
+  readonly operationDigest: string;
+  readonly bundle: ProjectDocumentBundle;
+}
+
+export interface ProjectHeadReceipt {
+  readonly projectId: string;
+  readonly baseRevision: string | null;
+  readonly resultingRevision: string;
+}
+
+export interface ProjectHeadTransport {
+  get(projectId: string): Promise<unknown>;
+  put(request: ProjectHeadWriteRequest): Promise<unknown>;
+}
+
+/** One durable request may be unresolved per project. stage must not replace one. */
+export interface PendingProjectHeadStore {
+  read(projectId: string): Promise<string | undefined>;
+  stage(projectId: string, serializedRequest: string): Promise<boolean>;
+  remove(projectId: string, expectedSerializedRequest: string): Promise<boolean>;
+}
+
+export type ProjectHeadReadResult =
+  | {
+      readonly kind: 'found';
+      readonly projectId: string;
+      readonly revision: string;
+      readonly bundle: ProjectDocumentBundle;
+    }
+  | { readonly kind: 'missing'; readonly projectId: string }
+  | { readonly kind: 'error'; readonly reason: 'transport' | 'invalid-response' };
+
+export type ProjectHeadSaveResult =
+  | { readonly kind: 'saved'; readonly receipt: ProjectHeadReceipt }
+  | { readonly kind: 'stale'; readonly currentRevision: string | null }
+  | { readonly kind: 'request-conflict' }
+  | {
+      readonly kind: 'pending';
+      readonly reason: 'transport' | 'invalid-response' | 'unresolved-request' | 'local-error';
+    }
+  | { readonly kind: 'local-error' }
+  | { readonly kind: 'nothing-pending' };
+
+export interface ProjectHeadClientOptions {
+  readonly transport: ProjectHeadTransport;
+  readonly store: PendingProjectHeadStore;
+  readonly createRequestKey?: () => string;
+}
+
+export interface ProjectHeadIpcBridge {
+  invoke(channel: string, payload?: unknown): Promise<unknown>;
+}
+
+/** Uses the trusted preload bridge's already-unwrapped versioned project-head DTOs. */
+export function createDesktopProjectHeadTransport(
+  bridge: ProjectHeadIpcBridge,
+): ProjectHeadTransport {
+  return {
+    async get(projectId) {
+      return bridge.invoke('desktop.media.project.head.get', { version: 1, projectId });
+    },
+    async put(request) {
+      return bridge.invoke('desktop.media.project.head.put', request);
+    },
+  };
+}
+
+/** Renderer transport for the additive versioned desktop project-head routes. */
+export class ProjectHeadClient {
+  readonly #queues = new Map<string, Promise<void>>();
+  readonly #createRequestKey: () => string;
+
+  constructor(private readonly options: ProjectHeadClientOptions) {
+    this.#createRequestKey = options.createRequestKey ?? (() => crypto.randomUUID());
+  }
+
+  async get(projectId: string): Promise<ProjectHeadReadResult> {
+    if (!isProjectHeadProjectId(projectId)) return { kind: 'error', reason: 'invalid-response' };
+    let response: unknown;
+    try {
+      response = await this.options.transport.get(projectId);
+    } catch {
+      return { kind: 'error', reason: 'transport' };
+    }
+    if (!isRecord(response) || response.version !== 1 || response.projectId !== projectId) {
+      return { kind: 'error', reason: 'invalid-response' };
+    }
+    if (response.kind === 'missing') return { kind: 'missing', projectId };
+    if (
+      response.kind !== 'found' ||
+      !isOpaqueString(response.revision, 256) ||
+      !isProjectDocumentBundle(response.bundle)
+    ) {
+      return { kind: 'error', reason: 'invalid-response' };
+    }
+    return {
+      kind: 'found',
+      projectId,
+      revision: response.revision,
+      bundle: response.bundle,
+    };
+  }
+
+  /** Freezes the exact versioned request synchronously, then stages before any IPC call. */
+  save(input: {
+    readonly projectId: string;
+    readonly expectedRevision: string | null;
+    readonly bundle: ProjectDocumentBundle;
+    readonly policyDigest: string;
+    readonly operationDigest: string;
+  }): Promise<ProjectHeadSaveResult> {
+    let serializedRequest: string;
+    try {
+      if (
+        !isProjectHeadProjectId(input.projectId) ||
+        (input.expectedRevision !== null && !isOpaqueString(input.expectedRevision, 256)) ||
+        !isOpaqueString(input.policyDigest, 256) ||
+        !isOpaqueString(input.operationDigest, 256)
+      )
+        return Promise.resolve({ kind: 'local-error' });
+      const request: ProjectHeadWriteRequest = {
+        version: 1,
+        projectId: input.projectId,
+        requestKey: this.#createRequestKey(),
+        expectedRevision: input.expectedRevision,
+        policyDigest: input.policyDigest,
+        operationDigest: input.operationDigest,
+        bundle: input.bundle,
+      };
+      if (!isOpaqueString(request.requestKey, 256)) return Promise.resolve({ kind: 'local-error' });
+      serializedRequest = JSON.stringify(request);
+      if (new TextEncoder().encode(serializedRequest).byteLength > MAX_PROJECT_HEAD_JSON_BYTES) {
+        return Promise.resolve({ kind: 'local-error' });
+      }
+    } catch {
+      return Promise.resolve({ kind: 'local-error' });
+    }
+    return this.#serialize(input.projectId, async () => {
+      try {
+        if (!(await this.options.store.stage(input.projectId, serializedRequest))) {
+          return { kind: 'pending', reason: 'unresolved-request' };
+        }
+      } catch {
+        return { kind: 'local-error' };
+      }
+      return this.#send(input.projectId, serializedRequest);
+    });
+  }
+
+  /** Resends the durable bytes exactly; it never reads/rebases against a newer head. */
+  resumePending(projectId: string): Promise<ProjectHeadSaveResult> {
+    if (!isProjectHeadProjectId(projectId)) return Promise.resolve({ kind: 'local-error' });
+    return this.#serialize(projectId, async () => {
+      let bytes: string | undefined;
+      try {
+        bytes = await this.options.store.read(projectId);
+      } catch {
+        return { kind: 'local-error' };
+      }
+      if (bytes === undefined) return { kind: 'nothing-pending' };
+      if (!isStoredRequest(bytes, projectId))
+        return { kind: 'pending', reason: 'invalid-response' };
+      return this.#send(projectId, bytes);
+    });
+  }
+
+  #send(projectId: string, serializedRequest: string): Promise<ProjectHeadSaveResult> {
+    let request: ProjectHeadWriteRequest;
+    try {
+      request = JSON.parse(serializedRequest) as ProjectHeadWriteRequest;
+    } catch {
+      return Promise.resolve({ kind: 'pending', reason: 'invalid-response' });
+    }
+    return Promise.resolve()
+      .then(() => this.options.transport.put(request))
+      .then(async (response) => {
+        const result = validateWriteResponse(response, request);
+        if (result.kind === 'saved') {
+          try {
+            await this.options.store.remove(projectId, serializedRequest);
+          } catch {
+            return { kind: 'pending', reason: 'local-error' } as const;
+          }
+        }
+        return result;
+      })
+      .catch(() => ({ kind: 'pending', reason: 'transport' }));
+  }
+
+  #serialize<T>(projectId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = this.#queues.get(projectId) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#queues.set(projectId, tail);
+    void tail.then(() => {
+      if (this.#queues.get(projectId) === tail) this.#queues.delete(projectId);
+    });
+    return result;
+  }
+}
+
+/** IndexedDB-backed single-record pending queue; no serialized project mirror in localStorage. */
+export class IndexedDbPendingProjectHeadStore implements PendingProjectHeadStore {
+  readonly #factory: IDBFactory | undefined;
+  #database: Promise<IDBDatabase> | undefined;
+
+  constructor(
+    databaseName = 'joy-media-project-head-pending-v1',
+    factory: IDBFactory | undefined = globalThis.indexedDB,
+  ) {
+    this.databaseName = databaseName;
+    this.#factory = factory;
+  }
+
+  private readonly databaseName: string;
+
+  #open(): Promise<IDBDatabase> {
+    if (this.#database !== undefined) return this.#database;
+    if (this.#factory === undefined) return Promise.reject(new Error('IndexedDB is unavailable'));
+    this.#database = new Promise((resolve, reject) => {
+      const request = this.#factory!.open(this.databaseName, 1);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains('pending')) {
+          request.result.createObjectStore('pending', { keyPath: 'projectId' });
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
+      request.onblocked = () => reject(new Error('IndexedDB open blocked'));
+    });
+    return this.#database;
+  }
+
+  async read(projectId: string): Promise<string | undefined> {
+    const db = await this.#open();
+    const tx = db.transaction('pending', 'readonly');
+    const completion = transactionDone(tx);
+    const result = (await requestResult(tx.objectStore('pending').get(projectId))) as
+      { readonly projectId: string; readonly serializedRequest: string } | undefined;
+    await completion;
+    if (result === undefined) return undefined;
+    if (result.projectId !== projectId || typeof result.serializedRequest !== 'string') {
+      throw new Error('IndexedDB pending request is malformed');
+    }
+    return result.serializedRequest;
+  }
+
+  async stage(projectId: string, serializedRequest: string): Promise<boolean> {
+    const db = await this.#open();
+    const tx = db.transaction('pending', 'readwrite');
+    const request = tx.objectStore('pending').add({ projectId, serializedRequest });
+    const completion = transactionDone(tx);
+    try {
+      await requestResult(request);
+      await completion;
+      return true;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        /* the transaction may already be inactive */
+      }
+      if (isConstraintError(error)) return false;
+      throw error;
+    }
+  }
+
+  async remove(projectId: string, expectedSerializedRequest: string): Promise<boolean> {
+    const db = await this.#open();
+    const tx = db.transaction('pending', 'readwrite');
+    const store = tx.objectStore('pending');
+    const request = store.get(projectId);
+    const completion = transactionDone(tx);
+    const matches = await new Promise<boolean>((resolve, reject) => {
+      request.onsuccess = () => {
+        const current = request.result as
+          { readonly projectId: string; readonly serializedRequest: string } | undefined;
+        const exactMatch = current?.serializedRequest === expectedSerializedRequest;
+        if (exactMatch) store.delete(projectId);
+        resolve(exactMatch);
+      };
+      request.onerror = () => reject(request.error ?? new Error('IndexedDB read failed'));
+    });
+    await completion;
+    return matches;
+  }
+
+  async close(): Promise<void> {
+    if (this.#database !== undefined) (await this.#database).close();
+  }
+}
+
+function validateWriteResponse(
+  response: unknown,
+  request: ProjectHeadWriteRequest,
+): ProjectHeadSaveResult {
+  if (!isRecord(response) || response.version !== 1)
+    return { kind: 'pending', reason: 'invalid-response' };
+  if (
+    response.kind === 'stale' &&
+    isRevision(response.currentRevision) &&
+    response.currentRevision !== request.expectedRevision
+  ) {
+    return { kind: 'stale', currentRevision: response.currentRevision };
+  }
+  if (response.kind === 'request-conflict') return { kind: 'request-conflict' };
+  if (
+    response.kind === 'saved' &&
+    isRecord(response.receipt) &&
+    response.receipt.projectId === request.projectId &&
+    response.receipt.baseRevision === request.expectedRevision &&
+    isOpaqueString(response.receipt.resultingRevision, 256) &&
+    response.receipt.resultingRevision !== request.expectedRevision
+  ) {
+    return {
+      kind: 'saved',
+      receipt: {
+        projectId: request.projectId,
+        baseRevision: request.expectedRevision,
+        resultingRevision: response.receipt.resultingRevision,
+      },
+    };
+  }
+  return { kind: 'pending', reason: 'invalid-response' };
+}
+
+function isStoredRequest(value: string, projectId: string): boolean {
+  try {
+    const request = JSON.parse(value) as unknown;
+    return (
+      isRecord(request) &&
+      request.version === 1 &&
+      request.projectId === projectId &&
+      isOpaqueString(request.requestKey, 256) &&
+      isRevision(request.expectedRevision) &&
+      isOpaqueString(request.policyDigest, 256) &&
+      isOpaqueString(request.operationDigest, 256) &&
+      isProjectDocumentBundle(request.bundle)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isProjectDocumentBundle(value: unknown): value is ProjectDocumentBundle {
+  try {
+    if (!isRecord(value)) return false;
+    const timeline = value.timeline;
+    const visual = value.visual;
+    const looks = value.lookInstances;
+    if (
+      !isRecord(timeline) ||
+      timeline.schemaVersion !== 0 ||
+      typeof timeline.id !== 'string' ||
+      typeof timeline.rootCompositionId !== 'string' ||
+      !isRecord(timeline.compositions) ||
+      !Object.hasOwn(timeline.compositions, timeline.rootCompositionId) ||
+      !Object.values(timeline.compositions).every(
+        (composition) => isRecord(composition) && Array.isArray(composition.tracks),
+      ) ||
+      !isRecord(visual) ||
+      !isRecord(looks) ||
+      (value.graph !== undefined && !isRecord(value.graph)) ||
+      (value.artifacts !== undefined && !isRecord(value.artifacts))
+    )
+      return false;
+    if (
+      validateSpikeProject(timeline as never).length > 0 ||
+      validateJoyProjectV1(visual).length > 0 ||
+      validateLookInstancesDocument(looks).length > 0
+    )
+      return false;
+    if (value.graph !== undefined && validateWorkflowGraph(value.graph, 'graph').length > 0)
+      return false;
+    if (value.artifacts !== undefined && !isValidArtifactStore(value.artifacts)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidArtifactStore(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.artifacts) || !isRecord(value.versions)) return false;
+  for (const [id, artifact] of Object.entries(value.artifacts)) {
+    if (
+      !isRecord(artifact) ||
+      artifact.id !== id ||
+      validateCreativeArtifact(artifact, `artifacts.${id}`).length > 0
+    )
+      return false;
+  }
+  for (const [artifactId, versions] of Object.entries(value.versions)) {
+    if (!Array.isArray(versions)) return false;
+    for (const version of versions) {
+      if (
+        !isRecord(version) ||
+        version.artifactId !== artifactId ||
+        typeof version.id !== 'string' ||
+        version.id.length === 0 ||
+        !Number.isInteger(version.revision) ||
+        (version.revision as number) < 0 ||
+        typeof version.createdAt !== 'string' ||
+        validateArtifactContentRef(version.contentRef, `versions.${artifactId}.contentRef`).length >
+          0 ||
+        validateArtifactProvenance(version.provenance, `versions.${artifactId}.provenance`).length >
+          0
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+export function isProjectHeadProjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/.test(value);
+}
+
+function isOpaqueString(value: unknown, maxLength: number): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) return false;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return false;
+  }
+  return true;
+}
+
+function isRevision(value: unknown): value is string | null {
+  return value === null || isOpaqueString(value, 256);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function requestResult<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
+  });
+}
+
+function transactionDone(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = transaction.onerror = () =>
+      reject(transaction.error ?? new Error('IndexedDB transaction failed'));
+  });
+}
+
+function isConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === 'ConstraintError'
+  );
+}
