@@ -52,7 +52,11 @@ function setBridge(bridge: DesktopJoyBridge | undefined): void {
   };
 }
 
-async function mountAssetCardMedia(media = asset, onOpenDerivative?: () => void): Promise<void> {
+async function mountAssetCardMedia(
+  media = asset,
+  onOpenDerivative?: () => void,
+  retryKey = 0,
+): Promise<void> {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -65,6 +69,7 @@ async function mountAssetCardMedia(media = asset, onOpenDerivative?: () => void)
         projectId="project-1"
         resolverPromise={Promise.resolve(resolver)}
         originalCachePromise={Promise.resolve(originalCache)}
+        retryKey={retryKey}
         {...(onOpenDerivative === undefined ? {} : { onOpenDerivative })}
       />,
     );
@@ -118,6 +123,70 @@ describe('AssetCardMedia library preview', () => {
     expect(mediaButton?.getAttribute('data-source')).toBe('none');
     expect(mediaButton?.querySelector('img')).toBeNull();
     expect(mediaButton?.querySelector('.asset-card-placeholder')).not.toBeNull();
+  });
+
+  it('retries a transient library read after a bounded delay and recovers the card', async () => {
+    vi.useFakeTimers();
+    setBridge({ channels: [], invoke: async () => undefined });
+    await mountAssetCardMedia();
+
+    const firstImage = container?.querySelector<HTMLImageElement>('img');
+    await act(async () => firstImage?.dispatchEvent(new Event('error')));
+    expect(container?.querySelector('[data-source="none"]')).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(499);
+    });
+    expect(container?.querySelector('img')).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(container?.querySelector('[data-source="library"] img')?.getAttribute('src')).toBe(
+      'joy-asset://library/images/Cover%20Art.png',
+    );
+  });
+
+  it('bounds automatic retries and restarts them immediately when the library changes', async () => {
+    vi.useFakeTimers();
+    setBridge({ channels: [], invoke: async () => undefined });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    const render = async (retryKey: number) =>
+      act(async () => {
+        root?.render(
+          <AssetCardMedia
+            asset={asset}
+            derivatives={[]}
+            projectId="project-1"
+            resolverPromise={Promise.resolve(resolver)}
+            originalCachePromise={Promise.resolve(originalCache)}
+            retryKey={retryKey}
+          />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    const failVisibleImage = async () => {
+      const image = container?.querySelector<HTMLImageElement>('img');
+      expect(image).not.toBeNull();
+      await act(async () => image?.dispatchEvent(new Event('error')));
+    };
+
+    await render(0);
+    await failVisibleImage();
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    await failVisibleImage();
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    await failVisibleImage();
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    await failVisibleImage();
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(container?.querySelector('img')).toBeNull();
+
+    await render(1);
+    expect(container?.querySelector('[data-source="library"] img')).not.toBeNull();
   });
 
   it('keeps the placeholder in a browser without the desktop bridge', async () => {

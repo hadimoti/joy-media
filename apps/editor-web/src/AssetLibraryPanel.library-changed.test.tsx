@@ -15,16 +15,28 @@ const storage = {
 };
 
 const CATALOG_CHANNEL = 'desktop.asset-library.get-catalog';
+const LIBRARY_IMAGE = {
+  id: 'joylib-image-panel-retry',
+  projectId: 'project-1',
+  kind: 'image',
+  displayName: 'Panel retry image',
+  sha256: 'a'.repeat(64),
+  bytes: 100,
+  descriptor: { mimeType: 'image/png' },
+  createdAt: 1,
+  cloudBacked: false,
+  relativePath: 'images/panel-retry.png',
+};
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 let restoreBridge: (() => void) | undefined;
 
 /** A desktop bridge whose catalog is empty. The returned mock counts the catalog reads. */
-function installCatalogBridge() {
+function installCatalogBridge(assets: readonly unknown[] = []) {
   const priorBridge = Object.getOwnPropertyDescriptor(window, 'joyDesktop');
   const invoke = vi.fn(async (channel: string) =>
-    channel === CATALOG_CHANNEL ? { assets: [] } : undefined,
+    channel === CATALOG_CHANNEL ? { assets } : undefined,
   );
   const bridge = {
     channels: [],
@@ -101,5 +113,34 @@ describe('AssetLibraryPanel reloads after the library changes outside it (defect
     const readsBeforeAnnouncement = catalogReads(invoke);
     await announceLibraryChange();
     expect(catalogReads(invoke)).toBe(readsBeforeAnnouncement);
+  });
+
+  it('retries an exhausted library card immediately after a library-change event', async () => {
+    vi.useFakeTimers();
+    installCatalogBridge([LIBRARY_IMAGE]);
+    mountRoot();
+    await renderPanel();
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    const firstImage = container?.querySelector<HTMLImageElement>('img');
+    expect(firstImage).not.toBeNull();
+    await act(async () => firstImage?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const secondImage = container?.querySelector<HTMLImageElement>('img');
+    expect(secondImage).not.toBeNull();
+    await act(async () => secondImage?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+    const thirdImage = container?.querySelector<HTMLImageElement>('img');
+    expect(thirdImage).not.toBeNull();
+    await act(async () => thirdImage?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(4_000));
+    const lastImage = container?.querySelector<HTMLImageElement>('img');
+    expect(lastImage).not.toBeNull();
+    await act(async () => lastImage?.dispatchEvent(new Event('error')));
+    expect(container?.querySelector('img')).toBeNull();
+
+    await announceLibraryChange();
+    expect(container?.querySelector('[data-source="library"] img')).not.toBeNull();
   });
 });

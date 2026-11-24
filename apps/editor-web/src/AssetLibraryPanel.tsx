@@ -202,6 +202,7 @@ export function AssetLibraryPanel({
   const timelineAddRef = useRef<Set<string>>(new Set());
   const refreshSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const [mediaRetryKey, setMediaRetryKey] = useState(0);
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [items, setItems] = useState<readonly AssetLibraryItem[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -264,6 +265,7 @@ export function AssetLibraryPanel({
   }, [pendingPreviewOwner]);
   const refresh = useCallback(async () => {
     const requestId = ++refreshSeqRef.current;
+    setMediaRetryKey((current) => current + 1);
     if (!isDesktopHost()) {
       setItems([]);
       setStatus('The asset library needs the JOY Media desktop app.');
@@ -1331,6 +1333,7 @@ export function AssetLibraryPanel({
                           projectId={projectId}
                           resolverPromise={resolver}
                           originalCachePromise={originalAssetCache}
+                          retryKey={mediaRetryKey}
                           audioPlaying={audioPreviewPlaying && preview?.derivativeId === asset.id}
                           {...(asset.kind === 'video' || asset.kind === 'audio'
                             ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
@@ -1500,6 +1503,7 @@ export function AssetCardMedia({
   originalCachePromise,
   onOpenDerivative,
   audioPlaying = false,
+  retryKey = 0,
 }: {
   readonly asset: BrowserAsset;
   readonly derivatives: readonly BrowserDerivative[];
@@ -1508,6 +1512,8 @@ export function AssetCardMedia({
   readonly originalCachePromise: Promise<OpfsOriginalAssetCache>;
   readonly onOpenDerivative?: () => void;
   readonly audioPlaying?: boolean;
+  /** Incremented by the panel on explicit refresh or a library-change event. */
+  readonly retryKey?: number;
 }) {
   const mediaRef = useRef<HTMLButtonElement | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
@@ -1515,6 +1521,9 @@ export function AssetCardMedia({
   const [mimeType, setMimeType] = useState<string | undefined>(undefined);
   const [source, setSource] = useState<AssetThumbSource>('none');
   const [loading, setLoading] = useState(false);
+  const [libraryReadFailed, setLibraryReadFailed] = useState(false);
+  const [automaticRetryCount, setAutomaticRetryCount] = useState(0);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (asset.kind === 'audio') return;
@@ -1567,6 +1576,7 @@ export function AssetCardMedia({
       setMimeType(result.mimeType);
       setSource(result.source);
       setLoading(false);
+      setLibraryReadFailed(false);
     })().catch(() => {
       if (!cancelled) {
         setUrl(undefined);
@@ -1581,7 +1591,35 @@ export function AssetCardMedia({
       if (activeUrl !== undefined) releaseMediaObjectUrl(media, activeUrl, revoke);
       else revoke();
     };
-  }, [asset, derivatives, projectId, resolverPromise, originalCachePromise, nearViewport]);
+  }, [
+    asset,
+    derivatives,
+    projectId,
+    resolverPromise,
+    originalCachePromise,
+    nearViewport,
+    retryKey,
+    retryNonce,
+  ]);
+
+  // A missing file may appear shortly after the catalog record (copy, restore,
+  // or external import). Retry locally with a small bounded schedule. A panel
+  // refresh/library-change increments retryKey and bypasses the delay.
+  useEffect(() => {
+    if (!libraryReadFailed || automaticRetryCount >= 3) return undefined;
+    const retryDelaysMs = [500, 1_500, 4_000] as const;
+    const timer = setTimeout(() => {
+      setLibraryReadFailed(false);
+      setAutomaticRetryCount((count) => count + 1);
+      setRetryNonce((nonce) => nonce + 1);
+    }, retryDelaysMs[automaticRetryCount]);
+    return () => clearTimeout(timer);
+  }, [automaticRetryCount, libraryReadFailed]);
+
+  useEffect(() => {
+    setLibraryReadFailed(false);
+    setAutomaticRetryCount(0);
+  }, [retryKey]);
 
   const interactive = onOpenDerivative !== undefined;
   const previewLabel = audioPlaying
@@ -1591,6 +1629,7 @@ export function AssetCardMedia({
     if (source !== 'library') return;
     setUrl(undefined);
     setSource('none');
+    setLibraryReadFailed(true);
   };
 
   return (
