@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EditorSession } from './editor-session.js';
+import { createJoyAgentRunController } from './joy-agent/run-controller.js';
 import { createBlankProjectDocuments } from './project-factory.js';
 import {
   getCatalogProject,
@@ -174,6 +175,30 @@ describe('portable project packages', () => {
     const legacy = { ...JSON.parse(serializeProjectPackage(pkg)), app: 'JOY Studio' };
     expect(parseProjectPackage(legacy).app).toBe('JOY Studio');
     expect(parseProjectPackage(JSON.parse(serializeProjectPackage(pkg))).app).toBe('JOY Media');
+  });
+
+  it('gives an old package an openable catalog ID when its source ID contains spaces', async () => {
+    const source = memoryStorage();
+    const original = await createProjectPackage(createEntry(source), source);
+    const oldId = 'old studio project';
+    const target = memoryStorage();
+    const imported = await importProjectPackage(target, {
+      ...original,
+      app: 'JOY Studio',
+      source: { ...original.source, id: oldId },
+    });
+
+    expect(getCatalogProject(target, oldId)).toBeUndefined();
+    expect(() =>
+      createJoyAgentRunController({
+        projectId: imported.entry.id,
+        conversationId: imported.entry.id,
+      }),
+    ).not.toThrow();
+    const reopened = await createProjectPackage(imported.entry, target);
+    expect(reopened.documents.timeline.id).toBe(imported.entry.id);
+    expect(reopened.documents.visual.id).toBe(imported.entry.id);
+    expect(reopened.documents.lookInstances.id).toBe(imported.entry.id);
   });
 
   it('rejects a package written by some other app', async () => {

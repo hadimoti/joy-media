@@ -981,6 +981,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     }
     return id;
   });
+  const activeEntry = useMemo(
+    () => (activeProjectId === null ? undefined : getCatalogProject(storage, activeProjectId)),
+    [activeProjectId, storage],
+  );
 
   const openProject = useCallback(
     (entry: ProjectCatalogEntry) => {
@@ -1113,12 +1117,11 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       projectPackageNotice={projectPackageNotice}
     />
   );
-  const entry = getCatalogProject(storage, activeProjectId);
-  if (readDesktopProjectHead === undefined || entry === undefined) return workspace;
+  if (readDesktopProjectHead === undefined || activeEntry === undefined) return workspace;
   return (
     <DesktopProjectOpenGate
       key={activeProjectId}
-      entry={entry}
+      entry={activeEntry}
       readHead={readDesktopProjectHead}
       storage={storage}
       writer={writer}

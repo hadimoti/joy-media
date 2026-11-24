@@ -20,6 +20,7 @@ import {
   WORKFLOW_GRAPH_LOG_KEY,
   validateArtifactStore,
 } from './editor-session.js';
+import { isSafeJoyAgentRunOpaqueId } from './joy-agent/run-events.js';
 import {
   getCatalogProject,
   TIMELINE_LOG_KEY,
@@ -162,7 +163,9 @@ export async function importProjectPackage(
   const oldId = pkg.source.id;
   const requestedId = oldId.trim() || createProjectId('project');
   const existing = getCatalogProject(storage, requestedId);
-  let id = requestedId;
+  // Older portable files could carry free-form IDs. Give those imports an
+  // editor-safe ID and remap their documents through the existing copy path.
+  let id = isSafeJoyAgentRunOpaqueId(requestedId) ? requestedId : createProjectId('import');
   if (existing !== undefined) {
     const collision = options.collision ?? 'rename';
     if (collision === 'reject') throw new Error(`A project named “${requestedId}” already exists.`);
@@ -175,10 +178,8 @@ export async function importProjectPackage(
       );
     }
     id = options.createId?.() ?? createProjectId('import');
-  } else if (options.collision === 'replace') {
-    // Replace has no effect when the source id is not present.
-    id = requestedId;
   }
+  if (!isSafeJoyAgentRunOpaqueId(id)) throw new Error('Could not allocate a valid project ID.');
   assertImportTargetAvailable(storage, id);
 
   const assetIdMap: Record<string, string> = {};
