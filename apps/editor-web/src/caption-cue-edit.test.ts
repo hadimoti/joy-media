@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CaptionDocumentV1, CaptionSegmentV1 } from '@joy-media/project-schema';
-import { mergeCaptionCueWithPrevious, splitCaptionCue } from './caption-cue-edit.js';
+import { mergeCaptionCueWithPrevious, splitCaptionCue } from '@joy-media/captions-core';
 
 function documentOf(
   words: CaptionDocumentV1['words'],

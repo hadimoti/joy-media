@@ -175,4 +175,17 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(route?.preparedCli.apply).toContain('edit apply <plan.json>');
     expect(route?.preparedCli.undo).toContain('edit undo <plan.json>');
   });
+
+  it('discovers reviewed native caption split and join routes in Studio', () => {
+    const routes = createJoyEditorOperationDescriptor().nativeOnlyCli;
+    expect(routes.find((entry) => entry.id === 'caption.splitCue')?.preparedCli.prepare).toContain(
+      '<caret-utf16>',
+    );
+    expect(routes.find((entry) => entry.id === 'caption.joinCue')?.preparedCli.prepare).toContain(
+      '<previous-cue-id>',
+    );
+    expect(routes.find((entry) => entry.id === 'caption.splitCue')?.preparedCli.undo).toContain(
+      'edit undo <plan.json>',
+    );
+  });
 });

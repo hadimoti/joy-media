@@ -8,7 +8,11 @@ import {
 } from './audio-mix-edit.js';
 import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
-import { applyCaptionProjectCommand } from '@joy-media/captions-core';
+import {
+  applyCaptionProjectCommand,
+  mergeCaptionCueWithPrevious,
+  splitCaptionCue,
+} from '@joy-media/captions-core';
 import {
   applyPropertyAnimationCommand,
   readLegacyPropertyAnimation,
@@ -182,6 +186,26 @@ interface GraphConnectOperation {
   readonly edge: WorkflowEdgeV2;
 }
 
+interface CaptionSplitCueOperation {
+  readonly kind: 'caption.splitCue';
+  readonly captionClipId: string;
+  readonly captionDocumentId: string;
+  readonly cueId: string;
+  readonly nextCueId: string;
+  readonly text: string;
+  /** UTF-16 code-unit caret offset, matching HTML text input selectionStart. */
+  readonly caretUtf16: number;
+}
+
+interface CaptionJoinCueOperation {
+  readonly kind: 'caption.joinCue';
+  readonly captionClipId: string;
+  readonly captionDocumentId: string;
+  readonly previousCueId: string;
+  readonly cueId: string;
+  readonly text: string;
+}
+
 type EditOperation =
   | GraphConnectOperation
   | AudioMixOperation
@@ -199,7 +223,9 @@ type EditOperation =
   | TrackFlagOperation
   | ReorderTracksOperation
   | CaptionTextOperation
-  | CaptionTimingOperation;
+  | CaptionTimingOperation
+  | CaptionSplitCueOperation
+  | CaptionJoinCueOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -438,6 +464,138 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'motion.setKeyframe') {
     return compileOpacityKeyframe(head, operation);
+  }
+
+  if (operation.kind === 'caption.splitCue' || operation.kind === 'caption.joinCue') {
+    const clipMatches = Object.values(head.bundle.visual.compositions).flatMap((composition) =>
+      composition.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => clip.kind === 'caption' && clip.id === operation.captionClipId)
+          .map((clip) => ({ composition, track, clip })),
+      ),
+    );
+    const selected = clipMatches[0];
+    if (
+      clipMatches.length !== 1 ||
+      selected === undefined ||
+      selected.track.kind !== 'caption' ||
+      selected.clip.kind !== 'caption' ||
+      selected.clip.captionDocumentId !== operation.captionDocumentId
+    )
+      throw new CommandFailure(
+        'EDIT_CAPTION_SCOPE_MISMATCH',
+        'Select one saved caption clip with the reviewed document binding.',
+        2,
+      );
+    const documentReferences = Object.values(head.bundle.visual.compositions).flatMap(
+      (composition) =>
+        composition.tracks.flatMap((track) =>
+          track.clips.filter(
+            (clip) =>
+              clip.kind === 'caption' && clip.captionDocumentId === operation.captionDocumentId,
+          ),
+        ),
+    );
+    if (documentReferences.length !== 1)
+      throw new CommandFailure(
+        'EDIT_CAPTION_SCOPE_MISMATCH',
+        'Cue edits require a caption document owned by one unambiguous clip.',
+        2,
+      );
+    const timelineMatches = Object.values(head.bundle.timeline.compositions).flatMap(
+      (composition) =>
+        composition.tracks.flatMap((track) =>
+          track.clips
+            .filter((clip) => clip.id === operation.captionClipId)
+            .map((clip) => ({ composition, track, clip })),
+        ),
+    );
+    if (
+      timelineMatches.length > 1 ||
+      (timelineMatches.length === 1 &&
+        (timelineMatches[0]!.composition.id !== selected.composition.id ||
+          timelineMatches[0]!.track.id !== selected.track.id))
+    )
+      throw new CommandFailure(
+        'EDIT_CAPTION_SCOPE_MISMATCH',
+        'The caption clip has a conflicting native timeline binding.',
+        2,
+      );
+    const deck = head.bundle.visual.timelineTrackDeck?.rows.find(
+      (row) => row.compositionId === selected.composition.id && row.trackId === selected.track.id,
+    );
+    if (
+      selected.track.locked === true ||
+      timelineMatches[0]?.track.locked === true ||
+      deck?.locked === true
+    )
+      throw new CommandFailure(
+        'EDIT_TRACK_LOCKED',
+        `Unlock track "${selected.track.id}" before editing it.`,
+        2,
+      );
+    const document = head.bundle.visual.captionDocuments[operation.captionDocumentId];
+    if (document === undefined)
+      throw new CommandFailure(
+        'EDIT_CAPTION_TARGET_MISSING',
+        'The caption document is unavailable.',
+        2,
+      );
+    let nextDocument: typeof document;
+    if (operation.kind === 'caption.splitCue') {
+      const edit = splitCaptionCue(
+        document,
+        operation.cueId,
+        operation.text,
+        operation.caretUtf16,
+        operation.nextCueId,
+      );
+      if (edit === undefined)
+        throw new CommandFailure(
+          'EDIT_CAPTION_CUE_INVALID',
+          'The cue cannot be split at that grapheme-safe caret position.',
+          2,
+        );
+      nextDocument = edit.document;
+    } else {
+      const current = document.segments.find((segment) => segment.id === operation.cueId);
+      const expectedPrevious =
+        current === undefined
+          ? undefined
+          : document.segments
+              .map((segment, index) => ({ segment, index }))
+              .filter(
+                ({ segment }) => segment.id !== current.id && segment.startUs < current.startUs,
+              )
+              .sort(
+                (left, right) =>
+                  right.segment.startUs - left.segment.startUs || right.index - left.index,
+              )[0]?.segment;
+      if (expectedPrevious?.id !== operation.previousCueId)
+        throw new CommandFailure(
+          'EDIT_CAPTION_SCOPE_MISMATCH',
+          'The reviewed previous cue is not the actual predecessor of the selected cue.',
+          2,
+        );
+      const edit = mergeCaptionCueWithPrevious(document, operation.cueId, operation.text);
+      if (edit === undefined)
+        throw new CommandFailure(
+          'EDIT_CAPTION_CUE_INVALID',
+          'The selected cue cannot be joined.',
+          2,
+        );
+      nextDocument = edit.document;
+    }
+    return {
+      ...head.bundle,
+      visual: {
+        ...head.bundle.visual,
+        captionDocuments: {
+          ...head.bundle.visual.captionDocuments,
+          [operation.captionDocumentId]: nextDocument,
+        },
+      },
+    };
   }
 
   if (operation.kind === 'color.setClipGrade') {
@@ -2672,6 +2830,62 @@ function parseOperation(
       'Use edit prepare graph.edge.connect <from-node-id> <from-port-id> <to-node-id> <to-port-id> --project <catalog-id>.',
     );
   }
+  if (kind === 'caption.splitCue') {
+    const captionClip = findCaptionClip(head, flags.clip);
+    const cueId = args[2];
+    const nextCueId = args[3];
+    const caretUtf16 = Number(args[4]);
+    const text = args[5];
+    if (
+      args.length === 6 &&
+      captionClip !== undefined &&
+      isSafeIdentifier(cueId) &&
+      isSafeIdentifier(nextCueId) &&
+      isNonNegativeInteger(caretUtf16) &&
+      typeof text === 'string' &&
+      text.length > 0 &&
+      text.length <= 500
+    )
+      return {
+        kind,
+        captionClipId: captionClip.id,
+        captionDocumentId: captionClip.captionDocumentId,
+        cueId,
+        nextCueId,
+        caretUtf16,
+        text,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare caption.splitCue --clip <caption-clip-id> <cue-id> <new-cue-id> <caret-utf16> <text> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'caption.joinCue') {
+    const captionClip = findCaptionClip(head, flags.clip);
+    const previousCueId = args[2];
+    const cueId = args[3];
+    const text = args[4];
+    if (
+      args.length === 5 &&
+      captionClip !== undefined &&
+      isSafeIdentifier(previousCueId) &&
+      isSafeIdentifier(cueId) &&
+      previousCueId !== cueId &&
+      typeof text === 'string' &&
+      text.length > 0 &&
+      text.length <= 500
+    )
+      return {
+        kind,
+        captionClipId: captionClip.id,
+        captionDocumentId: captionClip.captionDocumentId,
+        previousCueId,
+        cueId,
+        text,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare caption.joinCue --clip <caption-clip-id> <previous-cue-id> <cue-id> <text> --project <catalog-id>.',
+    );
+  }
   if (kind === 'caption.setSegmentText') {
     const captionClip = findCaptionClip(head, flags.clip);
     const segmentId = args[2];
@@ -3018,7 +3232,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare motion.setKeyframe, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, motion.setKeyframe, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -3038,6 +3252,49 @@ function operationFromPlan(
       return { kind: value.kind, edge: { id, fromNodeId, fromPortId, toNodeId, toPortId } };
     return undefined;
   }
+  if (
+    Object.keys(value).length === 7 &&
+    value.kind === 'caption.splitCue' &&
+    isSafeIdentifier(value.captionClipId) &&
+    isSafeIdentifier(value.captionDocumentId) &&
+    isSafeIdentifier(value.cueId) &&
+    isSafeIdentifier(value.nextCueId) &&
+    isNonNegativeInteger(value.caretUtf16) &&
+    typeof value.text === 'string' &&
+    value.text.length > 0 &&
+    value.text.length <= 500
+  )
+    return {
+      kind: value.kind,
+      captionClipId: value.captionClipId,
+      captionDocumentId: value.captionDocumentId,
+      cueId: value.cueId,
+      nextCueId: value.nextCueId,
+      caretUtf16: value.caretUtf16,
+      text: value.text,
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'caption.joinCue' &&
+    isSafeIdentifier(value.captionClipId) &&
+    isSafeIdentifier(value.captionDocumentId) &&
+    isSafeIdentifier(value.previousCueId) &&
+    isSafeIdentifier(value.cueId) &&
+    value.previousCueId !== value.cueId &&
+    typeof value.text === 'string' &&
+    value.text.length > 0 &&
+    value.text.length <= 500
+  )
+    return {
+      kind: value.kind,
+      captionClipId: value.captionClipId,
+      captionDocumentId: value.captionDocumentId,
+      previousCueId: value.previousCueId,
+      cueId: value.cueId,
+      text: value.text,
+    };
+
   if (
     value.kind === 'audio.mixClip' &&
     isSafeIdentifier(value.compositionId) &&

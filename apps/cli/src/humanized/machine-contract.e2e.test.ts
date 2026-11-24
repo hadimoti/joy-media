@@ -64,7 +64,11 @@ describe('versioned machine interface at the normal process entry point', () => 
             availability: expect.objectContaining({ deterministicCli: 'prepared-native' }),
           }),
         ]),
-        nativeOnlyCli: expect.arrayContaining([expect.objectContaining({ id: 'audio.mixClip' })]),
+        nativeOnlyCli: expect.arrayContaining([
+          expect.objectContaining({ id: 'audio.mixClip' }),
+          expect.objectContaining({ id: 'caption.splitCue' }),
+          expect.objectContaining({ id: 'caption.joinCue' }),
+        ]),
         deliveryCli: expect.arrayContaining([expect.objectContaining({ id: 'assets.import-png' })]),
       },
     });

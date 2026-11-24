@@ -1,5 +1,5 @@
 import type { CaptionDocumentV1, CaptionSegmentV1, CaptionWordV1 } from '@joy-media/project-schema';
-import { segmentDisplayText } from '@joy-media/captions-core';
+import { segmentDisplayText } from './index.js';
 
 export interface CaptionCueEdit {
   readonly document: CaptionDocumentV1;

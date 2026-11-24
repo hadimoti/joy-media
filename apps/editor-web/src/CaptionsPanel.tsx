@@ -49,7 +49,7 @@ import {
   mergeCaptionCueWithPrevious,
   splitCaptionCue,
   type CaptionCueEdit,
-} from './caption-cue-edit.js';
+} from '@joy-media/captions-core';
 import './CaptionsTranscript.css';
 import { SpeechGenerationPanel } from './SpeechGenerationPanel.js';
 import type { SpeechModelStatus, SpeechGenerationOptions } from './SpeechGenerationPanel.js';

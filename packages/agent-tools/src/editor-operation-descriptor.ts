@@ -233,6 +233,16 @@ const NATIVE_ONLY_CLI = [
     'Connect compatible saved workflow ports without executing the graph.',
   ],
   [
+    'caption.splitCue',
+    '--clip <caption-clip-id> <cue-id> <new-cue-id> <caret-utf16> <text>',
+    'Split one cue at a grapheme-safe caret; caret units are UTF-16 code units.',
+  ],
+  [
+    'caption.joinCue',
+    '--clip <caption-clip-id> <previous-cue-id> <cue-id> <text>',
+    'Join a cue only with its reviewed actual predecessor.',
+  ],
+  [
     'timeline.addTrack',
     '<visual|audio> <name> --track <new-track-id>',
     'Add an enabled visual or audio row to the saved root timeline.',

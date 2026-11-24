@@ -344,3 +344,6 @@ export function layoutCaptionNodes(
   }
   return nodes;
 }
+
+export { mergeCaptionCueWithPrevious, splitCaptionCue } from './cue-edit.js';
+export type { CaptionCueEdit } from './cue-edit.js';

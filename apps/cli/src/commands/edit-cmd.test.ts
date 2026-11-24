@@ -3386,6 +3386,130 @@ describe('native edit command', () => {
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
   });
 
+  it('splits and joins RTL caption cues through reviewed plans with exact Undo', async () => {
+    const stable = store.readHead(projectId)!;
+    const split = await invoke([
+      'prepare',
+      'caption.splitCue',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      'fa-segment-next',
+      '6',
+      'سلام 🙂 دنیا',
+    ]);
+    expect(split.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(stable);
+    expect(split.value.operation).toMatchObject({ caretUtf16: 6, nextCueId: 'fa-segment-next' });
+    writeFileSync(planFile, JSON.stringify(split.value));
+    const splitApplied = await invoke(['apply', planFile, '--apply']);
+    expect(splitApplied.code).toBe(0);
+    const splitDocument = store.readHead(projectId)!.bundle.visual.captionDocuments['fa-doc']!;
+    expect(splitDocument.segments.map(({ id, textOverride }) => [id, textOverride])).toEqual([
+      ['fa-segment', 'سلام '],
+      ['fa-segment-next', '🙂 دنیا'],
+    ]);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(splitApplied);
+    const splitUndo = await invoke(['undo', planFile, '--apply']);
+    expect(splitUndo.code).toBe(0);
+    expect(store.readHead(projectId)!.bundle.visual.captionDocuments['fa-doc']).toEqual(
+      stable.bundle.visual.captionDocuments['fa-doc'],
+    );
+
+    const splitAgain = await invoke([
+      'prepare',
+      'caption.splitCue',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      'fa-segment-next',
+      '6',
+      'سلام 🙂 دنیا',
+    ]);
+    writeFileSync(planFile, JSON.stringify(splitAgain.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const beforeWrongJoin = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'caption.joinCue',
+        '--clip',
+        'caption-clip',
+        'not-the-predecessor',
+        'fa-segment-next',
+        '🙂 دنیا',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_CAPTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(beforeWrongJoin);
+    const join = await invoke([
+      'prepare',
+      'caption.joinCue',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      'fa-segment-next',
+      '🙂 دنیا',
+    ]);
+    expect(join.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(join.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store.readHead(projectId)!.bundle.visual.captionDocuments['fa-doc']!.segments,
+    ).toHaveLength(1);
+    expect(
+      store.readHead(projectId)!.bundle.visual.captionDocuments['fa-doc']!.segments[0],
+    ).toMatchObject({
+      id: 'fa-segment',
+      textOverride: 'سلام 🙂 دنیا',
+    });
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store.readHead(projectId)!.bundle.visual.captionDocuments['fa-doc']!.segments,
+    ).toHaveLength(2);
+  });
+
+  it('refuses caption cue edits on an authoritative locked caption track without writing', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const root = visual.compositions[visual.rootCompositionId]!;
+    store.commit({
+      projectId,
+      requestKey: 'lock-caption-track',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'lock-caption-track',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            [root.id]: {
+              ...root,
+              tracks: root.tracks.map((track) =>
+                track.id === 'caption-track' ? { ...track, locked: true } : track,
+              ),
+            },
+          },
+        },
+      },
+    });
+    const locked = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'caption.splitCue',
+        '--clip',
+        'caption-clip',
+        'fa-segment',
+        'fa-segment-next',
+        '7',
+        'سلام 🙂 دنیا',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(locked);
+  });
+
   it('prepares and commits a bounded audio mix edit for a saved video clip, then replays and undoes it', async () => {
     makeAudioTargetIdsUnique();
     const prepared = await invoke([
