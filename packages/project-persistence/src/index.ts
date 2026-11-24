@@ -23,6 +23,29 @@ export type {
   ProjectDocumentBundle,
 } from './project-package.js';
 export {
+  JOY_CODE_SESSION_CONTRACT_VERSION,
+  JOY_CODE_SESSION_VALIDATION_MAX_BYTES,
+  JOY_CODE_SESSION_VALIDATION_MAX_EVENTS,
+  JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
+  isJoyCodeProjectSessionContract,
+  isJoyCodeSessionEvent,
+  validateJoyCodeProjectSessionRecord,
+} from './joy-code-session-validation.js';
+export type {
+  JoyCodeProjectSession,
+  JoyCodeProjectSessionContract,
+  JoyCodeSessionArtifactReference,
+  JoyCodeSessionConversation,
+  JoyCodeSessionConversationPart,
+  JoyCodeSessionEntityReference,
+  JoyCodeSessionEntityKind,
+  JoyCodeSessionEvent,
+  JoyCodeSessionEventKind,
+  JoyCodeSessionMessage,
+  JoyCodeSessionSummaryCode,
+  JoyCodeSessionValidationResult,
+} from './joy-code-session-validation.js';
+export {
   LEGACY_PROJECT_PACKAGE_APP,
   PROJECT_PACKAGE_APP,
   PROJECT_PACKAGE_FORMAT,

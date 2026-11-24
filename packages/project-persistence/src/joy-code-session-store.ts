@@ -11,6 +11,14 @@ export const JOY_CODE_SESSION_MAX_PAYLOAD_BYTES = 512 * 1024;
 export const JOY_CODE_SESSION_MAX_SESSIONS_PER_PROJECT = 20;
 export const JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT = 256;
 
+/** True only for the store's fixed, non-content corruption sentinel. */
+export function isJoyCodeSessionStoreCorruption(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    ['JOY_CODE_SESSION_RECORD_CORRUPT', 'JOY_CODE_SESSION_RECEIPT_CORRUPT'].includes(error.message)
+  );
+}
+
 export interface JoyCodeSessionRecord {
   readonly schemaVersion: typeof JOY_CODE_SESSION_RECORD_VERSION;
   readonly projectId: string;
@@ -74,11 +82,11 @@ export class SqliteJoyCodeSessionStore {
       `CREATE TABLE IF NOT EXISTS joy_code_session_receipts (
          project_id TEXT NOT NULL,
          session_id TEXT NOT NULL,
-         operation_id TEXT NOT NULL,
+         operation_id_sha256 TEXT NOT NULL,
          schema_version INTEGER NOT NULL,
          request_sha256 TEXT NOT NULL,
          committed_revision TEXT NOT NULL,
-         PRIMARY KEY (project_id, session_id, operation_id)
+         PRIMARY KEY (project_id, session_id, operation_id_sha256)
        )`,
     );
     this.db.exec(
@@ -134,11 +142,17 @@ export class SqliteJoyCodeSessionStore {
       const receipt = this.db
         .prepare(
           `SELECT schema_version, request_sha256, committed_revision FROM joy_code_session_receipts
-           WHERE project_id = ? AND session_id = ? AND operation_id = ?`,
+           WHERE project_id = ? AND session_id = ? AND operation_id_sha256 = ?`,
         )
-        .get(request.projectId, request.sessionId, request.operationId) as ReceiptRow | undefined;
+        .get(request.projectId, request.sessionId, sha256(request.operationId)) as
+        ReceiptRow | undefined;
       if (receipt !== undefined) {
-        if (receipt.schema_version !== 1) throw new Error('JOY_CODE_SESSION_RECEIPT_CORRUPT');
+        if (
+          receipt.schema_version !== 1 ||
+          !isSha256(receipt.request_sha256) ||
+          !isRevision(receipt.committed_revision)
+        )
+          throw new Error('JOY_CODE_SESSION_RECEIPT_CORRUPT');
         if (receipt.request_sha256 !== requestHash) return { status: 'conflict' } as const;
         return { status: 'replayed', revision: receipt.committed_revision } as const;
       }
@@ -192,13 +206,13 @@ export class SqliteJoyCodeSessionStore {
       this.db
         .prepare(
           `INSERT INTO joy_code_session_receipts
-           (project_id, session_id, operation_id, schema_version, request_sha256, committed_revision)
+           (project_id, session_id, operation_id_sha256, schema_version, request_sha256, committed_revision)
            VALUES (?, ?, ?, ?, ?, ?)`,
         )
         .run(
           request.projectId,
           request.sessionId,
-          request.operationId,
+          sha256(request.operationId),
           1,
           requestHash,
           request.revision,
@@ -263,11 +277,8 @@ function assertScope(value: string, label: string): void {
 function isRevision(value: unknown): value is string {
   return (
     typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= 256 &&
-    !value.includes('/') &&
-    !value.includes('\\') &&
-    [...value].every((character) => character.charCodeAt(0) >= 32)
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value) &&
+    !/(?:api[_-]?key|secret|token|password|credential|private[_-]?key|bearer|sk-|AIza)/i.test(value)
   );
 }
 

@@ -34,6 +34,11 @@ describe('SqliteJoyCodeSessionStore', () => {
     });
     expect(reopened.commit(request)).toEqual({ status: 'replayed', revision: 'opaque:rev-1' });
     reopened.close();
+    const inspection = new DatabaseSync(filePath);
+    const receiptRows = inspection.prepare('SELECT * FROM joy_code_session_receipts').all();
+    expect(JSON.stringify(receiptRows)).not.toContain('migration-1');
+    expect(JSON.stringify(receiptRows)).not.toContain(payload);
+    inspection.close();
   });
 
   it('uses opaque compare-and-set across independent SQLite connections and isolates scopes', () => {

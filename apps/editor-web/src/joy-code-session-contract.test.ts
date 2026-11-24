@@ -329,6 +329,35 @@ describe('Joy Code project session lifecycle contract', () => {
     expect([...storage.entries]).toEqual([...before]);
   });
 
+  it('drops only foreign-project entity hints from the read-only migration projection', async () => {
+    const projectId = 'project-filtered-reference';
+    const storage = memoryStorage();
+    saveJoyCodeConversation(storage, projectId, {
+      ...createJoyCodeConversation('thread-filtered-reference', '2026-11-24T10:00:00.000Z'),
+      recentEntityReferences: [
+        {
+          version: 1,
+          projectId: 'project-other',
+          executionId: 'execution-1',
+          resultRevision: 'revision-1',
+          entityId: 'clip-1',
+          entityKind: 'visual-text',
+          label: 'Text layer',
+        },
+      ],
+    });
+    const original = storage.getItem(joyCodeConversationKey(projectId));
+    const adapter = migrationAdapter();
+
+    const result = await migrateJoyCodeSessionToAdapter(storage, projectId, adapter);
+
+    expect(result.status).toBe('committed');
+    expect(adapter.requests[0]!.contract.sessions[0]!.conversation.recentEntityReferences).toEqual(
+      [],
+    );
+    expect(storage.getItem(joyCodeConversationKey(projectId))).toBe(original);
+  });
+
   it('replays the exact migration request after an interrupted adapter boundary and preserves v1 bytes', async () => {
     const projectId = 'project-replay';
     const storage = memoryStorage();
