@@ -7,7 +7,10 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const [mode, location, evidenceDirectory] = process.argv.slice(2);
-assert.ok(mode === 'installed' || mode === 'unpacked', 'Select installed or unpacked');
+assert.ok(
+  ['installed', 'portable', 'unpacked'].includes(mode),
+  'Select installed, portable, or unpacked',
+);
 assert.ok(location && evidenceDirectory, 'Supply the app or checkout and a new evidence directory');
 const root = resolve(location);
 const evidence = resolve(evidenceDirectory);
@@ -40,21 +43,21 @@ delete env.JOY_MEDIA_TEST_RENDER_ELECTRON;
 delete env.JOY_MEDIA_TEST_RENDER_APP;
 delete env.ELECTRON_RUN_AS_NODE;
 const packagedApp =
-  mode === 'installed'
+  mode !== 'unpacked'
     ? join(root, 'resources', 'app')
     : join(root, 'apps', 'desktop', 'dist', 'joy-media-unpacked');
 const cliBundle =
-  mode === 'installed'
+  mode !== 'unpacked'
     ? join(packagedApp, 'cli', 'joy-media-bundle.mjs')
     : join(root, 'apps', 'cli', 'dist', 'joy-media-bundle.mjs');
 const requireApp = createRequire(join(packagedApp, 'package.json'));
 const executable =
-  mode === 'installed'
+  mode !== 'unpacked'
     ? join(root, 'joy-media.exe')
     : createRequire(join(root, 'apps', 'desktop', 'package.json'))('electron');
 const { _electron: electron } = requireApp('playwright-core');
 const cliEnv =
-  mode === 'installed'
+  mode !== 'unpacked'
     ? { ...env, ELECTRON_RUN_AS_NODE: '1' }
     : {
         ...env,
@@ -65,7 +68,7 @@ const cliEnv =
 const commandResults = [];
 function cli(args, expectedExit = 0) {
   const result = spawnSync(
-    mode === 'installed' ? executable : process.execPath,
+    mode !== 'unpacked' ? executable : process.execPath,
     [cliBundle, ...args, '--json'],
     {
       cwd: evidence,
@@ -245,13 +248,13 @@ try {
   await page.screenshot({ path: join(evidence, 'desktop-reopened.png') });
   const desktop = await page.evaluate(
     async ({ id, asset }) => {
-      const head = await window.joyDesktop.invoke('desktop.media.project.head.get', {
+      const head = await globalThis.joyDesktop.invoke('desktop.media.project.head.get', {
         version: 1,
         projectId: id,
       });
-      const audio = await fetch('joy-asset://library/audio/' + asset);
+      const audio = await globalThis.fetch('joy-asset://library/audio/' + asset);
       const digest = audio.ok
-        ? await crypto.subtle.digest('SHA-256', await audio.arrayBuffer())
+        ? await globalThis.crypto.subtle.digest('SHA-256', await audio.arrayBuffer())
         : undefined;
       return {
         head,

@@ -1,5 +1,6 @@
-# Run in a newly launched Windows Sandbox with networking disabled.
+﻿# Run in a newly launched Windows Sandbox with networking disabled.
 # C:\in is read-only. C:\out is reserved for the acceptance evidence.
+param([switch]$Portable)
 $ErrorActionPreference = 'Stop'
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\JOY Media'
 $evidence = 'C:\out'
@@ -11,6 +12,7 @@ $receipt = [ordered]@{
     startedAt = [DateTime]::UtcNow.ToString('o')
     candidate = (Get-Content 'C:\in\candidate.sha' -Raw).Trim()
     success = $false
+    mode = $(if ($Portable) { 'portable' } else { 'setup' })
 }
 function Report-Progress([string]$Message) {
     Add-Content -LiteralPath $progress -Value ([DateTime]::UtcNow.ToString('o') + ' ' + $Message)
@@ -25,15 +27,22 @@ try {
     if ($adapters.Count -ne 0) { throw 'Sandbox networking must be disabled.' }
     $receipt.os = [Environment]::OSVersion.Version.ToString()
     [void](New-Item -Path $work -ItemType Directory)
-    $setup = Join-Path $work 'joy-media-setup.exe'
-    Copy-Item -LiteralPath 'C:\in\joy-media-setup.exe' -Destination $setup
-    $receipt.setupSha256 = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($receipt.setupSha256 -ne (Get-Content 'C:\in\expected.sha256' -Raw).Trim()) {
-        throw 'Installed input does not match the candidate checksum.'
+    $fileName = if ($Portable) { 'joy-media-windows-x64-v1.1.3.zip' } else { 'joy-media-setup.exe' }
+    $package = Join-Path $work $fileName
+    Copy-Item -LiteralPath (Join-Path 'C:\in' $fileName) -Destination $package
+    $receipt.packageSha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($receipt.packageSha256 -ne (Get-Content 'C:\in\expected.sha256' -Raw).Trim()) {
+        throw 'Package input does not match the candidate checksum.'
     }
-    $installation = Start-Process -FilePath $setup -ArgumentList '/s' -Wait -PassThru -WindowStyle Hidden
-    $receipt.setupExit = $installation.ExitCode
-    if ($installation.ExitCode -ne 0) { throw 'The installer returned a failure.' }
+    if ($Portable) {
+        Expand-Archive -LiteralPath $package -DestinationPath $work
+        $installed = Join-Path $work 'joy-media-win32-x64'
+    } else {
+        $receipt.setupSha256 = $receipt.packageSha256
+        $installation = Start-Process -FilePath $package -ArgumentList '/s' -Wait -PassThru -WindowStyle Hidden
+        $receipt.setupExit = $installation.ExitCode
+        if ($installation.ExitCode -ne 0) { throw 'The installer returned a failure.' }
+    }
     $executable = Join-Path $installed 'joy-media.exe'
     $receipt.installedSha256 = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
 
@@ -52,8 +61,9 @@ try {
     Report-Progress 'Creating, editing, encoding and reopening the synthetic project'
     $env:ELECTRON_RUN_AS_NODE = '1'
     try {
+        $goldenMode = if ($Portable) { 'portable' } else { 'installed' }
         $golden = Start-Process -FilePath $executable -Wait -PassThru -WindowStyle Hidden `
-            -ArgumentList ('"C:\in\g2-cli-golden.mjs" installed "' + $installed + '" "' + $localResults + '"') `
+            -ArgumentList ('"C:\in\g2-cli-golden.mjs" ' + $goldenMode + ' "' + $installed + '" "' + $localResults + '"') `
             -RedirectStandardOutput (Join-Path $evidence 'golden-stdout.log') `
             -RedirectStandardError (Join-Path $evidence 'golden-stderr.log')
     } finally { Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue }
@@ -67,6 +77,12 @@ try {
 } catch {
     $receipt.error = $_.Exception.Message
     Report-Progress $receipt.error
+    if ($receipt.error -like '*Application Control*') {
+        Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue |
+            Where-Object { $_.TimeCreated.ToUniversalTime() -ge [DateTime]::Parse($receipt.startedAt).ToUniversalTime() } |
+            Select-Object Id, TimeCreated, LevelDisplayName, Message |
+            ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'code-integrity.json') -Encoding utf8
+    }
 } finally {
     if (Test-Path -LiteralPath $localResults) {
         Get-ChildItem -LiteralPath $localResults -File | Copy-Item -Destination $evidence
