@@ -5,7 +5,8 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 
-const [checkout, fixtureDirectory] = process.argv.slice(2);
+const [checkout, fixtureDirectory, extra] = process.argv.slice(2);
+const shortAlias = extra === '--ntfs-alias';
 assert.ok(checkout && fixtureDirectory, 'Supply checkout and the isolated G2 fixture directory');
 const root = resolve(checkout);
 const evidence = resolve(fixtureDirectory);
@@ -83,7 +84,34 @@ function pending(output) {
 }
 
 const [resumePath, racePath] = targets;
+let secondRacePath = racePath;
+
 for (const output of targets) writeFileSync(output, original, { flag: 'wx' });
+const delayModule = join(evidence, 'delay-publication.cjs');
+if (shortAlias) {
+  assert.equal(process.platform, 'win32');
+  secondRacePath = join(evidence, 'JOYSC.MP4');
+  const assigned = spawnSync('fsutil.exe', ['file', 'setshortname', racePath, 'JOYSC.MP4'], {
+    windowsHide: true,
+    encoding: 'utf8',
+  });
+  assert.equal(assigned.status, 0, assigned.stdout + assigned.stderr);
+  assert.deepEqual(readFileSync(secondRacePath), original);
+  writeFileSync(
+    delayModule,
+    [
+      "const fs = require('node:fs/promises');",
+      'const rename = fs.rename;',
+      'fs.rename = async (...args) => {',
+      '  await new Promise((resolve) => setTimeout(resolve, 600));',
+      '  return rename(...args);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+    ].join('\n'),
+    { flag: 'wx' },
+  );
+}
+
 const resume = pending(resumePath);
 const resumed = run(args(resumePath, resume.key));
 assert.equal(resumed.status, 0);
@@ -91,11 +119,12 @@ assert.equal(resumed.body.sha256, resume.ready.result.sha256);
 assert.equal(fingerprint(readFileSync(resumePath)), resumed.body.sha256);
 assert.equal(existsSync(resume.ready.stagingDirectory), false);
 
-const candidates = [pending(racePath), pending(racePath)];
+const candidates = [pending(racePath), pending(secondRacePath)];
 assert.notEqual(candidates[0].ready.result.sha256, candidates[1].ready.result.sha256);
-function retry(key) {
+function retry(output, key) {
   return new Promise((resolveRetry, reject) => {
-    const child = spawn(process.execPath, args(racePath, key), {
+    const input = [...(shortAlias ? ['--require', delayModule] : []), ...args(output, key)];
+    const child = spawn(process.execPath, input, {
       env: environment,
       cwd: evidence,
       windowsHide: true,
@@ -117,10 +146,20 @@ function retry(key) {
     });
   });
 }
-const outcomes = await Promise.all(candidates.map(({ key }) => retry(key)));
+const outcomes = await Promise.all([
+  retry(racePath, candidates[0].key),
+  retry(secondRacePath, candidates[1].key),
+]);
 assert.deepEqual(outcomes.map(({ status }) => status).sort(), [0, 1]);
 const winner = outcomes.find(({ status }) => status === 0).body;
 const loser = outcomes.find(({ status }) => status === 1).body;
 assert.equal(loser.code, 'artifact_changed');
 assert.equal(fingerprint(readFileSync(racePath)), winner.sha256);
-console.log(JSON.stringify({ version: 1, resumed: resumed.body, concurrentReplacement: outcomes }));
+console.log(
+  JSON.stringify({
+    version: 1,
+    resumed: resumed.body,
+    concurrentReplacement: outcomes,
+    shortAlias,
+  }),
+);

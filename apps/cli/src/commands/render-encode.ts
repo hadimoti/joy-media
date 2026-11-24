@@ -106,7 +106,12 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   const parentPath = await realpath(dirname(requestedOutput)).catch(() => undefined);
   if (parentPath === undefined)
     throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
-  const output = join(parentPath, basename(requestedOutput));
+  const requestedPath = join(parentPath, basename(requestedOutput));
+  const requestedState = await outputState(requestedPath);
+  if (requestedState === 'unsupported')
+    throw new RenderEncodeError('output_exists', 'Choose a regular output file.');
+  // Resolve the existing leaf as well: on NTFS an 8.3 name can alias the same destination.
+  const output = requestedState === 'file' ? await realpath(requestedPath) : requestedPath;
   const intent = JSON.stringify({
     databasePath,
     projectId,

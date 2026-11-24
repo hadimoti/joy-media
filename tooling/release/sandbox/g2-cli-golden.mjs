@@ -217,7 +217,7 @@ try {
 }
 
 const launchArgs = [...(mode === 'unpacked' ? [packagedApp] : []), '--user-data-dir=' + profile];
-if (mode === 'unpacked' && process.env.JOY_MEDIA_E2E_API_PORT) {
+if (process.env.JOY_MEDIA_E2E_API_PORT) {
   launchArgs.push('--joy-media-test-mode');
   env.JOY_MEDIA_TEST_API_BASE_URL = 'http://127.0.0.1:' + process.env.JOY_MEDIA_E2E_API_PORT;
 }
