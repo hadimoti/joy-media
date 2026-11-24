@@ -320,6 +320,9 @@ interface PendingGenerationCostRequest {
   readonly requestId: string;
   readonly request: JoyAgentGenerateMediaRequest;
   readonly context: HostRpcHandlerContext;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly scopeEpoch: number;
 }
 
 /** A Worker approval event held until the staged preview has actually rendered. */
@@ -844,6 +847,9 @@ export function AgentPanel({
   });
   const sessionContractRef = useRef(sessionContract);
   sessionContractRef.current = sessionContract;
+  const [sessionTransition, setSessionTransition] = useState(false);
+  const sessionTransitionRef = useRef(false);
+  const sessionScopeEpochRef = useRef(0);
   const nativeSessionHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
   const nativeIndexRevisionRef = useRef<string | null | undefined>(undefined);
   const nativeLastCommittedRef = useRef<string | undefined>(undefined);
@@ -907,6 +913,8 @@ export function AgentPanel({
     (candidate) => candidate.id === sessionContract.activeSessionId,
   );
   const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const draftEditEpochRef = useRef(0);
   const [conversation, setConversationState] = useState<JoyCodeConversation>(
     () => activeSession?.conversation ?? initialJoyCodeConversation(storage, project.id),
@@ -1059,6 +1067,12 @@ export function AgentPanel({
   const generationProjectRef = useRef(project.id);
   generationProjectRef.current = project.id;
   const pendingGenerationRequestsRef = useRef(new Map<string, PendingGenerationCostRequest>());
+  const invalidatePendingGenerationApprovals = () => {
+    pendingGenerationRequestsRef.current.clear();
+    setGenerationCostRequest(undefined);
+  };
+  const sessionIdentityRef = useRef(sessionContract.activeSessionId);
+  sessionIdentityRef.current = sessionContract.activeSessionId;
   const generationPollsRef = useRef(
     new Map<string, { stopped: boolean; timer: number | undefined; statusErrors: number }>(),
   );
@@ -2188,6 +2202,9 @@ export function AgentPanel({
     // project key during React's state-transition render. The next render
     // persists only the replacement conversation owned by this project.
     if (conversationProjectIdRef.current !== project.id) {
+      sessionScopeEpochRef.current += 1;
+      sessionTransitionRef.current = false;
+      setSessionTransition(false);
       conversationProjectIdRef.current = project.id;
       localSessionIndexRawRef.current = readLocalSessionIndexRaw(storage, project.id);
       const loaded = loadJoyCodeLocalSessionProject(storage, project.id);
@@ -2265,7 +2282,13 @@ export function AgentPanel({
   };
 
   const switchJoyCodeSession = async (sessionId: string) => {
-    if (sessionId === sessionContractRef.current.activeSessionId) return;
+    if (sessionTransitionRef.current || sessionId === sessionContractRef.current.activeSessionId)
+      return;
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    invalidatePendingGenerationApprovals();
+    const startedDraftEpoch = draftEditEpochRef.current;
+    setSessionTransition(true);
     cancelActiveSessionRun('JOY run cancelled after switching sessions.');
     const now = new Date().toISOString();
     try {
@@ -2279,9 +2302,38 @@ export function AgentPanel({
       const next = activateJoyCodeProjectSession(restored, sessionId, now, makeSessionEventId());
       persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
-      sessionContractRef.current = next;
-      setSessionContract(next);
-      const selected = next.sessions.find((entry) => entry.id === sessionId)!;
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
+      // A queued input event from an already-open composer still belongs to the
+      // old session. Carry it forward before publishing the new active session.
+      const latestOldSession = sessionContractRef.current.sessions.find(
+        (entry) => entry.id === current.activeSessionId,
+      );
+      const latestDraft =
+        draftEditEpochRef.current !== startedDraftEpoch
+          ? draftRef.current
+          : (latestOldSession?.draft ?? draftRef.current);
+      const preservedForOldSession = {
+        ...next,
+        sessions: next.sessions.map((entry) =>
+          entry.id === current.activeSessionId ? { ...entry, draft: latestDraft } : entry,
+        ),
+      };
+      persistLocalSessionContract(preservedForOldSession);
+      if (JSON.stringify(preservedForOldSession) !== JSON.stringify(next))
+        await commitNativeSessionContract(preservedForOldSession);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
+      const committed = preservedForOldSession;
+      sessionContractRef.current = committed;
+      setSessionContract(committed);
+      const selected = committed.sessions.find((entry) => entry.id === sessionId)!;
       conversationRef.current = selected.conversation;
       setConversationState(selected.conversation);
       setDraft(selected.draft ?? '');
@@ -2292,10 +2344,21 @@ export function AgentPanel({
       setAttachError(
         'This session could not be switched because the project session record could not be saved.',
       );
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
     }
   };
 
   const createJoyCodeSession = async () => {
+    if (sessionTransitionRef.current) return;
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    invalidatePendingGenerationApprovals();
+    setSessionTransition(true);
+    cancelActiveSessionRun('JOY run cancelled after starting a new session.');
     const now = new Date().toISOString();
     try {
       const current = contractWithCurrentDraft();
@@ -2307,6 +2370,11 @@ export function AgentPanel({
       );
       persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
       sessionContractRef.current = next;
       setSessionContract(next);
       const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
@@ -2317,23 +2385,36 @@ export function AgentPanel({
       setLastRun(undefined);
     } catch {
       setAttachError('A new session could not be created.');
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
     }
   };
 
   const manageJoyCodeSession = async (action: 'rename' | 'archive' | 'restore' | 'delete') => {
+    if (sessionTransitionRef.current) return;
+    if (action === 'rename') {
+      setSessionRenameValue(
+        sessionContractRef.current.sessions.find(
+          (entry) => entry.id === sessionContractRef.current.activeSessionId,
+        )?.title ?? '',
+      );
+      setSessionRenameOpen(true);
+      return;
+    }
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    invalidatePendingGenerationApprovals();
+    setSessionTransition(true);
     const now = new Date().toISOString();
     try {
       const current = contractWithCurrentDraft();
       const activeId = current.activeSessionId;
       const previousActiveId = activeId;
       let next: JoyCodeProjectSessionContract;
-      if (action === 'rename') {
-        setSessionRenameValue(
-          sessionContractRef.current.sessions.find((entry) => entry.id === activeId)?.title ?? '',
-        );
-        setSessionRenameOpen(true);
-        return;
-      } else if (action === 'archive') {
+      if (action === 'archive') {
         const replacement = current.sessions.find(
           (entry) => entry.id !== activeId && entry.archivedAt === undefined,
         );
@@ -2349,6 +2430,11 @@ export function AgentPanel({
         cancelActiveSessionRun('JOY run cancelled after changing the active session.');
       persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
       if (next.activeSessionId !== previousActiveId) {
         const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
         conversationRef.current = selected.conversation;
@@ -2359,10 +2445,20 @@ export function AgentPanel({
       setSessionContract(next);
     } catch {
       setAttachError('The session change could not be saved.');
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
     }
   };
 
   const saveSessionRename = async () => {
+    if (sessionTransitionRef.current) return;
+    sessionTransitionRef.current = true;
+    const transitionEpoch = ++sessionScopeEpochRef.current;
+    invalidatePendingGenerationApprovals();
+    setSessionTransition(true);
     const now = new Date().toISOString();
     try {
       const current = contractWithCurrentDraft();
@@ -2375,11 +2471,21 @@ export function AgentPanel({
       );
       persistLocalSessionContract(next);
       await commitNativeSessionContract(next);
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== transitionEpoch
+      )
+        return;
       sessionContractRef.current = next;
       setSessionContract(next);
       setSessionRenameOpen(false);
     } catch {
       setAttachError('The session name could not be saved.');
+    } finally {
+      if (sessionScopeEpochRef.current === transitionEpoch) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
     }
   };
 
@@ -2600,10 +2706,22 @@ export function AgentPanel({
     setGenerationCostRequest(undefined);
     const adapter = generationAdapterRef.current;
     if (pendingRequest === undefined || adapter === undefined) return;
-    const projectId = generationProjectRef.current;
+    const scope = {
+      projectId: pendingRequest.projectId,
+      sessionId: pendingRequest.sessionId,
+      scopeEpoch: pendingRequest.scopeEpoch,
+    };
+    const stillCurrent = () =>
+      generationProjectRef.current === scope.projectId &&
+      sessionIdentityRef.current === scope.sessionId &&
+      sessionScopeEpochRef.current === scope.scopeEpoch;
+    if (!stillCurrent() || sessionTransitionRef.current) return;
     try {
       const jobId = await adapter.start(pendingRequest.request, pendingRequest.context);
-      if (generationProjectRef.current !== projectId) return;
+      if (!stillCurrent()) {
+        if (adapter.cancel !== undefined) void adapter.cancel(jobId).catch(() => undefined);
+        return;
+      }
       const startedAt = new Date().toISOString();
       const messageId = appendMessageWithParts(
         `Generating ${pendingRequest.request.kind === 'image' ? 'picture' : 'video'}…`,
@@ -2619,6 +2737,7 @@ export function AgentPanel({
       );
       startGenerationPolling(jobId, pendingRequest.request.kind, messageId, startedAt);
     } catch {
+      if (!stillCurrent()) return;
       appendMessage(
         activeThread.id,
         'assistant',
@@ -2628,13 +2747,20 @@ export function AgentPanel({
   }
 
   function declineGeneration(requestId: string): void {
+    const pendingRequest = pendingGenerationRequestsRef.current.get(requestId);
     pendingGenerationRequestsRef.current.delete(requestId);
     setGenerationCostRequest(undefined);
-    appendMessage(
-      activeThread.id,
-      'assistant',
-      'Generation declined. Nothing was sent to your provider.',
-    );
+    if (
+      pendingRequest !== undefined &&
+      pendingRequest.projectId === generationProjectRef.current &&
+      pendingRequest.sessionId === sessionIdentityRef.current &&
+      pendingRequest.scopeEpoch === sessionScopeEpochRef.current
+    )
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'Generation declined. Nothing was sent to your provider.',
+      );
   }
 
   async function cancelGeneration(jobId: string): Promise<void> {
@@ -3567,6 +3693,9 @@ export function AgentPanel({
                       requestId,
                       request,
                       context: rpcContext,
+                      projectId: generationProjectRef.current,
+                      sessionId: sessionIdentityRef.current,
+                      scopeEpoch: sessionScopeEpochRef.current,
                     });
                     return requestId;
                   },
@@ -4969,7 +5098,13 @@ export function AgentPanel({
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
   const uploadJoyCodeFiles = async (fileList: FileList | null) => {
-    if (fileList === null || fileList.length === 0 || onAttachAsset === undefined) return;
+    if (
+      sessionTransitionRef.current ||
+      fileList === null ||
+      fileList.length === 0 ||
+      onAttachAsset === undefined
+    )
+      return;
     setAttaching(true);
     setAttachError(undefined);
     try {
@@ -5000,6 +5135,7 @@ export function AgentPanel({
       onMove: () => undefined,
       onDrop: (payload: EditorPointerDragPayload) => {
         if (
+          sessionTransitionRef.current ||
           payload.kind !== 'media' ||
           onAttachAsset === undefined ||
           (payload.asset.kind !== 'image' && payload.asset.kind !== 'video')
@@ -5028,7 +5164,7 @@ export function AgentPanel({
         }}
         onDrop={(event) => {
           event.preventDefault();
-          if (onAttachAsset === undefined) return;
+          if (sessionTransitionRef.current || onAttachAsset === undefined) return;
           const raw = event.dataTransfer.getData(JOY_MEDIA_ASSET_DND);
           if (!raw) return;
           try {
@@ -5062,6 +5198,7 @@ export function AgentPanel({
               <select
                 aria-label="Project session"
                 value={sessionContract.activeSessionId}
+                disabled={sessionTransition}
                 onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
               >
                 {sessionContract.sessions.map((item) => (
@@ -5071,22 +5208,38 @@ export function AgentPanel({
                 ))}
               </select>
             </label>
-            <button type="button" onClick={createJoyCodeSession}>
+            <button type="button" disabled={sessionTransition} onClick={createJoyCodeSession}>
               New session
             </button>
-            <button type="button" onClick={() => manageJoyCodeSession('rename')}>
+            <button
+              type="button"
+              disabled={sessionTransition}
+              onClick={() => manageJoyCodeSession('rename')}
+            >
               Rename
             </button>
             {activeSession?.archivedAt === undefined ? (
-              <button type="button" onClick={() => manageJoyCodeSession('archive')}>
+              <button
+                type="button"
+                disabled={sessionTransition}
+                onClick={() => manageJoyCodeSession('archive')}
+              >
                 Archive
               </button>
             ) : (
-              <button type="button" onClick={() => manageJoyCodeSession('restore')}>
+              <button
+                type="button"
+                disabled={sessionTransition}
+                onClick={() => manageJoyCodeSession('restore')}
+              >
                 Restore
               </button>
             )}
-            <button type="button" onClick={() => manageJoyCodeSession('delete')}>
+            <button
+              type="button"
+              disabled={sessionTransition}
+              onClick={() => manageJoyCodeSession('delete')}
+            >
               Delete
             </button>
             <JoyCodeSessionDiagnostics
@@ -5851,7 +6004,7 @@ export function AgentPanel({
                   className="icon-button joy-code-attach"
                   aria-label="Attach image or Markdown"
                   title="Attach image or Markdown"
-                  disabled={attaching || onAttachAsset === undefined}
+                  disabled={sessionTransition || attaching || onAttachAsset === undefined}
                   onClick={() => attachInputRef.current?.click()}
                 >
                   <PlusIcon />
@@ -5861,7 +6014,11 @@ export function AgentPanel({
                   value={draft}
                   aria-label="Message Joy Code"
                   placeholder="Describe the timeline edit you want…"
+                  readOnly={sessionTransition}
                   onChange={(event) => {
+                    // Native UI marks the field read-only during a transition.
+                    // Still preserve a queued input event from a browser/test
+                    // already in flight so it remains attached to session A.
                     draftEditEpochRef.current += 1;
                     setDraft(event.currentTarget.value);
                   }}
@@ -5874,6 +6031,10 @@ export function AgentPanel({
                     });
                   }}
                   onKeyDown={(event) => {
+                    if (sessionTransitionRef.current) {
+                      event.preventDefault();
+                      return;
+                    }
                     if (event.key === 'Enter' && !event.shiftKey) {
                       event.preventDefault();
                       submitPrompt(draft);
@@ -5903,6 +6064,7 @@ export function AgentPanel({
                           : 'Stop'
                   }
                   disabled={
+                    sessionTransition ||
                     (isThinking && !(liveAgentBusy && activeRunId !== undefined)) ||
                     (!isThinking && liveAgentBusy && activeRunId === undefined) ||
                     (pending === undefined && !liveAgentBusy && draft.trim().length === 0)

@@ -21,6 +21,12 @@ import {
 } from './project-lifecycle.js';
 import { joyCodeConversationKey, joyCodeSessionStoreKey } from './joy-code-conversation.js';
 import { joyCodeHistoryKey } from './joy-code-history.js';
+import {
+  joyCodeLocalSessionIndexKey,
+  createJoyCodeSessionProject,
+  saveJoyCodeLocalSessionProject,
+} from './joy-code-session-project.js';
+import { joyAgentRunCheckpointStorageKey } from './joy-agent/run-store.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -28,6 +34,10 @@ function memoryStorage() {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
     removeItem: (key: string) => values.delete(key),
+    get length() {
+      return values.size;
+    },
+    key: (index: number) => [...values.keys()][index] ?? null,
   };
 }
 
@@ -51,6 +61,46 @@ function createEntry(
 }
 
 describe('project lifecycle', () => {
+  it('purges private session indexes and per-session checkpoints for only the target binding', () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage, 'catalog-target');
+    const timelineScope = 'embedded-timeline-target';
+    const targetSessionId = 'legacy session Ω';
+    const peerSessionId = 'peer-session';
+    saveJoyCodeLocalSessionProject(
+      storage,
+      entry.id,
+      createJoyCodeSessionProject(entry.id, targetSessionId, '2026-11-24T00:00:00.000Z'),
+    );
+    storage.setItem(
+      joyAgentRunCheckpointStorageKey(entry.id, 'legacy-session-orphan'),
+      'private checkpoint',
+    );
+    storage.setItem(
+      joyAgentRunCheckpointStorageKey(timelineScope, 'timeline-run'),
+      'timeline checkpoint',
+    );
+    storage.setItem(
+      joyAgentRunCheckpointStorageKey('peer-project', peerSessionId),
+      'peer checkpoint',
+    );
+    storage.setItem(joyCodeLocalSessionIndexKey('peer-project'), 'peer-index');
+
+    purgeLocalProject(storage, { ...entry, timelineProjectId: timelineScope });
+
+    expect(storage.getItem(joyCodeLocalSessionIndexKey(entry.id))).toBeNull();
+    expect(
+      storage.getItem(joyAgentRunCheckpointStorageKey(entry.id, 'legacy-session-orphan')),
+    ).toBeNull();
+    expect(
+      storage.getItem(joyAgentRunCheckpointStorageKey(timelineScope, 'timeline-run')),
+    ).toBeNull();
+    expect(storage.getItem(joyAgentRunCheckpointStorageKey('peer-project', peerSessionId))).toBe(
+      'peer checkpoint',
+    );
+    expect(storage.getItem(joyCodeLocalSessionIndexKey('peer-project'))).toBe('peer-index');
+  });
+
   it('renames the catalog and persisted visual document without adding editor history', () => {
     const storage = memoryStorage();
     const entry = createEntry(storage);

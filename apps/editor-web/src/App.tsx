@@ -492,6 +492,7 @@ import {
   joyAgentRunCheckpointStorageKey,
   type JoyAgentRunStore,
 } from './joy-agent/run-store.js';
+import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 import {
   loadAgentPolicy,
   saveAgentPolicy,
@@ -897,6 +898,7 @@ async function openForwardExportFrameSource(
 
 interface ProjectJoyAgentRunLifecycle {
   readonly projectId: string;
+  readonly sessionId: string;
   readonly conversationId: string;
   readonly controller: JoyAgentRunController;
   readonly store: JoyAgentRunStore;
@@ -929,8 +931,9 @@ function guardBrowserStorage(
 function createProjectJoyAgentRunLifecycle(
   storage: GuardedBrowserStorage,
   projectId: string,
-  conversationId: string,
+  sessionId: string,
 ): ProjectJoyAgentRunLifecycle {
+  const conversationId = joyCodeRunConversationId(sessionId);
   const controller = createJoyAgentRunController({
     projectId,
     conversationId,
@@ -951,7 +954,7 @@ function createProjectJoyAgentRunLifecycle(
     // Lifecycle recovery is optional evidence. A malformed or unavailable
     // browser cache must never prevent this project's editor from opening.
   }
-  return { projectId, conversationId, controller, store };
+  return { projectId, sessionId, conversationId, controller, store };
 }
 
 export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
@@ -1489,7 +1492,7 @@ function EditorWorkspace({
   if (
     joyAgentRunLifecycle === null ||
     joyAgentRunLifecycle.projectId !== projectId ||
-    joyAgentRunLifecycle.conversationId !== joyCodeSessionId
+    joyAgentRunLifecycle.sessionId !== joyCodeSessionId
   ) {
     joyAgentRunLifecycle = createProjectJoyAgentRunLifecycle(storage, projectId, joyCodeSessionId);
     joyAgentRunLifecycleRef.current = joyAgentRunLifecycle;
@@ -1497,7 +1500,10 @@ function EditorWorkspace({
   const joyAgentRunController = joyAgentRunLifecycle.controller;
   const joyAgentRunStore = joyAgentRunLifecycle.store;
   useEffect(() => {
-    const storageKey = joyAgentRunCheckpointStorageKey(projectId, joyCodeSessionId);
+    const storageKey = joyAgentRunCheckpointStorageKey(
+      projectId,
+      joyCodeRunConversationId(joyCodeSessionId),
+    );
     const persist = () => {
       try {
         joyAgentRunStore.save(joyAgentRunController.getSnapshot());

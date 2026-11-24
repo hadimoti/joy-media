@@ -22,6 +22,15 @@ import {
 import { seedsForCatalogEntry } from './project-factory.js';
 import { removeJoyCodeThreads } from './joy-code-history.js';
 import { removeJoyCodeConversationData } from './joy-code-conversation.js';
+import {
+  joyCodeLocalSessionIndexKey,
+  loadJoyCodeLocalSessionProject,
+} from './joy-code-session-project.js';
+import {
+  joyAgentRunCheckpointStorageKey,
+  JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX,
+} from './joy-agent/run-store.js';
+import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 
 export type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
@@ -204,6 +213,37 @@ export function restoreLocalProject(
 }
 
 export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectCatalogEntry): void {
+  const enumerableStorage = storage as BrowserKeyValueStore & {
+    readonly length?: number;
+    key?: (index: number) => string | null;
+  };
+  const projectScopes = [...new Set([entry.id, entry.timelineProjectId])];
+  const sessionIds = new Set<string>();
+  for (const scope of projectScopes) {
+    const loaded = loadJoyCodeLocalSessionProject(storage, scope);
+    const record =
+      loaded.status === 'ready'
+        ? loaded.record
+        : loaded.status === 'corrupt'
+          ? loaded.fallback
+          : undefined;
+    if (record !== undefined) for (const session of record.sessions) sessionIds.add(session.id);
+  }
+  for (const scope of projectScopes) {
+    storage.removeItem?.(joyCodeLocalSessionIndexKey(scope));
+    storage.removeItem?.(joyAgentRunCheckpointStorageKey(scope));
+    if (enumerableStorage.key !== undefined && enumerableStorage.length !== undefined) {
+      const scopedPrefix = `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(scope)}:`;
+      for (let index = enumerableStorage.length - 1; index >= 0; index -= 1) {
+        const key = enumerableStorage.key(index);
+        if (key?.startsWith(scopedPrefix)) storage.removeItem?.(key);
+      }
+    }
+    for (const sessionId of sessionIds)
+      storage.removeItem?.(
+        joyAgentRunCheckpointStorageKey(scope, joyCodeRunConversationId(sessionId)),
+      );
+  }
   new BrowserProjectStore(storage, TIMELINE_LOG_KEY).deleteProject(entry.timelineProjectId);
   new BrowserProjectStore(storage, VISUAL_LOG_KEY).deleteProject(entry.visualProjectId);
   new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY).deleteProject(entry.timelineProjectId);

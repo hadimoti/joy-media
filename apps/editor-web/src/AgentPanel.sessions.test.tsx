@@ -250,4 +250,53 @@ describe('AgentPanel project sessions', () => {
     expect(sessionSelect().value).toBe(initialSessionId);
     expect(container?.textContent).toContain('Native session save conflicted or failed');
   });
+
+  it('locks the composer and session controls while a native session transition is pending', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    let commits = 0;
+    let signalSecondCommit!: () => void;
+    let releaseSecondCommit!: () => void;
+    const secondCommitStarted = new Promise<void>((resolve) => {
+      signalSecondCommit = resolve;
+    });
+    const secondCommitGate = new Promise<void>((resolve) => {
+      releaseSecondCommit = resolve;
+    });
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return { schemaVersion: 1, status: 'missing', projectId, projectRevision: 'head-1' };
+      },
+      async commitProject(request) {
+        commits += 1;
+        if (commits === 2) {
+          signalSecondCommit();
+          await secondCommitGate;
+        }
+        return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
+      },
+    };
+    mount(storage, async () => host);
+    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
+    expect(commits).toBe(1);
+    const firstSession = sessionSelect().value;
+    const create = Array.from(container?.querySelectorAll('button') ?? []).find(
+      (button) => button.textContent === 'New session',
+    );
+    if (create === undefined) throw new Error('new session button missing');
+    await act(async () => {
+      create.click();
+      await secondCommitStarted;
+    });
+    expect(sessionSelect().disabled).toBe(true);
+    expect(messageBox().readOnly).toBe(true);
+    expect(sessionSelect().value).toBe(firstSession);
+    await act(async () => {
+      releaseSecondCommit();
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(sessionSelect().value).not.toBe(firstSession);
+  });
 });
