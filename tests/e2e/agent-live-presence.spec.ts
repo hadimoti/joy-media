@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import { expect, test } from '@playwright/test';
 import { authenticate, openPanel, openReferenceWorkspace } from './wp29-r5-harness.js';
 import { configureJoyAgent, installFakeOpenAIProvider } from './fixtures/fake-openai-provider.js';
@@ -56,22 +57,64 @@ test.describe('built-in JOY Agent live presence', () => {
 
   test('Follow activates the routed nested feature tab without stealing input focus', async ({
     page,
-  }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const composer = page.getByLabel('Message Joy Code');
-    await composer.fill('Update the selected caption style');
-    await composer.press('Enter');
-    await expect(page.locator('.joy-code-processing-icon')).toHaveCSS('animation-name', 'none');
-    await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
-    await page.getByRole('menuitemcheckbox', { name: 'Follow target' }).click();
-    await expect(composer).toBeFocused();
+  }, testInfo) => {
+    const start = performance.now();
+    const observed: { step: string; elapsedMs: number }[] = [];
+    const record = (step: string) => {
+      observed.push({ step, elapsedMs: Math.round(performance.now() - start) });
+    };
 
-    await expect(
-      page.locator('[data-feature-tool="captions"][aria-selected="true"]'),
-    ).toBeVisible();
-    await expect(
-      page.locator('.feature-hub-agent-marker[aria-label="Agent needs approval"]'),
-    ).toBeVisible();
-    await expect(composer).toBeFocused();
+    try {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const composer = page.getByLabel('Message Joy Code');
+      await composer.fill('Update the selected caption style');
+      await composer.press('Enter');
+      record('submit');
+      await expect(page.locator('.joy-code-processing-icon')).toHaveCSS('animation-name', 'none');
+      record('processing-visible');
+      await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
+      await page.getByRole('menuitemcheckbox', { name: 'Follow target' }).click();
+      record('follow-enabled');
+      await expect(composer).toBeFocused();
+
+      await expect(
+        page.locator('[data-feature-tool="captions"][aria-selected="true"]'),
+      ).toBeVisible();
+      record('caption-tab-routed');
+      await expect(
+        page.locator('.feature-hub-agent-marker[aria-label="Agent needs approval"]'),
+      ).toBeVisible();
+      record('approval-marker-visible');
+      await expect(composer).toBeFocused();
+    } catch (error) {
+      record('assertion-failed');
+      const state = await page
+        .evaluate(() => {
+          const markers = [...document.querySelectorAll('.feature-hub-agent-marker')];
+          return {
+            processing: document.querySelector('.joy-code-processing-icon') !== null,
+            captionTabSelected:
+              document.querySelector('[data-feature-tool="captions"][aria-selected="true"]') !==
+              null,
+            composerFocused:
+              document.activeElement?.getAttribute('aria-label') === 'Message Joy Code',
+            approvalStatus: [...document.querySelectorAll('[role="status"]')].some((element) =>
+              element.textContent?.includes('Approval required'),
+            ),
+            featureMarkerCount: markers.length,
+            approvalMarkerCount: markers.filter(
+              (marker) => marker.getAttribute('aria-label') === 'Agent needs approval',
+            ).length,
+          };
+        })
+        .catch(() => undefined);
+      await testInfo
+        .attach('follow-approval-state', {
+          body: JSON.stringify({ schemaVersion: 1, observed, state }, null, 2),
+          contentType: 'application/json',
+        })
+        .catch(() => undefined);
+      throw error;
+    }
   });
 });
