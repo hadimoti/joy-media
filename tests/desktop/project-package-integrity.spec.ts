@@ -1058,6 +1058,132 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('connects a saved workflow graph through the bundled CLI and exports it from Desktop', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-graph-'));
+    const title = 'Saved Graph CLI Fixture';
+    const graph = {
+      schemaVersion: 1,
+      nodes: ['source', 'target'].map((id) => ({
+        id,
+        type: 'transform.trim',
+        schemaVersion: 1,
+        label: id,
+        inputs: [{ id: 'in', label: 'In', dataType: 'VideoArtifact', required: true }],
+        outputs: [{ id: 'out', label: 'Out', dataType: 'VideoArtifact', required: true }],
+        config: { note: 'synthetic-graph-config-sentinel' },
+        executionPolicy: { requiredCapabilities: ['timeline.write'], requiresApproval: false },
+      })),
+      edges: [],
+    };
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, 'Synthetic Graph Package Source');
+      const hostPackage = readPackage(
+        await exportEditableProject(app, page, profile, 'Synthetic Graph Package Source'),
+      );
+      const draft = join(profile, 'saved workflow.joyproject.json');
+      writeFileSync(
+        draft,
+        JSON.stringify({
+          ...hostPackage,
+          source: { ...hostPackage.source, title },
+          documents: { ...hostPackage.documents, graph },
+        }),
+      );
+      await importEditableProject(page, draft);
+      await expectProjectStored(page, title);
+      const projectId = await activeCatalogId(page);
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<{
+          revision: string;
+          bundle: { graph?: unknown };
+        }>;
+      await expect.poll(async () => (await readHead()).bundle?.graph).toEqual(graph);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = await readHead();
+      await app.close();
+      app = undefined;
+
+      const scope = ['--project', projectId];
+      const queried = runPackagedMachineCli(profile, ['graph', 'inspect', ...scope]);
+      expect(queried).toMatchObject({ baseRevision: before.revision, total: 2 });
+      expect(JSON.stringify(queried)).not.toContain('synthetic-graph-config-sentinel');
+      const plan = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'graph.edge.connect',
+        'source',
+        'out',
+        'target',
+        'in',
+        '--expected-revision',
+        before.revision,
+        ...scope,
+      ]) as { operation: { edge: { id: string } } };
+      const planPath = join(profile, 'Reviewed workflow connection.json');
+      writeFileSync(planPath, JSON.stringify(plan), 'utf8');
+      const apply = [
+        'edit',
+        'apply',
+        planPath,
+        '--apply',
+        '--expected-revision',
+        before.revision,
+        ...scope,
+      ];
+      const applied = runPackagedMachineCli(profile, apply) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, apply)).toEqual(applied);
+      const expectedGraph = { ...graph, edges: [plan.operation.edge] };
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      const opened = await readHead();
+      expect(opened.revision).toBe(applied.receipt.resultingRevision);
+      expect(opened.bundle.graph).toEqual(expectedGraph);
+      const exported = readPackage(await exportEditableProject(app, page, profile, title));
+      expect(exported.documents?.graph).toEqual(expectedGraph);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      const undo = [
+        'edit',
+        'undo',
+        planPath,
+        '--apply',
+        '--expected-revision',
+        opened.revision,
+        ...scope,
+      ];
+      const reverted = runPackagedMachineCli(profile, undo) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, undo)).toEqual(reverted);
+      const afterUndo = runPackagedMachineCli(profile, ['graph', 'inspect', ...scope]);
+      expect(afterUndo).toMatchObject({
+        baseRevision: reverted.receipt.resultingRevision,
+        total: 2,
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
   test('opens a feature-off legacy project with a corrupt graph and refuses incomplete export', async () => {
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-corrupt-graph-'));
     const projectTitle = 'CorruptGraphFixture';
