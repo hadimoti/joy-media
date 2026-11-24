@@ -160,44 +160,50 @@ describe('API keys never appear in output', () => {
     env.cleanup();
   });
 
-  dpapiTest(`on every success path (human, --json, JOY_CLI_DEBUG)${dpapiSkipNote}`, async () => {
-    const debug = { JOY_CLI_DEBUG: '1' };
-    expect(
-      (await run(['agent', 'provider', 'add', 'p', '--url', mock.url, '--api-key', KEY])).code,
-    ).toBe(0);
-    expect((await run(['agent', 'provider', 'use', 'p'])).code).toBe(0);
-    for (const args of [
-      ['agent', 'provider', 'list'],
-      ['agent', 'provider', 'list', '--json'],
-      ['agent', 'config'],
-      ['agent', 'config', '--json'],
-      ['agent', 'model'],
-      ['agent', 'models'],
-    ]) {
-      const r = await run(args, debug);
-      expect(r.code, describeRun(r)).toBe(0);
-    }
-    const list = outputs.find((r) => r.args.includes('list') && r.args.includes('--json'))!;
-    expect(list.json()).toMatchObject({ providers: [{ apiKeySet: true }] });
-    expect(
-      outputs.find((r) => r.args.includes('list') && !r.args.includes('--json'))?.out,
-    ).toContain('API Key: set (hidden)');
-    expect(
-      readJoyConfig<Record<string, { apiKey?: string }>>(env.sb, 'ai-providers.json').p?.apiKey,
-    ).toBeUndefined();
+  // This case starts eleven CLI processes, several of which invoke Windows DPAPI.
+  // Each process retains the harness timeout while this case has a combined budget.
+  dpapiTest(
+    `on every success path (human, --json, JOY_CLI_DEBUG)${dpapiSkipNote}`,
+    async () => {
+      const debug = { JOY_CLI_DEBUG: '1' };
+      expect(
+        (await run(['agent', 'provider', 'add', 'p', '--url', mock.url, '--api-key', KEY])).code,
+      ).toBe(0);
+      expect((await run(['agent', 'provider', 'use', 'p'])).code).toBe(0);
+      for (const args of [
+        ['agent', 'provider', 'list'],
+        ['agent', 'provider', 'list', '--json'],
+        ['agent', 'config'],
+        ['agent', 'config', '--json'],
+        ['agent', 'model'],
+        ['agent', 'models'],
+      ]) {
+        const r = await run(args, debug);
+        expect(r.code, describeRun(r)).toBe(0);
+      }
+      const list = outputs.find((r) => r.args.includes('list') && r.args.includes('--json'))!;
+      expect(list.json()).toMatchObject({ providers: [{ apiKeySet: true }] });
+      expect(
+        outputs.find((r) => r.args.includes('list') && !r.args.includes('--json'))?.out,
+      ).toContain('API Key: set (hidden)');
+      expect(
+        readJoyConfig<Record<string, { apiKey?: string }>>(env.sb, 'ai-providers.json').p?.apiKey,
+      ).toBeUndefined();
 
-    mock.script(toolCalls(probeToolCall));
-    expect((await run(['agent', 'probe'], debug)).code).toBe(0);
-    mock.script(text('done'));
-    expect((await run(['agent', 'run', 'x', '--project', projectId], debug)).code).toBe(0);
-    mock.script(text('done'));
-    const chat = await env.run(['agent', 'chat', '--project', projectId], {
-      env: debug,
-      input: 'hello\n/exit\n',
-    });
-    outputs.push(chat);
-    expect(chat.code, describeRun(chat)).toBe(0);
-  });
+      mock.script(toolCalls(probeToolCall));
+      expect((await run(['agent', 'probe'], debug)).code).toBe(0);
+      mock.script(text('done'));
+      expect((await run(['agent', 'run', 'x', '--project', projectId], debug)).code).toBe(0);
+      mock.script(text('done'));
+      const chat = await env.run(['agent', 'chat', '--project', projectId], {
+        env: debug,
+        input: 'hello\n/exit\n',
+      });
+      outputs.push(chat);
+      expect(chat.code, describeRun(chat)).toBe(0);
+    },
+    60_000,
+  );
 
   it('on every direct agent failure path (401, 500, malformed, debug mode)', async () => {
     const debug = { JOY_CLI_DEBUG: '1' };
