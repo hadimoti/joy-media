@@ -143,7 +143,11 @@ export function seedsForCatalogEntry(entry: ProjectCatalogEntry): {
     entry.timelineProjectId === TIMELINE_ELEMENTS_SHOWCASE.id ||
     entry.visualProjectId === TIMELINE_ELEMENTS_SHOWCASE.id
   ) {
-    return buildTimelineElementsShowcase(entry.title, entry.createdAt);
+    const seeds = buildTimelineElementsShowcase(entry.title, entry.createdAt);
+    return {
+      timeline: { ...seeds.timeline, id: entry.timelineProjectId },
+      visual: { ...seeds.visual, id: entry.visualProjectId },
+    };
   }
   if (
     entry.timelineProjectId === REFERENCE_PROJECT.id ||
@@ -158,11 +162,14 @@ export function seedsForCatalogEntry(entry: ProjectCatalogEntry): {
       },
     };
   }
-  return blankProjectDocuments(
-    entry.id,
+  // The catalog ID identifies the library item. Recovery uses the two
+  // document IDs recorded on it, even for projects with no sample seed.
+  const seeds = blankProjectDocuments(
+    entry.timelineProjectId,
     entry.title,
     entry.createdAt,
     OPEN_PATH_SEED_CANVAS,
     undefined,
   );
+  return { timeline: seeds.timeline, visual: { ...seeds.visual, id: entry.visualProjectId } };
 }

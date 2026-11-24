@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 import { DEFAULT_COMPOSITION_SIZE, INITIAL_EDITOR_PROJECT } from './editor-project.js';
+import { EditorSession } from './editor-session.js';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import { createBlankProjectDocuments, seedsForCatalogEntry } from './project-factory.js';
+import { readProjectBundle } from './project-lifecycle.js';
 import { SAMPLE_MEDIA } from './sample-media-cache.js';
 import { TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
 
@@ -120,6 +122,39 @@ describe('seedsForCatalogEntry: the sample projects keep their own sizes', () =>
     );
 
     expect(seeds.timeline.id).toBe(REFERENCE_PROJECT.id);
+  });
+
+  it('reopens saved documents under their catalog bindings when all three IDs differ', () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    };
+    const catalogEntry = entry({
+      id: 'catalog-project',
+      timelineProjectId: 'saved-timeline',
+      visualProjectId: 'saved-visual',
+    });
+    const seeds = createBlankProjectDocuments('saved-timeline', 'Saved edit', NOW);
+    new EditorSession(storage, seeds.timeline, { ...seeds.visual, id: 'saved-visual' });
+
+    const bundle = readProjectBundle(storage, catalogEntry);
+
+    expect(bundle.timeline).toEqual(seeds.timeline);
+    expect(bundle.visual).toEqual({ ...seeds.visual, id: 'saved-visual' });
+    expect(bundle.lookInstances.id).toBe('saved-timeline');
+  });
+
+  it('uses the separate visual ID when the timeline is the showcase', () => {
+    const seeds = seedsForCatalogEntry(
+      entry({
+        timelineProjectId: TIMELINE_ELEMENTS_SHOWCASE.id,
+        visualProjectId: 'showcase-visual',
+      }),
+    );
+
+    expect(seeds.timeline.id).toBe(TIMELINE_ELEMENTS_SHOWCASE.id);
+    expect(seeds.visual.id).toBe('showcase-visual');
   });
 
   it('seeds the Local editor sample without the clips whose media ships nowhere', () => {
