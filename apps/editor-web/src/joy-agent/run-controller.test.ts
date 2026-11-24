@@ -43,6 +43,63 @@ const receipt: JoyAgentRunArtifactReference = {
 };
 
 describe('JOY project run controller', () => {
+  it('requires the negotiated session envelope and rejects late updates from another session', () => {
+    const scoped = createJoyAgentRunController({
+      projectId: PROJECT_ID,
+      conversationId: CONVERSATION_ID,
+      eventVersion: 2,
+    });
+    scoped.start({ runId: 'run-1', epoch: 4, at: NOW });
+    expect(scoped.accept(event(scoped, 1, 'preparing'))).toMatchObject({
+      accepted: false,
+      reason: 'event-version-mismatch',
+    });
+    expect(scoped.accept(event(scoped, 1, 'preparing', { version: 2 }))).toMatchObject({
+      accepted: false,
+      reason: 'invalid-event',
+    });
+    expect(
+      scoped.accept(
+        event(scoped, 1, 'preparing', {
+          version: 2,
+          sessionId: 'previous-session',
+        }),
+      ),
+    ).toMatchObject({ accepted: false, reason: 'scope-mismatch' });
+    expect(
+      scoped.accept(
+        event(scoped, 1, 'preparing', {
+          version: 2,
+          sessionId: CONVERSATION_ID,
+        }),
+      ),
+    ).toMatchObject({ accepted: true });
+    const current = scoped.getSnapshot();
+    expect(
+      scoped.acceptHost({
+        scope: { ...current.run!.scope, seq: 2 },
+        state: 'preview-ready',
+        at: NOW,
+      }),
+    ).toMatchObject({ accepted: true });
+    expect(scoped.requestCancel(NOW)).toMatchObject({ accepted: true });
+    const restored = createJoyAgentRunController({
+      projectId: PROJECT_ID,
+      conversationId: CONVERSATION_ID,
+      eventVersion: 2,
+    });
+    expect(restored.restore(scoped.getSnapshot(), NOW)).toBe(true);
+    expect(restored.getSnapshot().state).toBe('interrupted');
+    expect(
+      restored.accept(
+        event(restored, 4, 'committing', {
+          version: 2,
+          sessionId: CONVERSATION_ID,
+        }),
+      ),
+    ).toMatchObject({ accepted: false });
+  });
+
   it('owns a project/run/epoch scope and ignores stale, wrong-project and wrong-epoch events', () => {
     const subject = controller();
     const subscriber = vi.fn();

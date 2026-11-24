@@ -7,6 +7,7 @@
  * this event stream.
  */
 export const JOY_AGENT_RUN_EVENT_VERSION = 1 as const;
+export const JOY_AGENT_SCOPED_RUN_EVENT_VERSION = 2 as const;
 
 export const JOY_AGENT_RUN_STATES = [
   'idle',
@@ -77,7 +78,8 @@ export interface JoyAgentRunArtifactReference {
  * scope is strictly newer within the exact project/run/epoch tuple.
  */
 export interface JoyAgentRunEvent {
-  readonly version: typeof JOY_AGENT_RUN_EVENT_VERSION;
+  readonly version: typeof JOY_AGENT_RUN_EVENT_VERSION | typeof JOY_AGENT_SCOPED_RUN_EVENT_VERSION;
+  readonly sessionId?: string;
   readonly scope: RunScope;
   readonly state: JoyAgentActiveRunState;
   readonly at: string;
@@ -200,6 +202,7 @@ export function isJoyAgentRunEvent(value: unknown): value is JoyAgentRunEvent {
     'scope',
     'state',
     'at',
+    ...(value.version === JOY_AGENT_SCOPED_RUN_EVENT_VERSION ? ['sessionId'] : []),
     ...(value.display === undefined ? [] : ['display']),
     ...(value.errorCode === undefined ? [] : ['errorCode']),
     ...(value.changeSetVersion === undefined ? [] : ['changeSetVersion']),
@@ -207,7 +210,9 @@ export function isJoyAgentRunEvent(value: unknown): value is JoyAgentRunEvent {
   ];
   if (!hasExactKeys(value, keys)) return false;
   if (
-    value.version !== JOY_AGENT_RUN_EVENT_VERSION ||
+    (value.version !== JOY_AGENT_RUN_EVENT_VERSION &&
+      value.version !== JOY_AGENT_SCOPED_RUN_EVENT_VERSION) ||
+    (value.version === JOY_AGENT_SCOPED_RUN_EVENT_VERSION && !isSafeOpaqueId(value.sessionId)) ||
     !isRunScope(value.scope) ||
     typeof value.state !== 'string' ||
     !RUN_STATES.has(value.state) ||
@@ -238,7 +243,8 @@ export function isJoyAgentRunEvent(value: unknown): value is JoyAgentRunEvent {
 export function cloneJoyAgentRunEvent(event: JoyAgentRunEvent): JoyAgentRunEvent {
   if (!isJoyAgentRunEvent(event)) throw new TypeError('JOY_AGENT_RUN_EVENT_INVALID');
   return Object.freeze({
-    version: JOY_AGENT_RUN_EVENT_VERSION,
+    version: event.version,
+    ...(event.sessionId === undefined ? {} : { sessionId: event.sessionId }),
     scope: Object.freeze({ ...event.scope }),
     state: event.state,
     at: event.at,

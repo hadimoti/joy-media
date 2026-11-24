@@ -927,7 +927,11 @@ function createProjectJoyAgentRunLifecycle(
   storage: GuardedBrowserStorage,
   projectId: string,
 ): ProjectJoyAgentRunLifecycle {
-  const controller = createJoyAgentRunController({ projectId, conversationId: projectId });
+  const controller = createJoyAgentRunController({
+    projectId,
+    conversationId: projectId,
+    eventVersion: 2,
+  });
   const store = createJoyAgentRunStore();
   try {
     const serialized = storage.getItem(joyAgentRunCheckpointStorageKey(projectId));

@@ -1,5 +1,6 @@
 import {
   JOY_AGENT_RUN_EVENT_VERSION,
+  JOY_AGENT_SCOPED_RUN_EVENT_VERSION,
   isAllowedJoyAgentRunTransition,
   isJoyAgentRunEvent,
   isNextEvent,
@@ -50,6 +51,7 @@ export interface JoyAgentRunControllerStart {
 
 export type JoyAgentRunEventRejectionReason =
   | 'invalid-event'
+  | 'event-version-mismatch'
   | 'no-active-run'
   | 'scope-mismatch'
   | 'non-monotonic-sequence'
@@ -69,6 +71,7 @@ export interface JoyAgentRunController {
   subscribe(listener: () => void): () => void;
   start(input: JoyAgentRunControllerStart): JoyAgentRunControllerSnapshot;
   accept(event: unknown): JoyAgentRunEventAcceptance;
+  acceptHost(event: Omit<JoyAgentRunEvent, 'version' | 'sessionId'>): JoyAgentRunEventAcceptance;
   requestCancel(at: string, display?: string): JoyAgentRunEventAcceptance;
   interrupt(at: string, display?: string): JoyAgentRunEventAcceptance;
   /** Reload never resumes an in-flight authority or an old approval. */
@@ -78,6 +81,8 @@ export interface JoyAgentRunController {
 export interface JoyAgentRunControllerOptions {
   readonly projectId: string;
   readonly conversationId: string;
+  /** Older hosts may still negotiate v1. This choice is fixed for the controller. */
+  readonly eventVersion?: JoyAgentRunEvent['version'];
 }
 
 /**
@@ -93,6 +98,7 @@ export function createJoyAgentRunController(
   if (!isSafeJoyAgentRunOpaqueId(options.conversationId))
     throw new TypeError('JOY_AGENT_RUN_CONVERSATION_INVALID');
 
+  const eventVersion = options.eventVersion ?? JOY_AGENT_RUN_EVENT_VERSION;
   const listeners = new Set<() => void>();
   const highestEpochByRunId = new Map<string, number>();
   let snapshot = freezeSnapshot({
@@ -113,10 +119,13 @@ export function createJoyAgentRunController(
 
   const accept = (candidate: unknown): JoyAgentRunEventAcceptance => {
     if (!isJoyAgentRunEvent(candidate)) return rejection('invalid-event');
+    if (candidate.version !== eventVersion) return rejection('event-version-mismatch');
     const event = cloneJoyAgentRunEvent(candidate);
     const current = snapshot.run;
     if (current === undefined) return rejection('no-active-run');
     if (
+      (event.version === JOY_AGENT_SCOPED_RUN_EVENT_VERSION &&
+        event.sessionId !== snapshot.conversationId) ||
       event.scope.projectId !== snapshot.projectId ||
       event.scope.runId !== current.scope.runId ||
       event.scope.epoch !== current.scope.epoch
@@ -151,6 +160,15 @@ export function createJoyAgentRunController(
     return freezeAcceptance({ accepted: true, snapshot });
   };
 
+  const acceptHost: JoyAgentRunController['acceptHost'] = (event) =>
+    accept({
+      ...event,
+      version: eventVersion,
+      ...(eventVersion === JOY_AGENT_SCOPED_RUN_EVENT_VERSION
+        ? { sessionId: snapshot.conversationId }
+        : {}),
+    });
+
   const localTransition = (
     state: Extract<JoyAgentActiveRunState, 'cancel-requested' | 'interrupted'>,
     at: string,
@@ -159,8 +177,7 @@ export function createJoyAgentRunController(
     const current = snapshot.run;
     if (current === undefined || isTerminalJoyAgentRunState(current.state))
       return rejection('no-active-run');
-    const event: JoyAgentRunEvent = {
-      version: JOY_AGENT_RUN_EVENT_VERSION,
+    return acceptHost({
       scope: {
         projectId: snapshot.projectId,
         runId: current.scope.runId,
@@ -172,8 +189,7 @@ export function createJoyAgentRunController(
       changeSetVersion: current.changeSetVersion,
       ...(display === undefined ? {} : { display }),
       ...(state === 'interrupted' ? { errorCode: 'JOY_AGENT_INTERRUPTED' as const } : {}),
-    };
-    return accept(event);
+    });
   };
 
   return {
@@ -223,6 +239,7 @@ export function createJoyAgentRunController(
       return cloneSnapshot(snapshot);
     },
     accept,
+    acceptHost,
     requestCancel: (at, display) => {
       if (!isSafeTimestamp(at)) return rejection('invalid-event');
       if (display !== undefined && !isSafeJoyAgentRunDisplayText(display))

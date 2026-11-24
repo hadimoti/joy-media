@@ -154,7 +154,7 @@ import {
   type JoyAgentRunEventAcceptance,
 } from './joy-agent/run-controller.js';
 import {
-  JOY_AGENT_RUN_EVENT_VERSION,
+  JOY_AGENT_SCOPED_RUN_EVENT_VERSION,
   JOY_AGENT_RUN_ERROR_CODES,
   isTerminalJoyAgentRunState,
   type JoyAgentActiveRunState,
@@ -839,6 +839,7 @@ export function AgentPanel({
       createJoyAgentRunController({
         projectId: project.id,
         conversationId: `conversation-${project.id}`,
+        eventVersion: JOY_AGENT_SCOPED_RUN_EVENT_VERSION,
       }),
     [project.id],
   );
@@ -1305,8 +1306,7 @@ export function AgentPanel({
         current.scope.epoch !== run.epoch
       )
         return undefined;
-      return runController.accept({
-        version: JOY_AGENT_RUN_EVENT_VERSION,
+      return runController.acceptHost({
         scope: {
           // The editor's durable project key can differ from the timeline
           // document's ID. The App-owned controller is the scope authority.
@@ -1445,8 +1445,7 @@ export function AgentPanel({
     // not truthfully ready until every mapped editor surface has acknowledged
     // the one immutable preview bundle it actually rendered.
     if (current.state === 'preparing') {
-      runController.accept({
-        version: JOY_AGENT_RUN_EVENT_VERSION,
+      runController.acceptHost({
         scope: {
           projectId: current.scope.projectId,
           runId: current.scope.runId,
@@ -1465,8 +1464,7 @@ export function AgentPanel({
       ready.scope.epoch === deferred.run.epoch &&
       ready.state === 'preview-ready'
     ) {
-      runController.accept({
-        version: JOY_AGENT_RUN_EVENT_VERSION,
+      runController.acceptHost({
         scope: {
           projectId: ready.scope.projectId,
           runId: ready.scope.runId,
