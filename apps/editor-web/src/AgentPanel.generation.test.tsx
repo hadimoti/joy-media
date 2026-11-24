@@ -15,6 +15,13 @@ import {
   loadJoyCodeConversation,
   saveJoyCodeConversation,
 } from './joy-code-conversation.js';
+import {
+  activateJoyCodeProjectSession,
+  createJoyCodeProjectSession,
+  createJoyCodeSessionProject,
+  saveJoyCodeLocalSessionProject,
+  updateJoyCodeSessionConversation,
+} from './joy-code-session-project.js';
 import type { JoyAgentEngineClient, JoyAgentRunHost } from './joy-agent/engine-client.js';
 import type { HostRpcHandlerContext, HostRpcMethod } from './joy-agent/host-rpc.js';
 import type { JoyAgentGenerationToolAdapter } from './joy-agent/tool-bridge.js';
@@ -555,6 +562,28 @@ describe('AgentPanel generation approval and jobs', () => {
   });
 
   it('restores and polls an active desktop job without adding a duplicate job card', async () => {
+    const project = buildReferenceSpikeProject();
+    const storage = memoryStorage();
+    saveJoyCodeConversation(storage, project.id, {
+      ...createJoyCodeConversation('owned-conversation', '2026-11-21T00:00:00.000Z'),
+      messages: [
+        {
+          id: 'owned-job-message',
+          role: 'assistant',
+          body: 'Generating picture…',
+          createdAt: '2026-11-21T00:00:00.000Z',
+          parts: [
+            {
+              kind: 'job',
+              jobId: 'restored-job',
+              mediaKind: 'image',
+              state: 'running',
+              startedAt: '2026-11-21T00:00:00.000Z',
+            },
+          ],
+        },
+      ],
+    });
     const adapter = generationAdapter({
       list: vi.fn(async () => [
         {
@@ -577,7 +606,7 @@ describe('AgentPanel generation approval and jobs', () => {
         createdAt: '2026-11-21T00:00:00.000Z',
       })),
     } as never);
-    const { view } = componentHarness({ adapter });
+    const { view } = componentHarness({ adapter, project, storage });
     await act(async () => {
       await vi.waitFor(() => expect(adapter.status).toHaveBeenCalledWith('restored-job'));
     });
@@ -586,6 +615,221 @@ describe('AgentPanel generation approval and jobs', () => {
     expect(adapter.list).toHaveBeenCalledTimes(1);
     expect(adapter.status).toHaveBeenCalledWith('restored-job');
     expect(adapter.start).not.toHaveBeenCalled();
+  });
+
+  it('polls only the active session owned job and resumes it when revisiting that session', async () => {
+    const project = buildReferenceSpikeProject();
+    const storage = memoryStorage();
+    const now = '2026-11-21T00:00:00.000Z';
+    const firstSession = 'session-with-job';
+    const secondSession = 'session-without-job';
+    const ownedConversation = {
+      ...createJoyCodeConversation(firstSession, now),
+      messages: [
+        {
+          id: 'owned-card',
+          role: 'assistant' as const,
+          body: 'Generating picture…',
+          createdAt: now,
+          parts: [
+            {
+              kind: 'job' as const,
+              jobId: 'owned-restored-job',
+              mediaKind: 'image' as const,
+              state: 'running' as const,
+              startedAt: now,
+            },
+          ],
+        },
+      ],
+    };
+    const withJob = updateJoyCodeSessionConversation(
+      createJoyCodeSessionProject(project.id, firstSession, now),
+      ownedConversation,
+    );
+    const withSecondSession = createJoyCodeProjectSession(
+      withJob,
+      secondSession,
+      now,
+      'event-create-second',
+    );
+    saveJoyCodeLocalSessionProject(storage, project.id, withSecondSession);
+    const adapter = generationAdapter({
+      list: vi.fn(async () => [
+        {
+          id: 'owned-restored-job',
+          kind: 'image',
+          provider: 'provider',
+          model: 'model',
+          prompt: 'owned picture',
+          state: 'running',
+          createdAt: now,
+        },
+      ]),
+      status: vi.fn(async (jobId: string) => ({
+        id: jobId,
+        kind: 'image',
+        provider: 'provider',
+        model: 'model',
+        prompt: 'owned picture',
+        state: 'running',
+        createdAt: now,
+      })),
+    } as never);
+    const { view } = componentHarness({ adapter, project, storage });
+
+    await act(async () => vi.waitFor(() => expect(adapter.list).toHaveBeenCalledTimes(1)));
+    expect(view.querySelector('.joy-code-job-card')).toBeNull();
+    expect(adapter.status).not.toHaveBeenCalled();
+
+    const selector = view.querySelector<HTMLSelectElement>('select[aria-label="Project session"]');
+    if (selector === null) throw new Error('session selector missing');
+    await act(async () => {
+      selector.value = firstSession;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () =>
+      vi.waitFor(() => expect(adapter.status).toHaveBeenCalledWith('owned-restored-job')),
+    );
+    expect(view.querySelectorAll('.joy-code-job-card')).toHaveLength(1);
+
+    await act(async () => {
+      selector.value = secondSession;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(selector.value).toBe(secondSession);
+    expect(view.querySelector('.joy-code-job-card')).toBeNull();
+
+    const statusesBeforeRevisit = vi.mocked(adapter.status!).mock.calls.length;
+    await act(async () => {
+      selector.value = firstSession;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(vi.mocked(adapter.status!).mock.calls.length).toBeGreaterThan(statusesBeforeRevisit),
+      ),
+    );
+    expect(view.querySelectorAll('.joy-code-job-card')).toHaveLength(1);
+  });
+
+  it('ignores a late status response after switching away from the owning conversation', async () => {
+    const project = buildReferenceSpikeProject();
+    const storage = memoryStorage();
+    const now = '2026-11-21T00:00:00.000Z';
+    const owningSession = 'session-owning-job';
+    const otherSession = 'session-other';
+    const ownedConversation = {
+      ...createJoyCodeConversation(owningSession, now),
+      messages: [
+        {
+          id: 'owned-late-card',
+          role: 'assistant' as const,
+          body: 'Generating picture…',
+          createdAt: now,
+          parts: [
+            {
+              kind: 'job' as const,
+              jobId: 'late-owned-job',
+              mediaKind: 'image' as const,
+              state: 'running' as const,
+              startedAt: now,
+            },
+          ],
+        },
+      ],
+    };
+    const withJob = updateJoyCodeSessionConversation(
+      createJoyCodeSessionProject(project.id, owningSession, now),
+      ownedConversation,
+    );
+    const withOtherSession = createJoyCodeProjectSession(
+      withJob,
+      otherSession,
+      now,
+      'event-create-other',
+    );
+    const initial = activateJoyCodeProjectSession(
+      withOtherSession,
+      owningSession,
+      now,
+      'event-activate-owner',
+    );
+    saveJoyCodeLocalSessionProject(storage, project.id, initial);
+
+    let resolveFirstStatus!: (job: {
+      id: string;
+      kind: 'image';
+      state: 'completed';
+      createdAt: string;
+    }) => void;
+    const firstStatus = new Promise<{
+      id: string;
+      kind: 'image';
+      state: 'completed';
+      createdAt: string;
+    }>((resolve) => {
+      resolveFirstStatus = resolve;
+    });
+    let statusCallCount = 0;
+    const adapter = generationAdapter({
+      list: vi.fn(async () => [
+        {
+          id: 'late-owned-job',
+          kind: 'image',
+          provider: 'provider',
+          model: 'model',
+          prompt: 'owned picture',
+          state: 'running',
+          createdAt: now,
+        },
+      ]),
+      status: vi.fn(async (jobId: string) => {
+        statusCallCount += 1;
+        if (statusCallCount === 1) return firstStatus;
+        return {
+          id: jobId,
+          kind: 'image' as const,
+          state: 'completed' as const,
+          createdAt: now,
+        };
+      }),
+    } as never);
+    const { view } = componentHarness({ adapter, project, storage });
+    await act(async () =>
+      vi.waitFor(() => expect(adapter.status).toHaveBeenCalledWith('late-owned-job')),
+    );
+
+    const selector = view.querySelector<HTMLSelectElement>('select[aria-label="Project session"]');
+    if (selector === null) throw new Error('session selector missing');
+    await act(async () => {
+      selector.value = otherSession;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    resolveFirstStatus({
+      id: 'late-owned-job',
+      kind: 'image',
+      state: 'completed',
+      createdAt: now,
+    });
+    await act(async () => Promise.resolve());
+    expect(selector.value).toBe(otherSession);
+    expect(view.querySelector('.joy-code-media-card.is-image')).toBeNull();
+    expect(view.querySelector('.joy-code-job-card')).toBeNull();
+
+    await act(async () => {
+      selector.value = owningSession;
+      selector.dispatchEvent(new window.Event('change', { bubbles: true }));
+      await Promise.resolve();
+    });
+    await act(async () =>
+      vi.waitFor(() => expect(view.querySelector('.joy-code-media-card.is-image')).not.toBeNull()),
+    );
+    expect(view.querySelectorAll('.joy-code-media-card.is-image')).toHaveLength(1);
   });
 
   it.each([

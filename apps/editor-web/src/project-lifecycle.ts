@@ -31,6 +31,7 @@ import {
   JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX,
 } from './joy-agent/run-store.js';
 import { joyCodeRunConversationId } from './joy-code-run-scope.js';
+import { isSafeJoyAgentRunOpaqueId } from './joy-agent/run-events.js';
 
 export type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 
@@ -231,7 +232,10 @@ export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectC
   }
   for (const scope of projectScopes) {
     storage.removeItem?.(joyCodeLocalSessionIndexKey(scope));
-    storage.removeItem?.(joyAgentRunCheckpointStorageKey(scope));
+    const protocolSafeScope = isSafeJoyAgentRunOpaqueId(scope);
+    storage.removeItem?.(`${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(scope)}`);
+    // Enumerate the exact encoded project prefix even for legacy project IDs
+    // that cannot be passed to the strict run-key constructor.
     if (enumerableStorage.key !== undefined && enumerableStorage.length !== undefined) {
       const scopedPrefix = `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(scope)}:`;
       for (let index = enumerableStorage.length - 1; index >= 0; index -= 1) {
@@ -239,10 +243,11 @@ export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectC
         if (key?.startsWith(scopedPrefix)) storage.removeItem?.(key);
       }
     }
-    for (const sessionId of sessionIds)
-      storage.removeItem?.(
-        joyAgentRunCheckpointStorageKey(scope, joyCodeRunConversationId(sessionId)),
-      );
+    if (protocolSafeScope)
+      for (const sessionId of sessionIds)
+        storage.removeItem?.(
+          joyAgentRunCheckpointStorageKey(scope, joyCodeRunConversationId(sessionId)),
+        );
   }
   new BrowserProjectStore(storage, TIMELINE_LOG_KEY).deleteProject(entry.timelineProjectId);
   new BrowserProjectStore(storage, VISUAL_LOG_KEY).deleteProject(entry.visualProjectId);

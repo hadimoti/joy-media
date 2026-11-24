@@ -26,7 +26,10 @@ import {
   createJoyCodeSessionProject,
   saveJoyCodeLocalSessionProject,
 } from './joy-code-session-project.js';
-import { joyAgentRunCheckpointStorageKey } from './joy-agent/run-store.js';
+import {
+  JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX,
+  joyAgentRunCheckpointStorageKey,
+} from './joy-agent/run-store.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -225,6 +228,21 @@ describe('project lifecycle', () => {
       'unrelated-conversation',
     );
     expect(getCatalogProject(storage, base.id)).toEqual(base);
+  });
+
+  it('purges checkpoint prefixes for an embedded Unicode timeline ID without constructing an invalid key', () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage, 'catalog-safe');
+    const timelineProjectId = 'embedded timeline Ω';
+    const unsafeCheckpointKey = `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(timelineProjectId)}:legacy-session-checkpoint`;
+    const peerCheckpointKey = `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:peer-project:peer-session`;
+    storage.setItem(unsafeCheckpointKey, 'private checkpoint');
+    storage.setItem(peerCheckpointKey, 'peer checkpoint');
+
+    purgeLocalProject(storage, { ...entry, timelineProjectId });
+
+    expect(storage.getItem(unsafeCheckpointKey)).toBeNull();
+    expect(storage.getItem(peerCheckpointKey)).toBe('peer checkpoint');
   });
 
   it('moves a project to Trash, restores it, and purges only the target data', () => {

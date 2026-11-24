@@ -324,6 +324,14 @@ interface PendingGenerationCostRequest {
   readonly projectId: string;
   readonly sessionId: string;
   readonly scopeEpoch: number;
+  readonly conversationId: string;
+}
+
+interface GenerationPollScope {
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly scopeEpoch: number;
+  readonly conversationId: string;
 }
 
 /** A Worker approval event held until the staged preview has actually rendered. */
@@ -809,7 +817,6 @@ export function AgentPanel({
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
   const [composerCapability, setComposerCapability] = useState<ComposerCapability>('edit');
   const [looksActivityOpen, setLooksActivityOpen] = useState(false);
-  const appendMessageWithPartsEvent = useEffectEvent(appendMessageWithParts);
   const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
     if (composerCapability !== 'looks') setLooksActivityOpen(false);
@@ -1051,13 +1058,14 @@ export function AgentPanel({
     if (
       nativeSessionHostRef.current === undefined ||
       expectedIndexRevision === undefined ||
-      nativeWritesBlockedRef.current
+      nativeWritesBlockedRef.current ||
+      sessionTransitionRef.current
     )
       return;
     const record = sessionContract;
     if (JSON.stringify(record) === nativeLastCommittedRef.current) return;
     void commitNativeSessionContract(record).catch(() => undefined);
-  }, [commitNativeSessionContract, nativeReadyVersion, sessionContract]);
+  }, [commitNativeSessionContract, nativeReadyVersion, sessionContract, sessionTransition]);
 
   useEffect(() => {
     onJoyCodeSessionIdentityChange?.(sessionContract.activeSessionId);
@@ -1090,11 +1098,37 @@ export function AgentPanel({
   };
   const sessionIdentityRef = useRef(sessionContract.activeSessionId);
   sessionIdentityRef.current = sessionContract.activeSessionId;
+  const currentGenerationScope = useCallback(
+    (): GenerationPollScope => ({
+      projectId: project.id,
+      sessionId: sessionIdentityRef.current,
+      scopeEpoch: sessionScopeEpochRef.current,
+      conversationId: conversationRef.current.id,
+    }),
+    [project.id],
+  );
+  const isCurrentGenerationScope = useCallback(
+    (scope: GenerationPollScope): boolean =>
+      generationProjectRef.current === scope.projectId &&
+      sessionIdentityRef.current === scope.sessionId &&
+      sessionScopeEpochRef.current === scope.scopeEpoch &&
+      conversationRef.current.id === scope.conversationId,
+    [],
+  );
   const generationPollsRef = useRef(
-    new Map<string, { stopped: boolean; timer: number | undefined; statusErrors: number }>(),
+    new Map<
+      string,
+      GenerationPollScope & { stopped: boolean; timer: number | undefined; statusErrors: number }
+    >(),
   );
   const startGenerationPollingRef = useRef<
-    (jobId: string, mediaKind: 'image' | 'video', messageId: string, startedAt: string) => void
+    (
+      jobId: string,
+      mediaKind: 'image' | 'video',
+      messageId: string,
+      startedAt: string,
+      scope: GenerationPollScope,
+    ) => void
   >(() => undefined);
   const [generationCostRequest, setGenerationCostRequest] =
     useState<PendingGenerationCostRequest>();
@@ -2247,6 +2281,9 @@ export function AgentPanel({
     // Wait for native hydration before persisting the initial local session.
     if (nativeProjectSessionHostFactory !== undefined && !nativeSessionReadCompleteRef.current)
       return;
+    // Session transitions coordinate two stores. Timer/render autosaves must
+    // not republish the outgoing active ID after native has begun switching.
+    if (sessionTransitionRef.current) return;
     try {
       persistLocalSessionContract(sessionContract);
       if (nativeProjectSessionHostFactory === undefined)
@@ -2261,11 +2298,13 @@ export function AgentPanel({
     persistLocalSessionContract,
     project.id,
     sessionContract,
+    sessionTransition,
     storage,
   ]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      if (sessionTransitionRef.current) return;
       try {
         const current = sessionContractRef.current;
         const active = current.sessions.find((entry) => entry.id === current.activeSessionId);
@@ -2305,6 +2344,8 @@ export function AgentPanel({
     const transitionEpoch = ++sessionScopeEpochRef.current;
     invalidatePendingGenerationApprovals();
     const startedDraftEpoch = draftEditEpochRef.current;
+    let acknowledged: JoyCodeProjectSessionContract | undefined;
+    let outgoingDraftSavedToBrowser = false;
     setSessionTransition(true);
     cancelActiveSessionRun('JOY run cancelled after switching sessions.');
     const now = new Date().toISOString();
@@ -2338,28 +2379,64 @@ export function AgentPanel({
           entry.id === current.activeSessionId ? { ...entry, draft: latestDraft } : entry,
         ),
       };
-      if (JSON.stringify(preservedForOldSession) !== JSON.stringify(next))
-        await commitNativeSessionContract(preservedForOldSession);
-      if (
-        generationProjectRef.current !== project.id ||
-        sessionScopeEpochRef.current !== transitionEpoch
-      )
-        return;
-      const committed = preservedForOldSession;
-      mirrorConfirmedSession(committed);
-      sessionContractRef.current = committed;
-      setSessionContract(committed);
-      const selected = committed.sessions.find((entry) => entry.id === sessionId)!;
+      // The native active-session switch is now authoritative. Publish B before
+      // the optional outgoing-draft CAS so a competing writer cannot leave the
+      // UI showing A while native storage already names B.
+      mirrorConfirmedSession(next);
+      acknowledged = preservedForOldSession;
+      sessionContractRef.current = preservedForOldSession;
+      setSessionContract(preservedForOldSession);
+      const selected = preservedForOldSession.sessions.find((entry) => entry.id === sessionId)!;
       conversationRef.current = selected.conversation;
       setConversationState(selected.conversation);
       setDraft(selected.draft ?? '');
       setPending(undefined);
       setLastRun(undefined);
       setAgentRunId(undefined);
+      try {
+        persistLocalSessionContract(preservedForOldSession);
+        outgoingDraftSavedToBrowser = true;
+      } catch {
+        setSessionPersistenceNotice(
+          'The new session is active, but the outgoing draft could not be saved in Browser storage. Keep this panel open and copy the draft before continuing.',
+        );
+      }
+      if (JSON.stringify(preservedForOldSession) !== JSON.stringify(next)) {
+        await commitNativeSessionContract(preservedForOldSession);
+        if (
+          generationProjectRef.current !== project.id ||
+          sessionScopeEpochRef.current !== transitionEpoch
+        )
+          return;
+        mirrorConfirmedSession(preservedForOldSession);
+      }
     } catch {
-      setAttachError(
-        'This session could not be switched because the project session record could not be saved.',
-      );
+      if (acknowledged !== undefined) {
+        // A lost follow-up CAS cannot undo the already-acknowledged native
+        // switch. Keep B active and retain the queued draft in the Browser
+        // session record for recovery instead of reverting to stale A.
+        sessionContractRef.current = acknowledged;
+        setSessionContract(acknowledged);
+        const selected = acknowledged.sessions.find(
+          (entry) => entry.id === acknowledged!.activeSessionId,
+        )!;
+        conversationRef.current = selected.conversation;
+        setConversationState(selected.conversation);
+        setDraft(selected.draft ?? '');
+        if (outgoingDraftSavedToBrowser) {
+          setSessionPersistenceNotice(
+            'The new session is active. The outgoing draft is retained in Browser storage, but its native save conflicted; reload to compare before continuing.',
+          );
+        } else {
+          setSessionPersistenceNotice(
+            'The new session is active, but the outgoing draft could not be confirmed in Browser storage or native storage. Keep this panel open and copy it before continuing.',
+          );
+        }
+      } else {
+        setAttachError(
+          'This session could not be switched because the project session record could not be saved.',
+        );
+      }
     } finally {
       if (sessionScopeEpochRef.current === transitionEpoch) {
         sessionTransitionRef.current = false;
@@ -2511,14 +2588,17 @@ export function AgentPanel({
     pendingRequests.clear();
     setGenerationCostRequest(undefined);
     const adapter = generationAdapterRef.current;
-    if (adapter?.list === undefined || adapter.status === undefined) return undefined;
+    if (sessionTransition || adapter?.list === undefined || adapter.status === undefined)
+      return undefined;
     let disposed = false;
+    const scope = currentGenerationScope();
     void adapter
       .list()
       .then((jobs) => {
-        if (disposed || generationProjectRef.current !== project.id) return;
+        if (disposed || !isCurrentGenerationScope(scope)) return;
         const jobsById = new Map(jobs.map((job) => [job.id, job]));
-        for (const message of conversationRef.current.messages) {
+        const ownedMessages = conversationRef.current.messages;
+        for (const message of ownedMessages) {
           for (const part of message.parts ?? []) {
             if (part.kind !== 'job' || !isActiveGenerationState(part.state)) continue;
             const job = jobsById.get(part.jobId);
@@ -2537,23 +2617,37 @@ export function AgentPanel({
             }
           }
         }
-        const activeJobs = jobs.filter((job) => isActiveGenerationState(job.state));
+        // Adapter.list is project-wide. Only resume work whose job card is
+        // already durable in this exact session's conversation; unknown jobs
+        // may belong to a different session and must never be imported here.
+        const activeJobs = jobs.filter(
+          (job) =>
+            isActiveGenerationState(job.state) &&
+            ownedMessages.some((message) =>
+              message.parts?.some(
+                (part) =>
+                  part.kind === 'job' &&
+                  part.jobId === job.id &&
+                  isActiveGenerationState(part.state),
+              ),
+            ),
+        );
         for (const job of activeJobs) {
-          const existing = conversationRef.current.messages.find((message) =>
+          const existing = ownedMessages.find((message) =>
             message.parts?.some((part) => part.kind === 'job' && part.jobId === job.id),
           );
           const existingPart = existing?.parts?.find(
             (part): part is Extract<JoyCodeMessagePart, { kind: 'job' }> =>
               part.kind === 'job' && part.jobId === job.id,
           );
-          const startedAt = existingPart?.startedAt ?? job.createdAt;
-          const messageId =
-            existing?.id ??
-            appendMessageWithPartsEvent(
-              `Generating ${job.kind === 'image' ? 'picture' : 'video'}…`,
-              [{ kind: 'job', jobId: job.id, mediaKind: job.kind, state: job.state, startedAt }],
-            );
-          startGenerationPollingRef.current(job.id, job.kind, messageId, startedAt);
+          if (existing === undefined || existingPart === undefined) continue;
+          startGenerationPollingRef.current(
+            job.id,
+            job.kind,
+            existing.id,
+            existingPart.startedAt,
+            scope,
+          );
         }
       })
       .catch(() => undefined);
@@ -2566,7 +2660,15 @@ export function AgentPanel({
       }
       polls.clear();
     };
-  }, [project.id, session]);
+  }, [
+    conversation.id,
+    currentGenerationScope,
+    isCurrentGenerationScope,
+    project.id,
+    session,
+    sessionContract.activeSessionId,
+    sessionTransition,
+  ]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
@@ -2639,14 +2741,32 @@ export function AgentPanel({
     mediaKind: 'image' | 'video',
     messageId: string,
     startedAt: string,
+    scope: GenerationPollScope,
   ): void {
     if (generationPollsRef.current.has(jobId)) return;
-    const poll = { stopped: false, timer: undefined as number | undefined, statusErrors: 0 };
+    const hasOwnedCard = () =>
+      conversationRef.current.id === scope.conversationId &&
+      conversationRef.current.messages.some(
+        (message) =>
+          message.id === messageId &&
+          message.parts?.some(
+            (part) =>
+              part.kind === 'job' && part.jobId === jobId && isActiveGenerationState(part.state),
+          ),
+      );
+    if (sessionTransitionRef.current || !isCurrentGenerationScope(scope) || !hasOwnedCard()) return;
+    const poll = {
+      ...scope,
+      stopped: false,
+      timer: undefined as number | undefined,
+      statusErrors: 0,
+    };
     generationPollsRef.current.set(jobId, poll);
     const tick = async (): Promise<void> => {
       if (
         poll.stopped ||
-        generationProjectRef.current !== project.id ||
+        !isCurrentGenerationScope(scope) ||
+        !hasOwnedCard() ||
         generationPollsRef.current.get(jobId) !== poll
       )
         return;
@@ -2669,7 +2789,8 @@ export function AgentPanel({
       if (
         poll.stopped ||
         generationPollsRef.current.get(jobId) !== poll ||
-        generationProjectRef.current !== project.id
+        !isCurrentGenerationScope(scope) ||
+        !hasOwnedCard()
       )
         return;
       if (statusFailed && poll.statusErrors <= 3) {
@@ -2726,11 +2847,9 @@ export function AgentPanel({
       projectId: pendingRequest.projectId,
       sessionId: pendingRequest.sessionId,
       scopeEpoch: pendingRequest.scopeEpoch,
+      conversationId: pendingRequest.conversationId,
     };
-    const stillCurrent = () =>
-      generationProjectRef.current === scope.projectId &&
-      sessionIdentityRef.current === scope.sessionId &&
-      sessionScopeEpochRef.current === scope.scopeEpoch;
+    const stillCurrent = () => isCurrentGenerationScope(scope);
     if (!stillCurrent() || sessionTransitionRef.current) return;
     try {
       const jobId = await adapter.start(pendingRequest.request, pendingRequest.context);
@@ -2751,7 +2870,7 @@ export function AgentPanel({
           },
         ],
       );
-      startGenerationPolling(jobId, pendingRequest.request.kind, messageId, startedAt);
+      startGenerationPolling(jobId, pendingRequest.request.kind, messageId, startedAt, scope);
     } catch {
       if (!stillCurrent()) return;
       appendMessage(
@@ -2770,7 +2889,8 @@ export function AgentPanel({
       pendingRequest !== undefined &&
       pendingRequest.projectId === generationProjectRef.current &&
       pendingRequest.sessionId === sessionIdentityRef.current &&
-      pendingRequest.scopeEpoch === sessionScopeEpochRef.current
+      pendingRequest.scopeEpoch === sessionScopeEpochRef.current &&
+      pendingRequest.conversationId === conversationRef.current.id
     )
       appendMessage(
         activeThread.id,
@@ -2780,8 +2900,10 @@ export function AgentPanel({
   }
 
   async function cancelGeneration(jobId: string): Promise<void> {
+    if (sessionTransitionRef.current) return;
     const adapter = generationAdapterRef.current;
     if (adapter?.cancel === undefined) return;
+    const scope = currentGenerationScope();
     const poll = generationPollsRef.current.get(jobId);
     if (poll !== undefined) {
       poll.stopped = true;
@@ -2792,6 +2914,7 @@ export function AgentPanel({
     try {
       const cancelled = await adapter.cancel(jobId);
       const job = cancelled ?? (await adapter.status?.(jobId));
+      if (!isCurrentGenerationScope(scope)) return;
       const message = conversationRef.current.messages.find((candidate) =>
         candidate.parts?.some((part) => part.kind === 'job' && part.jobId === jobId),
       );
@@ -2811,12 +2934,13 @@ export function AgentPanel({
           });
         } else if (poll !== undefined) {
           updateGenerationPart(message.id, { ...current, state: job.state });
-          startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt);
+          startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt, scope);
         }
       } else if (poll !== undefined && message !== undefined && current !== undefined) {
-        startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt);
+        startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt, scope);
       }
     } catch {
+      if (!isCurrentGenerationScope(scope)) return;
       // Keep polling after a transient cancel error; the job may still be active.
       const message = conversationRef.current.messages.find((candidate) =>
         candidate.parts?.some((part) => part.kind === 'job' && part.jobId === jobId),
@@ -2826,7 +2950,7 @@ export function AgentPanel({
           part.kind === 'job' && part.jobId === jobId,
       );
       if (poll !== undefined && message !== undefined && current !== undefined) {
-        startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt);
+        startGenerationPolling(jobId, current.mediaKind, message.id, current.startedAt, scope);
       }
     }
   }
@@ -3712,6 +3836,7 @@ export function AgentPanel({
                       projectId: generationProjectRef.current,
                       sessionId: sessionIdentityRef.current,
                       scopeEpoch: sessionScopeEpochRef.current,
+                      conversationId: conversationRef.current.id,
                     });
                     return requestId;
                   },
