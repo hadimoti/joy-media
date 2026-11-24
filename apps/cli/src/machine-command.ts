@@ -22,7 +22,7 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
-  project: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'export', 'import'],
+  project: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'status', 'export', 'import'],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],

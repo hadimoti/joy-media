@@ -66,6 +66,7 @@ const SUBCOMMANDS = [
   'open',
   'rename',
   'duplicate',
+  'status',
 ] as const;
 
 /**
@@ -102,6 +103,8 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runRenameNative(args, flags, json);
       case 'duplicate':
         return runDuplicateNative(args, flags, json);
+      case 'status':
+        return runProjectLifecycleStatus(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,
@@ -114,6 +117,105 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       return 1;
     }
     return reportFailure(err, json, 'project');
+  }
+}
+
+function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolean): number {
+  const projectId = args[1];
+  if (
+    args.length !== 2 ||
+    projectId === undefined ||
+    flags.apply ||
+    flags.expectedRevision !== undefined ||
+    flags.idempotencyKey !== undefined
+  )
+    throw usageFailure(
+      'Usage: joy-media project status <catalog-id> [--sqlite-path <path>] [--format=json]. This command is read-only.',
+    );
+
+  const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  if (!existsSync(databasePath)) {
+    if (json) emitJson(projectLifecycleStatus(projectId, 'missing'));
+    else logStep('Project status', 'missing');
+    return 0;
+  }
+
+  let head: ReturnType<typeof readSavedProjectHead>;
+  try {
+    head = readSavedProjectHead(databasePath, projectId);
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError) {
+      if (hasLegacyProjectSnapshot(databasePath, projectId)) {
+        if (json) emitJson(projectLifecycleStatus(projectId, 'legacy'));
+        else logStep('Project status', 'legacy');
+        return 0;
+      }
+      throw usageFailure('The project ID must be a valid native catalog ID.');
+    }
+    throw new CommandFailure(
+      'PROJECT_HEAD_UNREADABLE',
+      'The saved project status could not be read.',
+    );
+  }
+
+  if (head !== undefined) {
+    const result = {
+      ...projectLifecycleStatus(projectId, 'found'),
+      revision: head.revision,
+      title: head.bundle.visual.title,
+    };
+    if (json) emitJson(result);
+    else {
+      logStep('Project status', 'found');
+      logStep('Saved revision', head.revision);
+      logStep('Title', head.bundle.visual.title);
+    }
+    return 0;
+  }
+
+  let status: 'missing' | 'purged' | 'legacy' = 'missing';
+  if (hasNativeProjectTombstone(databasePath, projectId)) status = 'purged';
+  else if (hasLegacyProjectSnapshot(databasePath, projectId)) status = 'legacy';
+  const result = projectLifecycleStatus(projectId, status);
+  if (json) emitJson(result);
+  else logStep('Project status', status);
+  return 0;
+}
+
+function projectLifecycleStatus(
+  projectId: string,
+  status: 'found' | 'missing' | 'purged' | 'legacy',
+) {
+  return {
+    version: 1,
+    kind: 'project-lifecycle-status',
+    projectId,
+    status,
+    revision: null as string | null,
+    capabilities: {
+      nativeTrashRestore: 'unsupported',
+      nativePermanentPurge: 'desktop-host-only',
+    },
+  };
+}
+
+function hasNativeProjectTombstone(databasePath: string, projectId: string): boolean {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    database.exec('PRAGMA busy_timeout = 5000');
+    const table = database
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_head_tombstones'",
+      )
+      .get();
+    if (table === undefined) return false;
+    return (
+      database
+        .prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ? LIMIT 1')
+        .get(projectId) !== undefined
+    );
+  } finally {
+    database.close();
   }
 }
 

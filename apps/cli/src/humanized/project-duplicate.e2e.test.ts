@@ -371,7 +371,17 @@ it('publishes native project duplicate syntax in command help', async () => {
   expect(versioned.code, versioned.all).toBe(0);
   expect(versioned.json()).toMatchObject({
     result: {
-      machineActions: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'export', 'import'],
+      machineActions: [
+        'list',
+        'create',
+        'show',
+        'open',
+        'rename',
+        'duplicate',
+        'status',
+        'export',
+        'import',
+      ],
     },
   });
 });
