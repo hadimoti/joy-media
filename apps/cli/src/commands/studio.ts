@@ -10,6 +10,7 @@ import type { CliFlags } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
 import { handleAssetsImport } from './assets-import.js';
 import { handleEditCommand } from './edit-cmd.js';
+import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
@@ -20,6 +21,7 @@ const ACTIONS = [
   'apply',
   'discard',
   'undo',
+  'frame',
   'encode',
   'help',
   'quit',
@@ -164,7 +166,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; apply / discard — handle the reviewed plan; undo — undo; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -499,6 +501,35 @@ export async function handleStudioCommand(
         say(
           `Undo saved at revision ${head.revision}. ${result.output || 'The previous project state was restored.'}`,
         );
+        continue;
+      }
+      if (action === 'frame') {
+        const start = (await ask('Saved frame time in seconds [0]: '))?.trim();
+        if (start === undefined) continue;
+        const output = (await ask('New PNG destination path: '))?.trim();
+        if (!output) {
+          say('Frame sampling cancelled.');
+          continue;
+        }
+        try {
+          const result = await handleMonitorFrameCommand(['frame'], {
+            ...baseFlags,
+            apply: false,
+            expectedRevision: head.revision,
+            start: Number(start),
+            output: unquotePath(output),
+            machine: { signal: cancellation.signal },
+          });
+          if (interrupted) {
+            say(result === 0 ? 'PNG saved before Studio closed.' : 'Studio cancelled.');
+            return result === 0 ? 0 : 130;
+          }
+          say(result === 0 ? 'Verified PNG saved.' : 'No PNG was saved.');
+        } catch (error) {
+          if (!interrupted) throw error;
+          say('Studio cancelled.');
+          return 130;
+        }
         continue;
       }
       if (action === 'encode') {

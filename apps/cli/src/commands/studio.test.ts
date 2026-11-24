@@ -10,6 +10,7 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CliFlags } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
+import * as monitor from './monitor-frame.js';
 import { handleStudioCommand } from './studio.js';
 import * as render from './render-encode.js';
 
@@ -238,6 +239,39 @@ describe('joy-media studio', () => {
     const io = streams('', true);
     expect(await handleStudioCommand([], flags(database), io)).toBe(0);
     expect(io.text()).toContain('Session ended.');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(initial.resultingRevision);
+  });
+
+  it('samples the selected saved revision into a new PNG without changing the project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-frame-'));
+    const database = join(profile, 'projects.sqlite3');
+    const destination = join(profile, 'frame at 1.25s.png');
+    const store = new SqliteProjectHeadStore(database);
+    const initial = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const sample = vi.spyOn(monitor, 'handleMonitorFrameCommand').mockResolvedValue(0);
+    const io = streams(`frame\n1.25\n"${destination}"\nquit\n`, true);
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(sample).toHaveBeenCalledExactlyOnceWith(
+      ['frame'],
+      expect.objectContaining({
+        project: projectId,
+        sqlitePath: database,
+        expectedRevision: initial.resultingRevision,
+        start: 1.25,
+        output: destination,
+        apply: false,
+        machine: { signal: expect.any(AbortSignal) },
+      }),
+    );
+    expect(io.text()).toContain('Verified PNG saved.');
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(initial.resultingRevision);
   });
 
