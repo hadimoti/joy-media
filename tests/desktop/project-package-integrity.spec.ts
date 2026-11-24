@@ -6,6 +6,7 @@ import {
   type Page,
 } from '@playwright/test';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -17,7 +18,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { authenticate, openPanel } from '../e2e/wp29-r5-harness.js';
+import { pathToFileURL } from 'node:url';
+import { openPanel } from '../e2e/wp29-r5-harness.js';
 
 const desktopRoot = resolve('apps/desktop');
 const unpackedPackage = resolve(desktopRoot, 'dist/joy-media-unpacked');
@@ -38,7 +40,13 @@ interface PortablePackage {
   readonly format?: string;
   readonly source?: { readonly title?: string };
   readonly media?: readonly PortableMediaEntry[];
-  readonly documents?: { readonly timeline?: unknown };
+  readonly documents?: {
+    readonly timeline?: unknown;
+    readonly visual?: unknown;
+    readonly graph?: unknown;
+    readonly artifacts?: unknown;
+    readonly lookInstances?: unknown;
+  };
 }
 
 // Launch helper copied from fresh-profile.spec.ts. Importing that spec would
@@ -48,7 +56,7 @@ async function launchPackagedEditor(profile: string): Promise<ElectronApplicatio
     throw new Error('Missing unpacked desktop package. Run package:unpacked before this test.');
   }
   for (const name of ['downloads', 'temp', 'appdata', 'localappdata']) {
-    mkdirSync(join(profile, name));
+    mkdirSync(join(profile, name), { recursive: true });
   }
   return electron.launch({
     executablePath: installedExecutable ?? electronExecutable,
@@ -80,8 +88,6 @@ async function openEditorPage(app: ElectronApplication): Promise<Page> {
       () => (window as unknown as Record<string, unknown>).__JOY_MEDIA_API_BASE__,
     ),
   ).toBe(apiBaseUrl);
-  await authenticate(page);
-  await page.reload();
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
   return page;
 }
@@ -121,7 +127,7 @@ function isInside(parent: string, child: string): boolean {
 async function libraryProjectCount(page: Page): Promise<number> {
   const tab = page.getByRole('button', { name: /^Projects \(\d+\)$/ });
   await expect(tab).toBeVisible();
-  const match = /\((\d+)\)/u.exec(await tab.innerText());
+  const match = /^Projects \((\d+)\)$/u.exec((await tab.getAttribute('aria-label')) ?? '');
   if (match?.[1] === undefined) throw new Error('Project library did not show a project count.');
   return Number(match[1]);
 }
@@ -224,7 +230,272 @@ function readPackage(packagePath: string): PortablePackage {
   return JSON.parse(readFileSync(packagePath, 'utf8')) as PortablePackage;
 }
 
+async function invokeProjectHead(
+  page: Page,
+  action: 'get' | 'put',
+  payload: object,
+): Promise<unknown> {
+  return page.evaluate(
+    ({ action, payload }) => {
+      const bridge = (
+        window as unknown as {
+          joyDesktop: { invoke(channel: string, payload: object): Promise<unknown> };
+        }
+      ).joyDesktop;
+      return bridge.invoke(`desktop.media.project.head.${action}`, payload);
+    },
+    { action, payload },
+  );
+}
+
+function commitHeadInSeparateProcess(
+  profile: string,
+  request: object,
+): { resultingRevision: string } {
+  const storeModule = pathToFileURL(resolve('packages/project-persistence/dist/desktop.js')).href;
+  const program = `
+    import { readFileSync } from 'node:fs';
+    const { SqliteProjectHeadStore } = await import(process.argv[1]);
+    const store = new SqliteProjectHeadStore(process.argv[2]);
+    try {
+      const request = JSON.parse(readFileSync(0, 'utf8'));
+      console.log(JSON.stringify(store.commit(request)));
+    } finally {
+      store.close();
+    }
+  `;
+  return JSON.parse(
+    execFileSync(
+      process.execPath,
+      ['--input-type=module', '--eval', program, storeModule, join(profile, 'joy-media.sqlite3')],
+      {
+        input: JSON.stringify(request),
+        encoding: 'utf8',
+        timeout: 12_000,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    ),
+  ) as { resultingRevision: string };
+}
+
 test.describe('desktop.file-project-package', () => {
+  test('native Desktop head rejects a stale save after an external writer and survives restart', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-shared-head-'));
+    const projectTitle = 'NativeHeadFixture';
+    const projectId = 'native-head-fixture';
+    const read = { version: 1, projectId };
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      const exported = readPackage(await exportEditableProject(app, page, profile, projectTitle));
+      expect(exported.documents?.lookInstances).toBeTruthy();
+      const visual = exported.documents?.visual as Record<string, unknown>;
+      const base = {
+        ...read,
+        policyDigest: 'fixture-policy-v1',
+        operationDigest: 'fixture-native-write-v1',
+        requestKey: 'desktop-first-save',
+        expectedRevision: null,
+        bundle: exported.documents,
+      };
+      expect(await invokeProjectHead(page, 'get', read)).toEqual({ ...read, kind: 'missing' });
+      const first = (await invokeProjectHead(page, 'put', base)) as {
+        version: number;
+        kind: string;
+        receipt: { projectId: string; baseRevision: null; resultingRevision: string };
+      };
+      expect(first).toMatchObject({
+        version: 1,
+        kind: 'saved',
+        receipt: { projectId, baseRevision: null },
+      });
+      const frozenRevision = first.receipt.resultingRevision;
+      const externalBundle = { ...base.bundle, visual: { ...visual, title: 'External winner' } };
+      const external = commitHeadInSeparateProcess(profile, {
+        ...base,
+        requestKey: 'external-writer',
+        expectedRevision: frozenRevision,
+        bundle: externalBundle,
+      });
+      expect(
+        await invokeProjectHead(page, 'put', {
+          ...base,
+          requestKey: 'desktop-stale-save',
+          expectedRevision: frozenRevision,
+          bundle: { ...base.bundle, visual: { ...visual, title: 'Staged Desktop edit' } },
+        }),
+      ).toEqual({ version: 1, kind: 'stale', currentRevision: external.resultingRevision });
+      expect(await invokeProjectHead(page, 'put', base)).toEqual(first);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      expect(await invokeProjectHead(reopened, 'get', read)).toEqual({
+        ...read,
+        kind: 'found',
+        revision: external.resultingRevision,
+        bundle: externalBundle,
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('reopens a pre-Looks project package with its hidden graph and artifacts', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-dual-lens-'));
+    const projectTitle = 'Legacy-Bundle-Fixture';
+    const sourceId = 'legacy-bundle-fixture';
+    const timestamp = '2026-11-24T00:00:00.000Z';
+    const graph = {
+      schemaVersion: 1,
+      nodes: [
+        {
+          id: 'fixture-step',
+          type: 'transform.trim',
+          label: 'Fixture trim',
+          schemaVersion: 1,
+          inputs: [],
+          outputs: [],
+          config: {},
+          executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+        },
+      ],
+      edges: [],
+    };
+    const artifacts = {
+      artifacts: {
+        'fixture-script': {
+          id: 'fixture-script',
+          kind: 'script',
+          schemaVersion: 1,
+          revision: 1,
+          label: 'Fixture script',
+          contentRef: { type: 'inline', value: 'Synthetic project notes' },
+          binding: { type: 'none' },
+          provenance: {
+            sourceArtifactIds: [],
+            inputHashes: [],
+            createdBy: { type: 'human', id: 'fixture' },
+          },
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      },
+      versions: {},
+    };
+    const legacyPackage = join(profile, 'legacy.joyproject.json');
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, 'ImportHost');
+      const hostPackage = readPackage(
+        await exportEditableProject(app, page, profile, 'ImportHost'),
+      );
+      writeFileSync(
+        legacyPackage,
+        JSON.stringify({
+          ...hostPackage,
+          app: 'JOY Studio',
+          source: { id: sourceId, title: projectTitle, createdAt: timestamp, updatedAt: timestamp },
+          documents: { ...hostPackage.documents, lookInstances: undefined, graph, artifacts },
+        }),
+      );
+      await importEditableProject(page, legacyPackage);
+      await expectProjectStored(page, projectTitle);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      expect(
+        await reopened.evaluate(() => localStorage.getItem('joy-media.dual-lens-graph')),
+      ).not.toBe('on');
+      await reopened
+        .getByRole('button', { name: new RegExp(projectTitle) })
+        .first()
+        .click();
+      const output = await exportEditableProject(app, reopened, profile, projectTitle);
+      const saved = readPackage(output);
+      expect(saved.documents?.graph).toEqual(graph);
+      expect(saved.documents?.artifacts).toEqual(artifacts);
+      expect(saved.documents?.lookInstances).toMatchObject({ instances: {} });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('opens a feature-off project with a corrupt graph and refuses incomplete export', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-corrupt-graph-'));
+    const projectTitle = 'CorruptGraphFixture';
+    const graphKey = 'joy-media.workflow-graph-log.v1';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const raw = await page.evaluate(
+        ({ graphKey, projectTitle }) => {
+          const catalog = JSON.parse(
+            localStorage.getItem('joy-media.project-catalog.v1') ?? '{}',
+          ) as {
+            projects: Record<string, { title: string; timelineProjectId: string }>;
+          };
+          const entry = Object.values(catalog.projects).find(({ title }) => title === projectTitle);
+          if (entry === undefined) throw new Error('Could not find the fixture project');
+          const corruptGraph = JSON.stringify({
+            projects: {
+              [entry.timelineProjectId]: {
+                // The checksum matches JSON null, which still violates the document schema.
+                snapshots: [{ revision: 0, schemaVersion: 1, checksum: '77074ba4', payload: null }],
+                transactions: [],
+              },
+            },
+          });
+          localStorage.setItem(graphKey, corruptGraph);
+          return corruptGraph;
+        },
+        { graphKey, projectTitle },
+      );
+
+      await page
+        .getByRole('button', { name: new RegExp(projectTitle) })
+        .first()
+        .click();
+      const fileMenu = page.getByRole('button', { name: 'File', exact: true });
+      await expect(fileMenu).toBeVisible();
+      await fileMenu.click();
+      await page.getByRole('menuitem', { name: 'Export Editable Project…', exact: true }).click();
+      await expect(
+        page
+          .getByRole('alert')
+          .filter({ hasText: /Project package export failed:.*workflow graph log/ }),
+      ).toBeVisible();
+      expect(await page.evaluate((key) => localStorage.getItem(key), graphKey)).toBe(raw);
+      expect(existsSync(join(profile, 'downloads', `${projectTitle}.joyproject.json`))).toBe(false);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('cross-device round trip restores the project, clip, and media in a new profile', async () => {
     test.setTimeout(360_000);
     const suffix = `${Date.now()}${Math.random().toString(36).slice(2, 7)}`;
