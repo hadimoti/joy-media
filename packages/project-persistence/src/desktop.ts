@@ -13,4 +13,5 @@ export type {
   ProjectHead,
   ProjectHeadCommitRequest,
   ProjectHeadReceipt,
+  ProjectHeadStatus,
 } from './project-head-store.js';

@@ -108,6 +108,64 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
+  it('permanently removes the checked head and receipts without letting pending writers restore it', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-purge-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    const initial = request('catalog-purge', bundle(), 'initial', null);
+    const first = store.commit(initial);
+    const peer = store.commit(request('catalog-peer', bundle('Peer'), 'peer', null));
+    const second = store.commit(
+      request(initial.projectId, bundle('Newer'), 'next', first.resultingRevision),
+    );
+    expect(() => store.purgeHead(initial.projectId, first.resultingRevision)).toThrow(
+      StaleProjectHeadError,
+    );
+    expect(store.readHead(initial.projectId)?.revision).toBe(second.resultingRevision);
+    store.purgeHead(initial.projectId, second.resultingRevision);
+    store.close();
+
+    const reopened = new SqliteProjectHeadStore(filePath);
+    try {
+      reopened.purgeHead(initial.projectId, null);
+      expect(reopened.readHead(initial.projectId)).toBeUndefined();
+      expect(reopened.inspectHead(initial.projectId)).toEqual({ kind: 'purged' });
+      expect(reopened.inspectHead('catalog-peer')).toEqual({
+        kind: 'found',
+        revision: peer.resultingRevision,
+      });
+      expect(reopened.inspectHead('unknown')).toEqual({ kind: 'missing' });
+      expect(reopened.readReceipt(initial.projectId, initial.requestKey)).toBeUndefined();
+      expect(reopened.readReceipt(initial.projectId, 'next')).toBeUndefined();
+      expect(() => reopened.commit(initial)).toThrow(StaleProjectHeadError);
+      expect(reopened.readHead('catalog-peer')?.revision).toBe(peer.resultingRevision);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it('can inspect and purge a damaged bundle using just its stored identity', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-damaged-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    const saved = store.commit(request('catalog-damaged', bundle(), 'initial', null));
+    const db = new DatabaseSync(filePath);
+    try {
+      db.prepare('UPDATE project_heads SET bundle_json = ? WHERE project_id = ?').run(
+        '{',
+        saved.projectId,
+      );
+      expect(() => store.readHead(saved.projectId)).toThrow();
+      expect(store.inspectHead(saved.projectId)).toEqual({
+        kind: 'found',
+        revision: saved.resultingRevision,
+      });
+      store.purgeHead(saved.projectId, saved.resultingRevision);
+      expect(store.inspectHead(saved.projectId)).toEqual({ kind: 'purged' });
+    } finally {
+      db.close();
+      store.close();
+    }
+  });
+
   it('reopens a complete bundle and replays the original receipt without mutation', () => {
     const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-')), 'head.sqlite3');
     const first = new SqliteProjectHeadStore(filePath);

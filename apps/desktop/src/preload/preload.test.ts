@@ -67,7 +67,12 @@ describe('preload channel allow-list', () => {
 
   it('allow-lists the additive project-head read and write broker routes', () => {
     expect(IPC_CHANNELS).toEqual(
-      expect.arrayContaining(['desktop.media.project.head.get', 'desktop.media.project.head.put']),
+      expect.arrayContaining([
+        'desktop.media.project.head.get',
+        'desktop.media.project.head.inspect',
+        'desktop.media.project.head.put',
+        'desktop.media.project.head.purge',
+      ]),
     );
   });
 

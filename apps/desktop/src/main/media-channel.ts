@@ -34,6 +34,7 @@ import type {
   ProjectHead,
   ProjectHeadCommitRequest,
   ProjectHeadReceipt,
+  ProjectHeadStatus,
 } from '@joy-media/project-persistence/desktop';
 import type {
   ProjectDocumentWrite,
@@ -79,7 +80,9 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
+  'desktop.media.project.head.inspect',
   'desktop.media.project.head.put',
+  'desktop.media.project.head.purge',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
   'desktop.media.mask.run',
@@ -104,7 +107,9 @@ export interface ProjectDocumentPort {
 
 export interface ProjectHeadPort {
   readHead(projectId: string): ProjectHead | undefined;
+  inspectHead(projectId: string): ProjectHeadStatus;
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
+  purgeHead(projectId: string, expectedRevision: string | null): void;
 }
 
 export interface LocalAssetPort {
@@ -1165,6 +1170,20 @@ export function createMediaChannelHandlers(
     }
   };
 
+  const inspectProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadRead(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project head request' };
+    if (deps.projectHeads === undefined) return notAvailable();
+    try {
+      return {
+        ok: true,
+        data: { ...request, ...deps.projectHeads.inspectHead(request.projectId) },
+      };
+    } catch {
+      return { ok: false, error: 'Project head status could not be read' };
+    }
+  };
+
   const putProjectHead = (payload: unknown): MediaResult => {
     const request = asProjectHeadWrite(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project head request' };
@@ -1190,6 +1209,32 @@ export function createMediaChannelHandlers(
     }
   };
 
+  const purgeProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadRead(payload);
+    if (request === undefined || !isPlainObject(payload)) {
+      return { ok: false, error: 'Invalid project purge request' };
+    }
+    const expectedRevision =
+      payload['expectedRevision'] === null
+        ? null
+        : asProjectHeadOpaque(payload['expectedRevision'], 256);
+    if (expectedRevision === undefined)
+      return { ok: false, error: 'Invalid project purge request' };
+    if (deps.projectHeads === undefined) return notAvailable();
+    try {
+      deps.projectHeads.purgeHead(request.projectId, expectedRevision);
+      return { ok: true, data: { ...request, kind: 'purged' } };
+    } catch (error) {
+      if (error instanceof StaleProjectHeadError) {
+        return {
+          ok: true,
+          data: { ...request, kind: 'stale', currentRevision: error.currentRevision },
+        };
+      }
+      return { ok: false, error: 'Project head could not be purged' };
+    }
+  };
+
   return {
     'desktop.asset-library.remove-entry': removeLibraryEntry,
     'desktop.media.asset.remove-internal': removeInternalAsset,
@@ -1207,7 +1252,9 @@ export function createMediaChannelHandlers(
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,
+    'desktop.media.project.head.inspect': inspectProjectHead,
     'desktop.media.project.head.put': putProjectHead,
+    'desktop.media.project.head.purge': purgeProjectHead,
     'desktop.media.preview.frame': notAvailable,
     'desktop.media.render.enqueue': (payload) => submitJob('render.export', payload),
     // The technical quality check of one file (ADR-0045 layer 1). The report comes back in job status.

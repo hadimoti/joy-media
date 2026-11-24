@@ -36,6 +36,9 @@ export interface ProjectHead {
   readonly bundle: ProjectDocumentBundle;
 }
 
+export type ProjectHeadStatus =
+  { readonly kind: 'found'; readonly revision: string } | { readonly kind: 'missing' | 'purged' };
+
 export class InvalidProjectHeadInputError extends Error {
   readonly code = 'PROJECT_HEAD_INVALID_INPUT';
   constructor(message: string) {
@@ -104,12 +107,16 @@ export class SqliteProjectHeadStore {
       resulting_revision TEXT NOT NULL,
       PRIMARY KEY (project_id, request_key_digest)
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_tombstones (
+      project_id TEXT PRIMARY KEY NOT NULL
+    )`);
   }
 
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
     const { serializedBundle, inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const previous = this.db
         .prepare(
           `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
@@ -181,6 +188,48 @@ export class SqliteProjectHeadStore {
     return readProjectHeadRow(this.db, projectId);
   }
 
+  inspectHead(projectId: string): ProjectHeadStatus {
+    validateProjectId(projectId);
+    const row = this.db
+      .prepare(
+        `SELECT
+      (SELECT revision FROM project_heads WHERE project_id = ?) AS revision,
+      EXISTS (SELECT 1 FROM project_head_tombstones WHERE project_id = ?) AS purged
+    `,
+      )
+      .get(projectId, projectId);
+    if (row?.['purged'] === 1) return { kind: 'purged' };
+    const revision = row?.['revision'];
+    if (revision === null) return { kind: 'missing' };
+    if (!isStoredRevision(revision)) throw new Error('Stored project head identity is invalid.');
+    return { kind: 'found', revision };
+  }
+
+  /** Permanently remove one project and block replays, including a late initial save. */
+  purgeHead(projectId: string, expectedRevision: string | null): void {
+    validateProjectId(projectId);
+    if (expectedRevision !== null) validateBoundedString(expectedRevision, 'expectedRevision', 256);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.#isPurged(projectId)) {
+        const row = this.db
+          .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+          .get(projectId);
+        const currentRevision = (row?.['revision'] as string | undefined) ?? null;
+        if (currentRevision !== expectedRevision) throw new StaleProjectHeadError(currentRevision);
+        this.db
+          .prepare('INSERT INTO project_head_tombstones (project_id) VALUES (?)')
+          .run(projectId);
+        this.db.prepare('DELETE FROM project_head_receipts WHERE project_id = ?').run(projectId);
+        this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   readReceipt(projectId: string, requestKey: string): ProjectHeadReceipt | undefined {
     validateProjectId(projectId);
     validateBoundedString(requestKey, 'requestKey', 256);
@@ -196,6 +245,14 @@ export class SqliteProjectHeadStore {
 
   close(): void {
     this.db.close();
+  }
+
+  #isPurged(projectId: string): boolean {
+    return (
+      this.db
+        .prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?')
+        .get(projectId) !== undefined
+    );
   }
 }
 
@@ -222,13 +279,7 @@ function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | 
   if (row === undefined) return undefined;
   const bundle: unknown = JSON.parse(row.bundle_json);
   if (validateBundle(bundle).length !== 0) throw new Error('Stored project bundle is invalid.');
-  if (
-    row.project_id !== projectId ||
-    typeof row.revision !== 'string' ||
-    row.revision.length === 0 ||
-    row.revision.length > 256 ||
-    !isWellFormedUnicode(row.revision)
-  ) {
+  if (row.project_id !== projectId || !isStoredRevision(row.revision)) {
     throw new Error('Stored project head identity is invalid.');
   }
   return {
@@ -236,6 +287,15 @@ function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | 
     revision: row.revision,
     bundle: bundle as ProjectDocumentBundle,
   };
+}
+
+function isStoredRevision(revision: unknown): revision is string {
+  return (
+    typeof revision === 'string' &&
+    revision.length > 0 &&
+    revision.length <= 256 &&
+    isWellFormedUnicode(revision)
+  );
 }
 
 function validateRequest(request: ProjectHeadCommitRequest): {

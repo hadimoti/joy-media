@@ -71,6 +71,8 @@ export interface ImportProjectPackageOptions {
   readonly title?: string;
   readonly now?: () => string;
   readonly createId?: () => string;
+  /** Allocate a fresh ID when the source ID is reserved in a native profile. */
+  readonly allocateNewId?: boolean;
   /** Persists verified originals into the application's private asset cache. */
   readonly assetWriter?: (asset: ImportedProjectAsset) => Promise<void>;
 }
@@ -162,10 +164,11 @@ export async function importProjectPackage(
   const title = requireTitle(options.title ?? pkg.source.title);
   const oldId = pkg.source.id;
   const requestedId = oldId.trim() || createProjectId('project');
-  const existing = getCatalogProject(storage, requestedId);
+  const existing = options.allocateNewId ? undefined : getCatalogProject(storage, requestedId);
   // Older portable files could carry free-form IDs. Give those imports an
   // editor-safe ID and remap their documents through the existing copy path.
   let id = isSafeJoyAgentRunOpaqueId(requestedId) ? requestedId : createProjectId('import');
+  if (options.allocateNewId) id = options.createId?.() ?? createProjectId('import');
   if (existing !== undefined) {
     const collision = options.collision ?? 'rename';
     if (collision === 'reject') throw new Error(`A project named “${requestedId}” already exists.`);

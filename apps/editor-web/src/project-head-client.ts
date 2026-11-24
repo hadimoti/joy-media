@@ -83,6 +83,20 @@ export interface ProjectHeadIpcBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
 }
 
+export async function inspectDesktopProjectHead(bridge: ProjectHeadIpcBridge, projectId: string) {
+  const value = await bridge.invoke('desktop.media.project.head.inspect', {
+    version: 1,
+    projectId,
+  });
+  if (isRecord(value) && value.version === 1 && value.projectId === projectId) {
+    if (value.kind === 'found' && isOpaqueString(value.revision, 256)) {
+      return { kind: 'found', revision: value.revision } as const;
+    }
+    if (value.kind === 'missing' || value.kind === 'purged') return { kind: value.kind };
+  }
+  throw new Error('Could not verify the saved revision.');
+}
+
 /** Uses the trusted preload bridge's already-unwrapped versioned project-head DTOs. */
 export function createDesktopProjectHeadTransport(
   bridge: ProjectHeadIpcBridge,

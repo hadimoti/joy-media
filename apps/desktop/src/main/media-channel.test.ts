@@ -141,7 +141,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(30);
+    expect(MEDIA_CHANNELS).toHaveLength(32);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -1322,6 +1322,47 @@ describe('desktop.media channels', () => {
     expect(stale).toEqual({
       ok: true,
       data: { version: 1, kind: 'stale', currentRevision: saved.data.receipt.resultingRevision },
+    });
+    const purge = reopened.handlers['desktop.media.project.head.purge'];
+    const inspect = reopened.handlers['desktop.media.project.head.inspect'];
+    expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        projectId: maxProjectId,
+        kind: 'found',
+        revision: saved.data.receipt.resultingRevision,
+      },
+    });
+    expect(purge({ version: 1, projectId: maxProjectId })).toMatchObject({ ok: false });
+    expect(purge({ version: 1, projectId: maxProjectId, expectedRevision: null })).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        projectId: maxProjectId,
+        kind: 'stale',
+        currentRevision: saved.data.receipt.resultingRevision,
+      },
+    });
+    expect(
+      purge({
+        version: 1,
+        projectId: maxProjectId,
+        expectedRevision: saved.data.receipt.resultingRevision,
+      }),
+    ).toEqual({
+      ok: true,
+      data: { version: 1, projectId: maxProjectId, kind: 'purged' },
+    });
+    expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
+      ok: true,
+      data: { version: 1, projectId: maxProjectId, kind: 'purged' },
+    });
+    expect(
+      reopened.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+    ).toEqual({
+      ok: true,
+      data: { version: 1, projectId: maxProjectId, kind: 'missing' },
     });
     reopened.db.close();
   });
