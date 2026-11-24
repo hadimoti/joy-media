@@ -9,6 +9,7 @@ const OPTIONS = new Set([
   '--non-interactive',
   '--request-id',
   '--diagnostics',
+  '--timeout-ms',
   '--input',
   '--expected-revision',
   '--dry-run',
@@ -115,6 +116,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'The input pipe did not finish in time.',
     retryable: true,
     remediation: 'Close the producer pipe after writing the complete plan.',
+  },
+  request_timeout: {
+    code: 'REQUEST_TIMEOUT',
+    message: 'The local request reached its time limit.',
+    retryable: true,
+    remediation: 'Inspect the project or output before resubmitting the same request.',
   },
   output_limit: {
     code: 'OUTPUT_LIMIT',
@@ -282,6 +289,7 @@ export async function runMachineCommand(
     controller.abort(failure('cancelled', signal === 'SIGTERM' ? 143 : 130));
   };
   cancelActiveRequest = cancel;
+  let deadline: NodeJS.Timeout | undefined;
   try {
     const help = command === 'help' || command === 'version';
     if (
@@ -327,6 +335,19 @@ export async function runMachineCommand(
     }
     if (commitRoute && values.apply !== true && values['dry-run'] !== true) {
       throw failure('approval_required', 1);
+    }
+    const limit = values['timeout-ms'];
+    if (limit !== undefined) {
+      const abortable = entry === 'render' || command === 'verify export' || values.input === '-';
+      if (
+        !abortable ||
+        typeof limit !== 'string' ||
+        !/^[1-9][0-9]{0,5}$/u.test(limit) ||
+        Number(limit) > 300_000
+      ) {
+        throw failure('usage');
+      }
+      deadline = setTimeout(() => controller.abort(failure('request_timeout', 1)), Number(limit));
     }
     let editPlan: unknown;
     if (typeof values.input === 'string') {
@@ -396,6 +417,7 @@ export async function runMachineCommand(
       error instanceof MachineFailure ? error : new MachineFailure(errorDetail(undefined, 1), 1),
     );
   } finally {
+    clearTimeout(deadline);
     if (cancelActiveRequest === cancel) cancelActiveRequest = undefined;
   }
 }

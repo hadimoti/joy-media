@@ -46,7 +46,9 @@ joy-media edit undo --input "reviewed plan.json" --project PROJECT --expected-re
 Save the prepare response or its `result` as the reviewed plan. `--input -`
 reads one bounded UTF-8 plan from a redirected pipe. A UTF-8 BOM is accepted.
 The producer must close its pipe within 30 seconds. Input cannot exceed 10
-KiB. The project and operation digest must match the reviewed plan. Dry run
+KiB. On redirected input and enabled render or verification routes, use
+`--timeout-ms` from 1 to 300,000 to bound the local request. A deadline before
+publication returns `REQUEST_TIMEOUT`. The project and operation digest must match the reviewed plan. Dry run
 checks a proposed apply without saving a revision. An apply or undo requires
 `--apply`. If a caller loses the response, the original approved plan
 and revision may be resubmitted for the exact receipt.

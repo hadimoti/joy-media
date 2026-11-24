@@ -274,6 +274,34 @@ describe('versioned machine interface at the normal process entry point', () => 
     },
   );
 
+  it('bounds an open plan pipe with a typed terminal deadline', async () => {
+    const result = await spawnCli(
+      sandbox,
+      [
+        'edit',
+        'apply',
+        '--project',
+        'synthetic',
+        '--input=-',
+        '--apply',
+        '--format=ndjson',
+        '--timeout-ms',
+        '50',
+      ],
+      { keepStdinOpen: true, timeoutMs: 4000 },
+    );
+    expect(result.code, result.stderr).toBe(1);
+    expect(result.stderr).toBe('');
+    const records = result.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    expect(records).toMatchObject([
+      { sequence: 1, type: 'started' },
+      { sequence: 2, type: 'failed', error: { code: 'REQUEST_TIMEOUT', retryable: true } },
+    ]);
+  });
+
   it('keeps the command exit code when the stdout reader closes the pipe', async () => {
     const result = await spawnCli(sandbox, ['operations', '--format=ndjson'], {
       closeStdoutImmediately: true,
