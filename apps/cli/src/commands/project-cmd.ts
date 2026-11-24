@@ -264,40 +264,44 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
       'utf8',
     )
     .digest('hex');
-  try {
-    const receipt = readSavedProjectOperationReceipt(databasePath, {
-      projectId: duplicatedProjectId,
-      requestKey,
-      expectedRevision: null,
-      policyDigest,
-      operationDigest,
-    });
-    if (receipt !== undefined) {
-      const response = duplicateResponse(
-        sourceProjectId,
-        expectedSourceRevision,
-        duplicatedProjectId,
-        title,
-        receipt.resultingRevision,
-        true,
-      );
-      if (json) emitJson(response);
-      else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
-      return 0;
+  const report = (resultingRevision: string, replayed: boolean): number => {
+    const response = duplicateResponse(
+      sourceProjectId,
+      expectedSourceRevision,
+      duplicatedProjectId,
+      title,
+      resultingRevision,
+      replayed,
+    );
+    if (json) emitJson(response);
+    else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+    return 0;
+  };
+  const readReplay = () => {
+    try {
+      return readSavedProjectOperationReceipt(databasePath, {
+        projectId: duplicatedProjectId,
+        requestKey,
+        expectedRevision: null,
+        policyDigest,
+        operationDigest,
+      });
+    } catch (error) {
+      if (error instanceof ProjectHeadRequestConflictError)
+        throw new CommandFailure(
+          'PROJECT_HEAD_REQUEST_CONFLICT',
+          'That idempotency key is already bound to a different project duplication request.',
+        );
+      if (error instanceof ProjectHeadRequestRetiredError)
+        throw new CommandFailure(
+          'PROJECT_HEAD_REQUEST_RETIRED',
+          'That duplication request was retired.',
+        );
+      throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
     }
-  } catch (error) {
-    if (error instanceof ProjectHeadRequestConflictError)
-      throw new CommandFailure(
-        'PROJECT_HEAD_REQUEST_CONFLICT',
-        'That idempotency key is already bound to a different project duplication request.',
-      );
-    if (error instanceof ProjectHeadRequestRetiredError)
-      throw new CommandFailure(
-        'PROJECT_HEAD_REQUEST_RETIRED',
-        'That duplication request was retired.',
-      );
-    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
-  }
+  };
+  const priorReceipt = readReplay();
+  if (priorReceipt !== undefined) return report(priorReceipt.resultingRevision, true);
 
   let sourceHead: ReturnType<typeof readSavedProjectHead>;
   try {
@@ -313,6 +317,9 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
     );
   }
   if (sourceHead === undefined) {
+    // Another caller may finish a duplicate before the source disappears.
+    const receipt = readReplay();
+    if (receipt !== undefined) return report(receipt.resultingRevision, true);
     if (hasLegacyProjectSnapshot(databasePath, sourceProjectId)) throw legacyDuplicateFailure();
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
   }
@@ -332,17 +339,7 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
       requestKey,
       title,
     });
-    const response = duplicateResponse(
-      sourceProjectId,
-      expectedSourceRevision,
-      duplicatedProjectId,
-      title,
-      result.receipt.resultingRevision,
-      result.replayed,
-    );
-    if (json) emitJson(response);
-    else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
-    return 0;
+    return report(result.receipt.resultingRevision, result.replayed);
   } catch (error) {
     if (error instanceof InvalidProjectHeadInputError)
       throw new CommandFailure(
