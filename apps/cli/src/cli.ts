@@ -1,4 +1,4 @@
-﻿/* global console, process */
+/* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
 import { handleAssetsCommand } from './commands/assets-cmd.js';
 import { handleOperationsCommand } from './commands/operations-cmd.js';
@@ -25,7 +25,11 @@ import { c, logError, printBanner, printJson, setMachineOutput } from './utils/l
 import { CLI_VERSION } from './version.js';
 export { CLI_VERSION } from './version.js';
 
+import { handleRenderEncodeCommand } from './commands/render-encode.js';
+
 export interface CliFlags {
+  replace?: boolean | undefined;
+  idempotencyKey?: string | undefined;
   project: string | undefined;
   apply: boolean;
   name: string | undefined;
@@ -76,6 +80,8 @@ export const CLI_OPTIONS = {
   json: { type: 'boolean' },
   project: { type: 'string', short: 'p' },
   apply: { type: 'boolean' },
+  replace: { type: 'boolean' },
+  'idempotency-key': { type: 'string' },
   name: { type: 'string', short: 'n' },
   provider: { type: 'string' },
   model: { type: 'string', short: 'm' },
@@ -208,8 +214,15 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   render: {
     summary: 'Headless batch render',
-    usage: 'joy-media render --project <id|file.json> [options]',
+    usage: 'joy-media render [plan|encode] --project <id|file.json> [options]',
+    subcommands: [
+      ['plan', 'Write the existing render manifest and no media (also the default)'],
+      ['encode', 'Encode and fully decode a local saved project as H.264/AAC MP4'],
+    ],
     options: [
+      ['--output <file.mp4>', 'Destination for render encode'],
+      ['--replace', 'Replace an existing regular output file during render encode'],
+      ['--idempotency-key <key>', 'Reuse the exact earlier verified render result'],
       ['--project, -p <id|file.json>', 'Project to render (required)'],
       ['--preset <mp4|webm|prores>', 'Output preset (default mp4)'],
       ['--out <dir>', 'Output directory (default ./renders)'],
@@ -404,6 +417,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
   return {
     project: str('project'),
     apply: v.apply === true,
+    replace: v.replace === true,
+    idempotencyKey: str('idempotency-key'),
     name: str('name'),
     provider: str('provider'),
     model: str('model'),
@@ -591,7 +606,9 @@ async function dispatch(argv: string[]): Promise<number> {
       case 'worker':
         return await handleWorkerCommand(subArgs, flags);
       case 'render':
-        return await handleRenderCommand(subArgs, flags);
+        if (subArgs[0] === 'encode')
+          return await handleRenderEncodeCommand(subArgs.slice(1), flags);
+        return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
       case 'qc':
         return await handleQcCommand(subArgs, flags);
       case 'benchmark':

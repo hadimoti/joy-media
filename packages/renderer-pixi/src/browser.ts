@@ -144,6 +144,8 @@ function createTextMeasurement(
 export interface BrowserPixiRendererOptions {
   /** Element to append the Pixi canvas to. If omitted, the canvas is detached. */
   readonly parent?: HTMLElement;
+  /** Use Pixi's interpreter for a renderer with a strict script policy. */
+  readonly cspSafe?: boolean;
   /** Initial canvas width in CSS pixels. The frame's viewport may resize it. */
   readonly width?: number;
   /** Initial canvas height in CSS pixels. The frame's viewport may resize it. */
@@ -309,6 +311,7 @@ export interface BrowserPixiRenderer {
 export async function createBrowserPixiRenderer(
   options: BrowserPixiRendererOptions = {},
 ): Promise<BrowserPixiRenderer> {
+  if (options.cspSafe === true) await import('pixi.js/unsafe-eval');
   await waitForCanvasTextFonts();
   const app = new Application();
   await app.init({

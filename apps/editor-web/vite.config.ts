@@ -172,6 +172,10 @@ export default defineConfig({
   build: {
     chunkSizeWarningLimit: CHUNK_BUDGET_KIB,
     rollupOptions: {
+      input: {
+        editor: fileURLToPath(new URL('./index.html', import.meta.url)),
+        headlessRender: fileURLToPath(new URL('./headless-render.html', import.meta.url)),
+      },
       output: {
         /**
          * Split stable vendor modules into separately-cached chunks (JOY-009):

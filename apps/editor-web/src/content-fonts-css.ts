@@ -1,0 +1,14 @@
+import '@fontsource-variable/inter/wght.css';
+import '@fontsource-variable/vazirmatn/wght.css';
+import '@fontsource/noto-sans-arabic/arabic-400.css';
+import '@fontsource/noto-sans-arabic/arabic-700.css';
+import '@fontsource/noto-sans-arabic/latin-400.css';
+import '@fontsource/noto-sans-arabic/latin-700.css';
+import '@fontsource/noto-sans-arabic/latin-ext-400.css';
+import '@fontsource/noto-sans-arabic/latin-ext-700.css';
+import '@fontsource/noto-naskh-arabic/arabic-400.css';
+import '@fontsource/noto-naskh-arabic/arabic-700.css';
+import '@fontsource/noto-naskh-arabic/latin-400.css';
+import '@fontsource/noto-naskh-arabic/latin-700.css';
+import '@fontsource/noto-naskh-arabic/latin-ext-400.css';
+import '@fontsource/noto-naskh-arabic/latin-ext-700.css';

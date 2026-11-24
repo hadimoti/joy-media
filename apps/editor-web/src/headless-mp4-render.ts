@@ -1,0 +1,295 @@
+import { renderOfflineAudio } from '@joy-media/audio-core/offline';
+import { evaluateAudioBusAtTime, evaluateAudioClipAtTime } from '@joy-media/evaluator';
+import { normalizePlaybackRate } from '@joy-media/project-schema';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { ALL_FORMATS, AudioSampleSink, BlobSource, Input, VideoSampleSink } from 'mediabunny';
+import { audioStateFromProject } from './timeline-presentation.js';
+import { prepareExportAudioChannels, selectExportAudioClips } from './export-audio.js';
+import { decodeExportAudioWindow } from './export-audio-window.js';
+import {
+  isExportDurationTimelineClip,
+  missingColorLutExportDependencies,
+} from './export-media-readiness.js';
+import { isExportPresetId, resolveExportSettings } from './export-presets.js';
+import { createIsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
+import { createOfflineAacTrack } from './offline-aac-track.js';
+import { detectOfflineMp4Capability, exportOfflineMp4 } from './offline-mp4-export.js';
+import { readTimelineElementKindMap, timelineElementKindForClip } from './timeline-element-kind.js';
+import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import type { ResolvedExportSettings } from './export-presets.js';
+
+interface HeadlessRenderInput {
+  readonly bundle: ProjectDocumentBundle;
+  readonly preset: string;
+  readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
+  readonly signal: AbortSignal;
+}
+
+const SECOND_US = 1_000_000;
+const MAX_SECONDS = 60;
+const MAX_PIXELS = 1920 * 1080;
+const DEFAULT_AUDIO_CONFIG = { gain: 1, pan: 0, mute: false, solo: false } as const;
+
+export async function renderHeadlessMp4({
+  bundle,
+  preset,
+  loadAsset,
+  signal,
+}: HeadlessRenderInput) {
+  const { timeline, visual } = bundle;
+  const root = visual.compositions[visual.rootCompositionId];
+  if (root === undefined) throw new Error('The saved composition is missing.');
+  if (!isExportPresetId(preset)) throw new Error('Unknown MP4 preset.');
+  if (root.width * root.height > MAX_PIXELS || root.width % 2 !== 0 || root.height % 2 !== 0)
+    throw new Error(
+      'The offscreen renderer requires even canvas dimensions up to 2,073,600 pixels.',
+    );
+  if (missingColorLutExportDependencies(visual).length > 0)
+    throw new Error('The project has a missing color LUT dependency.');
+  const settings = resolveExportSettings(preset, root);
+  const clips = flattenRootTimelineVideoClips(timeline);
+  const elementKinds = readTimelineElementKindMap(visual);
+  if (clips.some((clip) => timelineElementKindForClip(clip, elementKinds) === 'scene3d'))
+    throw new Error('This offscreen renderer cannot yet encode 3D scene objects.');
+  const contentEndUs = clips.reduce(
+    (end, clip) =>
+      isExportDurationTimelineClip(
+        timelineElementKindForClip(clip, elementKinds),
+        visual.assets[clip.assetId]?.kind,
+      )
+        ? Math.max(end, clip.startUs + clip.durationUs)
+        : end,
+    0,
+  );
+  const hasDocumentVisual =
+    Object.values(visual.visualObjects).some(
+      (object) =>
+        object.kind === 'text' ||
+        object.kind === 'shape' ||
+        object.kind === 'html-scene' ||
+        object.kind === 'image',
+    ) || Object.values(visual.captionDocuments).some((document) => document.segments.length > 0);
+  if (contentEndUs === 0 && !hasDocumentVisual)
+    throw new Error('The project has no playable media or visible objects.');
+  const durationUs = contentEndUs || root.durationUs;
+  if (durationUs <= 0 || durationUs > MAX_SECONDS * SECOND_US)
+    throw new Error('The offscreen renderer supports programs up to 60 seconds.');
+  const frameCount = Math.max(1, Math.round((durationUs / SECOND_US) * settings.frameRate));
+  const manifest = { ...settings, durationUs };
+  const capability = await detectOfflineMp4Capability({
+    width: settings.width,
+    height: settings.height,
+    frameRate: settings.frameRate,
+    bitrate: settings.videoBitrate,
+    needsAudio: true,
+    audioSampleRate: settings.audio.sampleRate,
+    audioChannels: settings.audio.channels,
+    audioBitrate: settings.audio.bitrate,
+  });
+  signal.throwIfAborted();
+  if (!capability.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
+
+  const assetLoader = (id: string) => loadAsset(id, signal);
+  const capture = createIsolatedCompositionCapture({
+    timelineProject: timeline,
+    visualProject: visual,
+    loadProjectAssetBlob: assetLoader,
+    cspSafe: true,
+  });
+  try {
+    const { snapshot, readiness } = capture.composition;
+    const ready = await readiness.check(snapshot, signal);
+    if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
+    const channelData = await mixAudio(bundle, clips, assetLoader, settings, durationUs, signal);
+    const canvas = await capture.paintFrame(0, signal);
+    const result = await exportOfflineMp4({
+      manifest,
+      frameCount,
+      canvas,
+      capability,
+      signal,
+      audio: createOfflineAacTrack({
+        channelData,
+        sampleRate: settings.audio.sampleRate,
+        durationUs,
+        bitrate: settings.audio.bitrate,
+      }),
+      paintFrame: async (index) => {
+        if (index > 0)
+          await capture.paintFrame(
+            Math.min(durationUs - 1, Math.floor((index * SECOND_US) / settings.frameRate)),
+            signal,
+          );
+      },
+    });
+    if (result.blob === undefined || result.blob.size === 0)
+      throw new Error('The encoder produced an empty artifact.');
+    const verification = await decodeCompleteMp4(result.blob, manifest, frameCount, signal);
+    return { blob: result.blob, verification };
+  } finally {
+    capture.release();
+  }
+}
+
+async function mixAudio(
+  { timeline, visual }: ProjectDocumentBundle,
+  clips: ReturnType<typeof flattenRootTimelineVideoClips>,
+  loadAsset: (id: string) => Promise<Blob | undefined>,
+  settings: ResolvedExportSettings,
+  durationUs: number,
+  signal: AbortSignal,
+): Promise<readonly Float32Array[]> {
+  const state = audioStateFromProject(visual);
+  const mutedClipIds = new Set(
+    Object.values(timeline.compositions).flatMap((composition) =>
+      composition.tracks
+        .filter((track) => track.muted === true)
+        .flatMap((track) => track.clips.map((clip) => clip.id)),
+    ),
+  );
+  const sampleRate = settings.audio.sampleRate;
+  const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
+  for (const clip of selectExportAudioClips(clips, visual.assets, state.clips)) {
+    signal.throwIfAborted();
+    if (clip.compositionPath.some((id) => mutedClipIds.has(id))) continue;
+    const config = state.clips[clip.id] ?? DEFAULT_AUDIO_CONFIG;
+    const id = state.clips[clip.id]?.sourceAssetId ?? clip.assetId;
+    const blob = await loadAsset(id);
+    if (blob === undefined) throw new Error('An authored audio source is missing.');
+    const timing = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
+    const decoded = await decodeExportAudioWindow({
+      blob,
+      clip: timing,
+      outputSampleRate: sampleRate,
+      label: visual.assets[id]?.displayName ?? id,
+      signal,
+    });
+    if (decoded === undefined) {
+      if (visual.assets[id]?.kind === 'video') continue;
+      throw new Error('An authored audio source could not be decoded.');
+    }
+    const channelData = prepareExportAudioChannels(
+      decoded.channels,
+      decoded.sampleRate,
+      sampleRate,
+      timing,
+      decoded.firstSample,
+    );
+    const samples = channelData[0];
+    if (samples === undefined) throw new Error('An authored audio source has no channels.');
+    inputs.push({
+      clipId: clip.id,
+      samples,
+      channelData,
+      startUs: clip.startUs,
+      config,
+      effects: state.effects
+        .filter((effect) => effect.targetId === clip.id)
+        .map((effect) => effect.effect),
+    });
+  }
+  return renderOfflineAudio(inputs, state.buses, {
+    sampleRate,
+    channels: 2,
+    startUs: 0,
+    endUs: durationUs,
+    automation: {
+      clipAt: (clipId, timeUs, fallback) => {
+        const config = visual.audio?.clips[clipId];
+        return config === undefined
+          ? fallback
+          : evaluateAudioClipAtTime(config, clipId, visual.propertyAnimations, {
+              compositionTimeUs: timeUs,
+              audioTimelineTimeUs: timeUs,
+            });
+      },
+      busAt: (busId, timeUs, fallback) => {
+        const bus = visual.audio?.buses.find((candidate) => candidate.id === busId);
+        return bus === undefined
+          ? fallback
+          : evaluateAudioBusAtTime(bus, visual.propertyAnimations, {
+              compositionTimeUs: timeUs,
+              audioTimelineTimeUs: timeUs,
+            });
+      },
+    },
+  }).channelData;
+}
+
+async function decodeCompleteMp4(
+  blob: Blob,
+  manifest: ResolvedExportSettings & { readonly durationUs: number },
+  frameCount: number,
+  signal: AbortSignal,
+) {
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(blob) });
+  try {
+    const [format, videos, audios, duration] = await Promise.all([
+      input.getFormat(),
+      input.getVideoTracks(),
+      input.getAudioTracks(),
+      input.computeDuration(),
+    ]);
+    const video = videos[0];
+    const audio = audios[0];
+    const durationUs = Math.round(duration * SECOND_US);
+    const toleranceUs = Math.ceil(SECOND_US / manifest.frameRate) + 25_000;
+    if (
+      format.name.toLowerCase() !== 'mp4' ||
+      videos.length !== 1 ||
+      audios.length !== 1 ||
+      video === undefined ||
+      audio === undefined ||
+      (await video.getCodec()) !== 'avc' ||
+      (await audio.getCodec()) !== 'aac' ||
+      (await video.getDisplayWidth()) !== manifest.width ||
+      (await video.getDisplayHeight()) !== manifest.height ||
+      (await audio.getSampleRate()) !== manifest.audio.sampleRate ||
+      (await audio.getNumberOfChannels()) !== manifest.audio.channels ||
+      Math.abs(durationUs - manifest.durationUs) > toleranceUs
+    )
+      throw new Error('Encoded MP4 streams did not match the planned output.');
+
+    let decodedFrames = 0;
+    for await (const frame of new VideoSampleSink(video).samples()) {
+      try {
+        signal.throwIfAborted();
+        if (Math.abs(frame.timestamp - decodedFrames / manifest.frameRate) > 0.002)
+          throw new Error('Decoded video cadence did not match the planned output.');
+        decodedFrames += 1;
+      } finally {
+        frame.close();
+      }
+    }
+    let decodedAudioFrames = 0;
+    for await (const sample of new AudioSampleSink(audio).samples()) {
+      try {
+        signal.throwIfAborted();
+        decodedAudioFrames += sample.numberOfFrames;
+      } finally {
+        sample.close();
+      }
+    }
+    if (
+      decodedFrames !== frameCount ||
+      Math.abs((decodedAudioFrames / manifest.audio.sampleRate) * SECOND_US - manifest.durationUs) >
+        toleranceUs
+    )
+      throw new Error('The complete decode did not match the planned stream lengths.');
+    return {
+      container: 'mp4' as const,
+      videoCodec: 'h264' as const,
+      audioCodec: 'aac' as const,
+      width: manifest.width,
+      height: manifest.height,
+      frameRate: manifest.frameRate,
+      durationUs,
+      decodedFrames,
+      decodedAudioFrames,
+      sampleRate: manifest.audio.sampleRate,
+      channels: manifest.audio.channels,
+    };
+  } finally {
+    input.dispose();
+  }
+}

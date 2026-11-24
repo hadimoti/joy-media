@@ -80,10 +80,12 @@ export interface IsolatedCompositionCaptureInput {
   readonly visualProject: JoyProjectV1;
   readonly timelineProject: SpikeProject;
   readonly loadProjectAssetBlob: ProjectAssetBlobLoader;
+  readonly cspSafe?: boolean;
 }
 
 export interface IsolatedCompositionCapture {
   readonly composition: Omit<CompositionObservationRequest, 'outputTimesUs'>;
+  readonly paintFrame: (timeUs: number, signal: AbortSignal) => Promise<HTMLCanvasElement>;
   readonly collectTextBoxes: (signal?: AbortSignal) => Promise<{
     readonly boxes: readonly TimelineQcTextBox[];
     readonly notMeasured: boolean;
@@ -179,39 +181,12 @@ export function createIsolatedCompositionCapture(
     renderer: {
       version: 'pixi-browser-v1',
       renderAndReadback: async (frame, request) => {
-        if (closed) throw new Error('Capture session is closed');
-        request.signal.throwIfAborted();
-        const { width, height } = frame.viewport;
-        const renderer = await (rendererPromise ??= createBrowserPixiRenderer({
-          width,
-          height,
-          resolution: 1,
-          resolveColorLut: colorLutResolver.resolveColorLut,
-        }));
-        assertOpen(request.signal);
-        const decodedVideos = await decodeFrameVideos(frame, request.outputTimeUs, request.signal);
-        assertOpen(request.signal);
-        const bitmaps = await capturePrivateBitmaps(
+        const { renderer, renderFrame } = await paintEvaluatedFrame(
+          frame,
           request.outputTimeUs,
-          width,
-          height,
           request.signal,
         );
-        assertOpen(request.signal);
-        for (const [id, bitmap] of decodedVideos.bitmaps) bitmaps.set(id, bitmap);
-        applyClipGradesToTransitionBitmaps(
-          visualProject,
-          activeTransition(visualProject, timelineProject, request.outputTimeUs),
-          request.outputTimeUs,
-          bitmaps,
-          colorLutResolver.resolveColorLut,
-        );
-        const renderFrame = withVideoFrameNodes(frame, decodedVideos.nodes);
-        for (const node of renderFrame.nodes) {
-          if (node.kind === 'video-frame' && !bitmaps.has(node.id))
-            throw new Error('Visible image frame could not be captured');
-        }
-        renderer.render(renderFrame, bitmaps);
+        const { width, height } = frame.viewport;
         const pixels = renderer.readPixels(width, height);
         if (pixels === undefined || pixels.width !== width || pixels.height !== height)
           throw new Error('Capture readback is unavailable');
@@ -242,6 +217,39 @@ export function createIsolatedCompositionCapture(
       },
     },
   };
+
+  async function paintEvaluatedFrame(frame: RenderFrameIR, timeUs: number, signal: AbortSignal) {
+    if (closed) throw new Error('Capture session is closed');
+    signal.throwIfAborted();
+    const { width, height } = frame.viewport;
+    const renderer = await (rendererPromise ??= createBrowserPixiRenderer({
+      width,
+      height,
+      resolution: 1,
+      cspSafe: input.cspSafe === true,
+      resolveColorLut: colorLutResolver.resolveColorLut,
+    }));
+    assertOpen(signal);
+    const decodedVideos = await decodeFrameVideos(frame, timeUs, signal);
+    assertOpen(signal);
+    const bitmaps = await capturePrivateBitmaps(timeUs, width, height, signal);
+    assertOpen(signal);
+    for (const [id, bitmap] of decodedVideos.bitmaps) bitmaps.set(id, bitmap);
+    applyClipGradesToTransitionBitmaps(
+      visualProject,
+      activeTransition(visualProject, timelineProject, timeUs),
+      timeUs,
+      bitmaps,
+      colorLutResolver.resolveColorLut,
+    );
+    const renderFrame = withVideoFrameNodes(frame, decodedVideos.nodes);
+    for (const node of renderFrame.nodes) {
+      if (node.kind === 'video-frame' && !bitmaps.has(node.id))
+        throw new Error('Visible image frame could not be captured');
+    }
+    renderer.render(renderFrame, bitmaps);
+    return { renderer, renderFrame };
+  }
 
   function buildFrame(timeUs: number, width: number, height: number): RenderFrameIR {
     const cameraId = visualProject.compositions[visualProject.rootCompositionId]?.activeCameraId;
@@ -790,6 +798,11 @@ export function createIsolatedCompositionCapture(
       }
       const collected = collectTextLayoutBounds(candidates, frameMeasurements, boxCap);
       return (textBoxesCache = { boxes: collected.boxes, notMeasured: collected.notMeasured });
+    },
+    async paintFrame(timeUs, signal) {
+      const frame = await composition.evaluator.evaluate(composition.snapshot, timeUs, signal);
+      const { renderer } = await paintEvaluatedFrame(frame, timeUs, signal);
+      return renderer.canvas;
     },
     release() {
       if (closed) return;

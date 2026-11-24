@@ -46,6 +46,10 @@ const inlinedPreload = preloadSource.replace(
 );
 
 await mkdir(distPreloadDir, { recursive: true });
+await copyFile(
+  resolve(srcPreloadDir, 'headless-render.cjs'),
+  resolve(distPreloadDir, 'headless-render.cjs'),
+);
 await writeFile(resolve(distPreloadDir, 'preload.cjs'), inlinedPreload, 'utf8');
 await writeFile(
   resolve(distPreloadDir, 'ipc-channels.cjs'),

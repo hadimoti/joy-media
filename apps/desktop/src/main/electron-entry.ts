@@ -29,6 +29,7 @@ import { parseProjectDeepLink } from '../deep-link.js';
 import { createFileRegistry } from './file-registry.js';
 import { createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
+import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
 import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
 import { createIpcHandlers, dispatchIpcRequest } from './ipc-handlers.js';
 import { createStorageFlushController } from './storage-flush.js';
@@ -218,7 +219,13 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-if (!app.requestSingleInstanceLock()) {
+const renderArgument = process.argv.find((arg) => arg.startsWith(HEADLESS_RENDER_ARGUMENT));
+if (renderArgument !== undefined) {
+  startHeadlessRender(
+    renderArgument.slice(HEADLESS_RENDER_ARGUMENT.length),
+    join(__dirname, '..', '..', 'renderer'),
+  );
+} else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let mainWindow: BrowserWindow | undefined;
