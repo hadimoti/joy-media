@@ -7957,6 +7957,15 @@ label {
   width: 100%;
   overflow: hidden;
 }
+.asset-card-media-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.3rem 0.45rem;
+  color: var(--joy-text-secondary);
+  font-size: 0.72rem;
+}
 .asset-card-actions {
   position: absolute;
   top: 0;

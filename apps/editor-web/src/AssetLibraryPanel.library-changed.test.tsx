@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ASSET_LIBRARY_CHANGED_EVENT, AssetLibraryPanel } from './AssetLibraryPanel.js';
+import { libraryMediaSourceKey, missingLibraryMediaCache } from './missing-library-media-cache.js';
+import type { BrowserAsset } from './control-plane-client.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -15,7 +17,7 @@ const storage = {
 };
 
 const CATALOG_CHANNEL = 'desktop.asset-library.get-catalog';
-const LIBRARY_IMAGE = {
+const LIBRARY_IMAGE: BrowserAsset = {
   id: 'joylib-image-panel-retry',
   projectId: 'project-1',
   kind: 'image',
@@ -35,8 +37,14 @@ let restoreBridge: (() => void) | undefined;
 /** A desktop bridge whose catalog is empty. The returned mock counts the catalog reads. */
 function installCatalogBridge(assets: readonly unknown[] = []) {
   const priorBridge = Object.getOwnPropertyDescriptor(window, 'joyDesktop');
+  let currentAssets = assets;
+  let currentRoot = 'C:/library';
   const invoke = vi.fn(async (channel: string) =>
-    channel === CATALOG_CHANNEL ? { assets } : undefined,
+    channel === CATALOG_CHANNEL
+      ? { assets: currentAssets }
+      : channel === 'desktop.asset-library.get-settings'
+        ? { directory: currentRoot }
+        : undefined,
   );
   const bridge = {
     channels: [],
@@ -54,11 +62,19 @@ function installCatalogBridge(assets: readonly unknown[] = []) {
     else Object.defineProperty(window, 'joyDesktop', priorBridge);
     restoreBridge = undefined;
   };
-  return invoke;
+  return {
+    invoke,
+    setAssets: (next: readonly unknown[]) => {
+      currentAssets = next;
+    },
+    setRoot: (next: string) => {
+      currentRoot = next;
+    },
+  };
 }
 
-function catalogReads(invoke: ReturnType<typeof installCatalogBridge>): number {
-  return invoke.mock.calls.filter(([channel]) => channel === CATALOG_CHANNEL).length;
+function catalogReads(bridge: ReturnType<typeof installCatalogBridge>): number {
+  return bridge.invoke.mock.calls.filter(([channel]) => channel === CATALOG_CHANNEL).length;
 }
 
 async function flush(): Promise<void> {
@@ -93,31 +109,33 @@ describe('AssetLibraryPanel reloads after the library changes outside it (defect
     root = undefined;
     container = undefined;
     restoreBridge?.();
+    missingLibraryMediaCache.clearAll();
+    vi.useRealTimers();
   });
 
   it('reloads the catalog when the editor announces a library change', async () => {
-    const invoke = installCatalogBridge();
+    const bridge = installCatalogBridge();
     mountRoot();
     await renderPanel();
-    const readsAtMount = catalogReads(invoke);
+    const readsAtMount = catalogReads(bridge);
     await announceLibraryChange();
-    expect(catalogReads(invoke)).toBe(readsAtMount + 1);
+    expect(catalogReads(bridge)).toBe(readsAtMount + 1);
   });
 
   it('stops listening once the panel is gone', async () => {
-    const invoke = installCatalogBridge();
+    const bridge = installCatalogBridge();
     mountRoot();
     await renderPanel();
     act(() => root?.unmount());
     root = undefined;
-    const readsBeforeAnnouncement = catalogReads(invoke);
+    const readsBeforeAnnouncement = catalogReads(bridge);
     await announceLibraryChange();
-    expect(catalogReads(invoke)).toBe(readsBeforeAnnouncement);
+    expect(catalogReads(bridge)).toBe(readsBeforeAnnouncement);
   });
 
-  it('retries an exhausted library card immediately after a library-change event', async () => {
+  it('keeps an unavailable card through unrelated reloads and exposes explicit retry', async () => {
     vi.useFakeTimers();
-    installCatalogBridge([LIBRARY_IMAGE]);
+    const bridge = installCatalogBridge([LIBRARY_IMAGE]);
     mountRoot();
     await renderPanel();
     await act(async () => {
@@ -139,8 +157,91 @@ describe('AssetLibraryPanel reloads after the library changes outside it (defect
     expect(lastImage).not.toBeNull();
     await act(async () => lastImage?.dispatchEvent(new Event('error')));
     expect(container?.querySelector('img')).toBeNull();
+    expect(container?.textContent).toContain('File unavailable');
+    expect(
+      missingLibraryMediaCache.get(libraryMediaSourceKey(LIBRARY_IMAGE, 'C:/library'))?.attempts,
+    ).toBe(4);
 
     await announceLibraryChange();
+    expect(container?.querySelector('img')).toBeNull();
+    expect(container?.textContent).toContain('File unavailable');
+
+    act(() => root?.unmount());
+    root = undefined;
+    mountRoot();
+    await renderPanel();
+    expect(
+      missingLibraryMediaCache.get(libraryMediaSourceKey(LIBRARY_IMAGE, 'C:/library'))?.attempts,
+    ).toBe(4);
+    expect(container?.querySelector('img')).toBeNull();
+    expect(container?.textContent).toContain('File unavailable');
+
+    const retry = [...(container?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent === 'Retry',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry?.click());
     expect(container?.querySelector('[data-source="library"] img')).not.toBeNull();
+  });
+
+  it('retries a cached missing source when the configured library root reconnects elsewhere', async () => {
+    vi.useFakeTimers();
+    const bridge = installCatalogBridge([LIBRARY_IMAGE]);
+    mountRoot();
+    await renderPanel();
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    const originalLibraryUrl = container?.querySelector<HTMLImageElement>('img')?.src;
+    for (const delay of [500, 1_500, 4_000, 0]) {
+      const image = container?.querySelector<HTMLImageElement>('img');
+      expect(image).not.toBeNull();
+      await act(async () => image?.dispatchEvent(new Event('error')));
+      if (delay > 0) await act(async () => vi.advanceTimersByTimeAsync(delay));
+    }
+    expect(container?.textContent).toContain('File unavailable');
+
+    bridge.setRoot('E:/reconnected-library');
+    await announceLibraryChange();
+    const reconnectedUrl = container?.querySelector<HTMLImageElement>(
+      '[data-source="library"] img',
+    )?.src;
+    expect(reconnectedUrl).toBeDefined();
+    expect(reconnectedUrl).not.toBe(originalLibraryUrl);
+    expect(reconnectedUrl).not.toContain('reconnected-library');
+
+    const urlBeforeReplacement = reconnectedUrl;
+    const imageAfterReconnect = container?.querySelector<HTMLImageElement>('img');
+    await act(async () => imageAfterReconnect?.dispatchEvent(new Event('error')));
+    bridge.setAssets([
+      {
+        ...LIBRARY_IMAGE,
+        id: 'joylib-replaced-image',
+        sha256: 'b'.repeat(64),
+        bytes: 101,
+        relativePath: 'images/joylib-replaced-image',
+      },
+    ]);
+    await announceLibraryChange();
+    const replacementUrl = container?.querySelector<HTMLImageElement>(
+      '[data-source="library"] img',
+    )?.src;
+    expect(replacementUrl).toBeDefined();
+    expect(replacementUrl).not.toBe(urlBeforeReplacement);
+  });
+
+  it('keeps the short automatic retry when a missing file arrives shortly afterward', async () => {
+    vi.useFakeTimers();
+    installCatalogBridge([LIBRARY_IMAGE]);
+    mountRoot();
+    await renderPanel();
+    await act(async () => vi.runOnlyPendingTimersAsync());
+    const missingImage = container?.querySelector<HTMLImageElement>('img');
+    expect(missingImage).not.toBeNull();
+    await act(async () => missingImage?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const restoredImage = container?.querySelector<HTMLImageElement>('img');
+    expect(restoredImage).not.toBeNull();
+    await act(async () => restoredImage?.dispatchEvent(new Event('load')));
+    expect(container?.textContent).not.toContain('File unavailable');
+    expect(container?.textContent).not.toContain('Checking the asset library');
   });
 });

@@ -39,8 +39,18 @@ export async function resolveAssetThumb(options: {
   readonly resolver: AuthorizedDerivativeResolver;
   readonly originalCache: OpfsOriginalAssetCache;
   readonly libraryUrl?: (relativePath: string) => string;
+  /** Skip only the desktop-library fallback while still checking derivatives and OPFS. */
+  readonly skipLibraryFallback?: boolean;
 }): Promise<AssetThumbResult> {
-  const { asset, derivatives, projectId, resolver, originalCache, libraryUrl } = options;
+  const {
+    asset,
+    derivatives,
+    projectId,
+    resolver,
+    originalCache,
+    libraryUrl,
+    skipLibraryFallback = false,
+  } = options;
 
   // Audio artwork is useful for browsing but cannot serve as the sound source.
   const derivative = preferredDerivative(
@@ -87,6 +97,8 @@ export async function resolveAssetThumb(options: {
   } catch {
     /* fall through */
   }
+
+  if (skipLibraryFallback) return { source: 'none', revoke: () => undefined };
 
   const relativePath = asset.relativePath;
   if (libraryUrl !== undefined && typeof relativePath === 'string' && relativePath.length > 0) {

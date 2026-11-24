@@ -2,9 +2,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const panelSource = readFileSync(new URL('./AssetLibraryPanel.tsx', import.meta.url), 'utf8');
+const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8');
 const iconSource = readFileSync(new URL('./asset-library-icons.ts', import.meta.url), 'utf8');
 
 describe('AssetLibraryPanel successful import contract', () => {
+  it('refreshes mounted media panels after the settings dialog changes the library directory', () => {
+    expect(appSource).toContain('onDirectoryChanged={notifyAssetLibraryChanged}');
+    expect(appSource).toContain(
+      '() => window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT))',
+    );
+  });
+
   it('uses the writer-gated panel storage rather than raw browser localStorage', () => {
     expect(panelSource).toContain('readonly storage: AssetLibraryStorage;');
     expect(panelSource).not.toContain('window.localStorage');

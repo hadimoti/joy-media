@@ -54,6 +54,7 @@ import {
 import {
   isDesktopHost,
   getDesktopAssetLibraryCatalog,
+  getDesktopAssetLibrarySettings,
   resolveDesktopAssetUrl,
 } from './desktop-client.js';
 import { PanelShell, type PanelTabSpec } from './PanelShell.js';
@@ -62,6 +63,11 @@ import { panelTabIconUrl } from './panel-tab-icons.js';
 import { AgentPreviewBadge } from './AgentPreviewBadge.js';
 import { MissingMediaSection } from './MissingMediaSection.js';
 import type { MissingMediaHost } from './missing-media-host.js';
+import {
+  libraryMediaSourceKey,
+  MAX_MISSING_LIBRARY_MEDIA_ATTEMPTS,
+  missingLibraryMediaCache,
+} from './missing-library-media-cache.js';
 import { ASSET_CATEGORY_ICONS, assetCollectionIconUrl } from './asset-library-icons.js';
 import { beginEditorPointerDrag } from './editor-pointer-dnd.js';
 import {
@@ -203,6 +209,7 @@ export function AssetLibraryPanel({
   const refreshSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const [mediaRetryKey, setMediaRetryKey] = useState(0);
+  const [libraryRoot, setLibraryRoot] = useState('');
   const initialUiPreferences = useRef(loadEditorUiPreferences(storage));
   const [items, setItems] = useState<readonly AssetLibraryItem[]>([]);
   const [selectedAssetIds, setSelectedAssetIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -263,54 +270,61 @@ export function AssetLibraryPanel({
     setPreview(undefined);
     setAudioPreviewPlaying(false);
   }, [pendingPreviewOwner]);
-  const refresh = useCallback(async () => {
-    const requestId = ++refreshSeqRef.current;
-    setMediaRetryKey((current) => current + 1);
-    if (!isDesktopHost()) {
-      setItems([]);
-      setStatus('The asset library needs the JOY Media desktop app.');
-      return;
-    }
-    try {
-      const catalog = await getDesktopAssetLibraryCatalog();
-      const assets = catalog.assets as readonly BrowserAsset[];
-      if (requestId !== refreshSeqRef.current) return;
-      // Render catalog metadata immediately. Derivatives only improve add-to-
-      // timeline behavior and must not make the libraries appear empty while
-      // their requests settle.
-      setItems(assets.map((asset) => ({ asset, derivatives: [] })));
-      setStatus(undefined);
-      // The empty library shows its drop zone, which is the one way in. The
-      // import drawer does not open on its own: one empty state, one message.
-
-      void Promise.all(
-        assets.map(async (asset) => {
-          try {
-            return [
-              asset.id,
-              await client.derivatives(asset.projectId || projectId, asset.id),
-            ] as const;
-          } catch {
-            return [asset.id, [] as readonly BrowserDerivative[]] as const;
-          }
-        }),
-      ).then((derivatives) => {
+  const refresh = useCallback(
+    async (retryMedia = false) => {
+      const requestId = ++refreshSeqRef.current;
+      if (retryMedia) setMediaRetryKey((current) => current + 1);
+      if (!isDesktopHost()) {
+        setItems([]);
+        setStatus('The asset library needs the JOY Media desktop app.');
+        return;
+      }
+      try {
+        const [catalog, librarySettings] = await Promise.all([
+          getDesktopAssetLibraryCatalog(),
+          getDesktopAssetLibrarySettings().catch(() => undefined),
+        ]);
+        const assets = catalog.assets as readonly BrowserAsset[];
         if (requestId !== refreshSeqRef.current) return;
-        const byAsset = new Map(derivatives);
-        setItems((current) =>
-          current.map((item) => ({
-            ...item,
-            derivatives: byAsset.get(item.asset.id) ?? item.derivatives,
-          })),
-        );
-      });
-    } catch (error) {
-      if (requestId !== refreshSeqRef.current) return;
-      const detail = message(error);
-      setItems([]);
-      setStatus(`Failed to load media catalog: ${detail}`);
-    }
-  }, [client, projectId]);
+        setLibraryRoot(librarySettings?.directory ?? '');
+        // Render catalog metadata immediately. Derivatives only improve add-to-
+        // timeline behavior and must not make the libraries appear empty while
+        // their requests settle.
+        setItems(assets.map((asset) => ({ asset, derivatives: [] })));
+        setStatus(undefined);
+        // The empty library shows its drop zone, which is the one way in. The
+        // import drawer does not open on its own: one empty state, one message.
+
+        void Promise.all(
+          assets.map(async (asset) => {
+            try {
+              return [
+                asset.id,
+                await client.derivatives(asset.projectId || projectId, asset.id),
+              ] as const;
+            } catch {
+              return [asset.id, [] as readonly BrowserDerivative[]] as const;
+            }
+          }),
+        ).then((derivatives) => {
+          if (requestId !== refreshSeqRef.current) return;
+          const byAsset = new Map(derivatives);
+          setItems((current) =>
+            current.map((item) => ({
+              ...item,
+              derivatives: byAsset.get(item.asset.id) ?? item.derivatives,
+            })),
+          );
+        });
+      } catch (error) {
+        if (requestId !== refreshSeqRef.current) return;
+        const detail = message(error);
+        setItems([]);
+        setStatus(`Failed to load media catalog: ${detail}`);
+      }
+    },
+    [client, projectId],
+  );
 
   useEffect(() => {
     void refresh();
@@ -456,7 +470,7 @@ export function AssetLibraryPanel({
       if (files.length === 0) return;
       if (onImportFiles !== undefined) {
         void Promise.resolve(onImportFiles(files))
-          .then(refresh)
+          .then(() => refresh())
           .catch((error: unknown) => {
             setStatus(`Media import failed: ${message(error)}`);
           });
@@ -860,7 +874,7 @@ export function AssetLibraryPanel({
           <button
             type="button"
             className="icon-button asset-refresh"
-            onClick={() => void refresh()}
+            onClick={() => void refresh(true)}
             aria-label="Refresh assets"
             title="Refresh assets"
           >
@@ -1333,6 +1347,7 @@ export function AssetLibraryPanel({
                           projectId={projectId}
                           resolverPromise={resolver}
                           originalCachePromise={originalAssetCache}
+                          libraryRoot={libraryRoot}
                           retryKey={mediaRetryKey}
                           audioPlaying={audioPreviewPlaying && preview?.derivativeId === asset.id}
                           {...(asset.kind === 'video' || asset.kind === 'audio'
@@ -1501,6 +1516,7 @@ export function AssetCardMedia({
   projectId,
   resolverPromise,
   originalCachePromise,
+  libraryRoot = '',
   onOpenDerivative,
   audioPlaying = false,
   retryKey = 0,
@@ -1510,9 +1526,11 @@ export function AssetCardMedia({
   readonly projectId: string;
   readonly resolverPromise: Promise<AuthorizedDerivativeResolver>;
   readonly originalCachePromise: Promise<OpfsOriginalAssetCache>;
+  /** In-memory source identity only; never rendered or persisted. */
+  readonly libraryRoot?: string;
   readonly onOpenDerivative?: () => void;
   readonly audioPlaying?: boolean;
-  /** Incremented by the panel on explicit refresh or a library-change event. */
+  /** Incremented by explicit refresh only. */
   readonly retryKey?: number;
 }) {
   const mediaRef = useRef<HTMLButtonElement | null>(null);
@@ -1521,9 +1539,20 @@ export function AssetCardMedia({
   const [mimeType, setMimeType] = useState<string | undefined>(undefined);
   const [source, setSource] = useState<AssetThumbSource>('none');
   const [loading, setLoading] = useState(false);
-  const [libraryReadFailed, setLibraryReadFailed] = useState(false);
-  const [automaticRetryCount, setAutomaticRetryCount] = useState(0);
   const [retryNonce, setRetryNonce] = useState(0);
+  const [, setFailureVersion] = useState(0);
+  const sourceKey = libraryMediaSourceKey(asset, libraryRoot);
+  const derivativeKey = derivatives
+    .map((item) => `${item.id}:${item.sha256}:${item.availability}:${item.verifiedAt}`)
+    .join('|');
+  const requestRef = useRef({ asset, derivatives, projectId });
+  requestRef.current = { asset, derivatives, projectId };
+  const previousRetryKey = useRef(retryKey);
+  const libraryAttemptId = useRef<number | undefined>(undefined);
+  const failure = missingLibraryMediaCache.get(sourceKey);
+  const failureAttempts = failure?.attempts;
+  const failureDeadline = failure?.nextRetryAt;
+  const maxAutomaticAttempts = MAX_MISSING_LIBRARY_MEDIA_ATTEMPTS;
 
   useEffect(() => {
     if (asset.kind === 'audio') return;
@@ -1546,7 +1575,12 @@ export function AssetCardMedia({
   }, [asset.kind]);
 
   useEffect(() => {
-    if (!nearViewport || asset.kind === 'audio') return;
+    if (!nearViewport || requestRef.current.asset.kind === 'audio') return;
+    const tryLibrary = missingLibraryMediaCache.canTryLibrary(sourceKey);
+    libraryAttemptId.current =
+      tryLibrary && isDesktopHost()
+        ? missingLibraryMediaCache.beginLibraryAttempt(sourceKey)
+        : undefined;
     // The wrapper stays mounted; the img/video inside it is looked up at cleanup.
     const container = mediaRef.current;
     let cancelled = false;
@@ -1558,13 +1592,20 @@ export function AssetCardMedia({
     setSource('none');
     void (async () => {
       const [resolver, originalCache] = await Promise.all([resolverPromise, originalCachePromise]);
+      const request = requestRef.current;
       const result = await resolveAssetThumb({
-        asset,
-        derivatives,
-        projectId,
+        asset: request.asset,
+        derivatives: request.derivatives,
+        projectId: request.projectId,
         resolver,
         originalCache,
-        ...(isDesktopHost() ? { libraryUrl: resolveDesktopAssetUrl } : {}),
+        skipLibraryFallback: !tryLibrary,
+        ...(isDesktopHost()
+          ? {
+              libraryUrl: (relativePath) =>
+                `${resolveDesktopAssetUrl(relativePath)}?v=${encodeURIComponent(missingLibraryMediaCache.urlVersion(sourceKey))}`,
+            }
+          : {}),
       });
       if (cancelled) {
         result.revoke();
@@ -1576,7 +1617,10 @@ export function AssetCardMedia({
       setMimeType(result.mimeType);
       setSource(result.source);
       setLoading(false);
-      setLibraryReadFailed(false);
+      if (result.source === 'opfs' || result.source === 'derivative') {
+        missingLibraryMediaCache.clear(sourceKey);
+        setFailureVersion((version) => version + 1);
+      }
     })().catch(() => {
       if (!cancelled) {
         setUrl(undefined);
@@ -1591,35 +1635,25 @@ export function AssetCardMedia({
       if (activeUrl !== undefined) releaseMediaObjectUrl(media, activeUrl, revoke);
       else revoke();
     };
-  }, [
-    asset,
-    derivatives,
-    projectId,
-    resolverPromise,
-    originalCachePromise,
-    nearViewport,
-    retryKey,
-    retryNonce,
-  ]);
+  }, [sourceKey, derivativeKey, resolverPromise, originalCachePromise, nearViewport, retryNonce]);
 
-  // A missing file may appear shortly after the catalog record (copy, restore,
-  // or external import). Retry locally with a small bounded schedule. A panel
-  // refresh/library-change increments retryKey and bypasses the delay.
+  // Catalog reloads do not retry an unchanged missing source. New asset/root
+  // identities naturally miss this cache; automatic retries cover late copies.
   useEffect(() => {
-    if (!libraryReadFailed || automaticRetryCount >= 3) return undefined;
-    const retryDelaysMs = [500, 1_500, 4_000] as const;
-    const timer = setTimeout(() => {
-      setLibraryReadFailed(false);
-      setAutomaticRetryCount((count) => count + 1);
-      setRetryNonce((nonce) => nonce + 1);
-    }, retryDelaysMs[automaticRetryCount]);
+    if (failureAttempts === undefined || failureAttempts >= maxAutomaticAttempts) return undefined;
+    const remaining = Math.max(0, (failureDeadline ?? 0) - Date.now());
+    const timer = setTimeout(() => setRetryNonce((nonce) => nonce + 1), remaining);
     return () => clearTimeout(timer);
-  }, [automaticRetryCount, libraryReadFailed]);
+  }, [failureAttempts, failureDeadline, maxAutomaticAttempts, sourceKey]);
 
   useEffect(() => {
-    setLibraryReadFailed(false);
-    setAutomaticRetryCount(0);
-  }, [retryKey]);
+    if (previousRetryKey.current === retryKey) return;
+    previousRetryKey.current = retryKey;
+    missingLibraryMediaCache.clear(sourceKey);
+    missingLibraryMediaCache.bumpUrlVersion(sourceKey);
+    setFailureVersion((version) => version + 1);
+    setRetryNonce((nonce) => nonce + 1);
+  }, [retryKey, sourceKey]);
 
   const interactive = onOpenDerivative !== undefined;
   const previewLabel = audioPlaying
@@ -1629,39 +1663,80 @@ export function AssetCardMedia({
     if (source !== 'library') return;
     setUrl(undefined);
     setSource('none');
-    setLibraryReadFailed(true);
+    missingLibraryMediaCache.recordFailure(sourceKey, libraryAttemptId.current);
+    setFailureVersion((version) => version + 1);
+  };
+  const handleMediaLoaded = () => {
+    if (source !== 'library') return;
+    missingLibraryMediaCache.clear(sourceKey);
+    setFailureVersion((version) => version + 1);
   };
 
   return (
-    <button
-      ref={mediaRef}
-      type="button"
-      className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}`}
-      aria-label={interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`}
-      disabled={!interactive}
-      onClick={() => onOpenDerivative?.()}
-      data-source={source}
-    >
-      {asset.kind === 'audio' ? (
-        <span className={`asset-audio-bars${audioPlaying ? ' is-playing' : ''}`} aria-hidden>
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-          <span />
-        </span>
-      ) : url !== undefined && mimeType?.startsWith('video/') ? (
-        <video src={url} muted playsInline preload="metadata" onError={handleMediaError} />
-      ) : url !== undefined && mimeType?.startsWith('image/') ? (
-        <img src={url} alt="" loading="lazy" decoding="async" onError={handleMediaError} />
-      ) : (
-        <span className="asset-card-placeholder" aria-hidden>
-          {asset.kind === 'video' ? <PlayIcon /> : <ImageIcon />}
+    <>
+      <button
+        ref={mediaRef}
+        type="button"
+        className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}`}
+        aria-label={interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`}
+        disabled={!interactive}
+        onClick={() => onOpenDerivative?.()}
+        data-source={source}
+      >
+        {asset.kind === 'audio' ? (
+          <span className={`asset-audio-bars${audioPlaying ? ' is-playing' : ''}`} aria-hidden>
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+          </span>
+        ) : url !== undefined && mimeType?.startsWith('video/') ? (
+          <video
+            src={url}
+            muted
+            playsInline
+            preload="metadata"
+            onError={handleMediaError}
+            onLoadedData={handleMediaLoaded}
+          />
+        ) : url !== undefined && mimeType?.startsWith('image/') ? (
+          <img
+            src={url}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={handleMediaError}
+            onLoad={handleMediaLoaded}
+          />
+        ) : (
+          <span className="asset-card-placeholder" aria-hidden>
+            {asset.kind === 'video' ? <PlayIcon /> : <ImageIcon />}
+          </span>
+        )}
+      </button>
+      {asset.kind !== 'audio' && failure !== undefined && (
+        <span className="asset-card-media-status" role="status">
+          {failure.attempts >= maxAutomaticAttempts
+            ? 'File unavailable. Check whether the asset library folder or drive is connected.'
+            : 'Checking the asset library…'}
+          <button
+            type="button"
+            aria-label={`Retry ${asset.displayName}`}
+            onClick={() => {
+              missingLibraryMediaCache.clear(sourceKey);
+              missingLibraryMediaCache.bumpUrlVersion(sourceKey);
+              setFailureVersion((version) => version + 1);
+              setRetryNonce((nonce) => nonce + 1);
+            }}
+          >
+            Retry
+          </button>
         </span>
       )}
-    </button>
+    </>
   );
 }
 

@@ -3,7 +3,8 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssetCardMedia } from './AssetLibraryPanel.js';
-import type { BrowserAsset } from './control-plane-client.js';
+import { libraryMediaSourceKey, missingLibraryMediaCache } from './missing-library-media-cache.js';
+import type { BrowserAsset, BrowserDerivative } from './control-plane-client.js';
 import type { AuthorizedDerivativeResolver } from './asset-resolver.js';
 import type { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
 import type { DesktopJoyBridge } from './desktop-client.js';
@@ -56,6 +57,8 @@ async function mountAssetCardMedia(
   media = asset,
   onOpenDerivative?: () => void,
   retryKey = 0,
+  localCache = originalCache,
+  libraryRoot = '',
 ): Promise<void> {
   container = document.createElement('div');
   document.body.append(container);
@@ -68,7 +71,8 @@ async function mountAssetCardMedia(
         derivatives={[]}
         projectId="project-1"
         resolverPromise={Promise.resolve(resolver)}
-        originalCachePromise={Promise.resolve(originalCache)}
+        originalCachePromise={Promise.resolve(localCache)}
+        libraryRoot={libraryRoot}
         retryKey={retryKey}
         {...(onOpenDerivative === undefined ? {} : { onOpenDerivative })}
       />,
@@ -85,10 +89,111 @@ afterEach(async () => {
   container = undefined;
   restoreBridge?.();
   restoreBridge = undefined;
+  missingLibraryMediaCache.clearAll();
   vi.unstubAllGlobals();
 });
 
 describe('AssetCardMedia library preview', () => {
+  it('still checks OPFS after a cached library miss', async () => {
+    setBridge({ channels: [], invoke: async () => undefined });
+    await mountAssetCardMedia();
+    const image = container?.querySelector<HTMLImageElement>('img');
+    await act(async () => image?.dispatchEvent(new Event('error')));
+    await act(async () => root?.unmount());
+    container?.remove();
+    root = undefined;
+    container = undefined;
+
+    const get = vi.fn(async () => new Blob(['cached image'], { type: 'image/png' }));
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:opfs-original'),
+      revokeObjectURL: vi.fn(),
+    });
+    await mountAssetCardMedia(asset, undefined, 0, { get } as unknown as OpfsOriginalAssetCache);
+    expect(get).toHaveBeenCalledOnce();
+    expect(document.querySelector('[data-source="opfs"]')).not.toBeNull();
+  });
+
+  it('counts one failure for two cards sharing the same backing source attempt', async () => {
+    setBridge({ channels: [], invoke: async () => undefined });
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+      root?.render(
+        <>
+          <AssetCardMedia
+            asset={asset}
+            derivatives={[]}
+            projectId="project-1"
+            resolverPromise={Promise.resolve(resolver)}
+            originalCachePromise={Promise.resolve(originalCache)}
+          />
+          <AssetCardMedia
+            asset={asset}
+            derivatives={[]}
+            projectId="project-1"
+            resolverPromise={Promise.resolve(resolver)}
+            originalCachePromise={Promise.resolve(originalCache)}
+          />
+        </>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const images = container.querySelectorAll('img');
+    expect(images).toHaveLength(2);
+    await act(async () => images.forEach((image) => image.dispatchEvent(new Event('error'))));
+    expect(missingLibraryMediaCache.get(libraryMediaSourceKey(asset, ''))?.attempts).toBe(1);
+  });
+
+  it('checks changed derivative metadata without bypassing the library retry cooldown', async () => {
+    vi.useFakeTimers();
+    setBridge({ channels: [], invoke: async () => undefined });
+    const localGet = vi.fn(async () => undefined);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    const derivative: BrowserDerivative = {
+      id: 'thumb-1',
+      projectId: 'project-1',
+      assetId: asset.id,
+      kind: 'thumbnail',
+      profile: 'preview',
+      sha256: 'c'.repeat(64),
+      bytes: 10,
+      descriptor: { mimeType: 'image/png' },
+      availability: 'available-local',
+      verifiedAt: 1,
+    };
+    const render = async (derivatives: readonly BrowserDerivative[]) =>
+      act(async () => {
+        root?.render(
+          <AssetCardMedia
+            asset={asset}
+            derivatives={derivatives}
+            projectId="project-1"
+            resolverPromise={Promise.resolve(resolver)}
+            originalCachePromise={Promise.resolve({
+              get: localGet,
+            } as unknown as OpfsOriginalAssetCache)}
+          />,
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    await render([]);
+    const first = container.querySelector('img');
+    expect(first).not.toBeNull();
+    await act(async () => first?.dispatchEvent(new Event('error')));
+    await render([derivative]);
+    expect(localGet).toHaveBeenCalled();
+    expect(container.querySelector('img')).toBeNull();
+
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    expect(container.querySelector('[data-source="library"] img')).not.toBeNull();
+  });
+
   it('shows equalizer lines on audio cards and opens the player on click', async () => {
     const open = vi.fn();
     await mountAssetCardMedia(
@@ -114,7 +219,9 @@ describe('AssetCardMedia library preview', () => {
 
     const mediaButton = container?.querySelector<HTMLButtonElement>('[data-source="library"]');
     const image = mediaButton?.querySelector<HTMLImageElement>('img');
-    expect(image?.getAttribute('src')).toBe('joy-asset://library/images/Cover%20Art.png');
+    expect(image?.getAttribute('src')).toMatch(
+      /^joy-asset:\/\/library\/images\/Cover%20Art\.png\?v=/u,
+    );
 
     await act(async () => {
       image?.dispatchEvent(new Event('error'));
@@ -141,9 +248,60 @@ describe('AssetCardMedia library preview', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
-    expect(container?.querySelector('[data-source="library"] img')?.getAttribute('src')).toBe(
-      'joy-asset://library/images/Cover%20Art.png',
-    );
+    const retriedSrc = container?.querySelector('[data-source="library"] img')?.getAttribute('src');
+    expect(retriedSrc).toMatch(/^joy-asset:\/\/library\/images\/Cover%20Art\.png\?v=/u);
+    expect(retriedSrc).not.toBe(firstImage?.getAttribute('src'));
+  });
+
+  it('keeps one retry flight pending until the slow library image succeeds', async () => {
+    vi.useFakeTimers();
+    setBridge({ channels: [], invoke: async () => undefined });
+    await mountAssetCardMedia();
+
+    await act(async () => container?.querySelector('img')?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const pendingImage = container?.querySelector<HTMLImageElement>('img');
+    expect(pendingImage).not.toBeNull();
+    const pendingSrc = pendingImage?.src;
+
+    for (let tick = 0; tick < 10; tick += 1) {
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(container?.querySelector<HTMLImageElement>('img')?.src).toBe(pendingSrc);
+    }
+
+    await act(async () => pendingImage?.dispatchEvent(new Event('load')));
+    await act(async () => vi.advanceTimersByTimeAsync(5_000));
+    expect(container?.querySelector<HTMLImageElement>('img')?.src).toBe(pendingSrc);
+    expect(missingLibraryMediaCache.get(libraryMediaSourceKey(asset, ''))).toBeUndefined();
+  });
+
+  it('keeps one retry flight pending until rejection schedules the next bounded retry', async () => {
+    vi.useFakeTimers();
+    setBridge({ channels: [], invoke: async () => undefined });
+    await mountAssetCardMedia();
+
+    await act(async () => container?.querySelector('img')?.dispatchEvent(new Event('error')));
+    await act(async () => vi.advanceTimersByTimeAsync(500));
+    const pendingImage = container?.querySelector<HTMLImageElement>('img');
+    expect(pendingImage).not.toBeNull();
+    const pendingSrc = pendingImage?.src;
+    for (let tick = 0; tick < 10; tick += 1) {
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(container?.querySelector<HTMLImageElement>('img')?.src).toBe(pendingSrc);
+    }
+
+    await act(async () => pendingImage?.dispatchEvent(new Event('error')));
+    expect(missingLibraryMediaCache.get(libraryMediaSourceKey(asset, ''))?.attempts).toBe(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1_499));
+    expect(container?.querySelector('img')).toBeNull();
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    const nextImage = container?.querySelector<HTMLImageElement>('img');
+    expect(nextImage).not.toBeNull();
+    expect(nextImage?.src).not.toBe(pendingSrc);
+    for (let tick = 0; tick < 10; tick += 1) {
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(container?.querySelector<HTMLImageElement>('img')?.src).toBe(nextImage?.src);
+    }
   });
 
   it('bounds automatic retries and restarts them immediately when the library changes', async () => {

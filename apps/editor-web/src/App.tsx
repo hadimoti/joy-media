@@ -1889,6 +1889,10 @@ function EditorWorkspace({
   );
   const [modelDrawerOpen, setModelDrawerOpen] = useState(false);
   const [assetLibrarySettingsOpen, setAssetLibrarySettingsOpen] = useState(false);
+  const notifyAssetLibraryChanged = useCallback(
+    () => window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT)),
+    [],
+  );
   // Set while the owner decides what to do about clips whose files are missing (T-R04).
   const [missingExportPrompt, setMissingExportPrompt] = useState<
     | {
@@ -9498,6 +9502,7 @@ function EditorWorkspace({
             <AssetLibrarySettingsDialog
               open={assetLibrarySettingsOpen}
               onClose={() => setAssetLibrarySettingsOpen(false)}
+              onDirectoryChanged={notifyAssetLibraryChanged}
             />
           )}
           {toasts.length > 0 && (
