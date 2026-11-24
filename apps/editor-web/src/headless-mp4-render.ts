@@ -323,13 +323,22 @@ export async function verifyExistingMp4(
     let decodedVideoFrames = 0;
     for (const track of videos) {
       signal.throwIfAborted();
-      const [codec, width, height] = await Promise.all([
+      const [codec, width, height, firstTimestamp, endTimestamp] = await Promise.all([
         track.getCodec(),
         track.getDisplayWidth(),
         track.getDisplayHeight(),
+        track.getFirstTimestamp(),
+        track.computeDuration(),
       ]);
-      if (codec === null || width <= 0 || height <= 0)
-        throw new Error('An MP4 video track has invalid codec or dimensions.');
+      const trackDuration = endTimestamp - firstTimestamp;
+      if (
+        codec === null ||
+        width <= 0 ||
+        height <= 0 ||
+        !Number.isFinite(trackDuration) ||
+        trackDuration <= 0
+      )
+        throw new Error('An MP4 video track has invalid codec, dimensions, or timing.');
       const decodedFrames = await decodeVideoTrack(track, signal);
       if (decodedFrames === 0) throw new Error('An MP4 video track decoded no frames.');
       decodedVideoFrames += decodedFrames;
@@ -338,7 +347,7 @@ export async function verifyExistingMp4(
         width,
         height,
         decodedFrames,
-        frameRate: Math.round((decodedFrames / (durationUs / SECOND_US)) * 1000) / 1000,
+        frameRate: Math.round((decodedFrames / trackDuration) * 1000) / 1000,
       });
     }
 
@@ -354,6 +363,7 @@ export async function verifyExistingMp4(
       if (codec === null || sampleRate <= 0 || channels <= 0)
         throw new Error('An MP4 audio track has invalid codec or format.');
       const decodedFrames = await decodeAudioTrack(track, signal);
+      if (decodedFrames === 0) throw new Error('An MP4 audio track decoded no samples.');
       decodedAudioFrames += decodedFrames;
       audioTracks.push({
         codec,

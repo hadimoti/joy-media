@@ -83,8 +83,7 @@ describe('verify export command', () => {
       const result = await invoke(['verify', 'export', truncatedPath, '--json']);
 
       expect(result.code).toBe(1);
-      expect(result.value).toMatchObject({ version: 1, kind: 'error' });
-      expect(result.value.code).toBeTruthy();
+      expect(result.value).toMatchObject({ version: 1, kind: 'error', code: 'decode_failed' });
     },
     120_000,
   );

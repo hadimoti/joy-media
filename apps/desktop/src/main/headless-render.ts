@@ -391,6 +391,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           typeof message === 'string'
             ? publicMessage(new Error(message))
             : 'The offscreen renderer failed.',
+          request.kind === 'verify-export' ? 'decode_failed' : 'renderer_failed',
         );
       });
       await window.loadURL(RENDER_PAGE);

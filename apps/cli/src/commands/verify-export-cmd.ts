@@ -1,7 +1,17 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { lstat, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { constants, existsSync } from 'node:fs';
+import {
+  copyFile,
+  lstat,
+  mkdtemp,
+  open,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -61,17 +71,27 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
     const runtime = resolveRuntime();
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
+      // Decode a private snapshot so a same-size file replacement during range reads
+      // cannot make the verifier report facts for bytes it did not hash.
+      const snapshotPath = await realpath(directory).then((dir) => join(dir, 'input.mp4'));
+      await copyFile(inputPath, snapshotPath, constants.COPYFILE_EXCL).catch(() => {
+        throw new VerifyExportError('snapshot_failed', 'Could not stage the MP4 for verification.');
+      });
+      const snapshot = await digestInput(snapshotPath, signal);
+      if (snapshot.sha256 !== before.sha256 || snapshot.bytes !== before.bytes)
+        throw new VerifyExportError('input_changed', 'The MP4 file changed before verification.');
       const requestPath = join(directory, 'request.json');
       await writeFile(
         requestPath,
-        JSON.stringify({ version: 1, kind: 'verify-export', inputPath }),
+        JSON.stringify({ version: 1, kind: 'verify-export', inputPath: snapshotPath }),
         { flag: 'wx' },
       );
       emitStructuredCliValue({ type: 'verifying' });
       const exit = await runRenderer(runtime, requestPath, signal);
       const result = await readResult(join(directory, 'result.json'), exit);
       const after = await digestInput(inputPath, signal);
-      if (!sameInput(before, after))
+      const snapshotAfter = await digestInput(snapshotPath, signal);
+      if (!sameInput(before, after) || !sameInput(snapshot, snapshotAfter))
         throw new VerifyExportError('input_changed', 'The MP4 file changed during verification.');
       if (!isVerificationReport(result.verification))
         throw new VerifyExportError(
