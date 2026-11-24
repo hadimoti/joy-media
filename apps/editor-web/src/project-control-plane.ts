@@ -48,8 +48,9 @@ export function getControlPlaneProjectBinding(
   storage: BrowserKeyValueStore,
   editorProjectId: string,
   ownerKey = 'local',
+  { requireReadable = false } = {},
 ): ControlPlaneProjectBinding | undefined {
-  return readDatabase(storage).bindingsByOwner[ownerKey]?.[editorProjectId];
+  return readDatabase(storage, requireReadable).bindingsByOwner[ownerKey]?.[editorProjectId];
 }
 
 export function upsertControlPlaneProjectBinding(
@@ -147,7 +148,7 @@ function createOpaqueProjectId(): string {
   return crypto.randomUUID();
 }
 
-function readDatabase(storage: BrowserKeyValueStore): BindingDatabaseV2 {
+function readDatabase(storage: BrowserKeyValueStore, requireReadable = false): BindingDatabaseV2 {
   const serialized = storage.getItem(STORAGE_KEY);
   if (serialized === null) return { version: 2, bindingsByOwner: {} };
   try {
@@ -159,10 +160,11 @@ function readDatabase(storage: BrowserKeyValueStore): BindingDatabaseV2 {
         bindingsByOwner: { legacy: parsed.bindings },
       };
     }
-    return { version: 2, bindingsByOwner: {} };
   } catch {
-    return { version: 2, bindingsByOwner: {} };
+    // Existing callers can retain their fallback for malformed preferences.
   }
+  if (requireReadable) throw new Error('Could not read existing project bindings.');
+  return { version: 2, bindingsByOwner: {} };
 }
 
 function isDatabaseV2(value: unknown): value is BindingDatabaseV2 {

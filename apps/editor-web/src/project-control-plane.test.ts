@@ -23,6 +23,19 @@ function json(status: number, value: unknown): Response {
 }
 
 describe('control-plane project binding', () => {
+  it('distinguishes malformed saved bindings from absence before changing authority', () => {
+    const storage = memoryStorage();
+    const key = 'joy-media.control-plane-project-bindings.v1';
+    const strict = { requireReadable: true };
+    expect(getControlPlaneProjectBinding(storage, 'project', 'local', strict)).toBeUndefined();
+    storage.setItem(key, '{"version":2,"bindingsByOwner":null}');
+    expect(() => getControlPlaneProjectBinding(storage, 'project', 'local', strict)).toThrow(
+      'Could not read existing project bindings.',
+    );
+    expect(getControlPlaneProjectBinding(storage, 'project')).toBeUndefined();
+    expect(storage.getItem(key)).toBe('{"version":2,"bindingsByOwner":null}');
+  });
+
   it('persists one opaque control-plane identity for a reopened editor project', () => {
     const storage = memoryStorage();
     const createId = () => 'opaque-project-1';

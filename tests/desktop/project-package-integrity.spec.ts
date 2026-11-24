@@ -139,12 +139,24 @@ async function createHostProject(page: Page, title: string): Promise<void> {
   await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
 }
 
+async function activeCatalogId(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const raw = localStorage.getItem('joy-media.active-project.v1');
+    if (raw === null) throw new Error('Fixture project has no active catalog ID');
+    return (JSON.parse(raw) as { projectId: string }).projectId;
+  });
+}
+
 async function createPackagedVideoProject(
   page: Page,
   projectTitle: string,
   mediaName: string,
 ): Promise<void> {
   await createHostProject(page, projectTitle);
+  await placePackagedVideo(page, mediaName);
+}
+
+async function placePackagedVideo(page: Page, mediaName: string): Promise<void> {
   await openPanel(page, 'Assets');
   const importDialog = page.getByRole('dialog', { name: 'Import media' });
   await page.getByRole('button', { name: 'Import media' }).first().click();
@@ -279,6 +291,26 @@ function commitHeadInSeparateProcess(
   ) as { resultingRevision: string };
 }
 
+function readSavedHeadFromCli(profile: string, projectId: string): unknown {
+  const output = execFileSync(
+    process.execPath,
+    [
+      resolve('apps/cli/bin/joy-media.mjs'),
+      'project',
+      'open',
+      projectId,
+      '--sqlite-path',
+      join(profile, 'joy-media.sqlite3'),
+      '--json',
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, JOY_MEDIA_HOME: profile },
+    },
+  );
+  return JSON.parse(output);
+}
+
 test.describe('desktop.file-project-package', () => {
   test('plays library-only audio from the equalizer card and stops it when switching previews', async () => {
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-library-audio-'));
@@ -347,7 +379,8 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
-  test('opens a native project revision for recovery before the legacy workspace mounts', async () => {
+  test('preserves a stale Desktop draft beside the native winner for recovery', async () => {
+    test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-native-open-'));
     const projectTitle = 'NativeOpenFixture';
     let app: ElectronApplication | undefined;
@@ -359,33 +392,42 @@ test.describe('desktop.file-project-package', () => {
       const original = readPackage(originalPath);
       const projectId = original.source?.id;
       if (projectId === undefined) throw new Error('Fixture project has no catalog ID');
+      const readHead = () => invokeProjectHead(page, 'get', { version: 1, projectId });
+      await expect.poll(readHead).toMatchObject({ kind: 'found', bundle: original.documents });
+      const initialHead = (await readHead()) as {
+        kind: string;
+        revision: string;
+      };
+      expect(initialHead).toMatchObject({ kind: 'found' });
       const visual = original.documents?.visual as Record<string, unknown>;
       const readLegacyLogs = () =>
         page.evaluate(() => [
           localStorage.getItem('joy-media.timeline-project-log.v1'),
           localStorage.getItem('joy-media.visual-object-project-log.v1'),
         ]);
-      await page.getByRole('button', { name: 'File', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-      const legacyLogs = await readLegacyLogs();
       const nativeBundle = {
         ...original.documents,
         visual: { ...visual, title: 'Native Winner' },
       };
       const saved = commitHeadInSeparateProcess(profile, {
         projectId,
-        expectedRevision: null,
+        expectedRevision: initialHead.revision,
         requestKey: 'fixture-native-open',
         policyDigest: 'fixture-policy-v1',
         operationDigest: 'fixture-native-write-v1',
         bundle: nativeBundle,
       });
 
-      await page
-        .getByRole('button', { name: new RegExp(projectTitle) })
-        .first()
-        .click();
+      await placePackagedVideo(page, 'stale-desktop-fixture.mp4');
+      await expect(
+        page.getByRole('status').filter({ hasText: 'A newer saved revision is available.' }),
+      ).toBeVisible();
+      expect(await readHead()).toMatchObject({
+        revision: saved.resultingRevision,
+        bundle: nativeBundle,
+      });
+      const legacyLogs = await readLegacyLogs();
+      await page.getByRole('button', { name: 'Check saved revision', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Native Winner', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'File', exact: true })).toHaveCount(0);
       const download = waitForPackagedDownload(app, 'Native-Winner-recovery.joyproject.json');
@@ -396,6 +438,24 @@ test.describe('desktop.file-project-package', () => {
       );
       expect(recovered.source).toMatchObject({ id: projectId, title: 'Native Winner' });
       expect(recovered.documents).toEqual(nativeBundle);
+      const localDownload = waitForPackagedDownload(
+        app,
+        `${projectTitle}-local-draft.joyproject.json`,
+      );
+      await page.getByRole('button', { name: 'Download local draft', exact: true }).click();
+      await localDownload;
+      const draft = readPackage(
+        join(profile, 'downloads', `${projectTitle}-local-draft.joyproject.json`),
+      );
+      expect(draft.source).toMatchObject({ id: projectId, title: projectTitle });
+      expect(draft.media).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            status: 'embedded',
+            asset: expect.objectContaining({ displayName: 'stale-desktop-fixture.mp4' }),
+          }),
+        ]),
+      );
       expect(await readLegacyLogs()).toEqual(legacyLogs);
 
       await page.getByRole('button', { name: 'Projects Library', exact: true }).click();
@@ -418,6 +478,230 @@ test.describe('desktop.file-project-package', () => {
         page.getByRole('button', { name: 'Download editable recovery package' }),
       ).toHaveCount(0);
       expect(await readLegacyLogs()).toEqual(legacyLogs);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('saves a normal Desktop timeline edit to the native head and reopens it after restart', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-editor-head-'));
+    const projectTitle = 'DesktopEditFixture';
+    const mediaName = 'native-editor-fixture.mp4';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      const projectId = await activeCatalogId(page);
+      const readHead = (window: Page) =>
+        invokeProjectHead(window, 'get', { version: 1, projectId });
+      expect(await readHead(page)).toMatchObject({ kind: 'found', projectId });
+      await placePackagedVideo(page, mediaName);
+      const editedPath = await exportEditableProject(app, page, profile, projectTitle);
+      const edited = readPackage(editedPath);
+      await expect
+        .poll(() => readHead(page))
+        .toMatchObject({
+          kind: 'found',
+          projectId,
+          bundle: edited.documents,
+        });
+      const savedHead = (await readHead(page)) as { revision: string };
+      expect(readSavedHeadFromCli(profile, projectId)).toMatchObject({
+        version: 1,
+        kind: 'project-head',
+        projectId,
+        revision: savedHead.revision,
+        counts: { clips: 1, assets: 1 },
+      });
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      await reopened
+        .getByRole('button', { name: new RegExp(projectTitle) })
+        .first()
+        .click();
+      await expect(reopened.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await expect(
+        reopened.locator('.timeline-clip[aria-label^="native-editor-fixture,"]').first(),
+      ).toBeVisible();
+      expect(await readHead(reopened)).toEqual(savedHead);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('permanently deletes the saved revision and reopens an editable backup as a new project', async () => {
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-native-purge-'));
+    const title = 'NativePurgeFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      const backup = await exportEditableProject(app, page, profile, title);
+      const request = { version: 1, projectId };
+      expect(await invokeProjectHead(page, 'get', request)).toMatchObject({ kind: 'found' });
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+
+      const actions = page.getByRole('button', {
+        name: `Project actions for ${title}`,
+        exact: true,
+      });
+      await actions.click();
+      await page.getByRole('menuitem', { name: 'Move to Trash' }).click();
+      await page.getByRole('button', { name: 'Move to Trash' }).click();
+      await expect(page.getByText('Project moved to Trash.', { exact: true })).toBeVisible();
+      expect(await invokeProjectHead(page, 'get', request)).toMatchObject({ kind: 'found' });
+      await page.getByRole('button', { name: /^Trash/ }).click();
+      await actions.click();
+      await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
+      const dialog = page.getByRole('dialog', { name: new RegExp(`Delete “${title}”`) });
+      await dialog.getByRole('textbox').fill(title);
+      await dialog.getByRole('button', { name: 'Delete permanently' }).click();
+      await expect(page.getByText('Project permanently deleted.', { exact: true })).toBeVisible();
+      await expect(actions).toHaveCount(0);
+      expect(await invokeProjectHead(page, 'get', request)).toEqual({
+        ...request,
+        kind: 'missing',
+      });
+      await app.close();
+      app = undefined;
+
+      app = await launchPackagedEditor(profile);
+      const reopened = await openEditorPage(app);
+      expect(await invokeProjectHead(reopened, 'get', request)).toEqual({
+        ...request,
+        kind: 'missing',
+      });
+      await createHostProject(reopened, 'BackupRestoreHost');
+      const hostId = await activeCatalogId(reopened);
+      await importEditableProject(reopened, backup);
+      await expect.poll(() => activeCatalogId(reopened)).not.toBe(hostId);
+      await expect.poll(() => catalogTitleCount(reopened, title)).toBe(1);
+      await expect(reopened.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      const replacementId = await activeCatalogId(reopened);
+      expect(replacementId).not.toBe(projectId);
+      expect(
+        await invokeProjectHead(reopened, 'get', { version: 1, projectId: replacementId }),
+      ).toMatchObject({ kind: 'found' });
+      expect(await invokeProjectHead(reopened, 'get', request)).toEqual({
+        ...request,
+        kind: 'missing',
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps a newer legacy document visible before native promotion', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-legacy-head-'));
+    const title = 'LegacyBrowserTitle';
+    const priorTitle = 'LegacyNewerTitle';
+    const projectId = 'legacy-upgrade-fixture';
+    const controlPlaneProjectId = 'legacy-document-upgrade-fixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, 'LegacyTemplate');
+      const template = readPackage(
+        await exportEditableProject(app, page, profile, 'LegacyTemplate'),
+      );
+      const visual = template.documents?.visual as Record<string, unknown>;
+      const lookInstances = template.documents?.lookInstances as Record<string, unknown>;
+      const document = { ...visual, id: projectId, title: priorTitle };
+      const looks = { ...lookInstances, id: projectId };
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const oldSave = await page.evaluate(
+        async (fixture) => {
+          const catalogKey = 'joy-media.project-catalog.v1';
+          const raw = localStorage.getItem(catalogKey);
+          if (raw === null) throw new Error('Fixture has no project catalog.');
+          const catalog = JSON.parse(raw) as { projects: Record<string, unknown> };
+          const { projectId, controlPlaneProjectId, title, document, looks } = fixture;
+          catalog.projects[projectId] = {
+            id: projectId,
+            title,
+            createdAt: '2026-11-24T00:00:00.000Z',
+            updatedAt: '2026-11-24T00:00:00.000Z',
+            timelineProjectId: projectId,
+            visualProjectId: projectId,
+          };
+          localStorage.setItem(catalogKey, JSON.stringify(catalog));
+          localStorage.setItem(
+            'joy-media.control-plane-project-bindings.v1',
+            JSON.stringify({
+              version: 2,
+              bindingsByOwner: {
+                local: {
+                  [projectId]: {
+                    editorProjectId: projectId,
+                    controlPlaneProjectId,
+                    title,
+                    documentRevisionId: 'legacy-1',
+                  },
+                },
+              },
+            }),
+          );
+          const bridge = (
+            window as unknown as {
+              joyDesktop: { invoke(channel: string, payload: object): Promise<unknown> };
+            }
+          ).joyDesktop;
+          return bridge.invoke('desktop.media.project.document.put', {
+            projectId: controlPlaneProjectId,
+            revisionId: 'legacy-1',
+            baseRevisionId: '',
+            document,
+            lookInstances: looks,
+          });
+        },
+        { projectId, controlPlaneProjectId, title, document, looks },
+      );
+      expect(oldSave).toMatchObject({ kind: 'saved', revisionId: 'legacy-1' });
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      // The existing visual project bootstrap must recover the newer saved content.
+      await expect
+        .poll(() =>
+          page.evaluate((projectId) => {
+            const raw = localStorage.getItem('joy-media.visual-object-project-log.v1');
+            return raw === null
+              ? undefined
+              : (JSON.parse(raw) as { projects: Record<string, unknown> }).projects[projectId];
+          }, projectId),
+        )
+        .toEqual(
+          expect.objectContaining({
+            snapshots: expect.arrayContaining([
+              expect.objectContaining({ payload: expect.objectContaining({ title: priorTitle }) }),
+            ]),
+          }),
+        );
+      expect(await invokeProjectHead(page, 'get', { version: 1, projectId })).toMatchObject({
+        kind: 'missing',
+      });
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
@@ -613,7 +897,7 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
-  test('opens a feature-off project with a corrupt graph and refuses incomplete export', async () => {
+  test('opens a feature-off legacy project with a corrupt graph and refuses incomplete export', async () => {
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-corrupt-graph-'));
     const projectTitle = 'CorruptGraphFixture';
     const graphKey = 'joy-media.workflow-graph-log.v1';
@@ -621,22 +905,25 @@ test.describe('desktop.file-project-package', () => {
     try {
       app = await launchPackagedEditor(profile);
       const page = await openEditorPage(app);
-      await createHostProject(page, projectTitle);
-      await page.getByRole('button', { name: 'File', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
       const raw = await page.evaluate(
         ({ graphKey, projectTitle }) => {
-          const catalog = JSON.parse(
-            localStorage.getItem('joy-media.project-catalog.v1') ?? '{}',
-          ) as {
-            projects: Record<string, { title: string; timelineProjectId: string }>;
+          const catalogKey = 'joy-media.project-catalog.v1';
+          const catalog = JSON.parse(localStorage.getItem(catalogKey) ?? '{}') as {
+            projects: Record<string, unknown>;
           };
-          const entry = Object.values(catalog.projects).find(({ title }) => title === projectTitle);
-          if (entry === undefined) throw new Error('Could not find the fixture project');
+          const id = 'legacy-corrupt-graph-fixture';
+          catalog.projects[id] = {
+            id,
+            title: projectTitle,
+            timelineProjectId: id,
+            visualProjectId: id,
+            createdAt: '2026-11-24T00:00:00.000Z',
+            updatedAt: '2026-11-24T00:00:00.000Z',
+          };
+          localStorage.setItem(catalogKey, JSON.stringify(catalog));
           const corruptGraph = JSON.stringify({
             projects: {
-              [entry.timelineProjectId]: {
+              [id]: {
                 // The checksum matches JSON null, which still violates the document schema.
                 snapshots: [{ revision: 0, schemaVersion: 1, checksum: '77074ba4', payload: null }],
                 transactions: [],
@@ -648,6 +935,8 @@ test.describe('desktop.file-project-package', () => {
         },
         { graphKey, projectTitle },
       );
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
 
       await page
         .getByRole('button', { name: new RegExp(projectTitle) })
@@ -663,6 +952,12 @@ test.describe('desktop.file-project-package', () => {
           .filter({ hasText: /Project package export failed:.*workflow graph log/ }),
       ).toBeVisible();
       expect(await page.evaluate((key) => localStorage.getItem(key), graphKey)).toBe(raw);
+      expect(
+        await invokeProjectHead(page, 'get', {
+          version: 1,
+          projectId: 'legacy-corrupt-graph-fixture',
+        }),
+      ).toMatchObject({ kind: 'missing' });
       expect(existsSync(join(profile, 'downloads', `${projectTitle}.joyproject.json`))).toBe(false);
     } finally {
       await app?.close().catch(() => undefined);

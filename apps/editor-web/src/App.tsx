@@ -458,8 +458,8 @@ import {
   toggleFullscreenDesktopWindow,
   closeDesktopWindow,
 } from './desktop-client.js';
-import { DesktopProjectOpenGate } from './desktop-project-open.js';
-import type { ProjectHeadClient, ProjectHeadReadResult } from './project-head-client.js';
+import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
+import type { ProjectHeadClient } from './project-head-client.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import { createJoyAgentContextSnapshot } from './joy-agent/context-snapshot.js';
@@ -496,7 +496,10 @@ import { buildContentTemplateTransaction } from './content-template-transaction.
 import { createEditorPluginHost } from './plugin-host.js';
 import { createAgentCommandBus } from './agent-command-bus.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
-import { getOrCreateControlPlaneProjectBinding } from './project-control-plane.js';
+import {
+  getControlPlaneProjectBinding,
+  getOrCreateControlPlaneProjectBinding,
+} from './project-control-plane.js';
 import { transcribeReferenceCaption } from './local-transcription.js';
 import { placeTranscriptOnTimeline } from './caption-transcript-timing.js';
 import { buildSpeechCaptionCues } from './speech-caption-cues.js';
@@ -939,21 +942,71 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   // is started and disposed with the mount, and StrictMode's remount creates a fresh one.
   const storageFlushRef = useRef<StorageFlushNotifier | undefined>(undefined);
   const storage = useMemo(() => guardBrowserStorage(writer, storageFlushRef), [writer]);
-  const readDesktopProjectHead = useMemo(() => {
+  const createDesktopProjectLifecycle = useMemo(() => {
     const bridge = window.joyDesktop;
-    if (!bridge?.channels?.includes('desktop.media.project.head.get')) return undefined;
+    if (
+      !bridge?.channels?.includes('desktop.media.project.head.get') ||
+      !bridge.channels.includes('desktop.media.project.head.put')
+    )
+      return undefined;
     let client: ProjectHeadClient | undefined;
-    return async (id: string): Promise<ProjectHeadReadResult> => {
-      const native = await import('./project-head-client.js');
+    return async (id: string) => {
+      const [native, lifecycle] = await Promise.all([
+        import('./project-head-client.js'),
+        import('./project-head-lifecycle.js'),
+      ]);
       // A legacy catalog ID outside the native domain cannot name a native head.
-      if (!native.isProjectHeadProjectId(id)) return { kind: 'missing', projectId: id };
+      if (!native.isProjectHeadProjectId(id)) return undefined;
       client ??= new native.ProjectHeadClient({
         transport: native.createDesktopProjectHeadTransport(bridge),
         store: new native.IndexedDbPendingProjectHeadStore(),
       });
-      return client.get(id);
+      return new lifecycle.ProjectHeadLifecycle({
+        client,
+        storage,
+        policyDigest: 'desktop-editor-authority-v1',
+        operationDigest: 'desktop-editor-snapshot-v1',
+        canPromoteLegacy: async (entry, bundle) => {
+          const requireReadable = { requireReadable: true };
+          const binding = getControlPlaneProjectBinding(
+            storage,
+            entry.visualProjectId,
+            'local',
+            requireReadable,
+          );
+          if (binding === undefined) {
+            // These older bindings require the legacy recovery route to resolve ownership.
+            return (
+              getControlPlaneProjectBinding(
+                storage,
+                entry.visualProjectId,
+                'legacy',
+                requireReadable,
+              ) === undefined
+            );
+          }
+          try {
+            const previous = await mediaControlPlaneClient.projectDocument(
+              binding.controlPlaneProjectId,
+            );
+            if (previous === undefined) return binding.documentRevisionId === undefined;
+            return (
+              previous.projectId === binding.controlPlaneProjectId &&
+              JSON.stringify(previous.document) === JSON.stringify(bundle.visual) &&
+              (previous.lookInstances === undefined ||
+                JSON.stringify(previous.lookInstances) === JSON.stringify(bundle.lookInstances))
+            );
+          } catch (error) {
+            return (
+              binding.documentRevisionId === undefined &&
+              error instanceof BrowserControlPlaneRequestError &&
+              error.code === 'PROJECT_DOCUMENT_NOT_FOUND'
+            );
+          }
+        },
+      });
     };
-  }, []);
+  }, [storage]);
   useEffect(() => {
     const flush = createStorageFlushNotifier(window.joyDesktop);
     storageFlushRef.current = flush;
@@ -1000,7 +1053,18 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     async (file: File) => {
       try {
         const pkg = parseProjectPackage(JSON.parse(await file.text()));
+        const bridge = window.joyDesktop;
+        const sourceId = pkg.source.id.trim();
+        let allocateNewId = false;
+        if (bridge?.channels?.includes('desktop.media.project.head.inspect')) {
+          const native = await import('./project-head-client.js');
+          if (native.isProjectHeadProjectId(sourceId)) {
+            const status = await native.inspectDesktopProjectHead(bridge, sourceId);
+            allocateNewId = status.kind !== 'missing';
+          }
+        }
         const imported = await importProjectPackage(storage, pkg, {
+          allocateNewId,
           assetWriter: async ({ assetId, blob, record }) => {
             if (record.sha256 === undefined || record.bytes === undefined)
               throw new Error(
@@ -1078,12 +1142,61 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     [storage],
   );
   const restoreProject = useCallback(
-    (entry: ProjectCatalogEntry) => restoreProjectLifecycle(storage, entry),
+    async (entry: ProjectCatalogEntry) => {
+      const bridge = window.joyDesktop;
+      if (bridge?.channels?.includes('desktop.media.project.head.inspect')) {
+        const native = await import('./project-head-client.js');
+        if (native.isProjectHeadProjectId(entry.id)) {
+          const status = await native.inspectDesktopProjectHead(bridge, entry.id);
+          if (status.kind === 'purged') {
+            throw new Error(
+              'This project was permanently deleted. Import an editable backup to open a new copy.',
+            );
+          }
+        }
+      }
+      await restoreProjectLifecycle(storage, entry);
+    },
     [storage],
   );
   const purgeProject = useCallback(
-    (entry: ProjectCatalogEntry) => purgeProjectLifecycle(storage, entry),
-    [storage],
+    async (entry: ProjectCatalogEntry) => {
+      const bridge = window.joyDesktop;
+      if (bridge?.channels?.includes('desktop.media.project.head.get')) {
+        const native = await import('./project-head-client.js');
+        if (native.isProjectHeadProjectId(entry.id)) {
+          if (!bridge.channels.includes('desktop.media.project.head.purge')) {
+            throw new Error('This Desktop build cannot permanently delete the saved revision.');
+          }
+          writer.assertActive();
+          const head = await native.inspectDesktopProjectHead(bridge, entry.id);
+          writer.assertActive();
+          const result = (await bridge.invoke('desktop.media.project.head.purge', {
+            version: 1,
+            projectId: entry.id,
+            expectedRevision: head.kind === 'found' ? head.revision : null,
+          })) as { version?: number; projectId?: string; kind?: string } | null;
+          if (result?.version !== 1 || result.projectId !== entry.id || result.kind !== 'purged') {
+            throw new Error('Could not confirm deletion of the saved revision. Try again.');
+          }
+          const pending = new native.IndexedDbPendingProjectHeadStore();
+          try {
+            const serialized = await pending.read(entry.id);
+            writer.assertActive();
+            if (serialized !== undefined && !(await pending.remove(entry.id, serialized))) {
+              throw new Error('Could not remove the project’s recovery data. Try again.');
+            }
+          } finally {
+            await pending.close().catch(() => undefined);
+          }
+          const { PROJECT_HEAD_BINDING_KEY_PREFIX } = await import('./project-head-lifecycle.js');
+          writer.assertActive();
+          storage.removeItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${entry.id}`);
+        }
+      }
+      await purgeProjectLifecycle(storage, entry);
+    },
+    [storage, writer],
   );
 
   const backToLibrary = useCallback(() => {
@@ -1106,7 +1219,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     );
   }
 
-  const workspace = (
+  const renderWorkspace = (nativeSave?: DesktopProjectSaveStatus) => (
     <EditorWorkspace
       key={activeProjectId}
       projectId={activeProjectId}
@@ -1115,20 +1228,23 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onBackToLibrary={backToLibrary}
       onImportProjectFile={importProjectFromFile}
       projectPackageNotice={projectPackageNotice}
+      nativeSave={nativeSave}
     />
   );
-  if (readDesktopProjectHead === undefined || activeEntry === undefined) return workspace;
+  if (createDesktopProjectLifecycle === undefined || activeEntry === undefined) {
+    return renderWorkspace();
+  }
   return (
     <DesktopProjectOpenGate
       key={activeProjectId}
       entry={activeEntry}
-      readHead={readDesktopProjectHead}
+      createLifecycle={createDesktopProjectLifecycle}
       storage={storage}
       writer={writer}
       assetBlobLoader={async (assetId) => (await originalAssetCachePromise).get(assetId)}
       onBack={backToLibrary}
     >
-      {workspace}
+      {renderWorkspace}
     </DesktopProjectOpenGate>
   );
 }
@@ -1152,6 +1268,7 @@ function EditorWorkspace({
   onBackToLibrary,
   onImportProjectFile,
   projectPackageNotice,
+  nativeSave,
 }: {
   readonly projectId: string;
   readonly storage: GuardedBrowserStorage;
@@ -1159,6 +1276,7 @@ function EditorWorkspace({
   readonly onBackToLibrary: () => void;
   readonly onImportProjectFile: (file: File) => void | Promise<void>;
   readonly projectPackageNotice?: string | undefined;
+  readonly nativeSave?: DesktopProjectSaveStatus | undefined;
 }) {
   const joyAgentRunLifecycleRef = useRef<ProjectJoyAgentRunLifecycle | null>(null);
   let joyAgentRunLifecycle = joyAgentRunLifecycleRef.current;
@@ -1747,6 +1865,10 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  const requestNativeSave = nativeSave?.requestSave;
+  useEffect(() => {
+    requestNativeSave?.();
+  }, [requestNativeSave, session.projectRevisionId]);
   // Missing project media for the timeline, the Inspector and the monitor (T-R03). The list comes
   // from the same host as the Assets panel, so every surface agrees with the Review dialog.
   const [missingMediaEntries, setMissingMediaEntries] = useState<readonly MissingMediaEntry[]>([]);
@@ -1953,7 +2075,7 @@ function EditorWorkspace({
     showToast,
   ]);
   useEffect(() => {
-    if (!controlPlaneProjectReady) return;
+    if (requestNativeSave !== undefined || !controlPlaneProjectReady) return;
     const controlPlaneProjectId = controlPlaneProject.controlPlaneProjectId;
     if (remoteDocumentHydrationRef.current.has(controlPlaneProjectId)) return;
     remoteDocumentHydrationRef.current.add(controlPlaneProjectId);
@@ -2014,11 +2136,12 @@ function EditorWorkspace({
     controlPlaneProject,
     controlPlaneProjectReady,
     remoteDocumentBootstrapRetry,
+    requestNativeSave,
     session,
     showToast,
   ]);
   useEffect(() => {
-    if (!controlPlaneProjectReady) return;
+    if (requestNativeSave !== undefined || !controlPlaneProjectReady) return;
     if (remoteDocumentBootstrapProjectId !== controlPlaneProject.controlPlaneProjectId) return;
     remoteDocumentAutosyncRef.current?.schedule(
       controlPlaneProject,
@@ -2035,6 +2158,7 @@ function EditorWorkspace({
     controlPlaneProject,
     controlPlaneProjectReady,
     remoteDocumentBootstrapProjectId,
+    requestNativeSave,
     session.projectRevisionId,
     session.visualProject,
     session.lookInstances,
@@ -8010,6 +8134,14 @@ function EditorWorkspace({
                 }}
               />
             </div>
+            {nativeSave?.notice !== undefined && (
+              <div className="desktop-project-save-notice">
+                <span role="status">{nativeSave.notice}</span>
+                <button className="ghost-button" type="button" onClick={nativeSave.reopen}>
+                  Check saved revision
+                </button>
+              </div>
+            )}
             <div className="header-spacer" aria-hidden="true" />
             <div className="header-group" role="group" aria-label="Edit">
               <button

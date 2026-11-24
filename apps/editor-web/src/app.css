@@ -11539,6 +11539,13 @@ label {
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+.desktop-project-save-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--joy-text-secondary);
+  font-size: 0.75rem;
+}
 .project-library-header {
   position: sticky;
   top: 0;

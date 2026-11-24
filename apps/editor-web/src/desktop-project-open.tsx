@@ -3,8 +3,11 @@ import { triggerBrowserDownload } from '@joy-media/renderer-pixi/browser-export'
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
-import type { ProjectHeadReadResult } from './project-head-client.js';
-import { hydrateNativeEditorSessionDraft } from './editor-session-hydration.js';
+import type { ProjectHeadLifecycle } from './project-head-lifecycle.js';
+import {
+  hydrateLegacyEditorSessionDraft,
+  hydrateNativeEditorSessionDraft,
+} from './editor-session-hydration.js';
 import {
   createProjectPackageFromBundle,
   type CreateProjectPackageOptions,
@@ -13,26 +16,34 @@ import {
 type OpenState =
   | { readonly kind: 'checking' }
   | { readonly kind: 'legacy' }
-  | { readonly kind: 'recovery'; readonly bundle: ProjectDocumentBundle }
+  | { readonly kind: 'native'; readonly requestSave: () => void; readonly notice?: string }
+  | {
+      readonly kind: 'recovery';
+      readonly bundle: ProjectDocumentBundle;
+      readonly localBundle?: ProjectDocumentBundle;
+    }
   | { readonly kind: 'error' };
+
+export interface DesktopProjectSaveStatus {
+  readonly requestSave: () => void;
+  readonly notice?: string;
+  readonly reopen: () => void;
+}
 
 interface DesktopProjectOpenGateProps {
   readonly entry: ProjectCatalogEntry;
-  readonly readHead: (projectId: string) => Promise<ProjectHeadReadResult>;
+  readonly createLifecycle: (projectId: string) => Promise<ProjectHeadLifecycle | undefined>;
   readonly storage: ProjectWriterStorage;
   readonly writer: ProjectWriterHandle;
   readonly assetBlobLoader?: CreateProjectPackageOptions['assetBlobLoader'];
   readonly onBack: () => void;
-  readonly children: ReactNode;
+  readonly children: (nativeSave?: DesktopProjectSaveStatus) => ReactNode;
 }
 
-/**
- * Resolve the persisted authority before constructing the legacy workspace.
- * Native heads can be recovered here while native saves are integrated separately.
- */
+/** Resolve the saved revision before mounting the writable workspace. */
 export function DesktopProjectOpenGate({
   entry,
-  readHead,
+  createLifecycle,
   storage,
   writer,
   assetBlobLoader,
@@ -46,40 +57,131 @@ export function DesktopProjectOpenGate({
 
   useEffect(() => {
     let active = true;
-    void readHead(entry.id).then(
-      (result) => {
-        if (!active) return;
-        if (result.kind === 'missing' && result.projectId === entry.id) {
+    let lifecycle: ProjectHeadLifecycle | undefined;
+    const isWriterCurrent = () => {
+      if (!active) return false;
+      try {
+        writer.assertActive();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const readLocalBundle = () => hydrateLegacyEditorSessionDraft(storage, entry, writer).bundle;
+    const open = async () => {
+      try {
+        lifecycle = await createLifecycle(entry.id);
+        if (!isWriterCurrent()) return;
+        if (lifecycle === undefined) {
           setState({ kind: 'legacy' });
-        } else {
-          try {
-            if (
-              result.kind === 'found' &&
-              result.projectId === entry.id &&
-              hydrateNativeEditorSessionDraft(storage, entry, result.bundle, writer).bundle !==
-                undefined
-            ) {
-              setState({ kind: 'recovery', bundle: result.bundle });
-              return;
-            }
-          } catch {
-            // Keep the browser's project history available for a later recovery.
-          }
-          setState({ kind: 'error' });
+          return;
         }
-      },
-      () => {
-        if (active) setState({ kind: 'error' });
-      },
-    );
+        const current = lifecycle;
+        const result = await current.open(entry, readLocalBundle, isWriterCurrent);
+        if (!isWriterCurrent()) return;
+        if (
+          result.kind === 'conflict' ||
+          (result.kind === 'bound' && result.localState === 'unavailable')
+        ) {
+          const bundle = result.kind === 'conflict' ? result.headBundle : result.bundle;
+          const localBundle = result.kind === 'conflict' ? result.localBundle : undefined;
+          if (
+            hydrateNativeEditorSessionDraft(storage, entry, bundle, writer).bundle === undefined
+          ) {
+            setState({ kind: 'error' });
+          } else {
+            setState({
+              kind: 'recovery',
+              bundle,
+              ...(localBundle === undefined ? {} : { localBundle }),
+            });
+          }
+          return;
+        }
+        switch (result.kind) {
+          case 'legacy-recovery':
+            setState({ kind: 'legacy' });
+            return;
+          case 'bound':
+          case 'promoted':
+          case 'local-draft': {
+            let queued = false;
+            let saving = false;
+            let stopped = false;
+            const reportFailure = (message: string) => {
+              if (!isWriterCurrent()) return;
+              stopped = true;
+              setState((current) =>
+                current.kind === 'native' ? { ...current, notice: message } : current,
+              );
+            };
+            const confirmationError =
+              'The native save could not be confirmed. Your local edits are kept.';
+            const drain = async () => {
+              if (saving || stopped) return;
+              saving = true;
+              try {
+                while (queued && isWriterCurrent()) {
+                  queued = false;
+                  const bundle = readLocalBundle();
+                  if (bundle === undefined) throw new Error('Incomplete Desktop draft');
+                  const save = await current.save(bundle, isWriterCurrent);
+                  if (!isWriterCurrent()) return;
+                  if (save.kind === 'saved') continue;
+                  reportFailure(
+                    save.kind === 'stale'
+                      ? 'A newer saved revision is available. Your local edits are kept.'
+                      : confirmationError,
+                  );
+                  return;
+                }
+              } catch {
+                reportFailure(confirmationError);
+              } finally {
+                saving = false;
+              }
+            };
+            setState({
+              kind: 'native',
+              requestSave: () => {
+                queued = true;
+                void drain();
+              },
+            });
+            return;
+          }
+          case 'cancelled':
+            return;
+        }
+      } catch {
+        // Keep the Browser draft for recovery after a failed open.
+      }
+      if (isWriterCurrent()) setState({ kind: 'error' });
+    };
+    void open();
     return () => {
       active = false;
+      lifecycle?.cancel();
     };
-  }, [attempt, entry, readHead, storage, writer]);
+  }, [attempt, createLifecycle, entry, storage, writer]);
 
-  if (state.kind === 'legacy') return children;
+  const reopen = () => {
+    setState({ kind: 'checking' });
+    setAttempt((current) => current + 1);
+  };
+  if (state.kind === 'legacy') return children();
+  if (state.kind === 'native') {
+    return children({
+      requestSave: state.requestSave,
+      ...(state.notice === undefined ? {} : { notice: state.notice }),
+      reopen,
+    });
+  }
 
-  const downloadRecoveryPackage = async (bundle: ProjectDocumentBundle): Promise<void> => {
+  const downloadRecoveryPackage = async (
+    bundle: ProjectDocumentBundle,
+    suffix = 'recovery',
+  ): Promise<void> => {
     setDownloading(true);
     setNotice(undefined);
     try {
@@ -94,7 +196,7 @@ export function DesktopProjectOpenGate({
         new Blob([JSON.stringify(pkg, null, 2)], {
           type: 'application/vnd.joy-media.project+json',
         }),
-        `${filename}-recovery.joyproject.json`,
+        `${filename}-${suffix}.joyproject.json`,
       );
       const missing = pkg.media.filter((asset) => asset.status === 'missing').length;
       setNotice(
@@ -110,6 +212,7 @@ export function DesktopProjectOpenGate({
   };
 
   const title = state.kind === 'recovery' ? state.bundle.visual.title : entry.title;
+  const localBundle = state.kind === 'recovery' ? state.localBundle : undefined;
   return (
     <main className="project-library" aria-labelledby="desktop-project-open-title">
       <section className="desktop-project-open" aria-busy={state.kind === 'checking'}>
@@ -120,8 +223,9 @@ export function DesktopProjectOpenGate({
         )}
         {state.kind === 'recovery' && (
           <p>
-            A saved revision is available for recovery. Download an editable copy to open or share
-            it.
+            {localBundle === undefined
+              ? 'A saved revision is available for recovery. Download an editable copy to open or share it.'
+              : 'The saved revision and your local draft differ. Download either copy as an editable project.'}
           </p>
         )}
         <div className="desktop-project-open-actions">
@@ -129,14 +233,7 @@ export function DesktopProjectOpenGate({
             Projects Library
           </button>
           {state.kind === 'error' && (
-            <button
-              type="button"
-              className="primary-button"
-              onClick={() => {
-                setState({ kind: 'checking' });
-                setAttempt((current) => current + 1);
-              }}
-            >
+            <button type="button" className="primary-button" onClick={reopen}>
               Retry
             </button>
           )}
@@ -148,6 +245,16 @@ export function DesktopProjectOpenGate({
               onClick={() => void downloadRecoveryPackage(state.bundle)}
             >
               {downloading ? 'Preparing recovery package…' : 'Download editable recovery package'}
+            </button>
+          )}
+          {localBundle !== undefined && (
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={downloading}
+              onClick={() => void downloadRecoveryPackage(localBundle, 'local-draft')}
+            >
+              Download local draft
             </button>
           )}
         </div>
