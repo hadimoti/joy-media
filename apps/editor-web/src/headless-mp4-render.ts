@@ -95,11 +95,14 @@ export async function renderHeadlessMp4({
     visualProject: visual,
     loadProjectAssetBlob: assetLoader,
     cspSafe: true,
+    requireCustomLuts: true,
   });
   try {
     const { snapshot, readiness } = capture.composition;
     const ready = await readiness.check(snapshot, signal);
     if (ready.font !== 'ready') throw new Error('A project font could not be loaded.');
+    if (ready.asset !== 'ready')
+      throw new Error('A custom color LUT could not be loaded or verified.');
     const channelData = await mixAudio(bundle, clips, assetLoader, settings, durationUs, signal);
     const canvas = await capture.paintFrame(0, signal);
     const result = await exportOfflineMp4({

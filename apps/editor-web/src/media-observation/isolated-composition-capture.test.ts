@@ -326,6 +326,38 @@ afterEach(() => {
 });
 
 describe('isolated composition capture', () => {
+  it('refuses an unavailable custom LUT when authored color is required', async () => {
+    const sha256 = 'a'.repeat(64);
+    const project: JoyProjectV1 = {
+      ...visualProject(),
+      assets: {
+        'native-lut': { id: 'native-lut', kind: 'lut', displayName: 'native.cube', sha256 },
+      },
+      colorGrade: {
+        version: 2,
+        enabled: true,
+        lut: { assetId: 'native-lut', sha256, intensity: 1 },
+      },
+    };
+    const loadProjectAssetBlob = vi.fn(async () => undefined);
+    const capture = createIsolatedCompositionCapture({
+      timelineProject: timelineProject(),
+      visualProject: project,
+      loadProjectAssetBlob,
+      requireCustomLuts: true,
+    });
+    try {
+      const { snapshot, readiness } = capture.composition;
+      await expect(readiness.check(snapshot, new AbortController().signal)).resolves.toMatchObject({
+        asset: 'missing',
+      });
+      expect(loadProjectAssetBlob).toHaveBeenCalledExactlyOnceWith('native-lut');
+      expect(mocks.createRenderer).not.toHaveBeenCalled();
+    } finally {
+      capture.release();
+    }
+  });
+
   it('collects every visible occurrence of a title bound to multiple clips', async () => {
     const renderer = fakeRenderer();
     renderer.nodeBounds.mockImplementation((id: string) =>

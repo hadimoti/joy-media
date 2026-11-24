@@ -81,6 +81,7 @@ export interface IsolatedCompositionCaptureInput {
   readonly timelineProject: SpikeProject;
   readonly loadProjectAssetBlob: ProjectAssetBlobLoader;
   readonly cspSafe?: boolean;
+  readonly requireCustomLuts?: boolean;
 }
 
 export interface IsolatedCompositionCapture {
@@ -134,9 +135,13 @@ export function createIsolatedCompositionCapture(
   const videoResources = new Map<string, VideoResource>();
   const resourceKeyFor = (clip: RootTimelineVideoClip): string =>
     `${clip.id}@${clip.startUs}@${clip.compositionPath.join('/')}`;
+  let missingColorLut = false;
   const colorLutResolver = createProjectColorLutResolver({
     project: visualProject,
     loadProjectAssetBlob: loader,
+    onWarning: () => {
+      missingColorLut = true;
+    },
   });
 
   const composition: Omit<CompositionObservationRequest, 'outputTimesUs'> = {
@@ -163,7 +168,12 @@ export function createIsolatedCompositionCapture(
         assertOpen(signal);
         await colorLutResolver.prepareProjectColorLuts();
         assertOpen(signal);
-        return { asset: 'ready', font, scene: 'ready', shader: 'ready' };
+        return {
+          asset: input.requireCustomLuts === true && missingColorLut ? 'missing' : 'ready',
+          font,
+          scene: 'ready',
+          shader: 'ready',
+        };
       },
     },
     evaluator: {

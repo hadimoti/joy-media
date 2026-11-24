@@ -35,8 +35,14 @@ interface VerifiedEncode {
   readonly verification: Readonly<Record<string, unknown>>;
 }
 
+interface FileDigest {
+  readonly bytes: number;
+  readonly sha256: string;
+}
+
 interface SavedEncode {
   readonly intent: string;
+  readonly originalDestination: FileDigest | null;
   readonly stagingDirectory: string;
   readonly result: VerifiedEncode;
 }
@@ -100,7 +106,13 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   if (parentPath === undefined)
     throw new RenderEncodeError('invalid_output', 'The output directory does not exist.');
   const output = join(parentPath, basename(requestedOutput));
-  const intent = JSON.stringify({ databasePath, projectId, preset: encoderPreset, output });
+  const intent = JSON.stringify({
+    databasePath,
+    projectId,
+    preset: encoderPreset,
+    output,
+    replace: flags.replace === true,
+  });
   const receiptDirectory = join(dirname(databasePath), 'encode-receipts');
   const receiptPath =
     key === undefined
@@ -115,28 +127,25 @@ async function encodeCommand(args: string[], flags: CliFlags) {
           'request_conflict',
           'This render key already names a different request.',
         );
-      const current = await outputState(output);
-      if (current !== 'missing') {
-        if (current !== 'file' || !(await artifactMatches(output, prior.result)))
-          throw new RenderEncodeError(
-            'artifact_changed',
-            'The original output no longer matches this render key.',
-          );
-      } else {
+      const intactStaging = await isStagingDirectory(prior.stagingDirectory, parentPath);
+      if (!(await artifactMatches(output, prior.result))) {
         const staged = join(prior.stagingDirectory, 'encoded.mp4');
-        if (
-          dirname(prior.stagingDirectory) !== parentPath ||
-          !basename(prior.stagingDirectory).startsWith(RENDER_DIR_PREFIX) ||
-          (await realpath(prior.stagingDirectory).catch(() => undefined)) !==
-            prior.stagingDirectory ||
-          !(await artifactMatches(staged, prior.result))
-        )
-          throw new RenderEncodeError(
-            'artifact_missing',
-            'The original verified output is unavailable.',
-          );
-        await publish(staged, output, false);
+        if (!intactStaging || !(await artifactMatches(staged, prior.result))) {
+          const state = await outputState(output);
+          throw state === 'missing'
+            ? new RenderEncodeError(
+                'artifact_missing',
+                'The original verified output is unavailable.',
+              )
+            : new RenderEncodeError(
+                'artifact_changed',
+                'The existing output does not match this render key.',
+              );
+        }
+        await publish(staged, output, prior.originalDestination);
       }
+      if (intactStaging)
+        await rm(prior.stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
       return { ...prior.result, output, mediaProduced: true as const };
     }
   }
@@ -152,6 +161,10 @@ async function encodeCommand(args: string[], flags: CliFlags) {
     );
   }
 
+  const originalDestination = current === 'file' ? await fileDigest(output, false) : null;
+  if (current === 'file' && originalDestination === undefined)
+    throw new RenderEncodeError('artifact_changed', 'The destination changed before encoding.');
+  const destinationWitness = originalDestination ?? null;
   const runtime = resolveRuntime();
   const directory = await mkdtemp(join(parentPath, RENDER_DIR_PREFIX));
   let keepRecoveryFiles = false;
@@ -187,9 +200,16 @@ async function encodeCommand(args: string[], flags: CliFlags) {
       const candidate = await mkdtemp(join(receiptDirectory, '.receipt-'));
       const draft = join(candidate, 'receipt.json');
       try {
-        await writeFile(draft, JSON.stringify({ intent, stagingDirectory: directory, result }), {
-          flag: 'wx',
-        });
+        await writeFile(
+          draft,
+          JSON.stringify({
+            intent,
+            originalDestination: destinationWitness,
+            stagingDirectory: directory,
+            result,
+          }),
+          { flag: 'wx' },
+        );
         await link(draft, receiptPath).catch(() => {
           throw new RenderEncodeError(
             'request_conflict',
@@ -201,7 +221,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
         await rm(candidate, { recursive: true, force: true }).catch(() => undefined);
       }
     }
-    await publish(staged, output, flags.replace === true);
+    await publish(staged, output, destinationWitness);
     keepRecoveryFiles = false;
     return { ...result, output, mediaProduced: true as const };
   } finally {
@@ -210,13 +230,32 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   }
 }
 
-async function publish(staged: string, output: string, replace: boolean): Promise<void> {
-  const current = await outputState(output);
-  if (current === 'unsupported' || (current === 'file' && !replace))
-    throw new RenderEncodeError('output_exists', 'The output already exists.');
+async function isStagingDirectory(directory: string, expectedParent: string): Promise<boolean> {
+  return (
+    dirname(directory) === expectedParent &&
+    /^\.joy-render-[a-z0-9]{6}$/i.test(basename(directory)) &&
+    (await realpath(directory).catch(() => undefined)) === directory
+  );
+}
+
+async function publish(staged: string, output: string, original: FileDigest | null): Promise<void> {
+  if (original === null) {
+    if ((await outputState(output)) !== 'missing')
+      throw new RenderEncodeError(
+        'artifact_changed',
+        'A different file appeared at the output path.',
+      );
+  } else {
+    const current = await fileDigest(output, false);
+    if (current?.bytes !== original.bytes || current?.sha256 !== original.sha256)
+      throw new RenderEncodeError(
+        'artifact_changed',
+        'The file approved for replacement has changed.',
+      );
+  }
   try {
-    if (replace && current === 'file') await rename(staged, output);
-    else await link(staged, output);
+    if (original === null) await link(staged, output);
+    else await rename(staged, output);
   } catch {
     throw new RenderEncodeError(
       'publication_failed',
@@ -234,21 +273,46 @@ async function outputState(path: string): Promise<'file' | 'missing' | 'unsuppor
   }
 }
 
-async function artifactMatches(path: string, expected: VerifiedEncode): Promise<boolean> {
-  if ((await outputState(path)) !== 'file' || (await lstat(path)).size !== expected.bytes)
-    return false;
+async function fileDigest(path: string, requireMp4: boolean): Promise<FileDigest | undefined> {
+  if ((await outputState(path)) !== 'file') return undefined;
   const file = await open(path, 'r');
   try {
-    const header = Buffer.alloc(8);
-    const { bytesRead } = await file.read(header, 0, header.byteLength, 0);
-    if (bytesRead !== header.byteLength || header.toString('ascii', 4) !== 'ftyp') return false;
+    if (requireMp4) {
+      const header = Buffer.alloc(8);
+      const { bytesRead } = await file.read(header, 0, header.byteLength, 0);
+      if (bytesRead !== header.byteLength || header.toString('ascii', 4) !== 'ftyp')
+        return undefined;
+    }
+    const before = await file.stat();
     const hash = createHash('sha256');
-    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 }))
+    let bytes = 0;
+    for await (const chunk of file.createReadStream({ autoClose: false, start: 0 })) {
       hash.update(chunk);
-    return hash.digest('hex') === expected.sha256;
+      bytes += (chunk as Buffer).byteLength;
+    }
+    const after = await file.stat();
+    if (before.size !== bytes || after.size !== bytes || before.mtimeMs !== after.mtimeMs)
+      return undefined;
+    return { bytes, sha256: hash.digest('hex') };
   } finally {
     await file.close();
   }
+}
+
+async function artifactMatches(path: string, expected: FileDigest): Promise<boolean> {
+  const actual = await fileDigest(path, true);
+  return actual?.bytes === expected.bytes && actual.sha256 === expected.sha256;
+}
+
+function isFileDigest(value: unknown): value is FileDigest {
+  if (value === null || typeof value !== 'object') return false;
+  const data = value as Record<string, unknown>;
+  return (
+    Number.isSafeInteger(data.bytes) &&
+    (data.bytes as number) >= 0 &&
+    typeof data.sha256 === 'string' &&
+    SHA256.test(data.sha256)
+  );
 }
 
 function isVerifiedEncode(value: unknown): value is VerifiedEncode {
@@ -289,6 +353,7 @@ async function readSavedEncode(path: string): Promise<SavedEncode | undefined> {
     if (
       typeof data.intent !== 'string' ||
       !isAbsolute(data.stagingDirectory) ||
+      (data.originalDestination !== null && !isFileDigest(data.originalDestination)) ||
       !isVerifiedEncode(data.result)
     )
       throw new Error('invalid receipt');
