@@ -342,6 +342,20 @@ describe('native edit command', () => {
     });
 
     const stable = store.readHead(projectId)!;
+    for (const invalidGain of ['0', '4.1']) {
+      expect(
+        await invoke([
+          'prepare',
+          'color.setClipGrade',
+          '--clip',
+          'grade-footage',
+          '--track',
+          'movie-track',
+          '--gain',
+          invalidGain,
+        ]),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_COLOR_GRADE_RANGE_INVALID' } });
+    }
     expect(
       await runCli([
         'edit',
@@ -371,6 +385,75 @@ describe('native edit command', () => {
       ]),
     ).toMatchObject({ code: 2, value: { code: 'EDIT_COLOR_GRADE_SCOPE_MISMATCH' } });
     expect(store.readHead(projectId)).toEqual(stable);
+  });
+
+  it('grades a still image placed through the native CLI without altering its binding', async () => {
+    const initial = store.readHead(projectId)!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-still-asset',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-still-asset',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          assets: {
+            ...initial.bundle.visual.assets,
+            still: {
+              id: 'still',
+              kind: 'image',
+              displayName: 'Synthetic still',
+              descriptor: { mimeType: 'image/png', width: 64, height: 64 },
+            },
+          },
+        },
+      },
+    });
+    baseRevision = seeded.resultingRevision;
+    const placement = await invoke([
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'still',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+      '--duration',
+      '1',
+    ]);
+    expect(placement.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(placement.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const placed = store.readHead(projectId)!;
+    const clipId = placement.value.operation.clipId as string;
+    expect(
+      placed.bundle.visual.universalTimeline?.items.find((item) => item.id === clipId),
+    ).toMatchObject({ elementKind: 'image', source: { kind: 'asset', id: 'still' } });
+    const grade = await invoke([
+      'prepare',
+      'color.setClipGrade',
+      '--clip',
+      clipId,
+      '--track',
+      'movie-track',
+      '--saturation',
+      '0',
+    ]);
+    expect(grade.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(placed);
+    writeFileSync(planFile, JSON.stringify(grade.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.clipColorGrades?.[clipId]).toMatchObject({
+      adjust: { saturation: 0 },
+    });
+    expect(store.readHead(projectId)?.bundle.visual.universalTimeline).toEqual(
+      placed.bundle.visual.universalTimeline,
+    );
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(placed.bundle);
   });
 
   let profile: string;

@@ -919,7 +919,7 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     binding.trackId !== operation.trackId ||
     binding.startUs !== match.clip.startUs ||
     binding.durationUs !== match.clip.durationUs ||
-    binding.elementKind !== 'video' ||
+    binding.elementKind !== asset.kind ||
     binding.source.kind !== 'asset' ||
     binding.source.id !== match.clip.assetId ||
     binding.sourceInUs !== match.clip.sourceInUs
@@ -2458,6 +2458,12 @@ function parseOperation(
   if (kind === 'color.setClipGrade') {
     const clipId = flags.clip;
     const trackId = flags.track;
+    if (flags.gain !== undefined && !isClipGradeGain(flags.gain))
+      throw new CommandFailure(
+        'EDIT_COLOR_GRADE_RANGE_INVALID',
+        'Clip color grade gain must be between 0.1 and 4.',
+        2,
+      );
     const values = [flags.lift, flags.gamma, flags.gain, flags.saturation, flags.enabled];
     if (
       args.length === 2 &&
@@ -2781,11 +2787,7 @@ function operationFromPlan(
         Number.isFinite(value.gamma) &&
         value.gamma >= 0.1 &&
         value.gamma <= 4)) &&
-    (value.gain === undefined ||
-      (typeof value.gain === 'number' &&
-        Number.isFinite(value.gain) &&
-        value.gain >= 0.1 &&
-        value.gain <= 4)) &&
+    (value.gain === undefined || isClipGradeGain(value.gain)) &&
     (value.saturation === undefined ||
       (typeof value.saturation === 'number' &&
         Number.isFinite(value.saturation) &&
@@ -3047,6 +3049,10 @@ function secondsToMicroseconds(seconds: number | undefined): number | undefined 
 
 function isSafeIdentifier(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,255}$/u.test(value);
+}
+
+function isClipGradeGain(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0.1 && value <= 4;
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
