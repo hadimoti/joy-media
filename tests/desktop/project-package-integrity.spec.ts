@@ -1566,6 +1566,7 @@ test.describe('desktop.file-project-package', () => {
         kind: 'request-conflict',
       });
       await expect(invokeProjectHead(page, 'commit-approved', changedRequest)).resolves.toEqual({
+        version: 1,
         kind: 'request-conflict',
       });
 
@@ -1597,6 +1598,7 @@ test.describe('desktop.file-project-package', () => {
       if (beforeLateCommit.revision === undefined || beforeLateCommit.bundle === undefined)
         throw new Error('Retired request changed or removed the native project head');
       await expect(invokeProjectHead(page, 'commit-approved', retiredRequest)).resolves.toEqual({
+        version: 1,
         kind: 'request-conflict',
       });
       await expect(readHead()).resolves.toEqual(beforeLateCommit);
@@ -1605,7 +1607,7 @@ test.describe('desktop.file-project-package', () => {
           ...retiredRequest,
           bundle: approvedBundle,
         }),
-      ).resolves.toEqual({ kind: 'request-conflict' });
+      ).resolves.toEqual({ version: 1, kind: 'request-conflict' });
 
       const freshRequest = {
         ...retiredRequest,
