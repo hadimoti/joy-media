@@ -1189,6 +1189,68 @@ describe('JOY Agent Engine Worker V2', () => {
   );
 
   it.each([
+    {
+      status: 401,
+      errorCode: 'JOY_AGENT_AUTH_FAILED',
+      message: 'Provider authentication failed',
+    },
+    {
+      status: 429,
+      errorCode: 'JOY_AGENT_RATE_LIMITED',
+      message: 'The provider says the usage limit is reached. Try again later.',
+    },
+    {
+      status: 503,
+      errorCode: 'JOY_AGENT_PROVIDER_UNAVAILABLE',
+      message: 'The provider returned a server error. Try again later.',
+    },
+  ])(
+    'maps synthetic HTTP $status to a safe typed run failure without retrying',
+    async ({ status, errorCode, message }) => {
+      const secretMarker = 'provider-body-secret-sentinel';
+      const worker = await mountedWorker(
+        structuredProvider(() => new Response(secretMarker, { status })),
+      );
+      await verifyStructuredConnection(worker);
+      const callsBeforeRun = worker.fetcher.mock.calls.length;
+      const requestsBeforeRun = worker.output.filter(
+        (entry) => entry.type === 'provider-request',
+      ).length;
+
+      run(worker, {
+        runId: `provider-${status}`,
+        runEpoch: 12,
+        prompt: 'Preserve this unsent draft sentinel',
+        mode: 'tool-loop',
+      });
+      await waitForRunFinished(worker, `provider-${status}`, 12);
+
+      expect(worker.fetcher.mock.calls.length - callsBeforeRun).toBe(1);
+      expect(
+        worker.output.filter((entry) => entry.type === 'provider-request').length -
+          requestsBeforeRun,
+      ).toBe(1);
+      expect(worker.output).toContainEqual(
+        expect.objectContaining({
+          type: 'event',
+          event: expect.objectContaining({
+            runId: `provider-${status}`,
+            phase: 'failed',
+            errorCode,
+            message,
+          }),
+        }),
+      );
+      expect(worker.output.some((entry) => entry.type === 'event' && entry.event.proposal)).toBe(
+        false,
+      );
+      expect(JSON.stringify(worker.output)).not.toContain(secretMarker);
+      const runEvents = worker.output.filter((entry) => entry.type === 'event');
+      expect(JSON.stringify(runEvents)).not.toContain('Preserve this unsent draft sentinel');
+    },
+  );
+
+  it.each([
     // An empty reply that says stop keeps its existing code. The tool loop still reports it as a
     // network failure; that is a candidate for a later change, not part of this one.
     { mode: 'plan-only' as const, code: 'JOY_AGENT_INVALID_PROPOSAL' },

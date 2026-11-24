@@ -168,6 +168,11 @@ export const JOY_CODE_MESSAGES: Readonly<Record<JoyCodeMessageKey, JoyCodeMessag
     sentence: `This model cannot run Joy Code's edit tools. ${NOTHING_APPLIED}`,
     action: { label: 'Choose another model', kind: 'open-settings' },
   },
+  JOY_AGENT_PROVIDER_UNAVAILABLE: {
+    title: 'The provider is temporarily unavailable',
+    sentence: `The provider returned a server error. Try again later. ${NOTHING_APPLIED}`,
+    action: TRY_AGAIN,
+  },
   JOY_AGENT_RATE_LIMITED: {
     title: 'Usage limit reached',
     sentence: `${USAGE_LIMIT_REACHED} ${NOTHING_APPLIED}`,

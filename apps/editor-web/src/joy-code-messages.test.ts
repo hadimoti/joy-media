@@ -201,6 +201,15 @@ describe('Joy Code plain messages', () => {
     expect(message.action).toEqual({ label: 'Try again', kind: 'retry' });
   });
 
+  it('shows a provider server error as temporary unavailability with a retry action', () => {
+    const message = JOY_CODE_MESSAGES.JOY_AGENT_PROVIDER_UNAVAILABLE;
+    expect(message.title).toBe('The provider is temporarily unavailable');
+    expect(message.sentence).toBe(
+      'The provider returned a server error. Try again later. No edits were applied.',
+    );
+    expect(message.action).toEqual({ label: 'Try again', kind: 'retry' });
+  });
+
   it('names an empty answer that ran out of room, not an offline model, with a try-again action', () => {
     const message = JOY_CODE_MESSAGES.JOY_AGENT_EMPTY_ANSWER;
     expect(message.title).toBe('The model ran out of room');

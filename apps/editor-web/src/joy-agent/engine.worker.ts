@@ -766,6 +766,7 @@ function providerErrorCode(code: string): JoyAgentErrorCode {
   }
   // HTTP 429 from the provider: its usage limit, which is not a refusal of the request.
   if (code === 'RATE_LIMITED') return 'JOY_AGENT_RATE_LIMITED';
+  if (code === 'PROVIDER_HTTP_ERROR') return 'JOY_AGENT_PROVIDER_UNAVAILABLE';
   // A refusal by the endpoint policy, the key binding or the request itself is not a network failure.
   if (PROVIDER_REFUSAL_CODES.has(code)) return 'JOY_AGENT_PROVIDER_INCOMPATIBLE';
   return 'JOY_AGENT_CORS_OR_NETWORK';
@@ -1361,6 +1362,9 @@ function failureMessage(
     return { code, message: 'The provider account needs credit to complete this request.' };
   }
   if (code === 'JOY_AGENT_RATE_LIMITED') return { code, message: USAGE_LIMIT_MESSAGE };
+  if (code === 'JOY_AGENT_PROVIDER_UNAVAILABLE') {
+    return { code, message: 'The provider returned a server error. Try again later.' };
+  }
   if (code === 'JOY_AGENT_EMPTY_ANSWER')
     return { code, message: 'The model used its output room without sending an answer' };
   if (code === 'JOY_AGENT_RESPONSE_TOO_LARGE')

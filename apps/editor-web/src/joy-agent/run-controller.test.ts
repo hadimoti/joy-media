@@ -189,6 +189,32 @@ describe('JOY project run controller', () => {
     expect(subject.accept(event(subject, 7, 'completed')).accepted).toBe(true);
   });
 
+  it('keeps the reviewed draft artifact attached when a provider becomes unavailable', () => {
+    const subject = controller();
+    subject.start({ runId: 'run-1', epoch: 1, at: NOW });
+    subject.accept(event(subject, 1, 'preparing'));
+    subject.accept(
+      event(subject, 2, 'preview-ready', { changeSetVersion: 1, artifacts: [prepared] }),
+    );
+
+    expect(
+      subject.accept(
+        event(subject, 3, 'failed', {
+          errorCode: 'JOY_AGENT_PROVIDER_UNAVAILABLE',
+          display: 'The provider returned a server error. Try again later.',
+        }),
+      ).accepted,
+    ).toBe(true);
+    expect(subject.getSnapshot()).toMatchObject({
+      state: 'failed',
+      run: {
+        state: 'failed',
+        errorCode: 'JOY_AGENT_PROVIDER_UNAVAILABLE',
+        artifacts: expect.arrayContaining([prepared]),
+      },
+    });
+  });
+
   it('interrupts receipt-bearing verification instead of falsely cancelling a committed edit', () => {
     const subject = controller();
     subject.start({ runId: 'run-1', epoch: 1, at: NOW });
