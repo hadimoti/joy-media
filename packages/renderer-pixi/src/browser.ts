@@ -775,6 +775,16 @@ export async function createBrowserPixiRenderer(
     if (layer.textFontKey === key && layer.pendingTextFontKey === key) return;
     layer.textFontKey = key;
 
+    // One-shot captures read the canvas immediately after render, so don't hide text
+    // for an async load/redraw when the browser already has every requested font.
+    const fontStyle = `${request.italic ? 'italic ' : ''}${request.fontWeight} ${request.fontSizePx}px`;
+    const alreadyAvailable =
+      canvasFonts?.check !== undefined &&
+      request.families.every((family) =>
+        canvasFonts.check(`${fontStyle} ${JSON.stringify(family)}`, request.text),
+      );
+    if (alreadyAvailable) loadedTextFontKeys.add(key);
+
     if (canvasFonts?.load === undefined || loadedTextFontKeys.has(key)) {
       layer.pendingTextFontKey = undefined;
       setTextFontVisibility(layer, true);

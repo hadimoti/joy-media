@@ -556,6 +556,55 @@ describe('text fonts that finish loading after the first Monitor frame', () => {
     }
   });
 
+  it('paints text on the first frame when its requested font is already ready', async () => {
+    const fonts = Object.assign(new EventTarget(), {
+      load: vi.fn(async (_font: string, _text?: string) => []),
+      check: vi.fn(() => true),
+    });
+    const context = {
+      font: '',
+      direction: 'ltr' as 'ltr' | 'rtl',
+      textAlign: 'left' as 'left' | 'right' | 'center' | 'start' | 'end',
+      measureText: (text: string) => ({ width: [...text].length * 12 }),
+    };
+    vi.stubGlobal('document', {
+      createElement: () => ({ getContext: () => context }),
+      fonts,
+    });
+    stubTextMetrics();
+
+    const renderer = await createBrowserPixiRenderer({ cspSafe: true });
+    try {
+      renderer.render({
+        ...frame(800, 450),
+        nodes: [
+          {
+            kind: 'text',
+            id: 'ready-persian-caption',
+            zIndex: 900,
+            opacity: 1,
+            transform: { translateX: 400, translateY: 400, scaleX: 1, scaleY: 1 },
+            text: 'حالا می‌رویم',
+            direction: 'rtl',
+            align: 'center',
+            maxWidth: 640,
+            fontSizePx: 20,
+            color: { r: 255, g: 255, b: 255, a: 255 },
+          },
+        ],
+      });
+
+      expect(fonts.check).toHaveBeenCalled();
+      expect(fonts.load.mock.calls.every(([font]) => font.startsWith('16px '))).toBe(true);
+      expect(
+        harness.renderedText.find(({ label }) => label === 'text:ready-persian-caption')?.visible,
+      ).toBe(true);
+      expect(harness.renders).toBe(1);
+    } finally {
+      renderer.destroy();
+    }
+  });
+
   it('uses automatic direction for Persian text nodes without a stored direction', async () => {
     stubTextMetrics();
     const renderer = await createBrowserPixiRenderer();
