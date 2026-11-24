@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 
 const [packageRoot, evidenceRoot, samplePath] = process.argv.slice(2).map((arg) => resolve(arg));
 assert.ok(packageRoot && evidenceRoot && samplePath, 'Supply package, evidence, and synthetic MP4');
@@ -244,6 +245,92 @@ const [imageVerification] = run(['verify', 'export', imageOutput]);
 assert.equal(imageVerification.result.sha256, imageRender.result.sha256);
 assert.equal(imageVerification.result.verification.decodedVideoFrames, 30);
 
+const [titleCapability] = run(['capabilities', 'show', 'text.setStyle']);
+assert.match(titleCapability.result.entry.preparedCli.prepare, /--font-size/u);
+const [responseSchema] = run(['schema']);
+assert.equal(responseSchema.result.$id, 'urn:joy-media:cli:machine:v1');
+const [textProject] = run([
+  'project',
+  'create',
+  'Styled title fixture',
+  '--native',
+  '--width',
+  '640',
+  '--height',
+  '360',
+  ...database,
+]);
+const textProjectId = textProject.result.projectId;
+const textScope = ['--project', textProjectId, ...database];
+const [newTitle] = run([
+  'edit',
+  'prepare',
+  'text.insertTemplate',
+  'clean-title',
+  'JOY نمونه',
+  '--start',
+  '0',
+  '--duration',
+  '1',
+  ...textScope,
+]);
+const [titleCommitted] = run(['edit', 'apply', '--input=-', '--apply', ...textScope], {
+  input: JSON.stringify(newTitle.result),
+});
+function readTitle() {
+  const db = new DatabaseSync(database[1], { readOnly: true });
+  try {
+    const row = db
+      .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
+      .get(textProjectId);
+    const objects = JSON.parse(row.bundle_json).visual.visualObjects;
+    const title = Object.values(objects).find((item) => item.kind === 'text');
+    assert.ok(title);
+    return { revision: row.revision, title };
+  } finally {
+    db.close();
+  }
+}
+const originalTitle = readTitle();
+assert.equal(originalTitle.revision, titleCommitted.result.receipt.resultingRevision);
+const [stylePlan] = run([
+  'edit',
+  'prepare',
+  'text.setStyle',
+  originalTitle.title.id,
+  '--font-size',
+  '68',
+  '--color',
+  '#F4A434',
+  '--expected-revision',
+  originalTitle.revision,
+  ...textScope,
+]);
+assert.deepEqual(readTitle(), originalTitle);
+const styleInput = JSON.stringify(stylePlan.result);
+const styleApply = ['edit', 'apply', '--input=-', '--apply', ...textScope];
+const [styledTitle] = run(styleApply, { input: styleInput });
+const [styledReplay] = run(styleApply, { input: styleInput });
+assert.deepEqual(styledTitle.result.receipt, styledReplay.result.receipt);
+const appliedTitle = readTitle();
+assert.equal(appliedTitle.title.textStyle.fontSizePx, 68);
+assert.deepEqual(appliedTitle.title.textStyle.fill, { kind: 'solid', color: '#F4A434' });
+const styleOutput = join(evidenceRoot, 'Verified styled title.mp4');
+const [styleRender] = run([
+  'render',
+  'encode',
+  '--expected-revision',
+  appliedTitle.revision,
+  '--output',
+  styleOutput,
+  ...textScope,
+]);
+assert.equal(styleRender.result.verification.decodedFrames, 30);
+const [styleVerify] = run(['verify', 'export', styleOutput]);
+assert.equal(styleVerify.result.sha256, styleRender.result.sha256);
+run(['edit', 'undo', '--input=-', '--apply', ...textScope], { input: styleInput });
+assert.deepEqual(readTitle().title, originalTitle.title);
+
 const sourceBytes = readFileSync(samplePath);
 const sha256 = createHash('sha256').update(sourceBytes).digest('hex');
 const verification = run(['verify', 'export', samplePath], { format: 'ndjson' });
@@ -282,6 +369,7 @@ writeFileSync(
       decoded: verified,
       completedJob: finishedJob.result,
       stillImage: imageVerification.result,
+      styledTitle: styleVerify.result,
       truncated: failure.at(-1).error,
     },
     null,
