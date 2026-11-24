@@ -287,6 +287,17 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         use: 'Encode and fully decode H.264/AAC on the packaged Windows renderer.',
       },
       {
+        id: 'render.queue-mp4',
+        example:
+          'joy-media job start --project <catalog-id> --output <file.mp4> --idempotency-key <key> --format json',
+        use: 'Start one durable local MP4 job for the saved revision.',
+      },
+      {
+        id: 'render.wait-mp4',
+        example: 'joy-media job wait <job-id> --project <catalog-id> --format json',
+        use: 'Read the terminal status from a separate invocation.',
+      },
+      {
         id: 'verify.export-mp4',
         example: 'joy-media verify export <file.mp4> --format json',
         use: 'Independently decode an existing MP4 and report media streams and its file digest.',

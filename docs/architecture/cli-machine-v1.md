@@ -89,3 +89,12 @@ and their current revisions. Its cursor is scoped to the same catalog. The
 legacy snapshot listing remains available as `project list`. In an
 interactive terminal, `studio` opens the saved-project picker and
 `studio --project <catalog-id>` opens a known project directly.
+
+Use `job start --project PROJECT --output FILE.mp4 --idempotency-key KEY`
+to queue a verified MP4 from a saved revision in the Windows package.
+The command returns a job ID and the exact base revision. The local child
+continues after the initiating command exits. Use the same project and
+`job show`, `job list`, `job wait` or `job cancel` to inspect or stop it.
+A wait reports the saved terminal state separately from the status of the
+wait command itself. Interrupted jobs report `OUTCOME_UNKNOWN` after a stale
+heartbeat. A repeated start with the same key returns the tracked job.

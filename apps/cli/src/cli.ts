@@ -10,6 +10,7 @@ import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
 import { handleQcCommand } from './commands/qc-cmd.js';
 import { handleRenderCommand } from './commands/render-cmd.js';
+import { handleRenderJobCommand } from './commands/render-jobs.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
@@ -301,6 +302,17 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       'Runs the packaged offscreen decoder locally; does not mutate projects or call a model.',
     ],
   },
+  job: {
+    summary: 'Durable local MP4 delivery jobs',
+    usage: 'joy-media job <start|list|show|wait|cancel> --project <catalog-id>',
+    subcommands: [
+      ['start --output <file.mp4> --idempotency-key <key>', 'Queue an exact saved revision'],
+      ['list', 'List this project’s recent local jobs'],
+      ['show <job-id>', 'Read stored state and result'],
+      ['wait <job-id>', 'Wait up to 30 seconds for a terminal job state'],
+      ['cancel <job-id>', 'Request cancellation of queued or running work'],
+    ],
+  },
   qc: {
     summary: 'Technical quality check of one media file (black, frozen, audio and picture checks)',
     usage: 'joy-media qc <file> [--json]',
@@ -435,6 +447,9 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('render', 'cyan')} [plan|encode] [options]             Render plan or verified local MP4`,
+  );
+  console.log(
+    `    ${c('job', 'cyan')} [start|list|show|wait|cancel]          Durable local MP4 delivery`,
   );
   console.log(
     `    ${c('qc', 'cyan')} <file> [--json]                          Technical quality check of one media file`,
@@ -771,6 +786,8 @@ async function dispatchParsed(
         return await handleRenderCommand(subArgs[0] === 'plan' ? subArgs.slice(1) : subArgs, flags);
       case 'verify':
         return await handleVerifyExportCommand(subArgs, flags);
+      case 'job':
+        return await handleRenderJobCommand(subArgs, flags);
       case 'qc':
         return await handleQcCommand(subArgs, flags);
       case 'benchmark':

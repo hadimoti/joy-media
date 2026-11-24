@@ -55,6 +55,7 @@ class RenderEncodeError extends Error {
     readonly code: string,
     message: string,
     readonly exitCode = 1,
+    readonly currentRevision?: string,
   ) {
     super(message);
   }
@@ -72,7 +73,15 @@ export async function handleRenderEncodeCommand(args: string[], flags: CliFlags)
         ? error
         : new RenderEncodeError('encode_failed', 'The MP4 could not be encoded or published.');
     if (flags.json)
-      printJson({ version: 1, kind: 'error', code: failure.code, message: failure.message });
+      printJson({
+        version: 1,
+        kind: 'error',
+        code: failure.code,
+        message: failure.message,
+        ...(failure.currentRevision === undefined
+          ? {}
+          : { currentRevision: failure.currentRevision }),
+      });
     else logError(failure.message);
     return failure.exitCode;
   }
@@ -132,7 +141,10 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   if (receiptPath !== undefined) {
     const prior = await readSavedEncode(receiptPath);
     if (prior !== undefined) {
-      if (prior.intent !== intent)
+      if (
+        prior.intent !== intent ||
+        (flags.expectedRevision !== undefined && flags.expectedRevision !== prior.result.revision)
+      )
         throw new RenderEncodeError(
           'request_conflict',
           'This render key already names a different request.',
@@ -164,6 +176,14 @@ async function encodeCommand(args: string[], flags: CliFlags) {
   const head = readSavedProjectHead(databasePath, projectId);
   if (head === undefined)
     throw new RenderEncodeError('project_missing', 'The saved native project was not found.');
+  if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision) {
+    throw new RenderEncodeError(
+      'project_head_stale',
+      'The saved project changed before encoding.',
+      1,
+      head.revision,
+    );
+  }
   const current = await outputState(output);
   if (current === 'unsupported' || (current === 'file' && !flags.replace)) {
     throw new RenderEncodeError(

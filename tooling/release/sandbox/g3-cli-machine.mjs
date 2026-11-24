@@ -147,6 +147,29 @@ const [stale] = run(
 );
 assert.equal(stale.error.code, 'STALE_REVISION');
 assert.equal(stale.error.currentRevision, receipt.resultingRevision);
+const queuedOutput = join(evidenceRoot, 'durable terminal job.mp4');
+const startJob = [
+  'job',
+  'start',
+  '--output',
+  queuedOutput,
+  '--idempotency-key',
+  'g3-durable-job',
+  '--expected-revision',
+  receipt.resultingRevision,
+  ...scope,
+];
+const [queued] = run(startJob);
+assert.equal(queued.jobId, queued.result.jobId);
+assert.equal(queued.result.baseRevision, receipt.resultingRevision);
+const [finishedJob] = run(['job', 'wait', queued.jobId, '--timeout-ms', '25000', ...scope]);
+assert.equal(finishedJob.result.state, 'succeeded');
+assert.equal(finishedJob.result.result.mediaProduced, true);
+assert.equal(finishedJob.result.result.revision, receipt.resultingRevision);
+const [jobReplay] = run(startJob);
+assert.equal(jobReplay.jobId, queued.jobId);
+assert.equal(jobReplay.result.result.sha256, finishedJob.result.result.sha256);
+
 const [undone] = run([
   'edit',
   'undo',
@@ -197,6 +220,7 @@ writeFileSync(
       receipt,
       undone: undone.result.receipt.resultingRevision,
       decoded: verified,
+      completedJob: finishedJob.result,
       truncated: failure.at(-1).error,
     },
     null,

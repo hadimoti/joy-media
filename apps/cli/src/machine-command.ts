@@ -26,6 +26,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
+  job: ['start', 'list', 'show', 'wait', 'cancel'],
   render: ['plan', 'encode'],
   track: ['list'],
   timeline: ['query'],
@@ -152,6 +153,9 @@ const SPECIFIC_FAILURES = new Set([
   'INVALID_OUTPUT',
   'OUTPUT_EXISTS',
   'REQUEST_CONFLICT',
+  'JOB_NOT_FOUND',
+  'JOB_START_FAILED',
+  'JOB_WAIT_TIMEOUT',
   'INPUT_CHANGED',
   'INPUT_MISSING',
   'INPUT_UNREADABLE',
@@ -255,7 +259,14 @@ export async function runMachineCommand(
     typeof values.project === 'string' && ID.test(values.project) ? values.project : undefined;
   const streaming = values.format === 'ndjson';
   const controller = new AbortController();
-  const frame = { schemaVersion: 1, requestId, command };
+  const targetJobId =
+    entry === 'job' &&
+    ['show', 'wait', 'cancel'].includes(action) &&
+    typeof positionals[2] === 'string' &&
+    ID.test(positionals[2])
+      ? positionals[2]
+      : undefined;
+  const frame = { schemaVersion: 1, requestId, command, jobId: targetJobId };
   let sequence = 0;
   const stream = (type: string, detail: Record<string, unknown> = {}) => {
     if (!process.stdout.destroyed) {
@@ -313,7 +324,10 @@ export async function runMachineCommand(
     }
     const commitRoute = command === 'edit apply' || command === 'edit undo';
     const timelineRead = command === 'timeline query' || command === 'track list';
-    const pagedRead = timelineRead || (command === 'project list' && values.native === true);
+    const pagedRead =
+      timelineRead ||
+      (command === 'project list' && values.native === true) ||
+      command === 'job list';
     const assetInspect = command === 'assets inspect';
     const assetRevision =
       assetInspect || command === 'assets relink' || command === 'assets import';
@@ -328,7 +342,11 @@ export async function runMachineCommand(
     }
     if (
       values['expected-revision'] !== undefined &&
-      ((entry !== 'edit' && !timelineRead && !assetRevision) ||
+      ((entry !== 'edit' &&
+        !timelineRead &&
+        !assetRevision &&
+        command !== 'render encode' &&
+        command !== 'job start') ||
         typeof values['expected-revision'] !== 'string' ||
         !REVISION.test(values['expected-revision']))
     ) {
@@ -343,7 +361,11 @@ export async function runMachineCommand(
     const limit = values['timeout-ms'];
     if (limit !== undefined) {
       const abortable =
-        entry === 'render' || command === 'verify export' || assetInspect || values.input === '-';
+        entry === 'render' ||
+        command === 'verify export' ||
+        command === 'job wait' ||
+        assetInspect ||
+        values.input === '-';
       if (
         !abortable ||
         typeof limit !== 'string' ||
@@ -410,6 +432,10 @@ export async function runMachineCommand(
       projectId:
         typeof resultProject === 'string' && ID.test(resultProject) ? resultProject : undefined,
       baseRevision,
+      jobId:
+        typeof resultInfo?.jobId === 'string' && ID.test(resultInfo.jobId)
+          ? resultInfo.jobId
+          : targetJobId,
       result,
       warnings: [],
     };
