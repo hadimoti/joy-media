@@ -86,6 +86,68 @@ import { createImageDataWriter } from './image-data-writer.js';
 export { dualTextureBitmapsReady } from './transition-bitmaps.js';
 
 export const BROWSER_PACKAGE_ENTRY = '@joy-media/renderer-pixi/browser' as const;
+const FRAME_TEXT_FONT_TIMEOUT_MS = 3_000;
+
+const textFontRequest = (node: TextNode) => {
+  const direction = node.direction ?? 'auto';
+  const paragraphDirections = resolveParagraphDirections(node.text, direction);
+  const usesRtlRendering =
+    node.direction === 'rtl' ||
+    paragraphDirections.some((lineDirection) => lineDirection === 'rtl');
+  return {
+    text: node.text,
+    families: usesRtlRendering
+      ? canvasFontFamilyStack(node.text, node.fontFamily)
+      : [node.fontFamily ?? 'Arial'],
+    fontSizePx: node.fontSizePx ?? 16,
+    fontWeight: node.fontWeight ?? 400,
+    italic: node.italic ?? false,
+  };
+};
+
+/** Waits for the frame's actual Pixi text requests before a one-shot capture reads its canvas. */
+export async function waitForFrameTextFonts(
+  frame: RenderFrameIR,
+  signal: AbortSignal,
+  timeoutMs = FRAME_TEXT_FONT_TIMEOUT_MS,
+): Promise<void> {
+  signal.throwIfAborted();
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+    throw new RangeError('Frame text font timeout must be a positive finite number.');
+  const requests = flattenRenderNodes(frame.nodes).filter(
+    (node): node is TextNode => node.kind === 'text',
+  );
+  if (requests.length === 0) return;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException('Frame text font wait was aborted.', 'AbortError'),
+      );
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  const timedOut = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('The frame text fonts did not load within the allowed time.')),
+      timeoutMs,
+    );
+  });
+  try {
+    await Promise.race([
+      Promise.all(requests.map((node) => waitForCanvasTextFontsForText(textFontRequest(node)))),
+      aborted,
+      timedOut,
+    ]);
+    signal.throwIfAborted();
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
 
 const textMeasurementContexts = new WeakMap<Document, CanvasRenderingContext2D | null>();
 
@@ -746,23 +808,6 @@ export async function createBrowserPixiRenderer(
   const setTextFontVisibility = (layer: LayerContainer, visible: boolean): void => {
     layer.visual.visible = visible;
     if (layer.textBackground !== undefined) layer.textBackground.visible = visible;
-  };
-
-  const textFontRequest = (node: TextNode) => {
-    const direction = node.direction ?? 'auto';
-    const paragraphDirections = resolveParagraphDirections(node.text, direction);
-    const usesRtlRendering =
-      node.direction === 'rtl' ||
-      paragraphDirections.some((lineDirection) => lineDirection === 'rtl');
-    return {
-      text: node.text,
-      families: usesRtlRendering
-        ? canvasFontFamilyStack(node.text, node.fontFamily)
-        : [node.fontFamily ?? 'Arial'],
-      fontSizePx: node.fontSizePx ?? 16,
-      fontWeight: node.fontWeight ?? 400,
-      italic: node.italic ?? false,
-    };
   };
 
   const textFontRequestKey = (node: TextNode): string => JSON.stringify(textFontRequest(node));

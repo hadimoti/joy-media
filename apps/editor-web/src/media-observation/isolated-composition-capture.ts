@@ -22,6 +22,7 @@ import type {
 } from '@joy-media/project-schema';
 import {
   createBrowserPixiRenderer,
+  waitForFrameTextFonts,
   type BrowserPixiRenderer,
   type BrowserVideoFrameBitmap,
 } from '@joy-media/renderer-pixi/browser';
@@ -253,6 +254,8 @@ export function createIsolatedCompositionCapture(
       colorLutResolver.resolveColorLut,
     );
     const renderFrame = withVideoFrameNodes(frame, decodedVideos.nodes);
+    await waitForFrameTextFonts(renderFrame, signal);
+    assertOpen(signal);
     for (const node of renderFrame.nodes) {
       if (node.kind === 'video-frame' && !bitmaps.has(node.id))
         throw new Error('Visible image frame could not be captured');

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Pixi from 'pixi.js';
 import { CanvasTextMetrics } from 'pixi.js';
 import type { ColorGradeIR, RenderFrameIR } from '@joy-media/render-ir';
-import { createBrowserPixiRenderer } from './browser.js';
+import { createBrowserPixiRenderer, waitForFrameTextFonts } from './browser.js';
 import { pixiTextDirectionOf } from './pixi-text-direction.js';
 
 /**
@@ -602,6 +602,75 @@ describe('text fonts that finish loading after the first Monitor frame', () => {
       expect(harness.renders).toBe(1);
     } finally {
       renderer.destroy();
+    }
+  });
+
+  it('waits for every frame text font and honors abort and timeout', async () => {
+    const text = {
+      kind: 'text' as const,
+      id: 'mixed-caption',
+      zIndex: 900,
+      opacity: 1,
+      transform: { translateX: 320, translateY: 330, scaleX: 1, scaleY: 1 },
+      text: 'سلام Česko',
+      direction: 'rtl' as const,
+      align: 'center' as const,
+      maxWidth: 512,
+      fontSizePx: 20,
+      color: { r: 255, g: 255, b: 255, a: 255 },
+    };
+    const frameWithText = { ...frame(640, 360), nodes: [text] };
+    let releaseLatinFont: (() => void) | undefined;
+    const fonts = Object.assign(new EventTarget(), {
+      load: vi.fn((font: string, sample = '') => {
+        if (font.includes('Inter Variable') && sample.includes('Česko'))
+          return new Promise<FontFace[]>((resolve) => {
+            releaseLatinFont = () => resolve([]);
+          });
+        return Promise.resolve([] as FontFace[]);
+      }),
+      check: vi.fn(() => false),
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({ getContext: () => null }),
+      fonts,
+    });
+    const abort = new AbortController();
+    let completed = false;
+    const pending = waitForFrameTextFonts(frameWithText, abort.signal, 250).then(() => {
+      completed = true;
+    });
+    await Promise.resolve();
+    expect(fonts.load).toHaveBeenCalledWith(
+      expect.stringContaining('Inter Variable'),
+      'سلام Česko',
+    );
+    expect(completed).toBe(false);
+    releaseLatinFont?.();
+    await pending;
+    expect(completed).toBe(true);
+
+    const stuckFonts = Object.assign(new EventTarget(), {
+      load: vi.fn(() => new Promise<FontFace[]>(() => undefined)),
+      check: vi.fn(() => false),
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({ getContext: () => null }),
+      fonts: stuckFonts,
+    });
+    const cancelled = new AbortController();
+    const cancellation = waitForFrameTextFonts(frameWithText, cancelled.signal, 250);
+    cancelled.abort(new Error('frame sampling cancelled'));
+    await expect(cancellation).rejects.toThrow('frame sampling cancelled');
+
+    vi.useFakeTimers();
+    try {
+      const timedOut = waitForFrameTextFonts(frameWithText, new AbortController().signal, 40);
+      const rejection = expect(timedOut).rejects.toThrow('frame text fonts did not load');
+      await vi.advanceTimersByTimeAsync(40);
+      await rejection;
+    } finally {
+      vi.useRealTimers();
     }
   });
 
