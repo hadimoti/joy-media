@@ -3,10 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  acquireAssetCatalogLock,
-  createAssetCatalogLockToken,
-} from './asset-catalog-lock.js';
+import { acquireAssetCatalogLock, createAssetCatalogLockToken } from './asset-catalog-lock.js';
 
 const directories: string[] = [];
 
@@ -23,7 +20,9 @@ async function ageLock(lockPath: string): Promise<void> {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await Promise.all(directories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })));
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })),
+  );
 });
 
 describe('shared asset catalog lock', () => {
