@@ -8327,7 +8327,8 @@ function EditorWorkspace({
           creativeBriefRunner={context.creativeBriefRunner}
           onCreativeBriefOptIn={context.onCreativeBriefOptIn}
           joyAgentEngineClient={joyAgentEngineClientRef.current!}
-          joyAgentRunController={joyAgentRunController}
+          joyAgentRunController={context.joyAgentRunController}
+          joyAgentRunProjectId={context.joyAgentRunProjectId}
           observationAdapterFactory={observationAdapterFactory}
           {...(desktopGenerationHost === undefined
             ? {}
@@ -9064,6 +9065,8 @@ function EditorWorkspace({
               animationGraphFocus,
               openAnimationGraph,
               agentContext,
+              joyAgentRunController,
+              joyAgentRunProjectId: projectId,
               agentPolicy,
               agentPanelCommand,
               inspectorTabRequest,

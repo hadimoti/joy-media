@@ -107,6 +107,7 @@ export function projectJoyCodeSessionSupportReport(
   value: unknown,
   sessionId: string,
   runSnapshot?: unknown,
+  boundRunProjectId?: string,
 ): JoyCodeSessionSupportReport {
   if (!isJoyCodeProjectSessionContract(value)) {
     return { schemaVersion: 1, status: 'corrupt', scope: {}, events: [] };
@@ -123,7 +124,7 @@ export function projectJoyCodeSessionSupportReport(
 
   const run =
     isJoyAgentRunControllerSnapshot(runSnapshot) &&
-    runSnapshot.projectId === value.projectId &&
+    runSnapshot.projectId === (boundRunProjectId ?? value.projectId) &&
     runSnapshot.conversationId === joyCodeRunConversationId(session.id) &&
     runSnapshot.run !== undefined &&
     isSafeId(runSnapshot.run.scope.runId)

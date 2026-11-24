@@ -130,9 +130,14 @@ describe('Joy Code support diagnostics projection', () => {
 
   it('keeps a legacy session run scoped without exporting its original identifier', () => {
     const sessionId = 'Private conversation فارسی';
-    const projectId = 'project-safe';
-    const contract = createJoyCodeSessionProject(projectId, sessionId, '2026-11-24T10:00:00.000Z');
-    const report = projectJoyCodeSessionSupportReport(contract, sessionId, {
+    const projectId = 'saved-catalog-project';
+    const embeddedProjectId = 'embedded-timeline-project';
+    const contract = createJoyCodeSessionProject(
+      embeddedProjectId,
+      sessionId,
+      '2026-11-24T10:00:00.000Z',
+    );
+    const snapshot = {
       version: 1,
       projectId,
       conversationId: joyCodeRunConversationId(sessionId),
@@ -146,7 +151,11 @@ describe('Joy Code support diagnostics projection', () => {
         display: 'A safe short summary',
         errorCode: 'JOY_AGENT_TIMEOUT',
       },
-    });
+    };
+    expect(projectJoyCodeSessionSupportReport(contract, sessionId, snapshot)).not.toHaveProperty(
+      'run',
+    );
+    const report = projectJoyCodeSessionSupportReport(contract, sessionId, snapshot, projectId);
     expect(report).toMatchObject({ run: { runId: 'run-legacy', errorCode: 'JOY_AGENT_TIMEOUT' } });
     expect(serializeJoyCodeSessionSupportReport(report)).not.toContain(sessionId);
   });

@@ -1,3 +1,4 @@
+import type { JoyAgentRunController } from './joy-agent/run-controller.js';
 import { createContext } from 'react';
 import type { CreativeBriefV1, EditorContext } from '@joy-media/agent-tools';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
@@ -174,6 +175,8 @@ export interface EditorPanelContextValue {
   readonly animationGraphFocus: AnimationGraphFocusRequest | undefined;
   readonly openAnimationGraph: (objectId: string, channel: AnimatablePropertyV1) => void;
   readonly agentContext: EditorContext;
+  readonly joyAgentRunController: JoyAgentRunController;
+  readonly joyAgentRunProjectId: string;
   readonly agentPolicy: AgentPolicyPreferences;
   readonly agentPanelCommand: AgentPanelCommand | undefined;
   /** A pending request to show an Inspector tab (Clip > Speed), cleared once applied. */

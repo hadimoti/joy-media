@@ -60,6 +60,7 @@ import {
 } from './joy-code-session-project.js';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
 import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
+import { joyCodeRunConversationId } from './joy-code-run-scope.js';
 import { JoyCodeSessionDiagnostics } from './JoyCodeSessionDiagnostics.js';
 import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence';
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
@@ -674,6 +675,7 @@ export function AgentPanel({
   onCreativeBriefOptIn,
   joyAgentEngineClient,
   joyAgentRunController,
+  joyAgentRunProjectId,
   agentPresenceStore,
   agentPreviewStore,
   observationAdapterFactory,
@@ -713,6 +715,7 @@ export function AgentPanel({
   readonly joyAgentEngineClient?: JoyAgentEngineClient;
   /** App-owned lifecycle evidence; a test-only fallback is used when omitted. */
   readonly joyAgentRunController?: JoyAgentRunController;
+  readonly joyAgentRunProjectId?: string;
   readonly agentPresenceStore?: AgentPresenceStore;
   readonly agentPreviewStore?: AgentPreviewStore;
   /**
@@ -1106,16 +1109,16 @@ export function AgentPanel({
   // Production passes an App-owned controller so panel remounts cannot revive
   // authority or lose lifecycle evidence. Keep an isolated fallback for
   // focused component tests and older embedders that have not adopted F4 yet.
-  const fallbackRunController = useMemo(
+  const runController = useMemo(
     () =>
+      joyAgentRunController ??
       createJoyAgentRunController({
-        projectId: project.id,
-        conversationId: `conversation-${project.id}`,
+        projectId: joyCodeRunConversationId(project.id),
+        conversationId: joyCodeRunConversationId(sessionContract.activeSessionId),
         eventVersion: JOY_AGENT_SCOPED_RUN_EVENT_VERSION,
       }),
-    [project.id],
+    [joyAgentRunController, project.id, sessionContract.activeSessionId],
   );
-  const runController = joyAgentRunController ?? fallbackRunController;
   const conversationProjectIdRef = useRef(project.id);
   const [creativeBriefContext, setCreativeBriefContext] = useState<CreativeBriefV1 | undefined>(
     undefined,
@@ -5261,6 +5264,7 @@ export function AgentPanel({
                 sessionContract,
                 sessionContract.activeSessionId,
                 runLifecycle,
+                joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
               )}
             />
           </div>
