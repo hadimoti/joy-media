@@ -62,6 +62,8 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
       expect(descriptor.readOnlyCli.map(({ id }) => id)).toEqual([
         'project.show',
         'project.open',
+        'track.list',
+        'timeline.query',
         'assets.list.audio',
       ]);
     } finally {

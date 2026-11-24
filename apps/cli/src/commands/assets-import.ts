@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, linkSync, mkdirSync, statSync } from 'node:fs';
 import { copyFile, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
@@ -11,6 +11,7 @@ import {
   acquireAssetCatalogLock,
   createAssetCatalogLockToken,
   readSavedProjectHead,
+  resolveNativeProjectOriginal,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
@@ -291,11 +292,12 @@ function resolveNativeHead(databasePath: string, projectId: string): ProjectHead
 }
 
 /** Lock writers while checking a no-op import's head so its receipt is current at return. */
-function assertCurrentProjectRevision(
+function withCurrentProjectRevision<T>(
   databasePath: string,
   projectId: string,
   expectedRevision: string,
-): void {
+  operation: () => T,
+): T {
   let database: DatabaseSync | undefined;
   let transactionStarted = false;
   try {
@@ -308,11 +310,13 @@ function assertCurrentProjectRevision(
       .get(projectId) as { readonly revision?: string } | undefined;
     const currentRevision = row?.revision ?? null;
     if (currentRevision !== expectedRevision) throw new StaleProjectHeadError(currentRevision);
+    const result = operation();
     database.exec('COMMIT');
     transactionStarted = false;
+    return result;
   } catch (error) {
     if (transactionStarted) database?.exec('ROLLBACK');
-    if (error instanceof StaleProjectHeadError) throw error;
+    if (error instanceof StaleProjectHeadError || error instanceof CommandFailure) throw error;
     throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be rechecked.');
   } finally {
     database?.close();
@@ -603,6 +607,53 @@ function changedBundle(head: ProjectHead, asset: AssetRecordV1): ProjectHead['bu
   };
 }
 
+async function restoreNativeOriginal(
+  databasePath: string,
+  head: ProjectHead,
+  asset: AssetRecordV1,
+  staged: string,
+): Promise<boolean> {
+  const prior = resolveNativeProjectOriginal(databasePath, asset);
+  if (prior.status !== 'ready' && prior.status !== 'missing')
+    throw failure(
+      'ASSET_ORIGINAL_UNAVAILABLE',
+      'This saved asset has no usable native original binding.',
+    );
+  let previousFile: BigFileStats | undefined;
+  if (prior.status === 'ready') {
+    previousFile = statSync(prior.path, { bigint: true });
+    if ((await fileSha256(prior.path)) !== asset.sha256)
+      throw failure('ASSET_ORIGINAL_CORRUPT', 'The stored original failed its checksum.');
+  }
+  return withCurrentProjectRevision(databasePath, head.projectId, head.revision, () => {
+    const current = resolveNativeProjectOriginal(databasePath, asset);
+    if (current.status === 'ready') {
+      const witness = statSync(current.path, { bigint: true });
+      if (previousFile === undefined || !sameFileVersion(previousFile, witness))
+        throw failure(
+          'ASSET_RELINK_RETRY',
+          'The original changed during restore. Inspect it and retry.',
+        );
+      return false;
+    }
+    if (current.status !== 'missing')
+      throw failure('ASSET_ORIGINAL_UNAVAILABLE', 'The original binding changed before restore.');
+    const directory = join(dirname(databasePath), 'media', 'originals');
+    try {
+      mkdirSync(directory, { recursive: true });
+      linkSync(staged, join(directory, asset.sha256 + '.bin'));
+    } catch (error) {
+      if (isErrno(error, 'EEXIST'))
+        throw failure(
+          'ASSET_RELINK_RETRY',
+          'An original appeared during restore. Inspect it and retry.',
+        );
+      throw failure('ASSET_IMPORT_FAILED', 'The matching original could not be restored.');
+    }
+    return true;
+  });
+}
+
 export async function handleAssetsImport(args: string[], flags: CliFlags): Promise<number> {
   const json = flags.json;
   let staged: string | undefined;
@@ -666,20 +717,45 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       throw failure('ASSET_IMPORT_FAILED', 'The selected media file could not be imported.');
     }
     const assetId = `joylib-${copied.sha256}`;
-    if (
-      relink &&
-      (assetId !== targetAssetId ||
+    if (relink) {
+      if (
+        assetId !== targetAssetId ||
         intendedAsset?.kind !== 'audio' ||
         intendedAsset.sha256 !== copied.sha256 ||
-        intendedAsset.bytes !== copied.bytes)
-    ) {
-      throw failure(
-        'ASSET_RELINK_MISMATCH',
-        'The selected file does not match the saved original.',
+        intendedAsset.bytes !== copied.bytes
+      ) {
+        throw failure(
+          'ASSET_RELINK_MISMATCH',
+          'The selected file does not match the saved original.',
+        );
+      }
+      const restored = await restoreNativeOriginal(
+        databasePath,
+        head,
+        intendedAsset,
+        temporaryPath,
       );
+      if (json)
+        emitJson({
+          version: 1,
+          kind: 'asset-relinked',
+          projectId,
+          assetId,
+          mediaKind: intendedAsset.kind,
+          displayName: intendedAsset.displayName,
+          sha256: copied.sha256,
+          bytes: copied.bytes,
+          descriptor: intendedAsset.descriptor,
+          revision: head.revision,
+          restored,
+        });
+      else
+        logSuccess(
+          restored ? 'Restored the verified native original.' : 'The original already matches.',
+        );
+      return 0;
     }
-    const displayName =
-      intendedAsset?.displayName ?? (basename(sourcePath).slice(0, 255) || 'Audio file');
+    const displayName = basename(sourcePath).slice(0, 255) || 'Audio file';
     const createdAt = Date.now();
     const localEntry: AssetCatalogEntry = {
       id: assetId,
@@ -695,7 +771,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       displayName,
       sortName: displayName.toLowerCase(),
     };
-    const projectAsset: AssetRecordV1 = intendedAsset ?? {
+    const projectAsset: AssetRecordV1 = {
       id: assetId,
       kind: 'audio',
       displayName,
@@ -795,7 +871,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       }
     } else {
       try {
-        assertCurrentProjectRevision(databasePath, projectId, head.revision);
+        withCurrentProjectRevision(databasePath, projectId, head.revision, () => undefined);
       } catch (error) {
         if (error instanceof StaleProjectHeadError)
           throw failure(
@@ -808,7 +884,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     const revision = receipt?.resultingRevision ?? head.revision;
     const result = {
       version: 1,
-      kind: relink ? 'asset-relinked' : 'asset-imported',
+      kind: 'asset-imported',
       projectId,
       assetId,
       mediaKind: 'audio',
@@ -826,6 +902,10 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
     }
     return 0;
   } catch (error) {
+    if (args[0] === 'relink' && error instanceof StaleProjectHeadError && json) {
+      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+      return 1;
+    }
     return reportFailure(error, json, args[0] === 'relink' ? 'assets relink' : 'assets import');
   } finally {
     if (staged !== undefined) await unlink(staged).catch(() => undefined);

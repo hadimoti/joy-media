@@ -1,4 +1,11 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
@@ -11,7 +18,9 @@ describe('saved asset inspection through separate CLI processes', () => {
   afterEach(() => sandbox.cleanup());
 
   it('checks the exact bound bytes and reports a changed, missing, or wrong-project original', async () => {
-    const database = sandbox.path('asset inspect.sqlite3');
+    const profile = sandbox.path('native profile');
+    mkdirSync(profile);
+    const database = join(profile, 'asset inspect.sqlite3');
     const db = ['--sqlite-path', database, '--format=json'];
     const created = await sandbox.run([
       'project',
@@ -39,7 +48,22 @@ describe('saved asset inspection through separate CLI processes', () => {
       result: { assetId, mediaKind: 'audio', sha256, state: 'verified' },
     });
 
-    const native = sandbox.path('media', 'originals', sha256 + '.bin');
+    const alias = sandbox.path('alternate profile route');
+    symlinkSync(profile, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const aliased = await sandbox.run([
+      'assets',
+      'inspect',
+      assetId,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      join(alias, 'asset inspect.sqlite3'),
+      '--format=json',
+    ]);
+    expect(aliased.code, aliased.all).toBe(0);
+    expect(aliased.json()).toMatchObject({ result: { state: 'verified', baseRevision: revision } });
+
+    const native = join(profile, 'media', 'originals', sha256 + '.bin');
     const bytes = readFileSync(native);
     bytes[bytes.length - 1]! ^= 0xff;
     writeFileSync(native, bytes);
@@ -66,6 +90,10 @@ describe('saved asset inspection through separate CLI processes', () => {
     expect(badRelink.json()).toMatchObject({ error: { code: 'ASSET_RELINK_MISMATCH' } });
     expect((await sandbox.run(probe)).json()).toMatchObject({ result: { state: 'missing' } });
 
+    const libraryCatalog = join(sandbox.home, 'joy-media-assets', 'catalog.json');
+    expect(existsSync(libraryCatalog)).toBe(true);
+    renameSync(libraryCatalog, libraryCatalog + '.retained');
+
     const renamedSource = sandbox.path('replacement filename.wav');
     writeFileSync(renamedSource, readFileSync(wav));
     const restored = await sandbox.run([
@@ -86,6 +114,8 @@ describe('saved asset inspection through separate CLI processes', () => {
     expect((await sandbox.run(probe)).json()).toMatchObject({
       result: { state: 'verified', baseRevision: revision },
     });
+
+    expect(existsSync(libraryCatalog)).toBe(false);
 
     const other = await sandbox.run([
       'project',

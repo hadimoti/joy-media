@@ -27,9 +27,11 @@ export function resolveNativeProjectOriginal(
   asset: AssetRecordV1,
 ): NativeOriginalResolution {
   let row: LocalAssetRow | undefined;
+  let actualDatabase: string;
   let database: DatabaseSync | undefined;
   try {
-    database = new DatabaseSync(databasePath, { readOnly: true });
+    actualDatabase = realpathSync(databasePath);
+    database = new DatabaseSync(actualDatabase, { readOnly: true });
     database.exec('PRAGMA busy_timeout = 5000');
     if (
       !database
@@ -55,7 +57,7 @@ export function resolveNativeProjectOriginal(
     (asset.bytes !== undefined && asset.bytes !== row.bytes)
   )
     return { status: 'changed' };
-  const originals = join(dirname(resolve(databasePath)), 'media', 'originals');
+  const originals = join(dirname(actualDatabase), 'media', 'originals');
   const filename = row.sha256 + '.bin';
   const path = join(originals, filename);
   if (resolve(row.stored_path) !== path) return { status: 'changed' };
