@@ -3,6 +3,7 @@
  * Every test drives the real binary in a throw-away HOME and reads the result
  * back with a second, fresh process.
  */
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   lstatSync,
@@ -12,7 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { platform } from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -489,6 +490,32 @@ describe('exporting and importing', () => {
         'other/edit.json',
         sb.path('other/edit.json'),
       );
+    },
+  );
+
+  it.skipIf(platform !== 'win32')(
+    'protects the destination through an NTFS short name',
+    async ({ skip }) => {
+      const id = await createProject(sb, 'Original export');
+      const file = 'ShortNameProject.json';
+      await exportAndValidate(sb, id, file);
+      const longPath = sb.path(file);
+      const shortProbe = spawnSync(
+        'cmd.exe',
+        ['/d', '/c', 'for %I in (ShortNameProject.json) do @echo %~sI'],
+        { cwd: sb.cwd, windowsVerbatimArguments: true, encoding: 'utf8' },
+      );
+      expect(shortProbe.status, shortProbe.stderr).toBe(0);
+      const shortPath = shortProbe.stdout.trim();
+      if (basename(shortPath).toLowerCase() === file.toLowerCase()) {
+        skip('NTFS short names are disabled');
+      }
+      expect(existsSync(shortPath)).toBe(true);
+      await expectStaleExportConflict(file, shortPath, longPath);
+
+      const edit = await sb.run(['timeline', 'add-clip', '--project', shortPath, '--json']);
+      expect(expectOk(edit).json()).toMatchObject({ revision: 2, changed: true });
+      expect((await showProject(sb, file)).revision).toBe(2);
     },
   );
 

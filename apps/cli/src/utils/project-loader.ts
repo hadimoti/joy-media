@@ -152,7 +152,11 @@ const heldLocks = new Set<string>();
 /** Resolve directory aliases without following a final file symlink that a rename would replace. */
 function projectFilePath(path: string): string {
   try {
-    // Preserve the OS traversal of symlinks followed by '..' in the original parent.
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    // Existing regular entries can have an NTFS short name. Keep symlink entries
+    // distinct so the writer can refuse to replace the link itself.
+    if (entry !== undefined && !entry.isSymbolicLink()) return realpathSync.native(path);
+    // Preserve OS traversal of symlinks followed by '..' in the original parent.
     return join(realpathSync.native(dirname(path)), basename(path));
   } catch {
     return resolve(path);
@@ -210,17 +214,18 @@ function recoverExitedWriter(lockDir: string): void {
  * Serialize cooperating CLI writers. Publish the owner marker and lock directory
  * together. An expired timer cannot reclaim a lock while its process is alive.
  */
-export function withExclusiveLock<T>(targetPath: string, run: () => T): T {
-  const lockDir = `${projectFilePath(targetPath)}.lock`;
+export function withExclusiveLock<T>(targetPath: string, run: (lockedPath: string) => T): T {
+  const lockedPath = projectFilePath(targetPath);
+  const lockDir = `${lockedPath}.lock`;
   const key = pathKey(lockDir);
-  if (heldLocks.has(key)) return run();
+  if (heldLocks.has(key)) return run(lockedPath);
 
   let claim: string;
   try {
     claim = mkdtempSync(`${lockDir}.claim-`);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return run();
+    if (code === 'ENOENT' || code === 'ENOTDIR') return run(lockedPath);
     throw new CommandFailure('IO_ERROR', `Cannot lock ${targetPath}: ${errorMessage(err)}`);
   }
 
@@ -259,7 +264,7 @@ export function withExclusiveLock<T>(targetPath: string, run: () => T): T {
     }
 
     heldLocks.add(key);
-    return run();
+    return run(lockedPath);
   } finally {
     if (acquired) {
       heldLocks.delete(key);
@@ -619,7 +624,7 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
   };
 
   if (target.source === 'file') {
-    return withExclusiveLock(target.path, () => {
+    return withExclusiveLock(target.path, (lockedPath) => {
       const contents = JSON.stringify(
         {
           format: 'joy-media-project',
@@ -634,9 +639,7 @@ export function saveProject(project: JoyProjectV1, target: ProjectRevision): Pro
         2,
       );
       try {
-        writeFileAtomic(target.path, contents, () =>
-          assertProjectFileUnchanged(target, target.path),
-        );
+        writeFileAtomic(lockedPath, contents, () => assertProjectFileUnchanged(target, lockedPath));
       } catch (err) {
         if (err instanceof CommandFailure) throw err;
         throw new CommandFailure('IO_ERROR', `Cannot write ${target.path}: ${errorMessage(err)}`);

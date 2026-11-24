@@ -258,10 +258,10 @@ function runExport(args: string[], flags: CliFlags, json: boolean): number {
   };
 
   try {
-    withExclusiveLock(outPath, () =>
-      writeFileAtomic(outPath, JSON.stringify(exported, null, 2), () => {
-        if (res.source === 'file' && sameProjectFilePath(res.resolvedPath, outPath)) {
-          assertProjectFileUnchanged(res, outPath);
+    withExclusiveLock(outPath, (lockedPath) =>
+      writeFileAtomic(lockedPath, JSON.stringify(exported, null, 2), () => {
+        if (res.source === 'file' && sameProjectFilePath(res.resolvedPath, lockedPath)) {
+          assertProjectFileUnchanged(res, lockedPath);
         }
       }),
     );
