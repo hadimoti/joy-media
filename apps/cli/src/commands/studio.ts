@@ -12,12 +12,15 @@ import { handleAssetsImport } from './assets-import.js';
 import { handleEditCommand } from './edit-cmd.js';
 import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
+import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const ACTIONS = [
   'title',
   'import',
   'place',
+  'timeline',
+  'tracks',
   'apply',
   'discard',
   'undo',
@@ -166,8 +169,57 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
+        continue;
+      }
+      if (action === 'timeline') {
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const trackInput = (await ask('Track ID [all]: '))?.trim();
+        const startInput = (await ask('Start seconds [all]: '))?.trim();
+        const endInput = (await ask('End seconds [all]: '))?.trim();
+        const start = startInput ? Number(startInput) : undefined;
+        const end = endInput ? Number(endInput) : undefined;
+        if (
+          (startInput && (start === undefined || !Number.isFinite(start) || start < 0)) ||
+          (endInput && (end === undefined || !Number.isFinite(end) || end < 0))
+        ) {
+          say('Use non-negative start and end seconds, or leave them blank.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleSavedTimelineQuery('timeline', [], {
+            ...baseFlags,
+            json: true,
+            expectedRevision: queryHead.revision,
+            track: trackInput || undefined,
+            start,
+            end,
+            limit: 20,
+          }),
+        );
+        showSavedQuery(result, 'timeline', say);
+        continue;
+      }
+      if (action === 'tracks') {
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleSavedTimelineQuery('track', [], {
+            ...baseFlags,
+            json: true,
+            expectedRevision: queryHead.revision,
+            limit: 50,
+          }),
+        );
+        showSavedQuery(result, 'tracks', say);
         continue;
       }
       if (action === 'title') {
@@ -629,6 +681,59 @@ function resolveAction(
     q: 'quit',
   };
   return aliases[normalized] ?? ACTIONS.find((action) => action === normalized);
+}
+
+function showSavedQuery(
+  result: { readonly code: number; readonly output: string },
+  kind: 'timeline' | 'tracks',
+  say: (value: string) => void,
+): void {
+  if (result.code !== 0) {
+    const message = safeMessage(result.output);
+    say(`Could not inspect saved ${kind}: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.output);
+  } catch {
+    say(`The saved ${kind} result was malformed; no project data was changed.`);
+    return;
+  }
+  if (
+    !isRecord(parsed) ||
+    !Array.isArray(parsed.items) ||
+    typeof parsed.baseRevision !== 'string'
+  ) {
+    say(`The saved ${kind} result was incomplete; no project data was changed.`);
+    return;
+  }
+  const items = parsed.items.filter(isRecord);
+  const total = typeof parsed.total === 'number' ? parsed.total : items.length;
+  const composition = typeof parsed.compositionId === 'string' ? parsed.compositionId : 'root';
+  say(
+    `Saved ${kind} · revision ${parsed.baseRevision} · composition ${composition} · ${items.length}/${total}.`,
+  );
+  if (items.length === 0) {
+    say(kind === 'timeline' ? 'No saved timeline items match.' : 'No saved track rows were found.');
+    return;
+  }
+  for (const item of items) {
+    if (kind === 'tracks') {
+      const status = [
+        item.enabled === true ? 'enabled' : 'disabled',
+        item.locked === true ? 'locked' : 'unlocked',
+        item.muted === true ? 'muted' : 'unmuted',
+      ].join(' · ');
+      say(
+        `${String(item.order)}. ${String(item.name)} (${String(item.id)}; ${String(item.family)}; ${status})`,
+      );
+    } else {
+      say(
+        `${String(item.trackId)} · ${String(item.id)} · ${String(item.elementKind)} · ${String(item.startUs)}–${String(item.endUs)} μs`,
+      );
+    }
+  }
 }
 
 function printHeader(

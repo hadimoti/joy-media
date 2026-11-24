@@ -147,6 +147,51 @@ function streams(lines: string | undefined, tty: boolean) {
 }
 
 describe('joy-media studio', () => {
+  it('inspects the saved timeline and track statuses through the interactive local query', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams('timeline\n\n\n\ntracks\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('Saved timeline · revision ');
+    expect(io.text()).toContain('No saved timeline items match.');
+    expect(output).toContain('Saved tracks · revision ');
+    expect(output).toContain('Video 1 (track-v1; visual; enabled · unlocked · unmuted)');
+    expect(output).toContain('Audio 1 (track-a1; audio; enabled · unlocked · unmuted)');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
+  it('reports a saved timeline query failure interactively without changing the project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-failure-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams('timeline\nmissing-track\n\n\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toMatch(/Could not inspect saved timeline: No\s+track matches the query\./u);
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
   it('refuses piped execution without changing the local project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-test-'));
     const database = join(profile, 'projects.sqlite3');
@@ -404,6 +449,8 @@ describe('joy-media studio', () => {
       expect(await handleStudioCommand([], flags(database), io)).toBe(0);
       expect(io.text()).toMatch(/import — import PCM WAV or static PNG/u);
       expect(io.text()).toMatch(/place — review an imported image\/audio\s+placement/u);
+      expect(io.text()).toMatch(/timeline — inspect saved\s+items/u);
+      expect(io.text()).toMatch(/tracks — inspect native track\s+rows and statuses/u);
       const borderLines = io
         .text()
         .split(/\r?\n/u)
