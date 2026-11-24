@@ -1,0 +1,451 @@
+import { describe, expect, it } from 'vitest';
+import {
+  createJoyCodeConversation,
+  joyCodeConversationKey,
+  saveJoyCodeConversation,
+} from './joy-code-conversation.js';
+import { migrateJoyCodeSessionToAdapter } from './joy-code-session-contract.js';
+import type { ProjectWriterStorage } from './project-writer.js';
+import {
+  createDesktopJoyCodeSessionNativeTransport,
+  createJoyCodeSessionNativeMigrationAdapter,
+  type JoyCodeNativeProjectHead,
+  type JoyCodeSessionNativeTransport,
+} from './joy-code-session-native-adapter.js';
+
+function storage(initial: Record<string, string> = {}) {
+  const entries = new Map(Object.entries(initial));
+  return {
+    entries,
+    getItem(key: string) {
+      return entries.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      entries.set(key, value);
+    },
+  };
+}
+
+function makeHarness(
+  options: {
+    readonly browserProjectId?: string;
+    readonly catalogProjectId?: string;
+    readonly mappingVerified?: boolean;
+    readonly initialHead?: string;
+  } = {},
+) {
+  const browserProjectId = options.browserProjectId ?? 'project-a';
+  const catalogProjectId = options.catalogProjectId ?? browserProjectId;
+  const sourceStorage = storage();
+  saveJoyCodeConversation(
+    sourceStorage,
+    browserProjectId,
+    createJoyCodeConversation('session-a', '2026-11-24T10:00:00.000Z'),
+  );
+  let projectRevision = options.initialHead ?? 'head-r1';
+  let writerCurrent = true;
+  let beforeResolve: (() => void) | undefined;
+  const rows = new Map<
+    string,
+    { projectRevision: string; sessionRevision: string; record: unknown }
+  >();
+  const receipts = new Map<string, string>();
+  const calls: Array<{ kind: 'read' | 'commit'; request: unknown }> = [];
+  let beforeCommit: (() => void) | undefined;
+  const transport: JoyCodeSessionNativeTransport = {
+    async read(request) {
+      calls.push({ kind: 'read', request });
+      const value = request as {
+        projectId: string;
+        sessionId: string;
+        expectedProjectRevision: string;
+      };
+      if (value.expectedProjectRevision !== projectRevision)
+        return {
+          schemaVersion: 1,
+          status: 'stale-project',
+          projectId: value.projectId,
+          sessionId: value.sessionId,
+          currentProjectRevision: projectRevision,
+        };
+      const row = rows.get(`${value.projectId}\u0000${value.sessionId}`);
+      return row === undefined
+        ? {
+            schemaVersion: 1,
+            status: 'missing',
+            projectId: value.projectId,
+            sessionId: value.sessionId,
+            projectRevision,
+          }
+        : {
+            schemaVersion: 1,
+            status: 'ready',
+            projectId: value.projectId,
+            sessionId: value.sessionId,
+            projectRevision: row.projectRevision,
+            sessionRevision: row.sessionRevision,
+            record: row.record,
+          };
+    },
+    async commit(request) {
+      calls.push({ kind: 'commit', request });
+      beforeCommit?.();
+      const value = request as {
+        projectId: string;
+        sessionId: string;
+        expectedProjectRevision: string;
+        expectedSessionRevision: string | null;
+        sessionRevision: string;
+        operationId: string;
+        record: unknown;
+      };
+      if (value.expectedProjectRevision !== projectRevision)
+        return {
+          schemaVersion: 1,
+          status: 'stale-project',
+          projectId: value.projectId,
+          sessionId: value.sessionId,
+          currentProjectRevision: projectRevision,
+        };
+      const key = `${value.projectId}\u0000${value.sessionId}`;
+      const bytes = JSON.stringify(value);
+      const prior = receipts.get(`${key}\u0000${value.operationId}`);
+      if (prior !== undefined) {
+        if (prior !== bytes)
+          return {
+            schemaVersion: 1,
+            status: 'conflict',
+            projectId: value.projectId,
+            sessionId: value.sessionId,
+          };
+        return {
+          schemaVersion: 1,
+          status: 'replayed',
+          projectId: value.projectId,
+          sessionId: value.sessionId,
+          projectRevision,
+          sessionRevision: rows.get(key)!.sessionRevision,
+        };
+      }
+      const current = rows.get(key);
+      if ((current?.sessionRevision ?? null) !== value.expectedSessionRevision)
+        return {
+          schemaVersion: 1,
+          status: 'stale-session',
+          projectId: value.projectId,
+          sessionId: value.sessionId,
+          currentSessionRevision: current?.sessionRevision ?? null,
+        };
+      receipts.set(`${key}\u0000${value.operationId}`, bytes);
+      rows.set(key, {
+        projectRevision,
+        sessionRevision: value.sessionRevision,
+        record: value.record,
+      });
+      return {
+        schemaVersion: 1,
+        status: 'committed',
+        projectId: value.projectId,
+        sessionId: value.sessionId,
+        projectRevision,
+        sessionRevision: value.sessionRevision,
+      };
+    },
+  };
+  const head = (): JoyCodeNativeProjectHead => ({
+    browserProjectId,
+    catalogProjectId,
+    projectRevision,
+    ...(options.mappingVerified === undefined ? {} : { mappingVerified: options.mappingVerified }),
+  });
+  const writer = {
+    assertActive() {
+      if (!writerCurrent) throw new Error('writer is no longer current');
+    },
+    guardStorage(storage: ProjectWriterStorage) {
+      return {
+        getItem(key: string) {
+          if (!writerCurrent) throw new Error('writer is no longer current');
+          return storage.getItem(key);
+        },
+        setItem(key: string, value: string) {
+          if (!writerCurrent) throw new Error('writer is no longer current');
+          storage.setItem(key, value);
+        },
+      };
+    },
+  };
+  const resolveNativeHead = async () => {
+    beforeResolve?.();
+    return head();
+  };
+  const adapter = createJoyCodeSessionNativeMigrationAdapter({
+    sourceStorage,
+    writer,
+    resolveNativeHead,
+    transport,
+  });
+  return {
+    browserProjectId,
+    sourceStorage,
+    adapter,
+    calls,
+    rows,
+    transport,
+    resolveNativeHead,
+    writer,
+    setProjectRevision(value: string) {
+      projectRevision = value;
+    },
+    setWriterCurrent(value: boolean) {
+      writerCurrent = value;
+    },
+    setBeforeCommit(value: (() => void) | undefined) {
+      beforeCommit = value;
+    },
+    setBeforeResolve(value: (() => void) | undefined) {
+      beforeResolve = value;
+    },
+  };
+}
+
+describe('native Joy Code session migration adapter', () => {
+  it('uses the real versioned Desktop session channels', async () => {
+    const calls: unknown[][] = [];
+    const transport = createDesktopJoyCodeSessionNativeTransport({
+      async invoke(channel, payload) {
+        calls.push([channel, payload]);
+        return { schemaVersion: 1, status: 'missing' };
+      },
+    });
+    const read = {
+      schemaVersion: 1 as const,
+      projectId: 'catalog-a',
+      sessionId: 'session-a',
+      expectedProjectRevision: 'head-r1',
+    };
+
+    await transport.read(read);
+    await transport.commit({
+      ...read,
+      expectedSessionRevision: null,
+      sessionRevision: 'session-r1',
+      operationId: 'migration-op',
+      record: {} as never,
+    });
+
+    expect(calls.map(([channel]) => channel)).toEqual([
+      'desktop.joy-code.session.read',
+      'desktop.joy-code.session.commit',
+    ]);
+    expect(calls[0]?.[1]).toEqual(read);
+  });
+
+  it('commits only the validated v3 DTO and verifies native readback while preserving Browser source bytes', async () => {
+    const h = makeHarness();
+    const original = h.sourceStorage.getItem(joyCodeConversationKey(h.browserProjectId));
+
+    const result = await migrateJoyCodeSessionToAdapter(
+      h.sourceStorage,
+      h.browserProjectId,
+      h.adapter,
+    );
+
+    expect(result).toMatchObject({ status: 'committed', sessionCount: 1, revision: 0 });
+    expect(h.sourceStorage.getItem(joyCodeConversationKey(h.browserProjectId))).toBe(original);
+    const commit = h.calls.find((call) => call.kind === 'commit')!.request as Record<
+      string,
+      unknown
+    >;
+    expect(commit).toMatchObject({
+      schemaVersion: 1,
+      projectId: h.browserProjectId,
+      sessionId: 'session-a',
+      expectedProjectRevision: 'head-r1',
+      expectedSessionRevision: null,
+    });
+    expect(commit).not.toHaveProperty('source');
+    expect(commit).toHaveProperty('record.schemaVersion', 3);
+    expect(Object.keys(commit).sort()).toEqual([
+      'expectedProjectRevision',
+      'expectedSessionRevision',
+      'operationId',
+      'projectId',
+      'record',
+      'schemaVersion',
+      'sessionId',
+      'sessionRevision',
+    ]);
+    expect(commit).not.toHaveProperty('record.source');
+  });
+
+  it('replays the exact native migration after adapter recreation', async () => {
+    const h = makeHarness();
+    const first = await migrateJoyCodeSessionToAdapter(
+      h.sourceStorage,
+      h.browserProjectId,
+      h.adapter,
+    );
+    const secondAdapter = createJoyCodeSessionNativeMigrationAdapter({
+      sourceStorage: h.sourceStorage,
+      writer: h.writer,
+      resolveNativeHead: h.resolveNativeHead,
+      transport: h.transport,
+    });
+
+    const replay = await migrateJoyCodeSessionToAdapter(
+      h.sourceStorage,
+      h.browserProjectId,
+      secondAdapter,
+    );
+
+    expect(first.status).toBe('committed');
+    expect(replay.status).toBe('replayed');
+  });
+
+  it('does not replay an earlier receipt after the exact legacy source bytes change', async () => {
+    const h = makeHarness();
+    await migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter);
+    const key = joyCodeConversationKey(h.browserProjectId);
+    const original = h.sourceStorage.getItem(key)!;
+    const changedBytes = JSON.stringify(JSON.parse(original), null, 2);
+    h.sourceStorage.setItem(key, changedBytes);
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter),
+    ).rejects.toThrow(/session already exists/i);
+    expect(h.sourceStorage.getItem(key)).toBe(changedBytes);
+    expect(h.calls.filter((call) => call.kind === 'commit')).toHaveLength(2);
+    const firstOperation = (
+      h.calls.find((call) => call.kind === 'commit')!.request as { operationId: string }
+    ).operationId;
+    const secondOperation = (
+      h.calls.filter((call) => call.kind === 'commit')[1]!.request as { operationId: string }
+    ).operationId;
+    expect(secondOperation).not.toBe(firstOperation);
+  });
+
+  it('refuses to dispatch when the legacy source changes during head lookup', async () => {
+    const h = makeHarness();
+    h.setBeforeResolve(() => {
+      h.sourceStorage.setItem(joyCodeConversationKey(h.browserProjectId), '{changed}');
+    });
+    const adapter = createJoyCodeSessionNativeMigrationAdapter({
+      sourceStorage: h.sourceStorage,
+      writer: h.writer,
+      resolveNativeHead: h.resolveNativeHead,
+      transport: h.transport,
+    });
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, adapter),
+    ).rejects.toThrow(/source.*changed/i);
+    expect(h.calls.filter((call) => call.kind === 'commit')).toHaveLength(0);
+  });
+
+  it('fails closed when the native head changes between lookup and atomic commit', async () => {
+    const h = makeHarness();
+    h.setBeforeCommit(() => h.setProjectRevision('head-r2'));
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter),
+    ).rejects.toThrow(/stale|receipt|commit/i);
+    expect(h.rows.size).toBe(0);
+    expect(h.sourceStorage.getItem(joyCodeConversationKey(h.browserProjectId))).not.toBeNull();
+  });
+
+  it('rechecks the native head after local hashing and before dispatch', async () => {
+    const h = makeHarness();
+    let lookupCount = 0;
+    h.setBeforeResolve(() => {
+      lookupCount += 1;
+      if (lookupCount === 2) h.setProjectRevision('head-r2');
+    });
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter),
+    ).rejects.toThrow(/head.*changed/i);
+    expect(h.calls.filter((call) => call.kind === 'commit')).toHaveLength(0);
+    expect(h.sourceStorage.getItem(joyCodeConversationKey(h.browserProjectId))).not.toBeNull();
+  });
+
+  it('requires explicit verified mapping when Browser and native catalog project ids differ', async () => {
+    const h = makeHarness({ browserProjectId: 'browser-id', catalogProjectId: 'catalog-id' });
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter),
+    ).rejects.toThrow(/mapping/i);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('refuses when the active writer fence is no longer current', async () => {
+    const h = makeHarness();
+    h.setWriterCurrent(false);
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, h.adapter),
+    ).rejects.toThrow(/writer.*changed/i);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('refuses dispatch when the owning mount is disposed during head resolution', async () => {
+    const h = makeHarness();
+    let active = true;
+    h.setBeforeResolve(() => {
+      active = false;
+    });
+    const adapter = createJoyCodeSessionNativeMigrationAdapter({
+      sourceStorage: h.sourceStorage,
+      writer: h.writer,
+      isCurrent: () => active,
+      resolveNativeHead: h.resolveNativeHead,
+      transport: h.transport,
+    });
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, adapter),
+    ).rejects.toThrow(/source or active writer changed/i);
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it('does not report success when readback belongs to another native session', async () => {
+    const h = makeHarness();
+    const adapter = createJoyCodeSessionNativeMigrationAdapter({
+      sourceStorage: h.sourceStorage,
+      writer: h.writer,
+      resolveNativeHead: h.resolveNativeHead,
+      transport: {
+        commit: (request) => h.transport.commit(request),
+        async read(request) {
+          const response = (await h.transport.read(request)) as Record<string, unknown>;
+          return { ...response, sessionId: 'other-session' };
+        },
+      },
+    });
+
+    await expect(
+      migrateJoyCodeSessionToAdapter(h.sourceStorage, h.browserProjectId, adapter),
+    ).rejects.toThrow(/readback/i);
+  });
+
+  it('maps v3 record scope only after an explicit verified binding', async () => {
+    const h = makeHarness({
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      mappingVerified: true,
+    });
+
+    const result = await migrateJoyCodeSessionToAdapter(
+      h.sourceStorage,
+      h.browserProjectId,
+      h.adapter,
+    );
+
+    expect(result.status).toBe('committed');
+    const commit = h.calls.find((call) => call.kind === 'commit')!.request as {
+      projectId: string;
+      record: { projectId: string };
+    };
+    expect(commit.projectId).toBe('catalog-id');
+    expect(commit.record.projectId).toBe('catalog-id');
+  });
+});

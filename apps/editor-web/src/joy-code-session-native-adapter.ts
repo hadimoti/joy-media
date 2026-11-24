@@ -1,0 +1,327 @@
+import {
+  validateJoyCodeProjectSessionRecord,
+  type BrowserKeyValueStore,
+  type JoyCodeProjectSessionContract,
+} from '@joy-media/project-persistence';
+import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
+import { joyCodeConversationKey, parseJoyCodeConversation } from './joy-code-conversation.js';
+import type {
+  JoyCodeSessionMigrationAdapter,
+  JoyCodeSessionMigrationRequest,
+} from './joy-code-session-contract.js';
+
+export interface JoyCodeNativeProjectHead {
+  readonly browserProjectId: string;
+  readonly catalogProjectId: string;
+  readonly projectRevision: string;
+  /** Required only when the browser source and native catalog use different IDs. */
+  readonly mappingVerified?: boolean;
+}
+
+export interface JoyCodeSessionNativeReadRequest {
+  readonly schemaVersion: 1;
+  readonly projectId: string;
+  readonly sessionId: string;
+  readonly expectedProjectRevision: string;
+}
+
+export interface JoyCodeSessionNativeCommitRequest extends JoyCodeSessionNativeReadRequest {
+  readonly expectedSessionRevision: string | null;
+  readonly sessionRevision: string;
+  readonly operationId: string;
+  readonly record: JoyCodeProjectSessionContract;
+}
+
+export interface JoyCodeSessionNativeTransport {
+  read(request: JoyCodeSessionNativeReadRequest): Promise<unknown>;
+  commit(request: JoyCodeSessionNativeCommitRequest): Promise<unknown>;
+}
+
+export interface JoyCodeSessionDesktopBridge {
+  invoke(channel: string, payload?: unknown): Promise<unknown>;
+}
+
+/** Renderer client for the real versioned Desktop IPC channels. */
+export function createDesktopJoyCodeSessionNativeTransport(
+  bridge: JoyCodeSessionDesktopBridge,
+): JoyCodeSessionNativeTransport {
+  return {
+    read: (request) => bridge.invoke('desktop.joy-code.session.read', request),
+    commit: (request) => bridge.invoke('desktop.joy-code.session.commit', request),
+  };
+}
+
+export interface JoyCodeSessionNativeMigrationAdapterOptions {
+  /** The adapter wraps this Browser storage in the active writer capability. */
+  readonly sourceStorage: BrowserKeyValueStore;
+  readonly writer: Pick<ProjectWriterHandle, 'assertActive' | 'guardStorage'>;
+  /** False after the owning mount is disposed or its project scope is superseded. */
+  readonly isCurrent?: () => boolean;
+  /** Returns the current committed native head and the verified browser-to-catalog binding. */
+  readonly resolveNativeHead: (browserProjectId: string) => Promise<JoyCodeNativeProjectHead>;
+  readonly transport: JoyCodeSessionNativeTransport;
+}
+
+/**
+ * Migrates one validated legacy conversation into the native project/session row.
+ * Browser bytes are used only for exact local compare-and-set; they are never sent
+ * over IPC or overwritten by this adapter.
+ */
+export function createJoyCodeSessionNativeMigrationAdapter(
+  options: JoyCodeSessionNativeMigrationAdapterOptions,
+): JoyCodeSessionMigrationAdapter {
+  const guardedStorage = options.writer.guardStorage(
+    options.sourceStorage as BrowserKeyValueStore & ProjectWriterStorage,
+  );
+  return {
+    async commitMigration(request) {
+      const sourceKey = joyCodeConversationKey(request.projectId);
+      if (
+        request.schemaVersion !== 1 ||
+        request.source.key !== sourceKey ||
+        typeof request.source.raw !== 'string' ||
+        !isMigrationRequest(request)
+      )
+        throw new Error('Joy Code migration request is outside its verified source scope.');
+
+      assertExactSource(options, guardedStorage, sourceKey, request.source.raw);
+      let nativeHead: JoyCodeNativeProjectHead;
+      try {
+        nativeHead = await options.resolveNativeHead(request.projectId);
+      } catch {
+        throw new Error('Could not verify the current native project head.');
+      }
+      if (
+        nativeHead.browserProjectId !== request.projectId ||
+        !isProjectId(nativeHead.catalogProjectId) ||
+        !isRevision(nativeHead.projectRevision)
+      )
+        throw new Error('The native project head response does not match this Browser project.');
+      if (nativeHead.catalogProjectId !== request.projectId && nativeHead.mappingVerified !== true)
+        throw new Error('A verified Browser-to-catalog project mapping is required.');
+
+      const nativeRecord = mapContractProjectId(request.contract, nativeHead.catalogProjectId);
+      const sessionId = nativeRecord.activeSessionId;
+      const validation = validateJoyCodeProjectSessionRecord(
+        nativeRecord,
+        nativeHead.catalogProjectId,
+        sessionId,
+      );
+      if (!validation.valid)
+        throw new Error('The migrated Joy Code session failed native scope validation.');
+
+      const sourceDigest = await sha256Hex(request.source.raw);
+      const operationId = `joy-code-migrate-${await sha256Hex(
+        `${request.migrationId}\u0000${sourceDigest}`,
+      )}`;
+      const sessionRevision = `joy-code-session-${await sha256Hex(
+        `${request.migrationId}\u0000${stableJson(nativeRecord)}`,
+      )}`;
+      let dispatchHead: JoyCodeNativeProjectHead;
+      try {
+        dispatchHead = await options.resolveNativeHead(request.projectId);
+      } catch {
+        throw new Error('Could not recheck the native project head before migration dispatch.');
+      }
+      if (
+        dispatchHead.browserProjectId !== request.projectId ||
+        dispatchHead.catalogProjectId !== nativeHead.catalogProjectId ||
+        dispatchHead.projectRevision !== nativeHead.projectRevision ||
+        (dispatchHead.catalogProjectId !== request.projectId &&
+          dispatchHead.mappingVerified !== true)
+      )
+        throw new Error(
+          'The native project head or project mapping changed before migration dispatch.',
+        );
+      const commitRequest: JoyCodeSessionNativeCommitRequest = {
+        schemaVersion: 1,
+        projectId: nativeHead.catalogProjectId,
+        sessionId,
+        expectedProjectRevision: nativeHead.projectRevision,
+        expectedSessionRevision: null,
+        sessionRevision,
+        operationId,
+        record: validation.record,
+      };
+
+      // The last source/writer check and bridge invocation share one synchronous
+      // continuation. The main process also fences this commit on the head revision.
+      assertExactSource(options, guardedStorage, sourceKey, request.source.raw);
+      let rawCommit: unknown;
+      try {
+        rawCommit = options.transport.commit(commitRequest);
+      } catch {
+        throw new Error('The native Joy Code migration could not be dispatched.');
+      }
+      let commit: unknown;
+      try {
+        commit = await rawCommit;
+      } catch {
+        throw new Error('The native Joy Code migration receipt is unknown.');
+      }
+      const outcome = parseCommitOutcome(commit, commitRequest);
+      if (outcome === 'stale-project')
+        throw new Error('The native project head changed before the session migration committed.');
+      if (outcome === 'stale-session')
+        throw new Error('A native Joy Code session already exists; migration was not applied.');
+      if (outcome === 'conflict')
+        throw new Error('The native Joy Code migration receipt conflicts with this source.');
+      if (outcome === undefined)
+        throw new Error('The native Joy Code migration receipt could not be verified.');
+
+      let rawReadback: unknown;
+      try {
+        rawReadback = await options.transport.read({
+          schemaVersion: 1,
+          projectId: commitRequest.projectId,
+          sessionId,
+          expectedProjectRevision: nativeHead.projectRevision,
+        });
+      } catch {
+        throw new Error('The native Joy Code migration readback is unavailable.');
+      }
+      if (!isVerifiedReadback(rawReadback, commitRequest))
+        throw new Error(
+          'The native Joy Code migration readback does not match the committed session.',
+        );
+      return outcome;
+    },
+  };
+}
+
+export function createDesktopJoyCodeSessionNativeMigrationAdapter(
+  options: Omit<JoyCodeSessionNativeMigrationAdapterOptions, 'transport'> & {
+    readonly bridge: JoyCodeSessionDesktopBridge;
+  },
+): JoyCodeSessionMigrationAdapter {
+  const { bridge, ...adapterOptions } = options;
+  return createJoyCodeSessionNativeMigrationAdapter({
+    ...adapterOptions,
+    transport: createDesktopJoyCodeSessionNativeTransport(bridge),
+  });
+}
+
+function isMigrationRequest(value: JoyCodeSessionMigrationRequest): boolean {
+  const conversation = parseJoyCodeConversation(value.source.raw);
+  return (
+    conversation !== undefined &&
+    value.migrationId === `joy-code-session-v1-v3:${conversation.id}` &&
+    value.contract.projectId === value.projectId &&
+    value.contract.revision === 0 &&
+    value.contract.events.length === 0 &&
+    value.contract.activeSessionId === conversation.id &&
+    value.contract.sessions.some((session) => session.id === conversation.id) &&
+    validateJoyCodeProjectSessionRecord(value.contract, value.projectId, conversation.id).valid
+  );
+}
+
+function assertExactSource(
+  options: JoyCodeSessionNativeMigrationAdapterOptions,
+  storage: BrowserKeyValueStore,
+  sourceKey: string,
+  expectedRaw: string,
+): void {
+  try {
+    options.writer.assertActive();
+    if (options.isCurrent !== undefined && options.isCurrent() !== true)
+      throw new Error('operation is no longer current');
+    if (storage.getItem(sourceKey) !== expectedRaw) throw new Error('source changed');
+  } catch {
+    throw new Error('The Browser source or active writer changed before native migration.');
+  }
+}
+
+function mapContractProjectId(
+  contract: JoyCodeProjectSessionContract,
+  projectId: string,
+): JoyCodeProjectSessionContract {
+  if (contract.projectId === projectId) return contract;
+  return {
+    ...contract,
+    projectId,
+    events: contract.events.map((event) => ({ ...event, projectId })),
+    sessions: contract.sessions.map((session) => ({
+      ...session,
+      conversation: {
+        ...session.conversation,
+        ...(session.conversation.recentEntityReferences === undefined
+          ? {}
+          : {
+              recentEntityReferences: session.conversation.recentEntityReferences.map(
+                (reference) => ({ ...reference, projectId }),
+              ),
+            }),
+      },
+    })),
+  };
+}
+
+function parseCommitOutcome(
+  value: unknown,
+  request: JoyCodeSessionNativeCommitRequest,
+): 'committed' | 'replayed' | 'stale-project' | 'stale-session' | 'conflict' | undefined {
+  if (!isRecord(value) || value.schemaVersion !== 1) return undefined;
+  if (value.projectId !== request.projectId || value.sessionId !== request.sessionId) {
+    if (value.status === 'stale-project' && isRevision(value.currentProjectRevision))
+      return 'stale-project';
+    return undefined;
+  }
+  if (value.status === 'committed' || value.status === 'replayed') {
+    return value.projectRevision === request.expectedProjectRevision &&
+      value.sessionRevision === request.sessionRevision
+      ? value.status
+      : undefined;
+  }
+  if (value.status === 'stale-project' && isRevision(value.currentProjectRevision))
+    return 'stale-project';
+  if (value.status === 'stale-session') return 'stale-session';
+  if (value.status === 'conflict') return 'conflict';
+  return undefined;
+}
+
+function isVerifiedReadback(value: unknown, request: JoyCodeSessionNativeCommitRequest): boolean {
+  if (
+    !isRecord(value) ||
+    value.schemaVersion !== 1 ||
+    value.status !== 'ready' ||
+    value.projectId !== request.projectId ||
+    value.sessionId !== request.sessionId ||
+    value.projectRevision !== request.expectedProjectRevision ||
+    value.sessionRevision !== request.sessionRevision
+  )
+    return false;
+  const validation = validateJoyCodeProjectSessionRecord(
+    value.record,
+    request.projectId,
+    request.sessionId,
+  );
+  return validation.valid && stableJson(validation.record) === stableJson(request.record);
+}
+
+function isProjectId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value);
+}
+
+function isRevision(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (!isRecord(value)) return JSON.stringify(value);
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  if (globalThis.crypto?.subtle === undefined)
+    throw new Error('Native Joy Code migration requires SHA-256 support.');
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
