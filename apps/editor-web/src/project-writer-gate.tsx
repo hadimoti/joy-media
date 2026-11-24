@@ -7,6 +7,8 @@ import {
   type ProjectWriterStorage,
 } from './project-writer.js';
 
+const WRITER_RELEASE_GRACE_MS = 250;
+
 /** Injectable so the origin lock boundary remains testable without global browser state. */
 export type ProjectWriterAcquirer = () => Promise<ProjectWriterAcquireResult>;
 
@@ -198,6 +200,7 @@ function beginWriterAcquisition(
   let acquireSettled = false;
   let writer: ProjectWriterHandle | undefined;
   let releasePromise: Promise<void> | undefined;
+  let cancelGrace: (() => void) | undefined;
   let finish!: () => void;
   const fullyDisposed = new Promise<void>((resolve) => {
     finish = resolve;
@@ -230,7 +233,23 @@ function beginWriterAcquisition(
     // acquisition can still ask the browser lock manager, which remains the
     // actual authority.
     .catch(() => undefined)
-    .then(acquire)
+    .then(async () => {
+      const result = await acquire();
+      if (disposed || result.kind !== 'busy') return result;
+
+      // After a reload, Chromium can still be releasing the previous document's
+      // lock. Recheck once before showing contention. The new editor mounts
+      // only if the lock manager grants a fresh exclusive capability.
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, WRITER_RELEASE_GRACE_MS);
+        cancelGrace = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+      });
+      cancelGrace = undefined;
+      return disposed ? result : acquire();
+    })
     .then(
       (result) => {
         acquireSettled = true;
@@ -252,6 +271,7 @@ function beginWriterAcquisition(
   return {
     dispose: () => {
       disposed = true;
+      cancelGrace?.();
       return release();
     },
   };

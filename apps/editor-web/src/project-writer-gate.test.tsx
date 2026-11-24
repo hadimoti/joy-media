@@ -86,9 +86,11 @@ describe('ProjectWriterGate', () => {
   });
 
   it('shows a safe unavailable state and acquires again after Retry', async () => {
+    vi.useFakeTimers();
     const writer = fakeWriter(2);
     const acquire = vi
       .fn<() => Promise<ProjectWriterAcquireResult>>()
+      .mockResolvedValueOnce({ kind: 'busy' })
       .mockResolvedValueOnce({ kind: 'busy' })
       .mockResolvedValueOnce({ kind: 'owned', fence: 2, writer: writer.writer });
     const container = document.createElement('div');
@@ -104,6 +106,7 @@ describe('ProjectWriterGate', () => {
         );
       });
       await settle();
+      await act(async () => vi.runOnlyPendingTimersAsync());
 
       expect(container.textContent).toContain('already open in another tab');
       expect(container.querySelector('output')).toBeNull();
@@ -117,13 +120,85 @@ describe('ProjectWriterGate', () => {
       });
       await settle();
 
-      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(acquire).toHaveBeenCalledTimes(3);
       expect(container.textContent).toContain('fence 2');
     } finally {
       await act(async () => root.unmount());
       await settle();
-      expect(writer.release).toHaveBeenCalledOnce();
       container.remove();
+      vi.useRealTimers();
+    }
+    expect(writer.release).toHaveBeenCalledOnce();
+  });
+
+  it('acquires a lock released by the previous document during reload', async () => {
+    vi.useFakeTimers();
+    const writer = fakeWriter(8);
+    const acquire = vi
+      .fn<() => Promise<ProjectWriterAcquireResult>>()
+      .mockResolvedValueOnce({ kind: 'busy' })
+      .mockResolvedValueOnce({ kind: 'owned', fence: 8, writer: writer.writer });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    document.body.append(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <ProjectWriterGate acquire={acquire}>
+            {(ownedWriter) => <output>fence {ownedWriter.fence}</output>}
+          </ProjectWriterGate>,
+        );
+      });
+      await settle();
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(container.textContent).toContain('Opening editor');
+      expect(container.querySelector('output')).toBeNull();
+
+      await act(async () => vi.runOnlyPendingTimersAsync());
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(container.textContent).toContain('fence 8');
+    } finally {
+      await act(async () => root.unmount());
+      await settle();
+      container.remove();
+      vi.useRealTimers();
+    }
+    expect(writer.release).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a scheduled acquisition when the document is hidden for navigation', async () => {
+    vi.useFakeTimers();
+    const acquire = vi.fn<() => Promise<ProjectWriterAcquireResult>>().mockResolvedValue({
+      kind: 'busy',
+    });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    document.body.append(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <ProjectWriterGate acquire={acquire}>
+            {(ownedWriter) => <output>fence {ownedWriter.fence}</output>}
+          </ProjectWriterGate>,
+        );
+      });
+      await settle();
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(1);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pagehide'));
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(container.querySelector('output')).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      await settle();
+      container.remove();
+      vi.useRealTimers();
     }
   });
 
