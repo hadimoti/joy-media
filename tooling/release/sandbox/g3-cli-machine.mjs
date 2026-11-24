@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
@@ -267,6 +274,38 @@ assert.equal(createHash('sha256').update(snapshot).digest('hex'), sample.result.
 const [sampleExists] = run(sampling, { exit: 1 });
 assert.equal(sampleExists.error.code, 'OUTPUT_EXISTS');
 assert.deepEqual(readFileSync(sampleFile), snapshot);
+const originalHash = createHash('sha256').update(pngBytes).digest('hex');
+const original = join(profile, 'media', 'originals', originalHash + '.bin');
+const temporarilyMovedOriginal = join(evidenceRoot, 'Synthetic source temporarily unavailable.bin');
+const unavailableFrame = join(evidenceRoot, 'Unavailable source must not publish.png');
+renameSync(original, temporarilyMovedOriginal);
+let sampleMissingError;
+try {
+  const [sampleMissing] = run(
+    [
+      'monitor',
+      'frame',
+      '--start',
+      '0.4',
+      '--output',
+      unavailableFrame,
+      '--expected-revision',
+      sample.result.revision,
+      ...scope,
+    ],
+    { exit: 1 },
+  );
+  sampleMissingError = sampleMissing.error.code;
+  assert.equal(sampleMissingError, 'RENDERER_FAILED');
+  assert.equal(existsSync(unavailableFrame), false);
+  assert.equal(
+    readdirSync(evidenceRoot).some((entry) => entry.startsWith('.joy-frame-')),
+    false,
+  );
+} finally {
+  renameSync(temporarilyMovedOriginal, original);
+}
+assert.deepEqual(readFileSync(original), pngBytes);
 
 const [titleCapability] = run(['capabilities', 'show', 'text.setStyle']);
 assert.match(titleCapability.result.entry.preparedCli.prepare, /--font-size/u);
@@ -394,6 +433,7 @@ writeFileSync(
       stillImage: imageVerification.result,
       styledTitle: styleVerify.result,
       sampledFrame: sample.result,
+      sampleMissingError,
       truncated: failure.at(-1).error,
     },
     null,
