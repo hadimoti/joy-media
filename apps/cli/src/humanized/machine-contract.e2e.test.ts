@@ -281,6 +281,321 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
   });
 
+  it('routes saved effect discovery and reviewed Sepia stack edits through the machine process', async () => {
+    const sqlitePath = sandbox.path('sepia-stack-machine.sqlite3');
+    const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const initial = store.readHead(projectId)!;
+    const root = initial.bundle.timeline.compositions.root!;
+    const visualTrack = root.tracks.find((track) => (track.family ?? 'visual') === 'visual')!;
+    const clipId = 'machine-sepia-clip';
+    const assetId = 'machine-sepia-asset';
+    const objectId = `media-controller-${clipId}`;
+    const clip = {
+      id: clipId,
+      kind: 'video' as const,
+      assetId,
+      startUs: 0,
+      durationUs: 2_000_000,
+      sourceInUs: 0,
+    };
+    const item = {
+      id: clipId,
+      compositionId: root.id,
+      trackId: visualTrack.id,
+      elementKind: 'video' as const,
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      source: { kind: 'asset' as const, id: assetId },
+      sourceInUs: clip.sourceInUs,
+      withinTrackOrder: 0,
+    };
+    const stack = [
+      { id: 'sepia-first', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+      { id: 'brightness-middle', effectId: 'brightness', enabled: false, params: { amount: 0.4 } },
+      { id: 'sepia-last', effectId: 'sepia', enabled: true, params: { amount: 0.6 } },
+    ];
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'seed-machine-sepia-stack',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-machine-sepia-stack',
+      bundle: {
+        ...initial.bundle,
+        timeline: {
+          ...initial.bundle.timeline,
+          compositions: {
+            ...initial.bundle.timeline.compositions,
+            root: {
+              ...root,
+              tracks: root.tracks.map((track) =>
+                track.id === visualTrack.id ? { ...track, clips: [...track.clips, clip] } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...initial.bundle.visual,
+          assets: {
+            ...initial.bundle.visual.assets,
+            [assetId]: {
+              id: assetId,
+              kind: 'video',
+              displayName: 'Synthetic local footage',
+              descriptor: { mimeType: 'video/mp4', width: 640, height: 360, durationUs: 2_000_000 },
+            },
+          },
+          visualObjects: {
+            ...initial.bundle.visual.visualObjects,
+            [objectId]: {
+              id: objectId,
+              kind: 'null',
+              assetId,
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+              effects: stack,
+            },
+          },
+          pluginData: {
+            ...initial.bundle.visual.pluginData,
+            'joy.clipObjects': { [clipId]: objectId },
+            'joy.clipMediaKinds': { [clipId]: 'video' },
+          },
+          universalTimeline: {
+            schemaVersion: 1,
+            items: [...(initial.bundle.visual.universalTimeline?.items ?? []), item],
+          },
+        },
+      },
+    });
+    store.close();
+
+    const scope = [
+      '--clip',
+      clipId,
+      '--track',
+      visualTrack.id,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+    ];
+    const help = await run(['edit', '--help', '--format=json']);
+    expect(help.code, help.all).toBe(0);
+    expect(help.json()).toMatchObject({
+      command: 'help',
+      result: {
+        name: 'edit',
+        machineActions: expect.arrayContaining(['effects', 'prepare', 'apply', 'undo']),
+      },
+    });
+
+    const query = await run([
+      'edit',
+      'effects',
+      ...scope,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+      '--request-id',
+      'sepia-effects-list',
+    ]);
+    expect(query.code, query.all).toBe(0);
+    expect(query.stderr).toBe('');
+    expect(query.json()).toMatchObject({
+      command: 'edit effects',
+      ok: true,
+      result: {
+        kind: 'clip-effect-list',
+        baseRevision: seeded.resultingRevision,
+        effects: stack.map((effect) => ({ id: effect.id, effectId: effect.effectId })),
+      },
+    });
+
+    const invalidApply = await run([
+      'edit',
+      'effects',
+      ...scope,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(invalidApply.code, invalidApply.all).toBe(2);
+    expect(invalidApply.stderr).toBe('');
+    expect(invalidApply.json()).toMatchObject({
+      command: 'edit effects',
+      error: { code: 'USAGE' },
+    });
+
+    const missing = await run([
+      'edit',
+      'prepare',
+      'effect.removeClip',
+      ...scope,
+      '--effect-instance',
+      'missing-sepia',
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+      '--request-id',
+      'sepia-effects-missing',
+    ]);
+    expect(missing.code, missing.all).toBe(2);
+    expect(missing.stderr).toBe('');
+    expect(missing.json()).toMatchObject({
+      command: 'edit prepare',
+      error: { code: 'EDIT_EFFECT_NOT_FOUND' },
+      exitCode: 2,
+    });
+
+    const readStack = () => {
+      const reader = new SqliteProjectHeadStore(sqlitePath);
+      try {
+        return reader.readHead(projectId)!.bundle.visual.visualObjects[objectId]!.effects;
+      } finally {
+        reader.close();
+      }
+    };
+    const runMutation = async (
+      action: 'setClipAmount' | 'removeClip',
+      instanceId: string,
+      amount?: string,
+    ) => {
+      const beforeEffects = readStack();
+      const reader = new SqliteProjectHeadStore(sqlitePath);
+      let revision: string;
+      try {
+        revision = reader.readHead(projectId)!.revision;
+      } finally {
+        reader.close();
+      }
+      const operation = action === 'setClipAmount' ? 'effect.setClipAmount' : 'effect.removeClip';
+      const request = await run([
+        'edit',
+        'prepare',
+        operation,
+        ...scope,
+        '--effect-instance',
+        instanceId,
+        ...(amount === undefined ? [] : ['--amount', amount]),
+        '--expected-revision',
+        revision,
+        '--format=json',
+        '--request-id',
+        `sepia-${action}-${instanceId}`,
+      ]);
+      expect(request.code, request.all).toBe(0);
+      expect(request.stderr).toBe('');
+      const plan = request.json();
+      expect(plan).toMatchObject({
+        command: 'edit prepare',
+        baseRevision: revision,
+        result: {
+          kind: 'prepared-edit',
+          operation: { kind: operation, effectInstanceId: instanceId },
+        },
+      });
+      const planPath = sandbox.path(`reviewed ${action} ${instanceId}.json`);
+      writeFileSync(planPath, request.stdout);
+      const apply = await run([
+        'edit',
+        'apply',
+        '--input',
+        planPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--expected-revision',
+        revision,
+        '--apply',
+        '--format=json',
+        '--request-id',
+        `sepia-apply-${action}-${instanceId}`,
+      ]);
+      expect(apply.code, apply.all).toBe(0);
+      const receipt = apply.json<{
+        readonly result: { readonly receipt: { readonly resultingRevision: string } };
+      }>();
+      expect(receipt).toMatchObject({
+        command: 'edit apply',
+        ok: true,
+        result: { kind: 'edit-receipt' },
+      });
+      expect(readStack()).toEqual(
+        action === 'setClipAmount'
+          ? beforeEffects?.map((effect) =>
+              effect.id === instanceId
+                ? { ...effect, params: { ...effect.params, amount: Number(amount) } }
+                : effect,
+            )
+          : beforeEffects?.filter((effect) => effect.id !== instanceId),
+      );
+      const replay = await run([
+        'edit',
+        'apply',
+        '--input',
+        planPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--expected-revision',
+        revision,
+        '--apply',
+        '--format=json',
+        '--request-id',
+        `sepia-replay-${action}-${instanceId}`,
+      ]);
+      expect(replay.code, replay.all).toBe(0);
+      expect(replay.json()).toMatchObject({ result: { kind: 'edit-receipt' } });
+      const appliedRevision = receipt.result.receipt.resultingRevision;
+      const undo = await run([
+        'edit',
+        'undo',
+        '--input',
+        planPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--expected-revision',
+        appliedRevision,
+        '--apply',
+        '--format=json',
+        '--request-id',
+        `sepia-undo-${action}-${instanceId}`,
+      ]);
+      expect(undo.code, undo.all).toBe(0);
+      expect(undo.json()).toMatchObject({
+        command: 'edit undo',
+        ok: true,
+        result: { kind: 'edit-receipt' },
+      });
+      expect(readStack()).toEqual(beforeEffects);
+    };
+
+    await runMutation('setClipAmount', 'sepia-first', '0.9');
+    await runMutation('removeClip', 'sepia-last');
+    const legacyJson = await run(['edit', 'effects', ...scope, '--json']);
+    expect(legacyJson.code, legacyJson.all).toBe(0);
+    expect(legacyJson.stderr).toBe('');
+    expect(legacyJson.json()).toMatchObject({
+      kind: 'clip-effect-list',
+      effects: stack.map((effect) => ({ id: effect.id, effectId: effect.effectId })),
+    });
+  });
+
   it('reports a missing dissolve junction through the real machine process route', async () => {
     const sqlitePath = sandbox.path('dissolve.sqlite3');
     const { projectId, revision } = await makeProject(sqlitePath);
@@ -777,7 +1092,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         machine: {
           schemaVersion: 1,
-          routes: { edit: ['prepare', 'apply', 'undo'] },
+          routes: { edit: ['effects', 'prepare', 'apply', 'undo'] },
         },
       },
     });
