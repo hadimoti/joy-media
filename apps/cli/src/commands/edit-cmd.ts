@@ -1283,10 +1283,13 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
     Object.values(candidate.expressions ?? {}).some((source) => {
       if (typeof source !== 'string' || source.length === 0) return false;
       const { compiled } = compileExpression(source);
-      return compiled?.references.some(
-        (reference) =>
-          reference.objectId === operation.objectId && reference.property === operation.propertyId,
-      ) ?? false;
+      return (
+        compiled?.references.some(
+          (reference) =>
+            reference.objectId === operation.objectId &&
+            reference.property === operation.propertyId,
+        ) ?? false
+      );
     }),
   );
   if (animated || legacyAnimated || expressionActive || externallyReferenced)

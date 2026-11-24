@@ -1288,7 +1288,8 @@ describe('native edit command', () => {
           pluginData: {
             ...current.bundle.visual.pluginData,
             'joy.clipObjects': {
-              ...((current.bundle.visual.pluginData['joy.clipObjects'] as Record<string, string> | undefined) ?? {}),
+              ...((current.bundle.visual.pluginData['joy.clipObjects'] as
+                Record<string, string> | undefined) ?? {}),
               [clipId]: objectId,
             },
           },
