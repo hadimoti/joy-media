@@ -586,7 +586,7 @@ export class ProjectHeadLifecycle {
       outcome.request.projectId !== active.entry.id ||
       outcome.request.expectedRevision !== expectedRevision ||
       !bundleMatchesCatalog(active.entry, outcome.request.bundle) ||
-      JSON.stringify(outcome.request.bundle) !== JSON.stringify(frozenBundle) ||
+      canonicalJson(outcome.request.bundle) !== canonicalJson(frozenBundle) ||
       outcome.result.receipt.projectId !== active.entry.id ||
       outcome.result.receipt.baseRevision !== expectedRevision ||
       !isRevision(outcome.result.receipt.resultingRevision)
@@ -693,7 +693,7 @@ export class ProjectHeadLifecycle {
       outcome.request === undefined ||
       outcome.request.projectId !== projectId ||
       outcome.request.expectedRevision !== null ||
-      JSON.stringify(outcome.request.bundle) !== JSON.stringify(bundle) ||
+      canonicalJson(outcome.request.bundle) !== canonicalJson(bundle) ||
       !bundleMatchesCatalog(entry, outcome.request.bundle) ||
       outcome.result.receipt.projectId !== projectId ||
       outcome.result.receipt.baseRevision !== null ||
@@ -774,7 +774,7 @@ export class ProjectHeadLifecycle {
       request.policyDigest === this.options.policyDigest &&
       request.operationDigest === this.options.operationDigest &&
       bundleMatchesCatalog(entry, request.bundle) &&
-      JSON.stringify(request.bundle) === JSON.stringify(bundle)
+      canonicalJson(request.bundle) === canonicalJson(bundle)
     );
   }
 
@@ -845,9 +845,26 @@ async function sha256ProjectBundle(bundle: ProjectDocumentBundle): Promise<strin
   if (typeof crypto === 'undefined' || crypto.subtle === undefined) {
     throw new Error('SHA-256 is unavailable');
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(bundle));
+  const bytes = new TextEncoder().encode(canonicalJson(bundle));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function canonicalJson(value: unknown): string {
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) throw new Error('Project bundle is not JSON serializable.');
+  return stableJson(JSON.parse(serialized) as unknown);
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((item) => stableJson(item)).join(',')}]`;
+  if (isRecord(value)) {
+    const fields = Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`);
+    return `{${fields.join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 function isRevision(value: unknown): value is string {

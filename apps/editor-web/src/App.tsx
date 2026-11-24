@@ -459,6 +459,7 @@ import {
   closeDesktopWindow,
 } from './desktop-client.js';
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
+import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
 import type { ProjectHeadClient } from './project-head-client.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
@@ -1130,11 +1131,25 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   );
 
   const renameProject = useCallback(
-    (entry: ProjectCatalogEntry, title: string) => renameProjectLifecycle(storage, entry, title),
+    async (entry: ProjectCatalogEntry, title: string) => {
+      const adoption = await import('./native-editor-draft-adoption.js');
+      if (adoption.hasAdoptedNativeEditorSessionDraftPointer(storage, entry.id))
+        throw new Error(
+          'Rename is unavailable while this project uses an adopted saved revision. Export a recovery package first.',
+        );
+      return renameProjectLifecycle(storage, entry, title);
+    },
     [storage],
   );
   const duplicateProject = useCallback(
-    (entry: ProjectCatalogEntry, title: string) => duplicateProjectLifecycle(storage, entry, title),
+    async (entry: ProjectCatalogEntry, title: string) => {
+      const adoption = await import('./native-editor-draft-adoption.js');
+      if (adoption.hasAdoptedNativeEditorSessionDraftPointer(storage, entry.id))
+        throw new Error(
+          'Duplicate is unavailable while this project uses an adopted saved revision. Export a recovery package first.',
+        );
+      return duplicateProjectLifecycle(storage, entry, title);
+    },
     [storage],
   );
   const trashProject = useCallback(
@@ -1194,6 +1209,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           storage.removeItem(`${PROJECT_HEAD_BINDING_KEY_PREFIX}${entry.id}`);
         }
       }
+      const adoption = await import('./native-editor-draft-adoption.js');
+      const adopted = adoption.purgeAdoptedNativeEditorSessionDraft(storage, entry, writer);
+      if (adopted.kind !== 'purged')
+        throw new Error('Could not remove the adopted Browser draft. Try again.');
       await purgeProjectLifecycle(storage, entry);
     },
     [storage, writer],
@@ -1219,7 +1238,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     );
   }
 
-  const renderWorkspace = (nativeSave?: DesktopProjectSaveStatus) => (
+  const renderWorkspace = (
+    nativeSave?: DesktopProjectSaveStatus,
+    adoptedDraft?: AdoptedNativeDraftSession,
+  ) => (
     <EditorWorkspace
       key={activeProjectId}
       projectId={activeProjectId}
@@ -1229,6 +1251,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onImportProjectFile={importProjectFromFile}
       projectPackageNotice={projectPackageNotice}
       nativeSave={nativeSave}
+      initialSession={adoptedDraft?.session}
     />
   );
   if (createDesktopProjectLifecycle === undefined || activeEntry === undefined) {
@@ -1269,6 +1292,7 @@ function EditorWorkspace({
   onImportProjectFile,
   projectPackageNotice,
   nativeSave,
+  initialSession,
 }: {
   readonly projectId: string;
   readonly storage: GuardedBrowserStorage;
@@ -1277,6 +1301,7 @@ function EditorWorkspace({
   readonly onImportProjectFile: (file: File) => void | Promise<void>;
   readonly projectPackageNotice?: string | undefined;
   readonly nativeSave?: DesktopProjectSaveStatus | undefined;
+  readonly initialSession?: EditorSession | undefined;
 }) {
   const joyAgentRunLifecycleRef = useRef<ProjectJoyAgentRunLifecycle | null>(null);
   let joyAgentRunLifecycle = joyAgentRunLifecycleRef.current;
@@ -1676,7 +1701,7 @@ function EditorWorkspace({
   const [, setRevision] = useState(0);
   const [pluginHost] = useState(() => createEditorPluginHost(storage));
   const [, setPluginRevision] = useState(0);
-  const sessionRef = useRef<EditorSession | null>(null);
+  const sessionRef = useRef<EditorSession | null>(initialSession ?? null);
   const remoteDocumentHydrationRef = useRef<Set<string>>(new Set());
   const remoteDocumentHydrationFailuresRef = useRef<Map<string, number>>(new Map());
   const controlPlaneProjectEnsureFailuresRef = useRef<Map<string, number>>(new Map());

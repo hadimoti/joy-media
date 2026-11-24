@@ -232,6 +232,31 @@ describe('DesktopProjectHeadLifecycle', () => {
     expect(client.saves).toHaveLength(0);
   });
 
+  it('uses canonical JSON for witness comparison when equivalent bundle key order differs', async () => {
+    const project = entry();
+    const nativeBundle = bundle(project, 'Initial');
+    const localBundle = reverseObjectKeys(nativeBundle) as ProjectDocumentBundle;
+    const client = new FakeClient();
+    client.head = found(project.id, 'revision-canonical', nativeBundle);
+    const storage = new MemoryStorage();
+    const controller = new ProjectHeadLifecycle({
+      client,
+      storage,
+      policyDigest: 'policy-v1',
+      operationDigest: 'editor-save-v1',
+    });
+    await expect(controller.open(project, () => localBundle)).resolves.toMatchObject({
+      kind: 'bound',
+      revision: 'revision-canonical',
+      localState: 'matched',
+    });
+    await expect(controller.save(localBundle, () => true)).resolves.toEqual({
+      kind: 'saved',
+      revision: 'revision-canonical',
+    });
+    expect(client.saves).toHaveLength(0);
+  });
+
   it('keeps the small binding witness across controller restart', async () => {
     const project = entry();
     const local = bundle(project, 'Initial');
@@ -698,3 +723,13 @@ describe('DesktopProjectHeadLifecycle', () => {
     expect(storage.getItem(witnessKey)).toBe(previousWitness);
   });
 });
+
+function reverseObjectKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(reverseObjectKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .reverse()
+      .map(([key, item]) => [key, reverseObjectKeys(item)]),
+  );
+}

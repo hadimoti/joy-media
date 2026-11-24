@@ -15,7 +15,7 @@ import { agentIdempotencyStorageKey } from './agent-idempotency-store.js';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import { isProjectHeadBundle, isProjectHeadProjectId } from './project-head-client.js';
 import { seedsForCatalogEntry } from './project-factory.js';
-import type { ProjectWriterHandle } from './project-writer.js';
+import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 
 export const ADOPTED_NATIVE_DRAFT_DATA_PREFIX = 'joy-media.native-editor-draft.v1:data:';
 const POINTER_PREFIX = 'joy-media.native-editor-draft.v1:pointer:';
@@ -75,8 +75,13 @@ export function adoptNativeEditorSessionDraft(
   const generation = (priorPointer?.generation ?? 0) + 1;
   if (!Number.isSafeInteger(generation)) throw new Error('Browser draft generation is exhausted.');
   const guardedBase = writer.guardStorage(storage);
-  clearNamespace(guardedBase, entry.id, generation);
-  const scoped = new CatalogNamespaceStorage(guardedBase, entry.id, generation);
+  clearNamespace(guardedBase, entry.id, entry.timelineProjectId, generation);
+  const scoped = new CatalogNamespaceStorage(
+    guardedBase,
+    entry.id,
+    entry.timelineProjectId,
+    generation,
+  );
   const guardedScoped = writer.guardStorage(scoped);
   const normalized = JSON.parse(bundleJson) as ProjectDocumentBundle;
   let session: EditorSession;
@@ -118,9 +123,10 @@ export function adoptNativeEditorSessionDraft(
       'Browser draft pointer could not be published; the prior draft remains active.',
     );
   }
+  scoped.activate();
   if (priorPointer !== undefined) {
     try {
-      clearNamespace(guardedBase, entry.id, priorPointer.generation);
+      clearNamespace(guardedBase, entry.id, entry.timelineProjectId, priorPointer.generation);
     } catch {
       // Publication is already complete. A leftover previous generation is
       // unreachable and will be cleared before a later generation is seeded.
@@ -142,7 +148,13 @@ export function loadAdoptedNativeEditorSessionDraft(
     if (serialized === null) return { kind: 'missing' };
     const pointer = parsePointer(serialized, entry.id);
     if (pointer === undefined) return { kind: 'corrupt' };
-    const scoped = new CatalogNamespaceStorage(storage, entry.id, pointer.generation);
+    const scoped = new CatalogNamespaceStorage(
+      writer.guardStorage(storage),
+      entry.id,
+      entry.timelineProjectId,
+      pointer.generation,
+    );
+    scoped.activate();
     if (
       !hasRequiredSnapshots(scoped, TIMELINE_PROJECT_LOG_KEY, entry.timelineProjectId) ||
       !hasRequiredSnapshots(scoped, VISUAL_OBJECT_PROJECT_LOG_KEY, entry.visualProjectId) ||
@@ -180,12 +192,54 @@ export function adoptedNativeDraftPointerKey(projectId: string): string {
   return `${POINTER_PREFIX}${encodeURIComponent(projectId)}`;
 }
 
+export function hasAdoptedNativeEditorSessionDraftPointer(
+  storage: BrowserKeyValueStore,
+  projectId: string,
+): boolean {
+  if (!isProjectHeadProjectId(projectId)) return false;
+  try {
+    return storage.getItem(adoptedNativeDraftPointerKey(projectId)) !== null;
+  } catch {
+    return true;
+  }
+}
+
+/** Remove every adopted generation and its publication pointer after native purge succeeds. */
+export function purgeAdoptedNativeEditorSessionDraft(
+  storage: ProjectWriterStorage,
+  entry: ProjectCatalogEntry,
+  writer: ProjectWriterHandle,
+): { readonly kind: 'purged' } | { readonly kind: 'unavailable' } {
+  if (!isProjectHeadProjectId(entry.id)) return { kind: 'purged' };
+  if (storage.length === undefined || storage.key === undefined) return { kind: 'unavailable' };
+  try {
+    writer.assertActive();
+    const dataPrefix = `${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(entry.id)}:`;
+    const pointerKey = adoptedNativeDraftPointerKey(entry.id);
+    const owned = new Set<string>();
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key !== null && key.startsWith(dataPrefix)) owned.add(key);
+    }
+    const guarded = writer.guardStorage(storage);
+    if (guarded.removeItem === undefined) return { kind: 'unavailable' };
+    for (const key of owned) guarded.removeItem(key);
+    if (storage.getItem(pointerKey) !== null) guarded.removeItem(pointerKey);
+    writer.assertActive();
+    return { kind: 'purged' };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
 class CatalogNamespaceStorage implements BrowserKeyValueStore {
   #bytes = 0;
+  #published = false;
 
   constructor(
     private readonly base: BrowserKeyValueStore,
     private readonly catalogProjectId: string,
+    private readonly timelineProjectId: string,
     private readonly generation: number,
   ) {
     this.#bytes = [
@@ -194,8 +248,8 @@ class CatalogNamespaceStorage implements BrowserKeyValueStore {
       LOOK_INSTANCES_LOG_KEY,
       WORKFLOW_GRAPH_LOG_KEY,
       CREATIVE_ARTIFACT_LOG_KEY,
-      editorSessionCompoundJournalKey(catalogProjectId),
-      agentIdempotencyStorageKey(catalogProjectId),
+      editorSessionCompoundJournalKey(timelineProjectId),
+      agentIdempotencyStorageKey(timelineProjectId),
     ].reduce((total, key) => {
       const value = this.base.getItem(this.dataKey(key));
       return total + (value === null ? 0 : utf8Bytes(value));
@@ -208,6 +262,7 @@ class CatalogNamespaceStorage implements BrowserKeyValueStore {
   }
 
   setItem(key: string, value: string): void {
+    this.#assertPublishedGeneration();
     if (key === DUAL_LENS_FLAG_KEY) throw new Error('Feature flag writes are outside the draft.');
     const dataKey = this.dataKey(key);
     const prior = this.base.getItem(dataKey);
@@ -219,6 +274,7 @@ class CatalogNamespaceStorage implements BrowserKeyValueStore {
   }
 
   removeItem(key: string): void {
+    this.#assertPublishedGeneration();
     if (key === DUAL_LENS_FLAG_KEY) throw new Error('Feature flag writes are outside the draft.');
     const dataKey = this.dataKey(key);
     const prior = this.base.getItem(dataKey);
@@ -228,6 +284,23 @@ class CatalogNamespaceStorage implements BrowserKeyValueStore {
 
   private dataKey(key: string): string {
     return `${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(this.catalogProjectId)}:${this.generation}:${encodeURIComponent(key)}`;
+  }
+
+  activate(): void {
+    this.#published = true;
+  }
+
+  #assertPublishedGeneration(): void {
+    if (!this.#published) return;
+    let current: AdoptedNativeDraftPointer | undefined;
+    try {
+      const raw = this.base.getItem(adoptedNativeDraftPointerKey(this.catalogProjectId));
+      current = raw === null ? undefined : parsePointer(raw, this.catalogProjectId);
+    } catch {
+      current = undefined;
+    }
+    if (current?.generation !== this.generation)
+      throw new Error('This Browser draft namespace is no longer the active generation.');
   }
 }
 
@@ -389,12 +462,18 @@ function readRaw(storage: BrowserKeyValueStore, key: string): string | null {
 function clearNamespace(
   storage: BrowserKeyValueStore,
   catalogProjectId: string,
+  timelineProjectId: string,
   generation: number,
 ): void {
   if (storage.removeItem === undefined)
     throw new Error('Browser draft storage cannot safely clear an unpublished generation.');
-  const scoped = new CatalogNamespaceStorage(storage, catalogProjectId, generation);
-  for (const key of namespaceStorageKeys(catalogProjectId)) scoped.removeItem(key);
+  const scoped = new CatalogNamespaceStorage(
+    storage,
+    catalogProjectId,
+    timelineProjectId,
+    generation,
+  );
+  for (const key of namespaceStorageKeys(timelineProjectId)) scoped.removeItem(key);
 }
 
 function namespaceStorageKeys(projectId: string): readonly string[] {
@@ -416,7 +495,21 @@ function optionalState(
 }
 
 function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return (
+    stableJson(JSON.parse(JSON.stringify(left)) as unknown) ===
+    stableJson(JSON.parse(JSON.stringify(right)) as unknown)
+  );
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (isRecord(value)) {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
 }
 
 function checksum(value: unknown): string {

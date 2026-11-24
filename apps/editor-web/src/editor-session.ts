@@ -103,6 +103,8 @@ interface CompoundPersistencePlan {
   readonly projectId: string;
   /** Omitted for the established project-log participants. */
   readonly storageKind?: CompoundPersistenceStorageKind;
+  /** Lazy baseline + first transaction must roll back as one journaled write. */
+  readonly requiresJournal?: boolean;
   readonly persist: () => void;
   /** In-memory commits are deliberately deferred until every durable write succeeds. */
   readonly commit: () => void;
@@ -264,8 +266,8 @@ export class EditorSession {
   /** Dual Lens graph editing (ADR-0023). Off unless the flag says otherwise. */
   readonly graphEnabled: boolean;
   /** A loaded document can be empty; unavailable means no log or explicit seed exists. */
-  readonly graphDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
-  readonly artifactDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
+  graphDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
+  artifactDocumentState: 'loaded' | 'unavailable' | 'corrupt' | 'unreadable';
   readonly #graphPersistence?: LocalProjectPersistence<PersistedGraphDocument, GraphTransaction>;
   /**
    * Per-family record stacks, like `EditorCommandController` and
@@ -606,11 +608,26 @@ export class EditorSession {
     }
     const before = this.#graphDocument;
     const result = applyGraphTransaction(before.graph, transaction);
-    this.#requireGraphPersistence().saveTransaction(before, transaction, false);
-    this.#graphDocument = { ...before, graph: result.graph };
-    this.#graphRevision += 1;
-    this.#graphUndo.push(result.record);
-    this.#graphRedo.length = 0;
+    const initializeLog = this.graphDocumentState === 'unavailable';
+    const persistence = this.#requireGraphPersistence();
+    this.#commitPersistencePlans([
+      {
+        storageKey: WORKFLOW_GRAPH_LOG_KEY,
+        projectId: before.id,
+        requiresJournal: initializeLog,
+        persist: () => {
+          if (initializeLog) persistence.initialize(before);
+          persistence.saveTransaction(before, transaction, false);
+        },
+        commit: () => {
+          this.#graphDocument = { ...before, graph: result.graph };
+          this.#graphRevision += 1;
+          this.#graphUndo.push(result.record);
+          this.#graphRedo.length = 0;
+          this.graphDocumentState = 'loaded';
+        },
+      },
+    ]);
     this.#record('graph', transaction.label, transaction.commands.length);
     return result.graph;
   }
@@ -623,11 +640,26 @@ export class EditorSession {
     }
     const before = this.#artifactDocument;
     const result = applyArtifactTransaction(before.store, transaction);
-    this.#requireArtifactPersistence().saveTransaction(before, transaction, false);
-    this.#artifactDocument = { ...before, store: result.store };
-    this.#artifactRevision += 1;
-    this.#artifactUndo.push(result.record);
-    this.#artifactRedo.length = 0;
+    const initializeLog = this.artifactDocumentState === 'unavailable';
+    const persistence = this.#requireArtifactPersistence();
+    this.#commitPersistencePlans([
+      {
+        storageKey: CREATIVE_ARTIFACT_LOG_KEY,
+        projectId: before.id,
+        requiresJournal: initializeLog,
+        persist: () => {
+          if (initializeLog) persistence.initialize(before);
+          persistence.saveTransaction(before, transaction, false);
+        },
+        commit: () => {
+          this.#artifactDocument = { ...before, store: result.store };
+          this.#artifactRevision += 1;
+          this.#artifactUndo.push(result.record);
+          this.#artifactRedo.length = 0;
+          this.artifactDocumentState = 'loaded';
+        },
+      },
+    ]);
     this.#record('artifact', transaction.label, transaction.commands.length);
     return result.store;
   }
@@ -887,10 +919,13 @@ export class EditorSession {
       const transaction = parts.graph;
       const next = { ...before, graph: graphResult.graph };
       const persistence = this.#requireGraphPersistence();
+      const initializeLog = this.graphDocumentState === 'unavailable';
       persistencePlans.push({
         storageKey: WORKFLOW_GRAPH_LOG_KEY,
         projectId: before.id,
+        requiresJournal: initializeLog,
         persist: () => {
+          if (initializeLog) persistence.initialize(before);
           persistence.saveTransaction(before, transaction, false);
         },
         commit: () => {
@@ -898,6 +933,7 @@ export class EditorSession {
           this.#graphRevision += 1;
           this.#graphUndo.push(graphResult.record);
           this.#graphRedo.length = 0;
+          this.graphDocumentState = 'loaded';
         },
       });
       operations.push('graph');
@@ -909,10 +945,13 @@ export class EditorSession {
       const transaction = parts.artifacts;
       const next = { ...before, store: artifactResult.store };
       const persistence = this.#requireArtifactPersistence();
+      const initializeLog = this.artifactDocumentState === 'unavailable';
       persistencePlans.push({
         storageKey: CREATIVE_ARTIFACT_LOG_KEY,
         projectId: before.id,
+        requiresJournal: initializeLog,
         persist: () => {
+          if (initializeLog) persistence.initialize(before);
           persistence.saveTransaction(before, transaction, false);
         },
         commit: () => {
@@ -920,6 +959,7 @@ export class EditorSession {
           this.#artifactRevision += 1;
           this.#artifactUndo.push(artifactResult.record);
           this.#artifactRedo.length = 0;
+          this.artifactDocumentState = 'loaded';
         },
       });
       operations.push('artifact');
@@ -1402,7 +1442,7 @@ export class EditorSession {
   #commitPersistencePlans(plans: readonly CompoundPersistencePlan[]): void {
     if (plans.length === 0) return;
     this.#assertPersistenceReady();
-    if (plans.length === 1) {
+    if (plans.length === 1 && !plans[0]!.requiresJournal) {
       plans[0]!.persist();
       plans[0]!.commit();
       return;

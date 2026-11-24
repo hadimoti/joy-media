@@ -192,6 +192,24 @@ describe('EditorSession workflow graph', () => {
       expect(reopened.projectRevisionId).toBe(revision);
     });
 
+    it('initializes an absent adopted graph with a baseline before its first standalone transaction', () => {
+      const storage = enabledStorage();
+      const initial = buildReferenceSpikeProject();
+      const first = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT, {
+        preserveOptionalAbsence: true,
+      });
+      expect(first.graphDocumentState).toBe('unavailable');
+
+      first.dispatchGraph(addNode('adopted-first'));
+
+      expect(first.graphDocumentState).toBe('loaded');
+      const reopened = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT, {
+        preserveOptionalAbsence: true,
+      });
+      expect(reopened.graphDocumentState).toBe('loaded');
+      expect(reopened.workflowGraph.nodes.map((node) => node.id)).toEqual(['adopted-first']);
+    });
+
     it('leaves the graph untouched when a transaction is rejected', () => {
       const session = openSession(enabledStorage());
       session.dispatchGraph(addNode('a'));

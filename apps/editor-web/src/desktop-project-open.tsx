@@ -4,6 +4,7 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 import type { ProjectHeadLifecycle } from './project-head-lifecycle.js';
+import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
 import {
   hydrateLegacyEditorSessionDraft,
   hydrateNativeEditorSessionDraft,
@@ -16,7 +17,12 @@ import {
 type OpenState =
   | { readonly kind: 'checking' }
   | { readonly kind: 'legacy' }
-  | { readonly kind: 'native'; readonly requestSave: () => void; readonly notice?: string }
+  | {
+      readonly kind: 'native';
+      readonly requestSave: () => void;
+      readonly notice?: string;
+      readonly draft?: AdoptedNativeDraftSession;
+    }
   | {
       readonly kind: 'recovery';
       readonly bundle: ProjectDocumentBundle;
@@ -37,7 +43,10 @@ interface DesktopProjectOpenGateProps {
   readonly writer: ProjectWriterHandle;
   readonly assetBlobLoader?: CreateProjectPackageOptions['assetBlobLoader'];
   readonly onBack: () => void;
-  readonly children: (nativeSave?: DesktopProjectSaveStatus) => ReactNode;
+  readonly children: (
+    nativeSave?: DesktopProjectSaveStatus,
+    draft?: AdoptedNativeDraftSession,
+  ) => ReactNode;
 }
 
 /** Resolve the saved revision before mounting the writable workspace. */
@@ -58,6 +67,8 @@ export function DesktopProjectOpenGate({
   useEffect(() => {
     let active = true;
     let lifecycle: ProjectHeadLifecycle | undefined;
+    let adoptedDraft: AdoptedNativeDraftSession | undefined;
+    let adoptedDraftUnavailable = false;
     const isWriterCurrent = () => {
       if (!active) return false;
       try {
@@ -67,9 +78,18 @@ export function DesktopProjectOpenGate({
         return false;
       }
     };
-    const readLocalBundle = () => hydrateLegacyEditorSessionDraft(storage, entry, writer).bundle;
+    const readLocalBundle = () =>
+      adoptedDraftUnavailable
+        ? undefined
+        : (adoptedDraft?.bundle ?? hydrateLegacyEditorSessionDraft(storage, entry, writer).bundle);
     const open = async () => {
       try {
+        const adoption = await import('./native-editor-draft-adoption.js');
+        if (adoption.hasAdoptedNativeEditorSessionDraftPointer(storage, entry.id)) {
+          const loaded = adoption.loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
+          if (loaded.kind === 'found') adoptedDraft = loaded.draft;
+          else adoptedDraftUnavailable = true;
+        }
         lifecycle = await createLifecycle(entry.id);
         if (!isWriterCurrent()) return;
         if (lifecycle === undefined) {
@@ -79,6 +99,34 @@ export function DesktopProjectOpenGate({
         const current = lifecycle;
         const result = await current.open(entry, readLocalBundle, isWriterCurrent);
         if (!isWriterCurrent()) return;
+        if (result.kind === 'native-newer') {
+          const draft = adoption.adoptNativeEditorSessionDraft(
+            storage,
+            entry,
+            result.headBundle,
+            writer,
+          );
+          adoptedDraft = draft;
+          if (!isWriterCurrent() || draft.bundle === undefined)
+            throw new Error('Adopted draft is incomplete.');
+          const verifyLifecycle = await createLifecycle(entry.id);
+          if (verifyLifecycle === undefined || !isWriterCurrent())
+            throw new Error('Could not verify adopted draft.');
+          const verified = await verifyLifecycle.open(entry, () => draft.bundle, isWriterCurrent);
+          if (
+            !isWriterCurrent() ||
+            verified.kind !== 'bound' ||
+            verified.revision !== result.headRevision ||
+            verified.localState !== 'matched'
+          ) {
+            verifyLifecycle.cancel();
+            throw new Error('Saved revision changed during draft adoption.');
+          }
+          // The re-open binds the confirmed native revision before the editor mounts.
+          lifecycle = verifyLifecycle;
+          mountNative(verifyLifecycle, draft);
+          return;
+        }
         if (
           result.kind === 'conflict' ||
           (result.kind === 'bound' && result.localState === 'unavailable')
@@ -105,53 +153,73 @@ export function DesktopProjectOpenGate({
           case 'bound':
           case 'promoted':
           case 'local-draft': {
-            let queued = false;
-            let saving = false;
-            let stopped = false;
-            const reportFailure = (message: string) => {
-              if (!isWriterCurrent()) return;
-              stopped = true;
-              setState((current) =>
-                current.kind === 'native' ? { ...current, notice: message } : current,
-              );
-            };
-            const confirmationError =
-              'The native save could not be confirmed. Your local edits are kept.';
-            const drain = async () => {
-              if (saving || stopped) return;
-              saving = true;
-              try {
-                while (queued && isWriterCurrent()) {
-                  queued = false;
-                  const bundle = readLocalBundle();
-                  if (bundle === undefined) throw new Error('Incomplete Desktop draft');
-                  const save = await current.save(bundle, isWriterCurrent);
-                  if (!isWriterCurrent()) return;
-                  if (save.kind === 'saved') continue;
-                  reportFailure(
-                    save.kind === 'stale'
-                      ? 'A newer saved revision is available. Your local edits are kept.'
-                      : confirmationError,
-                  );
-                  return;
-                }
-              } catch {
-                reportFailure(confirmationError);
-              } finally {
-                saving = false;
-              }
-            };
-            setState({
-              kind: 'native',
-              requestSave: () => {
-                queued = true;
-                void drain();
-              },
-            });
+            mountNative(current, adoptedDraft);
             return;
           }
           case 'cancelled':
             return;
+        }
+
+        function mountNative(
+          nativeLifecycle: ProjectHeadLifecycle,
+          draft?: AdoptedNativeDraftSession,
+        ): void {
+          let queued = false;
+          let saving = false;
+          let stopped = false;
+          const reportFailure = (message: string) => {
+            if (!isWriterCurrent()) return;
+            stopped = true;
+            setState((current) =>
+              current.kind === 'native' ? { ...current, notice: message } : current,
+            );
+          };
+          const drain = async () => {
+            if (saving || stopped) return;
+            saving = true;
+            try {
+              while (queued && isWriterCurrent()) {
+                queued = false;
+                const bundle =
+                  draft === undefined
+                    ? readLocalBundle()
+                    : {
+                        timeline: draft.session.timelineProject,
+                        visual: draft.session.visualProject,
+                        ...(draft.graphState === 'loaded'
+                          ? { graph: draft.session.workflowGraph }
+                          : {}),
+                        ...(draft.artifactState === 'loaded'
+                          ? { artifacts: draft.session.artifacts }
+                          : {}),
+                        lookInstances: draft.session.lookInstances,
+                      };
+                if (bundle === undefined) throw new Error('Incomplete Desktop draft');
+                const saved = await nativeLifecycle.save(bundle, isWriterCurrent);
+                if (!isWriterCurrent()) return;
+                if (saved.kind !== 'saved') {
+                  reportFailure(
+                    saved.kind === 'stale'
+                      ? 'A newer saved revision is available. Your local edits are kept.'
+                      : 'The native save could not be confirmed. Your local edits are kept.',
+                  );
+                  return;
+                }
+              }
+            } catch {
+              reportFailure('The native save could not be confirmed. Your local edits are kept.');
+            } finally {
+              saving = false;
+            }
+          };
+          setState({
+            kind: 'native',
+            ...(draft === undefined ? {} : { draft }),
+            requestSave: () => {
+              queued = true;
+              void drain();
+            },
+          });
         }
       } catch {
         // Keep the Browser draft for recovery after a failed open.
@@ -171,11 +239,14 @@ export function DesktopProjectOpenGate({
   };
   if (state.kind === 'legacy') return children();
   if (state.kind === 'native') {
-    return children({
-      requestSave: state.requestSave,
-      ...(state.notice === undefined ? {} : { notice: state.notice }),
-      reopen,
-    });
+    return children(
+      {
+        requestSave: state.requestSave,
+        ...(state.notice === undefined ? {} : { notice: state.notice }),
+        reopen,
+      },
+      state.draft,
+    );
   }
 
   const downloadRecoveryPackage = async (

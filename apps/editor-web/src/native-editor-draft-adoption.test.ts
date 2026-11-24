@@ -24,6 +24,7 @@ import {
   adoptedNativeDraftPointerKey,
   adoptNativeEditorSessionDraft,
   loadAdoptedNativeEditorSessionDraft,
+  purgeAdoptedNativeEditorSessionDraft,
 } from './native-editor-draft-adoption.js';
 
 class MemoryStorage implements ProjectWriterStorage {
@@ -235,6 +236,86 @@ describe('native EditorSession draft adoption', () => {
     }
   });
 
+  it('accepts equivalent bundles with different property insertion order', async () => {
+    const storage = new MemoryStorage();
+    const project = entry();
+    const native = bundle(project, 'Equivalent', 'present');
+    const reordered = reverseObjectKeys(native) as ProjectDocumentBundle;
+    const writer = await acquireWriter(storage);
+    try {
+      const adopted = adoptNativeEditorSessionDraft(storage, project, reordered, writer);
+      expect(adopted.bundle).toEqual(native);
+    } finally {
+      await writer.release();
+    }
+  });
+
+  it('revokes an older returned session after the pointer advances in the same writer life', async () => {
+    const storage = new MemoryStorage();
+    const project = entry();
+    const writer = await acquireWriter(storage);
+    try {
+      const oldGeneration = adoptNativeEditorSessionDraft(
+        storage,
+        project,
+        bundle(project, 'Old generation'),
+        writer,
+      );
+      const current = adoptNativeEditorSessionDraft(
+        storage,
+        project,
+        bundle(project, 'Current generation'),
+        writer,
+      );
+      expect(() =>
+        oldGeneration.session.replaceVisualProject({
+          ...oldGeneration.session.visualProject,
+          title: 'Stale write',
+        }),
+      ).toThrow(/no longer the active generation/i);
+      expect(() => oldGeneration.storage.setItem('arbitrary', 'stale')).toThrow(
+        /no longer the active generation/i,
+      );
+      expect(current.bundle?.visual.title).toBe('Current generation');
+      const reopened = loadAdoptedNativeEditorSessionDraft(storage, project, writer);
+      expect(reopened.kind).toBe('found');
+      if (reopened.kind === 'found')
+        expect(reopened.draft.bundle?.visual.title).toBe('Current generation');
+    } finally {
+      await writer.release();
+    }
+  });
+
+  it('purges every owned generation and pointer while leaving legacy logs intact', async () => {
+    const storage = new MemoryStorage();
+    const project = entry();
+    const legacy = bundle(project, 'Legacy');
+    new EditorSession(storage, legacy.timeline, legacy.visual);
+    const legacyBefore = snapshotLegacyRows(storage, project);
+    const writer = await acquireWriter(storage);
+    try {
+      adoptNativeEditorSessionDraft(storage, project, bundle(project, 'First'), writer);
+      adoptNativeEditorSessionDraft(storage, project, bundle(project, 'Second'), writer);
+      storage.setItem(
+        `${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(project.id)}:99:orphan`,
+        'orphan',
+      );
+      expect(purgeAdoptedNativeEditorSessionDraft(storage, project, writer)).toEqual({
+        kind: 'purged',
+      });
+      expect(storage.getItem(adoptedNativeDraftPointerKey(project.id))).toBeNull();
+      expect(
+        [...storage.values.keys()].some((key) =>
+          key.startsWith(`${ADOPTED_NATIVE_DRAFT_DATA_PREFIX}${encodeURIComponent(project.id)}:`),
+        ),
+      ).toBe(false);
+      expect(storage.getItem(TIMELINE_PROJECT_LOG_KEY)).toBe(legacyBefore.timeline);
+      expect(storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY)).toBe(legacyBefore.visual);
+    } finally {
+      await writer.release();
+    }
+  });
+
   it('reports a missing pointer explicitly and does not initialize storage on load', async () => {
     const storage = new MemoryStorage();
     const project = entry();
@@ -302,3 +383,13 @@ describe('native EditorSession draft adoption', () => {
     }
   });
 });
+
+function reverseObjectKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(reverseObjectKeys);
+  if (value === null || typeof value !== 'object') return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .reverse()
+      .map(([key, item]) => [key, reverseObjectKeys(item)]),
+  );
+}

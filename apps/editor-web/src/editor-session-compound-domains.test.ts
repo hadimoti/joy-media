@@ -151,6 +151,66 @@ describe('EditorSession four-domain compounds', () => {
     ).toThrow(/artifact.*disabled/i);
   });
 
+  it('seeds absent graph and artifact baselines inside their first compound edit', () => {
+    const storage = enabledStorage();
+    const timeline = buildReferenceSpikeProject();
+    const first = new EditorSession(storage, timeline, INITIAL_EDITOR_PROJECT, {
+      preserveOptionalAbsence: true,
+    });
+    expect(first.graphDocumentState).toBe('unavailable');
+    expect(first.artifactDocumentState).toBe('unavailable');
+
+    first.dispatchCompound('First adopted graph and artifact edit', {
+      graph: createGraphTransaction('first-graph'),
+      artifacts: createArtifactTransaction('first-artifact'),
+    });
+
+    const reopened = new EditorSession(storage, timeline, INITIAL_EDITOR_PROJECT, {
+      preserveOptionalAbsence: true,
+    });
+    expect(reopened.graphDocumentState).toBe('loaded');
+    expect(reopened.artifactDocumentState).toBe('loaded');
+    expect(reopened.workflowGraph.nodes.map((node) => node.id)).toEqual(['first-graph']);
+    expect(reopened.artifacts.artifacts['first-artifact']).toBeDefined();
+  });
+
+  it('rolls a failed first optional snapshot back with its prepared journal', () => {
+    const values = new Map<string, string>([[DUAL_LENS_FLAG_KEY, 'on']]);
+    let failGraph = true;
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (failGraph && key === 'joy-media.workflow-graph-log.v1') {
+          failGraph = false;
+          throw new Error('injected graph baseline failure');
+        }
+        values.set(key, value);
+      },
+      removeItem: (key: string) => values.delete(key),
+    };
+    const timeline = buildReferenceSpikeProject();
+    const session = new EditorSession(storage, timeline, INITIAL_EDITOR_PROJECT, {
+      preserveOptionalAbsence: true,
+    });
+    expect(() =>
+      session.dispatchCompound('Failed first graph edit', {
+        graph: createGraphTransaction('not-saved'),
+      }),
+    ).toThrow(/baseline failure/);
+    expect(
+      (
+        JSON.parse(values.get('joy-media.workflow-graph-log.v1')!) as {
+          projects: Record<string, unknown>;
+        }
+      ).projects[timeline.id],
+    ).toBeUndefined();
+    expect(
+      values.has(`joy-media.editor-compound-write.v1:${encodeURIComponent(timeline.id)}`),
+    ).toBe(false);
+    expect(session.graphDocumentState).toBe('unavailable');
+    expect(session.workflowGraph.nodes).toEqual([]);
+  });
+
   it('prevalidates a replacement document before it writes an earlier compound participant', () => {
     const values = new Map<string, string>([[DUAL_LENS_FLAG_KEY, 'on']]);
     let writes = 0;
