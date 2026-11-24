@@ -56,6 +56,17 @@ export interface JoyCodeProjectSessionNativeTransport {
   commitProject(request: JoyCodeProjectSessionNativeCommitRequest): Promise<unknown>;
 }
 
+export interface JoyCodeProjectSessionNativeHost {
+  readonly catalogProjectId: string;
+  readProject(): Promise<unknown>;
+  commitProject(
+    request: Omit<
+      JoyCodeProjectSessionNativeCommitRequest,
+      'schemaVersion' | 'projectId' | 'expectedProjectRevision'
+    >,
+  ): Promise<unknown>;
+}
+
 export interface JoyCodeSessionDesktopBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
 }
@@ -76,6 +87,47 @@ export function createDesktopJoyCodeProjectSessionNativeTransport(
   return {
     readProject: (request) => bridge.invoke('desktop.joy-code.project.read', request),
     commitProject: (request) => bridge.invoke('desktop.joy-code.project.commit', request),
+  };
+}
+
+/** Rechecks the verified project mapping and native head before every session operation. */
+export function createDesktopJoyCodeProjectSessionNativeHost(options: {
+  readonly bridge: JoyCodeSessionDesktopBridge;
+  readonly catalogProjectId: string;
+  readonly resolveNativeHead: () => Promise<JoyCodeNativeProjectHead>;
+}): JoyCodeProjectSessionNativeHost {
+  const transport = createDesktopJoyCodeProjectSessionNativeTransport(options.bridge);
+  const resolveHead = async (): Promise<JoyCodeNativeProjectHead> => {
+    const head = await options.resolveNativeHead();
+    if (
+      !isProjectId(head.browserProjectId) ||
+      !isProjectId(head.catalogProjectId) ||
+      head.catalogProjectId !== options.catalogProjectId ||
+      !isRevision(head.projectRevision) ||
+      (head.browserProjectId !== head.catalogProjectId && head.mappingVerified !== true)
+    )
+      throw new Error('Native Joy Code project scope could not be verified.');
+    return head;
+  };
+  return {
+    catalogProjectId: options.catalogProjectId,
+    async readProject() {
+      const head = await resolveHead();
+      return transport.readProject({
+        schemaVersion: 1,
+        projectId: head.catalogProjectId,
+        expectedProjectRevision: head.projectRevision,
+      });
+    },
+    async commitProject(request) {
+      const head = await resolveHead();
+      return transport.commitProject({
+        schemaVersion: 1,
+        projectId: head.catalogProjectId,
+        expectedProjectRevision: head.projectRevision,
+        ...request,
+      });
+    },
   };
 }
 

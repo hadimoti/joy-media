@@ -16,9 +16,11 @@ export interface JoyAgentRunCheckpoint {
 }
 
 /** Stable project-scoped browser key for the safe lifecycle checkpoint only. */
-export function joyAgentRunCheckpointStorageKey(projectId: string): string {
+export function joyAgentRunCheckpointStorageKey(projectId: string, conversationId?: string): string {
   if (!isSafeJoyAgentRunOpaqueId(projectId)) throw new TypeError('JOY_AGENT_RUN_PROJECT_INVALID');
-  return `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(projectId)}`;
+  if (conversationId !== undefined && !isSafeJoyAgentRunOpaqueId(conversationId))
+    throw new TypeError('JOY_AGENT_RUN_CONVERSATION_INVALID');
+  return `${JOY_AGENT_RUN_CHECKPOINT_STORAGE_PREFIX}:${encodeURIComponent(projectId)}${conversationId === undefined ? '' : `:${encodeURIComponent(conversationId)}`}`;
 }
 
 /**

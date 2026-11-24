@@ -136,6 +136,8 @@ export interface JoyCodeProjectSession {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly archivedAt?: string;
+  /** Unsent, user-authored composer text; bounded and stored only with this session. */
+  readonly draft?: string;
   readonly conversation: JoyCodeSessionConversation;
 }
 
@@ -289,7 +291,7 @@ export function isJoyCodeProjectSessionContract(
         !sessionIds.has(event.sessionId) ||
         (index > 0 &&
           (event.sequence !== events[index - 1]!.sequence + 1 ||
-            event.revision !== events[index - 1]!.revision + 1)),
+            event.revision <= events[index - 1]!.revision)),
     ) ||
     (events.length > 0 && events[events.length - 1]!.revision > (value.revision as number))
   )
@@ -385,6 +387,7 @@ function isJoyCodeProjectSession(
       'createdAt',
       'updatedAt',
       'archivedAt',
+      'draft',
       'conversation',
     ]) ||
     !isBoundedId(value.id) ||
@@ -393,6 +396,8 @@ function isJoyCodeProjectSession(
     !isTimestamp(value.createdAt) ||
     !isTimestamp(value.updatedAt) ||
     (value.archivedAt !== undefined && !isTimestamp(value.archivedAt)) ||
+    (value.draft !== undefined &&
+      (typeof value.draft !== 'string' || value.draft.length > 8_000)) ||
     !isJoyCodeSessionConversation(value.conversation, expectedProjectId)
   )
     return false;

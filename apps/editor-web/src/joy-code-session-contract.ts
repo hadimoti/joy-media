@@ -25,6 +25,7 @@ export {
 };
 import {
   joyCodeConversationKey,
+  loadJoyCodeConversation,
   parseJoyCodeConversation,
   projectJoyCodeSessionStore,
 } from './joy-code-conversation.js';
@@ -286,6 +287,27 @@ export async function migrateJoyCodeSessionToAdapter(
   };
   const status = await adapter.commitMigration(request);
   return { status, sessionCount: contract.sessions.length, revision: contract.revision };
+}
+
+/** Build a validated v3 project contract from existing Browser session/v1 data without writing it. */
+export function projectJoyCodeSessionContractFromBrowser(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+  activeConversation?: JoyCodeConversation,
+): JoyCodeProjectSessionContract | undefined {
+  if (!isBoundedProjectId(projectId)) return undefined;
+  const conversation = activeConversation ?? loadJoyCodeConversation(storage, projectId);
+  if (conversation === undefined) return undefined;
+  const projected = projectJoyCodeSessionStore(storage, projectId, conversation);
+  if (projected === undefined) return undefined;
+  try {
+    const contract = contractFromV2Projection(storage, projectId, JSON.parse(projected) as unknown);
+    return contract !== undefined && isJoyCodeProjectSessionContract(contract, projectId)
+      ? contract
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function contractFromV2Projection(

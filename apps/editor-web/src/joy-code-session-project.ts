@@ -1,0 +1,304 @@
+import type { JoyCodeHistoryStorage } from './joy-code-history.js';
+import {
+  appendJoyCodeSessionEvent,
+  projectJoyCodeSessionContractFromBrowser,
+  readJoyCodeProjectSessionMirror,
+} from './joy-code-session-contract.js';
+import {
+  isJoyCodeProjectSessionContract,
+  JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS,
+  type JoyCodeProjectSession,
+  type JoyCodeProjectSessionContract,
+  type JoyCodeSessionEventKind,
+  type JoyCodeSessionSummaryCode,
+} from '@joy-media/project-persistence';
+
+export const JOY_CODE_LOCAL_SESSION_INDEX_PREFIX = 'joy-media.joy-code-session-index.v1';
+const MAX_DRAFT_CHARS = 8_000;
+
+export type JoyCodeLocalSessionProjectRead =
+  | { readonly status: 'missing' }
+  | { readonly status: 'unreadable' }
+  | { readonly status: 'corrupt'; readonly fallback?: JoyCodeProjectSessionContract }
+  | {
+      readonly status: 'ready';
+      readonly source: 'local-index' | 'migration-mirror' | 'legacy';
+      readonly record: JoyCodeProjectSessionContract;
+    };
+
+export function joyCodeLocalSessionIndexKey(projectId: string): string {
+  return `${JOY_CODE_LOCAL_SESSION_INDEX_PREFIX}:${encodeURIComponent(projectId)}`;
+}
+
+/** Read the project index first, then prior migration/v1 records without modifying any source. */
+export function loadJoyCodeLocalSessionProject(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): JoyCodeLocalSessionProjectRead {
+  const key = joyCodeLocalSessionIndexKey(projectId);
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key);
+  } catch {
+    return { status: 'unreadable' };
+  }
+  if (raw !== null) {
+    try {
+      const value: unknown = JSON.parse(raw);
+      if (isJoyCodeProjectSessionContract(value, projectId))
+        return { status: 'ready', source: 'local-index', record: value };
+    } catch {
+      // Retain the unreadable bytes and try the older readable conversation below.
+    }
+    const fallback = loadLegacySessionProject(storage, projectId);
+    return fallback === undefined ? { status: 'corrupt' } : { status: 'corrupt', fallback };
+  }
+
+  const mirror = readJoyCodeProjectSessionMirror(storage, projectId);
+  if (mirror.status === 'ready')
+    return { status: 'ready', source: 'migration-mirror', record: mirror.record.contract };
+  const fallback = loadLegacySessionProject(storage, projectId);
+  return fallback === undefined
+    ? mirror.status === 'unreadable'
+      ? { status: 'unreadable' }
+      : { status: 'missing' }
+    : { status: 'ready', source: 'legacy', record: fallback };
+}
+
+export function createJoyCodeSessionProject(
+  projectId: string,
+  sessionId: string,
+  now: string,
+): JoyCodeProjectSessionContract {
+  const conversation = {
+    version: 1 as const,
+    id: sessionId,
+    status: 'draft' as const,
+    messages: [],
+    updatedAt: now,
+  };
+  return {
+    schemaVersion: 3,
+    projectId,
+    revision: 0,
+    activeSessionId: sessionId,
+    sessions: [{ id: sessionId, createdAt: now, updatedAt: now, draft: '', conversation }],
+    events: [],
+  };
+}
+
+/** One atomic project-keyed write. The native migration mirror and legacy v1 keys are untouched. */
+export function saveJoyCodeLocalSessionProject(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+  record: JoyCodeProjectSessionContract,
+): void {
+  if (!isJoyCodeProjectSessionContract(record, projectId))
+    throw new Error('The Joy Code session project is invalid.');
+  const key = joyCodeLocalSessionIndexKey(projectId);
+  const serialized = JSON.stringify(record);
+  try {
+    storage.setItem(key, serialized);
+    if (storage.getItem(key) !== serialized) throw new Error('readback mismatch');
+  } catch {
+    throw new Error('Joy Code sessions could not be saved in this browser.');
+  }
+}
+
+export function updateJoyCodeSessionConversation(
+  record: JoyCodeProjectSessionContract,
+  conversation: JoyCodeProjectSession['conversation'],
+): JoyCodeProjectSessionContract {
+  const active = record.sessions.find((session) => session.id === record.activeSessionId);
+  if (active === undefined || conversation.id !== active.id)
+    throw new Error('The Joy Code conversation is outside the active session.');
+  return {
+    ...record,
+    sessions: record.sessions.map((session) =>
+      session.id === active.id
+        ? { ...session, updatedAt: conversation.updatedAt, conversation }
+        : session,
+    ),
+  };
+}
+
+export function updateJoyCodeSessionDraft(
+  record: JoyCodeProjectSessionContract,
+  draft: string,
+): JoyCodeProjectSessionContract {
+  if (draft.length > MAX_DRAFT_CHARS) throw new Error('The Joy Code draft is too long.');
+  return {
+    ...record,
+    sessions: record.sessions.map((session) =>
+      session.id === record.activeSessionId ? { ...session, draft } : session,
+    ),
+  };
+}
+
+export function createJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  if (record.sessions.length >= JOY_CODE_SESSION_VALIDATION_MAX_SESSIONS)
+    throw new Error('JOY_CODE_SESSION_LIMIT_REACHED');
+  if (record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_ID_EXISTS');
+  const next: JoyCodeProjectSessionContract = {
+    ...record,
+    activeSessionId: sessionId,
+    sessions: [
+      {
+        id: sessionId,
+        createdAt: now,
+        updatedAt: now,
+        draft: '',
+        conversation: {
+          version: 1,
+          id: sessionId,
+          status: 'draft',
+          messages: [],
+          updatedAt: now,
+        },
+      },
+      ...record.sessions,
+    ],
+  };
+  return appendLifecycleEvent(next, sessionId, 'session.created', now, eventId);
+}
+
+export function activateJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  const session = record.sessions.find((entry) => entry.id === sessionId);
+  if (session === undefined) throw new Error('JOY_CODE_SESSION_MISSING');
+  if (session.archivedAt !== undefined) throw new Error('JOY_CODE_SESSION_ARCHIVED');
+  if (sessionId === record.activeSessionId) return record;
+  return appendLifecycleEvent(
+    { ...record, activeSessionId: sessionId },
+    sessionId,
+    'session.activated',
+    now,
+    eventId,
+  );
+}
+
+export function renameJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  title: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  const normalizedTitle = title.trim();
+  if (normalizedTitle.length === 0 || normalizedTitle.length > 120)
+    throw new Error('JOY_CODE_SESSION_TITLE_INVALID');
+  if (!record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_MISSING');
+  const next = {
+    ...record,
+    sessions: record.sessions.map((session) =>
+      session.id === sessionId ? { ...session, title: normalizedTitle, updatedAt: now } : session,
+    ),
+  };
+  return appendLifecycleEvent(next, sessionId, 'session.renamed', now, eventId);
+}
+
+export function archiveJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  if (record.sessions.length <= 1) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
+  if (!record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_MISSING');
+  const next = {
+    ...record,
+    sessions: record.sessions.map((session) =>
+      session.id === sessionId ? { ...session, archivedAt: now, updatedAt: now } : session,
+    ),
+  };
+  return appendLifecycleEvent(next, sessionId, 'session.archived', now, eventId);
+}
+
+export function restoreJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  if (!record.sessions.some((session) => session.id === sessionId))
+    throw new Error('JOY_CODE_SESSION_MISSING');
+  const next = {
+    ...record,
+    sessions: record.sessions.map((session) => {
+      if (session.id !== sessionId) return session;
+      const { archivedAt: _archivedAt, ...rest } = session;
+      return { ...rest, updatedAt: now };
+    }),
+  };
+  return appendLifecycleEvent(next, sessionId, 'session.restored', now, eventId);
+}
+
+export function deleteJoyCodeProjectSession(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  eventId: string,
+  now: string,
+): JoyCodeProjectSessionContract {
+  if (record.sessions.length <= 1) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
+  const remaining = record.sessions.filter((session) => session.id !== sessionId);
+  if (remaining.length === record.sessions.length) throw new Error('JOY_CODE_SESSION_MISSING');
+  const nextActive =
+    sessionId === record.activeSessionId
+      ? (remaining.find((session) => session.archivedAt === undefined) ?? remaining[0]!).id
+      : record.activeSessionId;
+  let next: JoyCodeProjectSessionContract = {
+    ...record,
+    activeSessionId: nextActive,
+    sessions: remaining,
+    events: record.events
+      .filter((event) => event.sessionId !== sessionId)
+      .map((event, index) => ({ ...event, sequence: index + 1 })),
+  };
+  if (nextActive !== record.activeSessionId)
+    next = appendLifecycleEvent(next, nextActive, 'session.activated', now, eventId);
+  return next;
+}
+
+function appendLifecycleEvent(
+  record: JoyCodeProjectSessionContract,
+  sessionId: string,
+  kind: JoyCodeSessionEventKind,
+  now: string,
+  eventId: string,
+): JoyCodeProjectSessionContract {
+  const summaryCode: JoyCodeSessionSummaryCode = 'session-lifecycle';
+  return appendJoyCodeSessionEvent(record, record.projectId, {
+    schemaVersion: 1,
+    id: eventId,
+    projectId: record.projectId,
+    sessionId,
+    sequence: (record.events.at(-1)?.sequence ?? 0) + 1,
+    revision: record.revision + 1,
+    at: now,
+    kind,
+    summaryCode,
+  });
+}
+
+function loadLegacySessionProject(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+): JoyCodeProjectSessionContract | undefined {
+  try {
+    return projectJoyCodeSessionContractFromBrowser(storage, projectId);
+  } catch {
+    return undefined;
+  }
+}

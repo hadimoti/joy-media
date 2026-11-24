@@ -44,6 +44,24 @@ import type { EditorSession } from './editor-session.js';
 import type { IsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
 import type { TimelineQcTextBox } from './media-observation/qc-sampler.js';
 import type { ProjectWriterStorage } from './project-writer.js';
+import {
+  activateJoyCodeProjectSession,
+  archiveJoyCodeProjectSession,
+  createJoyCodeProjectSession,
+  createJoyCodeSessionProject,
+  deleteJoyCodeProjectSession,
+  loadJoyCodeLocalSessionProject,
+  renameJoyCodeProjectSession,
+  restoreJoyCodeProjectSession,
+  saveJoyCodeLocalSessionProject,
+  updateJoyCodeSessionConversation,
+  updateJoyCodeSessionDraft,
+} from './joy-code-session-project.js';
+import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
+
+function makeSessionEventId(): string {
+  return `event-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+}
 import { JOY_MEDIA_ASSET_DND } from './TimelinePanel.js';
 import {
   registerEditorPointerDndRoot,
@@ -775,10 +793,11 @@ export function AgentPanel({
   const [agentRunId, setAgentRunId] = useState<string | undefined>(undefined);
   const [composerCapability, setComposerCapability] = useState<ComposerCapability>('edit');
   const [looksActivityOpen, setLooksActivityOpen] = useState(false);
+  const appendMessageWithPartsEvent = useEffectEvent(appendMessageWithParts);
+  const updateGenerationPartEvent = useEffectEvent(updateGenerationPart);
   useEffect(() => {
     if (composerCapability !== 'looks') setLooksActivityOpen(false);
   }, [composerCapability]);
-  const [draft, setDraft] = useState('');
   const [textMenu, setTextMenu] = useState<TimelineContextMenuState | undefined>(undefined);
   const [attachError, setAttachError] = useState<string | undefined>(undefined);
   const [attaching, setAttaching] = useState(false);
@@ -805,11 +824,44 @@ export function AgentPanel({
     readinessText =
       'Edit readiness requires a tool-loop capable model. Configure a model in Agent Settings.';
   }
-  const [conversation, setConversation] = useState<JoyCodeConversation>(() =>
-    initialJoyCodeConversation(storage, project.id),
+  const [sessionContract, setSessionContract] = useState<JoyCodeProjectSessionContract>(() => {
+    const loaded = loadJoyCodeLocalSessionProject(storage, project.id);
+    if (loaded.status === 'ready') return loaded.record;
+    if (loaded.status === 'corrupt' && loaded.fallback !== undefined) return loaded.fallback;
+    const now = new Date().toISOString();
+    const id = globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`;
+    return createJoyCodeSessionProject(project.id, id, now);
+  });
+  const sessionContractRef = useRef(sessionContract);
+  sessionContractRef.current = sessionContract;
+  const activeSession = sessionContract.sessions.find(
+    (candidate) => candidate.id === sessionContract.activeSessionId,
+  );
+  const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
+  const [conversation, setConversationState] = useState<JoyCodeConversation>(
+    () => activeSession?.conversation ?? initialJoyCodeConversation(storage, project.id),
   );
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
+  const setConversation: typeof setConversationState = (action) => {
+    const next = typeof action === 'function' ? action(conversationRef.current) : action;
+    conversationRef.current = next;
+    setConversationState(next);
+    try {
+      const contract = updateJoyCodeSessionConversation(sessionContractRef.current, next);
+      sessionContractRef.current = contract;
+      setSessionContract(contract);
+      saveJoyCodeLocalSessionProject(storage, project.id, contract);
+      saveJoyCodeConversation(storage, project.id, next);
+    } catch {
+      // Preserve the live and legacy conversation if the session index cannot be written.
+      try {
+        saveJoyCodeConversation(storage, project.id, next);
+      } catch {
+        // Browser storage can be unavailable; the in-memory conversation remains usable.
+      }
+    }
+  };
   const generationAdapterRef = useRef(generationAdapter);
   generationAdapterRef.current = generationAdapter;
   const generationProjectRef = useRef(project.id);
@@ -1945,15 +1997,33 @@ export function AgentPanel({
     // persists only the replacement conversation owned by this project.
     if (conversationProjectIdRef.current !== project.id) {
       conversationProjectIdRef.current = project.id;
-      setConversation(initialJoyCodeConversation(storage, project.id));
+      const loaded = loadJoyCodeLocalSessionProject(storage, project.id);
+      const nextContract =
+        loaded.status === 'ready'
+          ? loaded.record
+          : loaded.status === 'corrupt' && loaded.fallback !== undefined
+            ? loaded.fallback
+            : createJoyCodeSessionProject(
+                project.id,
+                globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
+                new Date().toISOString(),
+              );
+      sessionContractRef.current = nextContract;
+      setSessionContract(nextContract);
+      const active = nextContract.sessions.find(
+        (entry) => entry.id === nextContract.activeSessionId,
+      );
+      setDraft(active?.draft ?? '');
+      setConversationState(active?.conversation ?? initialJoyCodeConversation(storage, project.id));
       return;
     }
     try {
+      saveJoyCodeLocalSessionProject(storage, project.id, sessionContract);
       saveJoyCodeConversation(storage, project.id, conversation);
     } catch {
       // Conversation persistence is optional; never block editing when storage is unavailable.
     }
-  }, [conversation, project.id, storage]);
+  }, [conversation, project.id, sessionContract, storage]);
 
   useEffect(() => {
     if (migrateNativeSession === undefined || conversationRef.current.messages.length === 0) return;
@@ -1963,6 +2033,147 @@ export function AgentPanel({
     });
     return () => controller.abort();
   }, [migrateNativeSession, project.id]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const next = updateJoyCodeSessionDraft(sessionContractRef.current, draft);
+        sessionContractRef.current = next;
+        setSessionContract(next);
+        saveJoyCodeLocalSessionProject(storage, project.id, next);
+      } catch {
+        // Keep unsaved text in the composer when browser storage is unavailable.
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [draft, project.id, storage]);
+
+  const switchJoyCodeSession = (sessionId: string) => {
+    if (sessionId === sessionContractRef.current.activeSessionId) return;
+    const run = runController.getSnapshot().run;
+    if (run !== undefined && !['completed', 'failed', 'cancelled'].includes(run.state)) {
+      const lease = activeComposerHostLeaseRef.current;
+      if (lease !== undefined) {
+        interruptJoyAgentComposerHostLease(
+          lease,
+          new Date().toISOString(),
+          'JOY run interrupted because the active session changed.',
+        );
+      }
+      cancelRunLifecycle(run.scope.runId, 'JOY run cancelled after switching sessions.');
+      void joyAgentEngineClient?.cancel(run.scope.runId).catch(() => undefined);
+    }
+    if (recipeRunScopeRef.current !== undefined)
+      cancelRecipeInvocation(
+        recipeRunScopeRef.current.runId,
+        'JOY recipe run cancelled after switching sessions.',
+      );
+    recipeRunScopeRef.current = undefined;
+    const now = new Date().toISOString();
+    try {
+      const current = sessionContractRef.current;
+      const target = current.sessions.find((entry) => entry.id === sessionId);
+      if (target === undefined) throw new Error('JOY_CODE_SESSION_MISSING');
+      const restored =
+        target.archivedAt === undefined
+          ? current
+          : restoreJoyCodeProjectSession(current, sessionId, now, makeSessionEventId());
+      const next = activateJoyCodeProjectSession(restored, sessionId, now, makeSessionEventId());
+      sessionContractRef.current = next;
+      setSessionContract(next);
+      const selected = next.sessions.find((entry) => entry.id === sessionId)!;
+      conversationRef.current = selected.conversation;
+      setConversationState(selected.conversation);
+      setDraft(selected.draft ?? '');
+      setPending(undefined);
+      setLastRun(undefined);
+      setAgentRunId(undefined);
+      saveJoyCodeLocalSessionProject(storage, project.id, next);
+    } catch {
+      setAttachError(
+        'This session could not be switched because the project session record could not be saved.',
+      );
+    }
+  };
+
+  const createJoyCodeSession = () => {
+    const now = new Date().toISOString();
+    try {
+      const next = createJoyCodeProjectSession(
+        sessionContractRef.current,
+        globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
+        now,
+        makeSessionEventId(),
+      );
+      sessionContractRef.current = next;
+      setSessionContract(next);
+      const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
+      conversationRef.current = selected.conversation;
+      setConversationState(selected.conversation);
+      setDraft('');
+      setPending(undefined);
+      setLastRun(undefined);
+      saveJoyCodeLocalSessionProject(storage, project.id, next);
+    } catch {
+      setAttachError('A new session could not be created.');
+    }
+  };
+
+  const manageJoyCodeSession = (action: 'rename' | 'archive' | 'restore' | 'delete') => {
+    const activeId = sessionContractRef.current.activeSessionId;
+    const now = new Date().toISOString();
+    try {
+      let next: JoyCodeProjectSessionContract;
+      if (action === 'rename') {
+        const title = window.prompt(
+          'Session name',
+          sessionContractRef.current.sessions.find((entry) => entry.id === activeId)?.title ?? '',
+        );
+        if (title === null) return;
+        next = renameJoyCodeProjectSession(
+          sessionContractRef.current,
+          activeId,
+          title,
+          now,
+          makeSessionEventId(),
+        );
+      } else if (action === 'archive') {
+        const current = sessionContractRef.current;
+        const replacement = current.sessions.find(
+          (entry) => entry.id !== activeId && entry.archivedAt === undefined,
+        );
+        if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
+        next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
+        next = archiveJoyCodeProjectSession(next, activeId, now, makeSessionEventId());
+        conversationRef.current = replacement.conversation;
+        setConversationState(replacement.conversation);
+        setDraft(replacement.draft ?? '');
+      } else if (action === 'restore') {
+        next = restoreJoyCodeProjectSession(
+          sessionContractRef.current,
+          activeId,
+          now,
+          makeSessionEventId(),
+        );
+      } else {
+        next = deleteJoyCodeProjectSession(
+          sessionContractRef.current,
+          activeId,
+          makeSessionEventId(),
+          now,
+        );
+        const replacement = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
+        conversationRef.current = replacement.conversation;
+        setConversationState(replacement.conversation);
+        setDraft(replacement.draft ?? '');
+      }
+      sessionContractRef.current = next;
+      setSessionContract(next);
+      saveJoyCodeLocalSessionProject(storage, project.id, next);
+    } catch {
+      setAttachError('The session change could not be saved.');
+    }
+  };
 
   useEffect(() => {
     const pendingRequests = pendingGenerationRequestsRef.current;
@@ -1983,16 +2194,16 @@ export function AgentPanel({
             const job = jobsById.get(part.jobId);
             if (job === undefined) continue;
             if (job.state === 'completed') {
-              updateGenerationPart(message.id, { kind: job.kind, jobId: job.id });
+              updateGenerationPartEvent(message.id, { kind: job.kind, jobId: job.id });
             } else if (isTerminalGenerationState(job.state)) {
-              updateGenerationPart(message.id, {
+              updateGenerationPartEvent(message.id, {
                 ...part,
                 state: job.state,
                 endedAt: new Date().toISOString(),
                 reason: job.error ?? generationFailureReason(job.state),
               });
             } else if (part.state !== job.state) {
-              updateGenerationPart(message.id, { ...part, state: job.state });
+              updateGenerationPartEvent(message.id, { ...part, state: job.state });
             }
           }
         }
@@ -2008,9 +2219,10 @@ export function AgentPanel({
           const startedAt = existingPart?.startedAt ?? job.createdAt;
           const messageId =
             existing?.id ??
-            appendMessageWithParts(`Generating ${job.kind === 'image' ? 'picture' : 'video'}…`, [
-              { kind: 'job', jobId: job.id, mediaKind: job.kind, state: job.state, startedAt },
-            ]);
+            appendMessageWithPartsEvent(
+              `Generating ${job.kind === 'image' ? 'picture' : 'video'}…`,
+              [{ kind: 'job', jobId: job.id, mediaKind: job.kind, state: job.state, startedAt }],
+            );
           startGenerationPollingRef.current(job.id, job.kind, messageId, startedAt);
         }
       })
@@ -2445,27 +2657,24 @@ export function AgentPanel({
     [creativeBriefRunner, handleCreativeBriefRunEvent, pending],
   );
 
-  const handOffCreativeBrief = useCallback(
-    (brief: CreativeBriefV1): void => {
-      const threadId = conversation.id;
-      if (!validateCreativeBrief(brief).valid) {
-        appendMessage(
-          threadId,
-          'assistant',
-          'Creative Brief hand-off was rejected because the brief failed validation. No planner context was queued.',
-        );
-        return;
-      }
-      setCreativeBriefContext(brief);
+  function handOffCreativeBrief(brief: CreativeBriefV1): void {
+    const threadId = conversation.id;
+    if (!validateCreativeBrief(brief).valid) {
       appendMessage(
         threadId,
-        'user',
-        `Creative Brief artifact attached (review only): ${brief.request}\n\nValidated brief context is available to the next guarded Joy Code edit. No recommendation was executed.`,
+        'assistant',
+        'Creative Brief hand-off was rejected because the brief failed validation. No planner context was queued.',
       );
-      setComposerCapability('creative-brief');
-    },
-    [conversation.id],
-  );
+      return;
+    }
+    setCreativeBriefContext(brief);
+    appendMessage(
+      threadId,
+      'user',
+      `Creative Brief artifact attached (review only): ${brief.request}\n\nValidated brief context is available to the next guarded Joy Code edit. No recommendation was executed.`,
+    );
+    setComposerCapability('creative-brief');
+  }
 
   function updateThreadStatus(_threadId: string, status: JoyCodeThreadStatus): void {
     setConversation((current) =>
@@ -4639,6 +4848,40 @@ export function AgentPanel({
           aria-busy={liveAgentBusy}
           data-agent-phase={liveAgentPhase}
         >
+          <div className="joy-code-capabilities" role="group" aria-label="Joy Code sessions">
+            <label>
+              Session
+              <select
+                aria-label="Project session"
+                value={sessionContract.activeSessionId}
+                onChange={(event) => switchJoyCodeSession(event.currentTarget.value)}
+              >
+                {sessionContract.sessions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.title ?? `Session ${item.id.slice(0, 8)}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="button" onClick={createJoyCodeSession}>
+              New session
+            </button>
+            <button type="button" onClick={() => manageJoyCodeSession('rename')}>
+              Rename
+            </button>
+            {activeSession?.archivedAt === undefined ? (
+              <button type="button" onClick={() => manageJoyCodeSession('archive')}>
+                Archive
+              </button>
+            ) : (
+              <button type="button" onClick={() => manageJoyCodeSession('restore')}>
+                Restore
+              </button>
+            )}
+            <button type="button" onClick={() => manageJoyCodeSession('delete')}>
+              Delete
+            </button>
+          </div>
           <div className="joy-code-capabilities" role="toolbar" aria-label="Composer capabilities">
             <button
               type="button"

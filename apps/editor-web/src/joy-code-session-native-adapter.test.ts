@@ -7,6 +7,7 @@ import {
 import { migrateJoyCodeSessionToAdapter } from './joy-code-session-contract.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
+  createDesktopJoyCodeProjectSessionNativeHost,
   createDesktopJoyCodeProjectSessionNativeTransport,
   createDesktopJoyCodeSessionNativeTransport,
   createJoyCodeSessionNativeMigrationAdapter,
@@ -504,5 +505,44 @@ describe('native Joy Code session migration adapter', () => {
     };
     expect(commit.projectId).toBe('catalog-id');
     expect(commit.record.projectId).toBe('catalog-id');
+  });
+
+  it('rejects an unverified Browser/catalog mapping and surfaces native transport failure', async () => {
+    const bridgeCalls: string[] = [];
+    const host = createDesktopJoyCodeProjectSessionNativeHost({
+      bridge: {
+        async invoke(channel) {
+          bridgeCalls.push(channel);
+          throw new Error('native transport offline');
+        },
+      },
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: false,
+      }),
+    });
+    await expect(host.readProject()).rejects.toThrow(/scope could not be verified/i);
+    expect(bridgeCalls).toEqual([]);
+
+    const validHost = createDesktopJoyCodeProjectSessionNativeHost({
+      bridge: {
+        async invoke(channel) {
+          bridgeCalls.push(channel);
+          throw new Error('native transport offline');
+        },
+      },
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+    });
+    await expect(validHost.readProject()).rejects.toThrow(/native transport offline/i);
+    expect(bridgeCalls).toEqual(['desktop.joy-code.project.read']);
   });
 });

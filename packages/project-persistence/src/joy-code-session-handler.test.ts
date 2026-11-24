@@ -55,6 +55,51 @@ function record(projectId = 'project-a', sessionId = 'session-a'): ContractFixtu
 }
 
 describe('Joy Code shared session validation', () => {
+  it('accepts bounded session drafts and compacted event pages after session deletion', () => {
+    const value = record();
+    const sessionA = value.sessions[0]!;
+    const sessionB = {
+      ...sessionA,
+      id: 'session-b',
+      conversation: { ...sessionA.conversation, id: 'session-b' },
+      draft: 'unsent local text',
+    };
+    value.sessions.push(sessionB);
+    value.revision = 3;
+    value.events = [
+      {
+        schemaVersion: 1,
+        id: 'event-1',
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        sequence: 1,
+        revision: 1,
+        at: '2026-11-24T10:00:00.000Z',
+        kind: 'session.created',
+        summaryCode: 'session-lifecycle',
+      },
+      {
+        schemaVersion: 1,
+        id: 'event-3',
+        projectId: 'project-a',
+        sessionId: 'session-b',
+        sequence: 2,
+        revision: 3,
+        at: '2026-11-24T10:02:00.000Z',
+        kind: 'session.created',
+        summaryCode: 'session-lifecycle',
+      },
+    ];
+    expect(validateJoyCodeProjectSessionRecord(value, 'project-a', 'session-a')).toMatchObject({
+      valid: true,
+    });
+
+    sessionB.draft = 'x'.repeat(8_001);
+    expect(validateJoyCodeProjectSessionRecord(value, 'project-a', 'session-a')).toMatchObject({
+      valid: false,
+    });
+  });
+
   it('validates a v3 project contract only within the expected project and session scope', () => {
     const valid = record();
     expect(validateJoyCodeProjectSessionRecord(valid, 'project-a', 'session-a')).toMatchObject({
