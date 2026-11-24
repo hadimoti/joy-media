@@ -539,6 +539,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a scoped static position, scale, or rotation',
       ],
       [
+        'prepare transform.setCrop <left> <top> <right> <bottom> --object <id> --clip <id> --track <id>',
+        'Prepare picture crop with insets from 0 to 0.49',
+      ],
+      [
         'prepare motion.setKeyframe --object <id> --property opacity --at <seconds> --value <0..1>',
         'Prepare a composition-time opacity keyframe',
       ],

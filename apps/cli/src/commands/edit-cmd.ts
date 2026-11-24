@@ -21,6 +21,7 @@ import {
 } from '@joy-media/captions-core';
 import {
   applyPropertyAnimationCommand,
+  applyVisualObjectProjectCommand,
   readLegacyPropertyAnimation,
 } from '@joy-media/property-system';
 import type { SpikeCommand } from '@joy-media/commands';
@@ -83,6 +84,14 @@ interface StaticPositionOperation {
   readonly trackId: string;
   readonly propertyId: 'x' | 'y' | 'scaleX' | 'scaleY' | 'rotationDeg';
   readonly value: number;
+}
+
+interface MediaCropOperation {
+  readonly kind: 'transform.setCrop';
+  readonly objectId: string;
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly crop: VisualObjectV1['transform']['crop'];
 }
 
 interface TextContentOperation {
@@ -265,6 +274,7 @@ interface TransitionAddOperation {
 type EditOperation =
   | ClipEffectOperation
   | StaticPositionOperation
+  | MediaCropOperation
   | GraphConnectOperation
   | AudioMixOperation
   | MotionSetKeyframeOperation
@@ -581,6 +591,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'transform.setProperty') {
     return compileStaticPosition(head, operation);
+  }
+
+  if (operation.kind === 'transform.setCrop') {
+    return compileMediaCrop(head, operation);
   }
 
   if (operation.kind === 'motion.setKeyframe') {
@@ -1214,7 +1228,10 @@ function compileTitleInsertion(
   return { ...head.bundle, timeline, visual };
 }
 
-function compileStaticPosition(head: ProjectHead, operation: StaticPositionOperation) {
+function resolveStaticTransformObject(
+  head: ProjectHead,
+  operation: StaticPositionOperation | MediaCropOperation,
+): VisualObjectV1 {
   const visual = head.bundle.visual;
   const timeline = head.bundle.timeline;
   const rootId = timeline.rootCompositionId;
@@ -1250,15 +1267,26 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
       'The object, clip, track, and saved roots do not identify one root layer.',
       2,
     );
+  const selectedClip = clipMatches[0]?.clip;
+  const mediaKind =
+    selectedClip?.kind === 'video' ? visual.assets[selectedClip.assetId]?.kind : undefined;
+  const isCrop = operation.kind === 'transform.setCrop';
+  const isPictureController =
+    selectedClip?.kind === 'video' &&
+    object.assetId === selectedClip.assetId &&
+    ((mediaKind === 'image' && object.kind === 'image') ||
+      (mediaKind === 'video' && object.kind === 'null'));
   if (
     object.parentId !== undefined ||
     object.kind === 'camera' ||
-    object.kind === 'null' ||
+    (isCrop ? !isPictureController : object.kind === 'null') ||
     visualComposition?.activeCameraId !== undefined
   )
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
-      'Static positioning requires an unparented non-camera layer without an active camera.',
+      isCrop
+        ? 'Cropping requires an unparented picture controller without an active camera.'
+        : 'Static positioning requires an unparented non-camera layer without an active camera.',
       2,
     );
   const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']) ?? {};
@@ -1271,22 +1299,20 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
   const ownerItems = allItems.filter(
     (item) => item.source.kind === 'object' && item.source.id === operation.objectId,
   );
-  const selectedClip = clipMatches[0]?.clip;
   const selectedCanonicalConflict = selectedItems.some((item) => {
     const exactObjectSource =
       item.source.kind === 'object' && item.source.id === operation.objectId;
-    const exactStillAssetSource =
+    const exactPictureAssetSource =
       item.source.kind === 'asset' &&
       selectedClip?.kind === 'video' &&
       item.source.id === selectedClip.assetId &&
-      visual.assets[selectedClip.assetId]?.kind === 'image' &&
-      object.kind === 'image' &&
-      object.assetId === selectedClip.assetId &&
+      isPictureController &&
+      (isCrop || mediaKind === 'image') &&
       requestedClipObject === operation.objectId;
     return (
       item.compositionId !== rootId ||
       item.trackId !== operation.trackId ||
-      (!exactObjectSource && !exactStillAssetSource)
+      (!exactObjectSource && !exactPictureAssetSource)
     );
   });
   const bindingConflict =
@@ -1300,7 +1326,10 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
         item.compositionId !== rootId ||
         item.trackId !== operation.trackId,
     );
-  if (bindingConflict || (requestedClipObject !== operation.objectId && selectedItems.length !== 1))
+  if (
+    bindingConflict ||
+    (requestedClipObject !== operation.objectId && (isCrop || selectedItems.length !== 1))
+  )
     throw new CommandFailure(
       'EDIT_MOTION_SCOPE_MISMATCH',
       'Every saved object binding must identify only the selected clip and track.',
@@ -1313,6 +1342,23 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
       2,
     );
   if (
+    isCrop &&
+    selectedClip?.kind === 'video' &&
+    (mediaKind === 'image' || mediaKind === 'video')
+  ) {
+    if (
+      track.family === 'audio' ||
+      visualTrack?.family === 'audio' ||
+      visualTrack?.kind === 'audio'
+    )
+      throw new CommandFailure(
+        'EDIT_MOTION_SCOPE_MISMATCH',
+        'The saved picture crop cannot target an audio row.',
+        2,
+      );
+    assertMediaCropProjections(visual, operation, rootId, selectedClip, mediaKind);
+  }
+  if (
     track.locked ||
     visualTrack?.locked ||
     visual.timelineTrackDeck?.rows.find(
@@ -1321,9 +1367,124 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
   )
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
-      `Unlock track "${operation.trackId}" before positioning its object.`,
+      isCrop
+        ? `Unlock track "${operation.trackId}" before cropping its picture.`
+        : `Unlock track "${operation.trackId}" before positioning its object.`,
       2,
     );
+  return object;
+}
+
+function assertMediaCropProjections(
+  visual: ProjectHead['bundle']['visual'],
+  operation: MediaCropOperation,
+  rootId: string,
+  native: Extract<Track['clips'][number], { kind: 'video' }>,
+  mediaKind: 'image' | 'video',
+): void {
+  const matchesWindow = (part: {
+    readonly startUs: number;
+    readonly durationUs: number;
+    readonly sourceInUs?: number;
+  }) =>
+    part.startUs === native.startUs &&
+    part.durationUs === native.durationUs &&
+    (part.sourceInUs ?? 0) === native.sourceInUs;
+  const creativeMatches = Object.values(visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((clip) => clip.id === operation.clipId)
+        .map((clip) => ({ composition, track, clip })),
+    ),
+  );
+  const [creative] = creativeMatches;
+  if (
+    creativeMatches.length > 1 ||
+    (creative !== undefined &&
+      (creative.composition.id !== rootId ||
+        creative.track.id !== operation.trackId ||
+        creative.track.kind !== 'video' ||
+        creative.track.family === 'audio' ||
+        creative.clip.kind !== 'video' ||
+        creative.clip.assetId !== native.assetId ||
+        !matchesWindow(creative.clip)))
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The creative picture projection disagrees with the selected native clip.',
+      2,
+    );
+  if (creative?.track.locked)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      'Unlock the saved picture track before cropping.',
+      2,
+    );
+
+  const mediaHint = projectMetadataRecord(visual.pluginData['joy.clipMediaKinds'])?.[native.id];
+  const elementHint = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds'])?.[
+    native.id
+  ];
+  if (
+    (mediaHint !== undefined && mediaHint !== mediaKind) ||
+    (elementHint !== undefined && elementHint !== mediaKind && elementHint !== 'video')
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The saved clip kind conflicts with its picture asset.',
+      2,
+    );
+
+  if (visual.universalTimeline === undefined) return;
+  const items = visual.universalTimeline.items.filter((item) => item.id === operation.clipId);
+  const [item] = items;
+  const exactPictureSource =
+    item?.source.kind === 'asset' &&
+    item.source.id === native.assetId &&
+    (item.elementKind === 'video' || (mediaKind === 'image' && item.elementKind === 'image'));
+  const exactStillController =
+    mediaKind === 'image' &&
+    item?.elementKind === 'image' &&
+    item.source.kind === 'object' &&
+    item.source.id === operation.objectId;
+  if (
+    items.length !== 1 ||
+    item === undefined ||
+    item.compositionId !== rootId ||
+    item.trackId !== operation.trackId ||
+    !matchesWindow(item) ||
+    (!exactPictureSource && !exactStillController)
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The universal timeline picture disagrees with the selected native clip.',
+      2,
+    );
+}
+
+function compileMediaCrop(head: ProjectHead, operation: MediaCropOperation) {
+  const visual = head.bundle.visual;
+  const object = resolveStaticTransformObject(head, operation);
+  if (Reflect.get(object, 'locked') === true)
+    throw new CommandFailure('EDIT_TRACK_LOCKED', 'The target object is locked.', 2);
+  const animatedCrop = Object.values(visual.propertyAnimations ?? {}).some(
+    ({ binding }) =>
+      binding.ownerKind === 'visual-object' &&
+      binding.ownerId === object.id &&
+      (binding.propertyId === 'crop' || binding.propertyId === 'visual.transform.crop'),
+  );
+  if (animatedCrop)
+    throw new CommandFailure('EDIT_MOTION_UNSUPPORTED', 'The picture crop has saved animation.', 2);
+  const cropped = applyVisualObjectProjectCommand(visual, {
+    type: 'object.setCrop',
+    payload: { objectId: object.id, crop: operation.crop },
+  });
+  return { ...head.bundle, visual: cropped.project };
+}
+
+function compileStaticPosition(head: ProjectHead, operation: StaticPositionOperation) {
+  const visual = head.bundle.visual;
+  const object = resolveStaticTransformObject(head, operation);
   const v2Channels =
     operation.propertyId === 'x' || operation.propertyId === 'y'
       ? [operation.propertyId, 'visual.transform.position']
@@ -4161,6 +4322,15 @@ function isStaticTransformProperty(value: unknown): value is StaticPositionOpera
   );
 }
 
+function readStaticCrop(value: unknown): MediaCropOperation['crop'] | undefined {
+  if (!isRecord(value) || Object.keys(value).length !== 4) return undefined;
+  const { left, top, right, bottom } = value;
+  const isInset = (edge: unknown): edge is number =>
+    typeof edge === 'number' && Number.isFinite(edge) && edge >= 0 && edge <= 0.49;
+  if (!isInset(left) || !isInset(top) || !isInset(right) || !isInset(bottom)) return undefined;
+  return { left, top, right, bottom };
+}
+
 function parseOperation(
   args: readonly string[],
   flags: CliFlags,
@@ -4168,6 +4338,23 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'transform.setCrop') {
+    const [left, top, right, bottom] = args
+      .slice(2)
+      .map((arg) => (arg.trim().length > 0 ? Number(arg) : undefined));
+    const crop = readStaticCrop({ left, top, right, bottom });
+    if (
+      args.length === 6 &&
+      isSafeIdentifier(flags.object) &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      crop !== undefined
+    )
+      return { kind, objectId: flags.object, clipId: flags.clip, trackId: flags.track, crop };
+    throw usageFailure(
+      'Use edit prepare transform.setCrop <left> <top> <right> <bottom> --object <id> --clip <id> --track <id>. Each inset must be within 0..0.49.',
+    );
+  }
   if (kind === 'effect.setClipAmount') {
     if (
       args.length === 2 &&
@@ -4699,7 +4886,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, motion.setKeyframe, effect.addClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -4937,6 +5124,24 @@ function operationFromPlan(
       ...(value.saturation === undefined ? {} : { saturation: value.saturation as number }),
       ...(value.enabled === undefined ? {} : { enabled: value.enabled as boolean }),
     };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'transform.setCrop' &&
+    isSafeIdentifier(value.objectId) &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId)
+  ) {
+    const crop = readStaticCrop(value.crop);
+    if (crop !== undefined)
+      return {
+        kind: value.kind,
+        objectId: value.objectId,
+        clipId: value.clipId,
+        trackId: value.trackId,
+        crop,
+      };
+  }
 
   if (
     Object.keys(value).length === 6 &&

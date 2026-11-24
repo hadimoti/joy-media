@@ -2728,6 +2728,189 @@ describe('native edit command', () => {
     });
   });
 
+  it.each(['image', 'video'] as const)(
+    'crops an exact Desktop %s controller with read-only prepare and exact Undo',
+    async (kind) => {
+      const targetProject = `native-crop-${kind}`;
+      const { before, objectId, clipId, trackId } = await seedDesktopMotionProject(
+        targetProject,
+        kind,
+      );
+      const prepare = ['prepare', 'transform.setCrop'];
+      const target = ['--object', objectId, '--clip', clipId, '--track', trackId];
+      const crop = { left: 0.24, top: 0.08, right: 0.16, bottom: 0 };
+      expect(
+        await invoke([...prepare, '0.5', '0', '0', '0', ...target], targetProject),
+      ).toMatchObject({ code: 2, value: { code: 'USAGE' } });
+      expect(
+        await invoke(
+          [
+            ...prepare,
+            ...Object.values(crop).map(String),
+            '--object',
+            objectId,
+            '--clip',
+            clipId,
+            '--track',
+            'wrong-track',
+          ],
+          targetProject,
+        ),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+      const preview = await invoke(
+        [...prepare, ...Object.values(crop).map(String), ...target],
+        targetProject,
+      );
+      expect(preview).toMatchObject({ code: 0, value: { operation: { crop } } });
+      expect(store.readHead(targetProject)).toEqual(before);
+
+      writeFileSync(planFile, JSON.stringify(preview.value));
+      const apply = await invoke(['apply', planFile, '--apply'], targetProject);
+      expect(apply.code).toBe(0);
+      const object = before.bundle.visual.visualObjects[objectId]!;
+      expect(store.readHead(targetProject)!.bundle).toEqual({
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            [objectId]: { ...object, transform: { ...object.transform, crop } },
+          },
+        },
+      });
+      expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(apply);
+      expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+      expect(store.readHead(targetProject)!.bundle).toEqual(before.bundle);
+    },
+  );
+
+  it.each([
+    'wrong kind',
+    'wrong time',
+    'missing item',
+    'audio hint',
+    'locked twin',
+    'video object source',
+  ] as const)(
+    'refuses crop with a contradictory saved picture projection (%s)',
+    async (contradiction) => {
+      const targetProject = 'native-crop-conflicting-projection';
+      const { before, objectId, clipId, trackId } = await seedDesktopMotionProject(
+        targetProject,
+        contradiction === 'video object source' ? 'video' : 'image',
+      );
+      const { visual, timeline } = before.bundle;
+      const universal = visual.universalTimeline!;
+      const root = visual.compositions.root!;
+      const nativeClip = timeline.compositions
+        .root!.tracks.find((track) => track.id === trackId)!
+        .clips.find((clip) => clip.id === clipId)!;
+      if (nativeClip.kind !== 'video') throw new Error('Expected an asset clip.');
+      const items = universal.items.flatMap((item) => {
+        if (item.id !== clipId) return [item];
+        if (contradiction === 'missing item') return [];
+        if (contradiction === 'wrong kind') return [{ ...item, elementKind: 'audio' as const }];
+        if (contradiction === 'wrong time') return [{ ...item, startUs: item.startUs + 1_000_000 }];
+        if (contradiction === 'video object source')
+          return [{ ...item, source: { kind: 'object' as const, id: objectId } }];
+        return [item];
+      });
+      const modified = {
+        ...visual,
+        universalTimeline: { ...universal, items },
+        ...(contradiction === 'audio hint'
+          ? {
+              pluginData: {
+                ...visual.pluginData,
+                'joy.clipMediaKinds': { [clipId]: 'audio' },
+              },
+            }
+          : {}),
+        ...(contradiction === 'locked twin'
+          ? {
+              compositions: {
+                ...visual.compositions,
+                root: {
+                  ...root,
+                  tracks: [
+                    ...root.tracks,
+                    {
+                      id: 'locked-picture-shadow',
+                      kind: 'video' as const,
+                      family: 'visual' as const,
+                      name: 'Locked shadow',
+                      order: 20,
+                      enabled: true,
+                      locked: true,
+                      clips: [{ ...nativeClip, startUs: 6_000_000 }],
+                    },
+                  ],
+                },
+              },
+            }
+          : {}),
+      };
+      store.commit({
+        projectId: targetProject,
+        requestKey: 'seed-crop-projection-conflict',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-crop-projection-conflict',
+        expectedRevision: before.revision,
+        bundle: { ...before.bundle, visual: modified },
+      });
+      const saved = store.readHead(targetProject);
+      expect(
+        await invoke(
+          [
+            'prepare',
+            'transform.setCrop',
+            '0.25',
+            '0',
+            '0',
+            '0',
+            '--object',
+            objectId,
+            '--clip',
+            clipId,
+            '--track',
+            trackId,
+          ],
+          targetProject,
+        ),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+      expect(store.readHead(targetProject)).toEqual(saved);
+    },
+  );
+
+  it('refuses crop when the saved Desktop Deck locks its clip', async () => {
+    const targetProject = 'native-crop-deck-lock';
+    const { before, objectId, clipId, trackId } = await seedDesktopMotionProject(
+      targetProject,
+      'image',
+      { deckLock: true },
+    );
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'transform.setCrop',
+          '0.25',
+          '0',
+          '0',
+          '0',
+          '--object',
+          objectId,
+          '--clip',
+          clipId,
+          '--track',
+          trackId,
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(targetProject)).toEqual(before);
+  });
+
   it('honors a Desktop deck lock on a media object bound through joy.clipObjects', async () => {
     const targetProject = 'native-opacity-deck-lock';
     const { before, objectId, clipId } = await seedDesktopMotionProject(targetProject, 'image', {

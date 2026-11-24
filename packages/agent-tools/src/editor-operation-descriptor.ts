@@ -243,6 +243,11 @@ const NATIVE_ONLY_CLI = [
     'Set one static x/y, scale, or rotation value on a uniquely bound root layer; animated, parented, or camera-scoped targets are refused.',
   ],
   [
+    'transform.setCrop',
+    '<left> <top> <right> <bottom> --object <id> --clip <id> --track <id>',
+    'Crop one uniquely bound root still or video controller with fractional insets from 0 to 0.49.',
+  ],
+  [
     'caption.splitCue',
     '--clip <caption-clip-id> <cue-id> <new-cue-id> <caret-utf16> <text>',
     'Split one cue at a grapheme-safe caret; caret units are UTF-16 code units.',
