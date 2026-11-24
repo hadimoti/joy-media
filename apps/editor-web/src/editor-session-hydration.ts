@@ -31,6 +31,29 @@ export interface EditorSessionHydrationDraft {
   readonly recoveryWarnings: readonly string[];
 }
 
+/** Read the current complete writable session state for save/export. */
+export function readCompleteEditorSessionBundle(
+  session: EditorSession,
+): ProjectDocumentBundle | undefined {
+  const graphState = session.graphDocumentState;
+  const artifactState = session.artifactDocumentState;
+  if (
+    session.recoveryWarnings.length > 0 ||
+    graphState === 'corrupt' ||
+    graphState === 'unreadable' ||
+    artifactState === 'corrupt' ||
+    artifactState === 'unreadable'
+  )
+    return undefined;
+  return {
+    timeline: session.timelineProject,
+    visual: session.visualProject,
+    ...(graphState === 'loaded' ? { graph: session.workflowGraph } : {}),
+    ...(artifactState === 'loaded' ? { artifacts: session.artifacts } : {}),
+    lookInstances: session.lookInstances,
+  };
+}
+
 /**
  * Open the catalog-bound legacy Browser logs under the live origin writer.
  * Journal recovery and first-open initialization happen only in the overlay;

@@ -210,39 +210,48 @@ class ActiveProjectWriter implements ProjectWriterHandle {
 
   guardStorage(storage: ProjectWriterStorage): ProjectWriterStorage {
     const removeItem = storage.removeItem;
-    const readOnlyEnumeration = {
-      ...(storage.length === undefined ? {} : { length: storage.length }),
-      ...(storage.key === undefined ? {} : { key: (index: number) => storage.key!(index) }),
+    const attachLiveEnumeration = <T extends object>(guarded: T): T & ProjectWriterStorage => {
+      if (storage.length !== undefined) {
+        Object.defineProperty(guarded, 'length', {
+          enumerable: true,
+          get: () => storage.length ?? 0,
+        });
+      }
+      if (storage.key !== undefined) {
+        Object.defineProperty(guarded, 'key', {
+          enumerable: true,
+          value: (index: number) => storage.key?.(index) ?? null,
+        });
+      }
+      return guarded as T & ProjectWriterStorage;
     };
     if (removeItem === undefined) {
-      return {
-        getItem: (key) => {
+      return attachLiveEnumeration({
+        getItem: (key: string) => {
           return storage.getItem(key);
         },
-        setItem: (key, value) => {
+        setItem: (key: string, value: string) => {
           this.assertActive();
           assertWritableProjectStorageKey(key);
           storage.setItem(key, value);
         },
-        ...readOnlyEnumeration,
-      };
+      });
     }
-    return {
-      getItem: (key) => {
+    return attachLiveEnumeration({
+      getItem: (key: string) => {
         return storage.getItem(key);
       },
-      setItem: (key, value) => {
+      setItem: (key: string, value: string) => {
         this.assertActive();
         assertWritableProjectStorageKey(key);
         storage.setItem(key, value);
       },
-      removeItem: (key) => {
+      removeItem: (key: string) => {
         this.assertActive();
         assertWritableProjectStorageKey(key);
         removeItem.call(storage, key);
       },
-      ...readOnlyEnumeration,
-    };
+    });
   }
 
   release(): Promise<void> {

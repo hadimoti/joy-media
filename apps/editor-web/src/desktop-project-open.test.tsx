@@ -3,6 +3,9 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
+import type { WorkflowNodeV2 } from '@joy-media/project-schema';
+import type { GraphTransaction } from '@joy-media/commands';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
 import { DesktopProjectOpenGate } from './desktop-project-open.js';
@@ -49,6 +52,21 @@ const nativeBundle: ProjectDocumentBundle = {
   lookInstances: emptyLookInstancesDocument(entry.timelineProjectId),
 };
 
+const graphNode: WorkflowNodeV2 = {
+  id: 'adopted-first-graph-edit',
+  type: 'analysis.transcribe',
+  schemaVersion: 1,
+  label: 'First optional edit',
+  inputs: [{ id: 'in', label: 'Audio', dataType: 'AudioArtifact', required: true }],
+  outputs: [{ id: 'out', label: 'Transcript', dataType: 'Transcript', required: true }],
+  config: {},
+  executionPolicy: { requiredCapabilities: ['timeline.read'], requiresApproval: false },
+};
+const firstGraphEdit: GraphTransaction = {
+  label: 'First graph edit',
+  commands: [{ type: 'graph.node.create', payload: { node: graphNode } }],
+};
+
 let mounted: HTMLDivElement | undefined;
 let root: Root | undefined;
 afterEach(() => {
@@ -61,6 +79,7 @@ afterEach(() => {
 describe('Desktop project open adoption', () => {
   it('adopts native-newer into writable namespaced session and keeps legacy rows byte exact', async () => {
     const storage = new MemoryStorage();
+    storage.setItem(DUAL_LENS_FLAG_KEY, 'on');
     storage.setItem(TIMELINE_PROJECT_LOG_KEY, '{"legacy":"timeline"}');
     storage.setItem(VISUAL_OBJECT_PROJECT_LOG_KEY, '{"legacy":"visual"}');
     const before = [
@@ -134,6 +153,7 @@ describe('Desktop project open adoption', () => {
       ...activeDraft.session.visualProject,
       title: 'Desktop edit',
     });
+    activeDraft.session.dispatchGraph(firstGraphEdit);
     await act(async () => {
       saveStatus?.requestSave();
       await Promise.resolve();
@@ -142,10 +162,13 @@ describe('Desktop project open adoption', () => {
     });
     expect((verify.save as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toMatchObject({
       visual: { title: 'Desktop edit' },
+      graph: { nodes: [{ id: graphNode.id }] },
     });
     const reopened = loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
     expect(reopened.kind).toBe('found');
     if (reopened.kind === 'found') expect(reopened.draft.bundle?.visual.title).toBe('Desktop edit');
+    if (reopened.kind === 'found')
+      expect(reopened.draft.bundle?.graph?.nodes[0]?.id).toBe(graphNode.id);
     expect([
       storage.getItem(TIMELINE_PROJECT_LOG_KEY),
       storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY),

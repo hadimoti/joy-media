@@ -19,6 +19,13 @@ import type {
 class MemoryStorage implements ProjectWriterStorage {
   readonly values = new Map<string, string>();
 
+  get length(): number {
+    return this.values.size;
+  }
+  key(index: number): string | null {
+    return [...this.values.keys()][index] ?? null;
+  }
+
   getItem(key: string): string | null {
     return this.values.get(key) ?? null;
   }
@@ -62,6 +69,29 @@ class FakeOriginWriterLockManager implements OriginWriterLockManager {
 }
 
 describe('acquireProjectWriter', () => {
+  it('keeps guarded storage enumeration live as adopted namespace keys are added', async () => {
+    const storage = new MemoryStorage();
+    const acquired = await acquireProjectWriter({
+      storage,
+      lockManager: new FakeOriginWriterLockManager(),
+    });
+    expect(acquired.kind).toBe('owned');
+    if (acquired.kind !== 'owned') return;
+
+    const guarded = acquired.writer.guardStorage(storage);
+    const initialLength = guarded.length;
+    guarded.setItem('adopted:first', 'one');
+    guarded.setItem('adopted:second', 'two');
+
+    expect(guarded.length).toBe((initialLength ?? 0) + 2);
+    const enumerated = Array.from({ length: guarded.length ?? 0 }, (_, index) =>
+      guarded.key?.(index),
+    );
+    expect(enumerated).toContain('adopted:first');
+    expect(enumerated).toContain('adopted:second');
+    await acquired.writer.release();
+  });
+
   it('owns one retained exclusive origin lock and exposes a fenced write capability', async () => {
     const storage = new MemoryStorage();
     const locks = new FakeOriginWriterLockManager();

@@ -8,6 +8,7 @@ import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.j
 import {
   hydrateLegacyEditorSessionDraft,
   hydrateNativeEditorSessionDraft,
+  readCompleteEditorSessionBundle,
 } from './editor-session-hydration.js';
 import {
   createProjectPackageFromBundle,
@@ -183,17 +184,7 @@ export function DesktopProjectOpenGate({
                 const bundle =
                   draft === undefined
                     ? readLocalBundle()
-                    : {
-                        timeline: draft.session.timelineProject,
-                        visual: draft.session.visualProject,
-                        ...(draft.graphState === 'loaded'
-                          ? { graph: draft.session.workflowGraph }
-                          : {}),
-                        ...(draft.artifactState === 'loaded'
-                          ? { artifacts: draft.session.artifacts }
-                          : {}),
-                        lookInstances: draft.session.lookInstances,
-                      };
+                    : readCompleteEditorSessionBundle(draft.session);
                 if (bundle === undefined) throw new Error('Incomplete Desktop draft');
                 const saved = await nativeLifecycle.save(bundle, isWriterCurrent);
                 if (!isWriterCurrent()) return;
