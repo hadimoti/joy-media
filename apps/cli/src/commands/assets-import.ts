@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, open, readFile, rename, stat, unlink } from 'node:fs/promises';
+import { copyFile, mkdir, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
@@ -284,6 +284,35 @@ function resolveNativeHead(databasePath: string, projectId: string): ProjectHead
     if (error instanceof InvalidProjectHeadInputError)
       throw usageFailure('The project ID must be an opaque native catalog ID.');
     throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be read.');
+  }
+}
+
+/** Lock writers while checking a no-op import's head so its receipt is current at return. */
+function assertCurrentProjectRevision(
+  databasePath: string,
+  projectId: string,
+  expectedRevision: string,
+): void {
+  let database: DatabaseSync | undefined;
+  let transactionStarted = false;
+  try {
+    database = new DatabaseSync(databasePath);
+    database.exec('PRAGMA busy_timeout = 5000');
+    database.exec('BEGIN IMMEDIATE');
+    transactionStarted = true;
+    const row = database
+      .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+      .get(projectId) as { readonly revision?: string } | undefined;
+    const currentRevision = row?.revision ?? null;
+    if (currentRevision !== expectedRevision) throw new StaleProjectHeadError(currentRevision);
+    database.exec('COMMIT');
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) database?.exec('ROLLBACK');
+    if (error instanceof StaleProjectHeadError) throw error;
+    throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be rechecked.');
+  } finally {
+    database?.close();
   }
 }
 
@@ -590,7 +619,16 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
       );
     }
     const projectId = flags.project.trim();
-    const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    let databasePath: string;
+    try {
+      databasePath = await realpath(
+        flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
+      );
+    } catch (error) {
+      if (isErrno(error, 'ENOENT') || isErrno(error, 'ENOTDIR'))
+        throw failure('PROJECT_HEAD_NOT_FOUND', 'The native project was not found.');
+      throw failure('PROJECT_HEAD_UNREADABLE', 'The native project could not be read.');
+    }
     const head = resolveNativeHead(databasePath, projectId);
     const sourcePath = resolve(args[1]);
     const userDataDirectory = dirname(databasePath);
@@ -717,6 +755,17 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
         );
       } finally {
         store?.close();
+      }
+    } else {
+      try {
+        assertCurrentProjectRevision(databasePath, projectId, head.revision);
+      } catch (error) {
+        if (error instanceof StaleProjectHeadError)
+          throw failure(
+            'PROJECT_HEAD_STALE',
+            'The project changed during media import; retry against the latest revision.',
+          );
+        throw error;
       }
     }
     const revision = receipt?.resultingRevision ?? head.revision;

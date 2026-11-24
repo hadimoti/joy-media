@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
@@ -215,6 +215,54 @@ describe('assets import', () => {
     }
   });
 
+  it('stores an absolute original path when given a relative database path from another cwd', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'RelativeDb.wav');
+    const bytes = pcmWav();
+    writeFileSync(sourcePath, bytes);
+    const stdout = captureOutput();
+    const originalCwd = process.cwd();
+    try {
+      process.chdir(fixture.profile);
+      expect(
+        await runCli([
+          'assets',
+          'import',
+          sourcePath,
+          '--project',
+          fixture.projectId,
+          '--sqlite-path',
+          'joy-media.sqlite3',
+          '--json',
+        ]),
+      ).toBe(0);
+    } finally {
+      process.chdir(originalCwd);
+    }
+    const output = parseLastJson(stdout);
+    expect(output).toMatchObject({ kind: 'asset-imported' });
+    expect(output).not.toHaveProperty('absolutePath');
+
+    const database = new DatabaseSync(fixture.databasePath, { readOnly: true });
+    let storedPath: string;
+    try {
+      storedPath = (
+        database
+          .prepare('SELECT stored_path FROM local_assets WHERE asset_id = ?')
+          .get(String(output['assetId'])) as { readonly stored_path: string }
+      ).stored_path;
+    } finally {
+      database.close();
+    }
+    expect(isAbsolute(storedPath)).toBe(true);
+    process.chdir(tmpdir());
+    try {
+      expect(readFileSync(storedPath)).toEqual(bytes);
+    } finally {
+      process.chdir(originalCwd);
+    }
+  });
+
   it('returns typed invalid and missing media errors without changing the project or library', async () => {
     const fixture = createProfile();
     const before = readFileSync(fixture.databasePath);
@@ -335,6 +383,71 @@ describe('assets import', () => {
       expect(parseLastJson(output)).toMatchObject({ code: 'PROJECT_HEAD_STALE' });
       expect(competing.readHead(fixture.projectId)?.bundle.visual.title).toBe('Competing winner');
       expect(competing.readHead(fixture.projectId)?.bundle.visual.assets).toEqual({});
+    } finally {
+      competing.close();
+    }
+  });
+
+  it('rejects a duplicate import if the native head changes after the initial read', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'Theme.wav');
+    writeFileSync(sourcePath, pcmWav());
+    const firstOutput = captureOutput();
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(parseLastJson(firstOutput)).toMatchObject({ kind: 'asset-imported' });
+
+    const competing = new SqliteProjectHeadStore(fixture.databasePath);
+    const originalExec = DatabaseSync.prototype.exec;
+    let injected = false;
+    vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (!injected && sql === 'BEGIN IMMEDIATE') {
+        injected = true;
+        const current = competing.readHead(fixture.projectId)!;
+        competing.commit({
+          projectId: fixture.projectId,
+          requestKey: 'competing-native-edit',
+          expectedRevision: current.revision,
+          policyDigest: 'fixture-policy',
+          operationDigest: 'competing-native-edit',
+          bundle: {
+            ...current.bundle,
+            visual: { ...current.bundle.visual, title: 'Competing winner' },
+          },
+        });
+      }
+      return originalExec.call(this, sql);
+    });
+    const output = captureOutput();
+    try {
+      expect(
+        await runCli([
+          'assets',
+          'import',
+          sourcePath,
+          '--project',
+          fixture.projectId,
+          '--sqlite-path',
+          fixture.databasePath,
+          '--json',
+        ]),
+      ).toBe(1);
+      expect(injected).toBe(true);
+      expect(parseLastJson(output)).toMatchObject({ code: 'PROJECT_HEAD_STALE' });
+      expect(competing.readHead(fixture.projectId)?.bundle.visual.title).toBe('Competing winner');
     } finally {
       competing.close();
     }
