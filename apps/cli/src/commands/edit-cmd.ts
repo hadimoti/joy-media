@@ -559,6 +559,17 @@ function addVisualAudioClip(
       )
       .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
   const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  const audio = visual.audio ?? { clips: {}, buses: [], effects: [] };
+  const audioClip = { gain: 1, pan: 0, mute: false, solo: false };
+  const masterBus = {
+    id: 'master',
+    name: 'Master',
+    gain: 1,
+    pan: 0,
+    mute: false,
+    solo: false,
+    inputs: [],
+  };
   return {
     ...visual,
     compositions: {
@@ -568,6 +579,16 @@ function addVisualAudioClip(
     pluginData: {
       ...visual.pluginData,
       ['joy.timelineElementKinds']: { ...elementKinds, [operation.clipId]: 'audio' },
+    },
+    audio: {
+      clips: {
+        ...audio.clips,
+        [operation.clipId]: audio.clips[operation.clipId] ?? audioClip,
+      },
+      buses: audio.buses.some((bus) => bus.id === 'master')
+        ? audio.buses
+        : [...audio.buses, masterBus],
+      effects: audio.effects,
     },
     universalTimeline: {
       ...normalized,

@@ -424,5 +424,22 @@ describe('native edit command', () => {
       startUs: 0,
       durationUs: 3_000_000,
     });
+    expect(store.readHead(projectId)?.bundle.visual.audio).toEqual({
+      clips: {
+        [preview.value.operation.clipId]: { gain: 1, pan: 0, mute: false, solo: false },
+      },
+      buses: [
+        {
+          id: 'master',
+          name: 'Master',
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+          inputs: [],
+        },
+      ],
+      effects: [],
+    });
   });
 });
