@@ -317,7 +317,7 @@ test.describe('packaged Desktop JOY Code native approval', () => {
     }
   });
 
-  test('reports a local provider server error without changing the saved project', async ({}, testInfo) => {
+  test('reports a local provider server error without changing the saved project', async () => {
     test.setTimeout(180_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-native-provider-fault-'));
     let stub: LocalStub | undefined;
@@ -395,7 +395,7 @@ test.describe('packaged Desktop JOY Code native approval', () => {
                 ];
           });
       });
-      await testInfo.attach('redacted-lifecycle-authority', {
+      await test.info().attach('redacted-lifecycle-authority', {
         body: JSON.stringify(lifecycleAuthority),
         contentType: 'application/json',
       });

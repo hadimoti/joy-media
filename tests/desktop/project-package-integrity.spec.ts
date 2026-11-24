@@ -397,6 +397,94 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('detaches a video source window onto an audio lane and undoes the saved edit once', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-detached-audio-'));
+    const projectTitle = 'PackagedDetachAudio';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      await placePackagedVideo(page, 'DetachSource.mp4');
+      const savedPackage = readPackage(
+        await exportEditableProject(app, page, profile, projectTitle),
+      );
+      const projectId = savedPackage.source?.id;
+      if (projectId === undefined) throw new Error('Detach fixture has no saved project ID.');
+      type Clip = {
+        id: string;
+        assetId: string;
+        startUs: number;
+        sourceInUs: number;
+        durationUs: number;
+      };
+      type Track = { family?: string; clips: Clip[] };
+      type Head = {
+        revision: string;
+        bundle: {
+          timeline: {
+            rootCompositionId: string;
+            compositions: Record<string, { tracks: Track[] }>;
+          };
+          visual: { audio?: { clips: Record<string, { mute: boolean }> } };
+        };
+      };
+      const readHead = async () =>
+        (await invokeProjectHead(page, 'get', {
+          version: 1,
+          projectId,
+        })) as Head;
+      const tracks = (head: Head) =>
+        head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]!.tracks;
+      await expect.poll(async () => (await readHead()).bundle?.timeline !== undefined).toBe(true);
+      const before = await readHead();
+      const clip = tracks(before).find((track) => track.family === 'visual')?.clips[0];
+      if (clip === undefined)
+        throw new Error('The video placement did not reach the saved timeline.');
+      const placed = page.locator('.timeline-clip[aria-label^="DetachSource,"]').first();
+      await placed.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'Detach embedded audio', exact: true }).click();
+      const detachedId = `${clip.id}-detached-audio`;
+      await expect
+        .poll(async () => {
+          const head = await readHead();
+          const source = tracks(head).find((track) => track.family === 'visual')?.clips[0];
+          const extracted = tracks(head)
+            .find((track) => track.family === 'audio')
+            ?.clips.find(({ id }) => id === detachedId);
+          return {
+            source,
+            extracted,
+            sourceMuted: head.bundle.visual.audio?.clips[clip.id]?.mute,
+            extractedMuted: head.bundle.visual.audio?.clips[detachedId]?.mute,
+          };
+        })
+        .toMatchObject({
+          source: clip,
+          extracted: { ...clip, id: detachedId },
+          sourceMuted: true,
+          extractedMuted: false,
+        });
+      const detached = await readHead();
+      expect(detached.revision).not.toBe(before.revision);
+      await page.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect
+        .poll(async () => {
+          const head = await readHead();
+          return {
+            tracks: tracks(head),
+            sourceMuted: head.bundle.visual.audio?.clips[clip.id]?.mute ?? false,
+            detachedConfigPresent: head.bundle.visual.audio?.clips[detachedId] !== undefined,
+          };
+        })
+        .toEqual({ tracks: tracks(before), sourceMuted: false, detachedConfigPresent: false });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('preserves a stale Desktop draft beside the native winner for recovery', async () => {
     test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-native-open-'));
