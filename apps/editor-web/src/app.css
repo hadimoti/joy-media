@@ -8022,6 +8022,51 @@ label {
   width: 1.35rem;
   height: 1.35rem;
 }
+.asset-audio-bars {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(1px, 0.24vw, 4px);
+  width: min(70%, 4.5rem);
+  height: min(50%, 2rem);
+  color: var(--joy-text-secondary);
+  pointer-events: none;
+}
+.asset-audio-bars span {
+  width: min(8%, 4px);
+  height: 35%;
+  border-radius: 1rem;
+  background: currentColor;
+}
+.asset-audio-bars span:nth-child(2n) {
+  height: 65%;
+}
+.asset-audio-bars span:nth-child(3),
+.asset-audio-bars span:nth-child(5) {
+  height: 100%;
+}
+.asset-audio-bars.is-playing {
+  color: var(--joy-accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .asset-audio-bars.is-playing span {
+    animation: asset-audio-bar-pulse 730ms ease-in-out infinite alternate;
+  }
+  .asset-audio-bars.is-playing span:nth-child(2n) {
+    animation-delay: -310ms;
+  }
+  .asset-audio-bars.is-playing span:nth-child(3n) {
+    animation-delay: -530ms;
+  }
+}
+@keyframes asset-audio-bar-pulse {
+  from {
+    transform: scaleY(0.45);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
 .asset-card-media--video .asset-card-placeholder {
   font-size: 1.1rem;
 }

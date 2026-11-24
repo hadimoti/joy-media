@@ -52,7 +52,7 @@ function setBridge(bridge: DesktopJoyBridge | undefined): void {
   };
 }
 
-async function mountAssetCardMedia(): Promise<void> {
+async function mountAssetCardMedia(media = asset, onOpenDerivative?: () => void): Promise<void> {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
@@ -60,11 +60,12 @@ async function mountAssetCardMedia(): Promise<void> {
   await act(async () => {
     root?.render(
       <AssetCardMedia
-        asset={asset}
+        asset={media}
         derivatives={[]}
         projectId="project-1"
         resolverPromise={Promise.resolve(resolver)}
         originalCachePromise={Promise.resolve(originalCache)}
+        {...(onOpenDerivative === undefined ? {} : { onOpenDerivative })}
       />,
     );
     await Promise.resolve();
@@ -83,6 +84,25 @@ afterEach(async () => {
 });
 
 describe('AssetCardMedia library preview', () => {
+  it('shows equalizer lines on audio cards and opens the player on click', async () => {
+    const open = vi.fn();
+    await mountAssetCardMedia(
+      {
+        ...asset,
+        kind: 'audio',
+        displayName: 'Audio fixture',
+        descriptor: { mimeType: 'audio/wav' },
+      },
+      open,
+    );
+    const card = container?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Preview Audio fixture"]',
+    );
+    expect(card?.querySelectorAll('.asset-audio-bars span').length).toBeGreaterThan(2);
+    await act(async () => card?.click());
+    expect(open).toHaveBeenCalledOnce();
+  });
+
   it('shows a desktop library image and returns to its placeholder on error', async () => {
     setBridge({ channels: [], invoke: async () => undefined });
     await mountAssetCardMedia();

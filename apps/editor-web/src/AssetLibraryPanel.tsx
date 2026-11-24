@@ -36,7 +36,6 @@ import {
   useReleasableObjectUrl,
 } from './media-object-url.js';
 import {
-  AudioIcon,
   CloseIcon,
   ImageIcon,
   PlayIcon,
@@ -93,6 +92,7 @@ interface Preview {
   readonly mimeType: string;
   readonly url: string;
   readonly revoke: () => void;
+  readonly source: AssetThumbSource;
 }
 
 const ASSET_TIMELINE_OPERATION_TIMEOUT_MS = 15_000;
@@ -219,6 +219,7 @@ export function AssetLibraryPanel({
   const [renderLimit, setRenderLimit] = useState(ASSET_RENDER_PAGE_SIZE);
   const [status, setStatus] = useState<string | undefined>(undefined);
   const [preview, setPreview] = useState<Preview | undefined>(undefined);
+  const [audioPreviewPlaying, setAudioPreviewPlaying] = useState(false);
   // Owns an async preview URL from creation until the hook adopts it on commit.
   const pendingPreviewOwner = usePendingObjectUrlOwner();
   const previewMediaRef = useReleasableObjectUrl<HTMLMediaElement | HTMLImageElement>(
@@ -255,9 +256,11 @@ export function AssetLibraryPanel({
   }, [category, collection, sort, storage, viewMode]);
 
   const clearPreview = useCallback(() => {
+    previewSeqRef.current += 1;
     // A superseded or cleared request may own a URL React never committed.
     pendingPreviewOwner.revokePending();
     setPreview(undefined);
+    setAudioPreviewPlaying(false);
   }, [pendingPreviewOwner]);
   const refresh = useCallback(async () => {
     const requestId = ++refreshSeqRef.current;
@@ -605,11 +608,15 @@ export function AssetLibraryPanel({
       // A picture already shows on its card, and a big copy above the grid only pushes the cards down.
       // Sound and video keep their player here so they can be heard and watched before use.
       if (asset.kind === 'image') return;
-      const requestId = ++previewSeqRef.current;
+      const stopAudio =
+        asset.kind === 'audio' && audioPreviewPlaying && preview?.derivativeId === asset.id;
       clearPreview();
-      const sourceKind =
-        asset.kind === 'video' ? 'video' : asset.kind === 'audio' ? 'audio' : 'image';
-      setStatus(`Opening ${sourceKind} (verified)…`);
+      if (stopAudio) {
+        setStatus(undefined);
+        return;
+      }
+      const requestId = previewSeqRef.current;
+      setStatus(`Opening ${asset.kind} preview…`);
       try {
         const [resolverInstance, originalCache] = await Promise.all([resolver, originalAssetCache]);
         const outcome = await resolveAssetThumb({
@@ -625,7 +632,9 @@ export function AssetLibraryPanel({
           return;
         }
         if (outcome.url === undefined) {
-          setStatus(`Preview unavailable: ${outcome.source}`);
+          setStatus(
+            `Preview unavailable for ${asset.displayName}. Check that the original file is accessible.`,
+          );
           return;
         }
         const nextPreview: Preview = {
@@ -634,6 +643,7 @@ export function AssetLibraryPanel({
           mimeType: outcome.mimeType ?? asset.descriptor.mimeType,
           url: outcome.url,
           revoke: outcome.revoke,
+          source: outcome.source,
         };
         pendingPreviewOwner.track(outcome.url, () => outcome.revoke());
         setPreview(nextPreview);
@@ -649,7 +659,15 @@ export function AssetLibraryPanel({
         setStatus(`Failed to open preview: ${message(error)}`);
       }
     },
-    [clearPreview, originalAssetCache, pendingPreviewOwner, projectId, resolver],
+    [
+      audioPreviewPlaying,
+      clearPreview,
+      originalAssetCache,
+      pendingPreviewOwner,
+      preview?.derivativeId,
+      projectId,
+      resolver,
+    ],
   );
 
   const toggleSelected = useCallback((assetId: string) => {
@@ -1110,7 +1128,13 @@ export function AssetLibraryPanel({
             <section className="asset-preview" aria-label={`Preview: ${preview.displayName}`}>
               <div>
                 <strong>{preview.displayName}</strong>
-                <span>Verified private derivative</span>
+                <span>
+                  {preview.source === 'library'
+                    ? 'Library original'
+                    : preview.source === 'opfs'
+                      ? 'Local original'
+                      : 'Verified private derivative'}
+                </span>
               </div>
               <button
                 type="button"
@@ -1136,6 +1160,15 @@ export function AssetLibraryPanel({
                   src={preview.url}
                   controls
                   autoPlay
+                  onPlaying={() => setAudioPreviewPlaying(true)}
+                  onPause={() => setAudioPreviewPlaying(false)}
+                  onEnded={() => setAudioPreviewPlaying(false)}
+                  onError={() => {
+                    clearPreview();
+                    setStatus(
+                      `Could not play ${preview.displayName}. Check the original file and audio format.`,
+                    );
+                  }}
                 />
               ) : (
                 <img
@@ -1298,6 +1331,7 @@ export function AssetLibraryPanel({
                           projectId={projectId}
                           resolverPromise={resolver}
                           originalCachePromise={originalAssetCache}
+                          audioPlaying={audioPreviewPlaying && preview?.derivativeId === asset.id}
                           {...(asset.kind === 'video' || asset.kind === 'audio'
                             ? { onOpenDerivative: () => void openPreview(asset, derivatives) }
                             : {})}
@@ -1465,6 +1499,7 @@ export function AssetCardMedia({
   resolverPromise,
   originalCachePromise,
   onOpenDerivative,
+  audioPlaying = false,
 }: {
   readonly asset: BrowserAsset;
   readonly derivatives: readonly BrowserDerivative[];
@@ -1472,6 +1507,7 @@ export function AssetCardMedia({
   readonly resolverPromise: Promise<AuthorizedDerivativeResolver>;
   readonly originalCachePromise: Promise<OpfsOriginalAssetCache>;
   readonly onOpenDerivative?: () => void;
+  readonly audioPlaying?: boolean;
 }) {
   const mediaRef = useRef<HTMLButtonElement | null>(null);
   const [nearViewport, setNearViewport] = useState(false);
@@ -1481,6 +1517,7 @@ export function AssetCardMedia({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (asset.kind === 'audio') return;
     const element = mediaRef.current;
     if (element === null) return;
     if (typeof IntersectionObserver === 'undefined') {
@@ -1497,10 +1534,10 @@ export function AssetCardMedia({
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [asset.kind]);
 
   useEffect(() => {
-    if (!nearViewport) return;
+    if (!nearViewport || asset.kind === 'audio') return;
     // The wrapper stays mounted; the img/video inside it is looked up at cleanup.
     const container = mediaRef.current;
     let cancelled = false;
@@ -1547,6 +1584,9 @@ export function AssetCardMedia({
   }, [asset, derivatives, projectId, resolverPromise, originalCachePromise, nearViewport]);
 
   const interactive = onOpenDerivative !== undefined;
+  const previewLabel = audioPlaying
+    ? `Stop preview of ${asset.displayName}`
+    : `Preview ${asset.displayName}`;
   const handleMediaError = () => {
     if (source !== 'library') return;
     setUrl(undefined);
@@ -1558,28 +1598,28 @@ export function AssetCardMedia({
       ref={mediaRef}
       type="button"
       className={`asset-card-media asset-card-media--${asset.kind}${loading ? ' is-loading' : ''}`}
-      aria-label={
-        interactive
-          ? `Preview ${asset.displayName}`
-          : `${asset.kind} preview for ${asset.displayName}`
-      }
+      aria-label={interactive ? previewLabel : `${asset.kind} preview for ${asset.displayName}`}
       disabled={!interactive}
       onClick={() => onOpenDerivative?.()}
       data-source={source}
     >
-      {url !== undefined && mimeType?.startsWith('video/') ? (
+      {asset.kind === 'audio' ? (
+        <span className={`asset-audio-bars${audioPlaying ? ' is-playing' : ''}`} aria-hidden>
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+          <span />
+        </span>
+      ) : url !== undefined && mimeType?.startsWith('video/') ? (
         <video src={url} muted playsInline preload="metadata" onError={handleMediaError} />
       ) : url !== undefined && mimeType?.startsWith('image/') ? (
         <img src={url} alt="" loading="lazy" decoding="async" onError={handleMediaError} />
       ) : (
         <span className="asset-card-placeholder" aria-hidden>
-          {asset.kind === 'video' ? (
-            <PlayIcon />
-          ) : asset.kind === 'audio' ? (
-            <AudioIcon />
-          ) : (
-            <ImageIcon />
-          )}
+          {asset.kind === 'video' ? <PlayIcon /> : <ImageIcon />}
         </span>
       )}
     </button>

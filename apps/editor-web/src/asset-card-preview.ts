@@ -21,7 +21,11 @@ export interface AssetThumbResult {
 function previewMimeType(asset: BrowserAsset, blob: Blob): string {
   const blobType = blob.type.trim().toLowerCase();
   const expectedPrefix = `${asset.kind}/`;
-  return blobType.startsWith(expectedPrefix) ? blobType : asset.descriptor.mimeType;
+  if (blobType.startsWith(expectedPrefix)) return blobType;
+  const descriptorType = asset.descriptor.mimeType;
+  return asset.kind === 'audio' && !descriptorType.startsWith(expectedPrefix)
+    ? 'audio/unknown'
+    : descriptorType;
 }
 
 /**
@@ -38,7 +42,12 @@ export async function resolveAssetThumb(options: {
 }): Promise<AssetThumbResult> {
   const { asset, derivatives, projectId, resolver, originalCache, libraryUrl } = options;
 
-  const derivative = preferredDerivative(derivatives);
+  // Audio artwork is useful for browsing but cannot serve as the sound source.
+  const derivative = preferredDerivative(
+    asset.kind === 'audio'
+      ? derivatives.filter((candidate) => candidate.descriptor.mimeType.startsWith('audio/'))
+      : derivatives,
+  );
   if (derivative !== undefined) {
     try {
       const outcome = await resolver.resolve({
@@ -80,12 +89,7 @@ export async function resolveAssetThumb(options: {
   }
 
   const relativePath = asset.relativePath;
-  if (
-    libraryUrl !== undefined &&
-    typeof relativePath === 'string' &&
-    relativePath.length > 0 &&
-    (asset.kind === 'image' || asset.kind === 'video')
-  ) {
+  if (libraryUrl !== undefined && typeof relativePath === 'string' && relativePath.length > 0) {
     const expectedPrefix = `${asset.kind}/`;
     return {
       url: libraryUrl(relativePath),

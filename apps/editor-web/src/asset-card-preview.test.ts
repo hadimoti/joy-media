@@ -169,19 +169,53 @@ describe('resolveAssetThumb fallback chain', () => {
     expect(result.mimeType).toBe('image/unknown');
   });
 
-  it('keeps audio on its icon even when a library URL callback is available', async () => {
-    const asset = { ...IMAGE, kind: 'audio' as const, relativePath: 'audio/song.wav' };
+  it('finds playable library audio when the browser copy is unavailable', async () => {
+    const asset = {
+      ...IMAGE,
+      kind: 'audio' as const,
+      relativePath: 'audio/song.wav',
+      descriptor: { mimeType: 'audio/wav' },
+    };
+    const resolver = fakeResolver({
+      state: 'available-local',
+      url: 'blob:artwork',
+      revoke: vi.fn(),
+    });
+    const result = await resolveAssetThumb({
+      asset,
+      derivatives: [DERIVATIVE],
+      projectId: 'prj-1',
+      resolver,
+      originalCache: fakeOriginal(undefined),
+      libraryUrl: (relativePath) => `joy-asset://library/${relativePath}`,
+    });
+
+    expect(result).toMatchObject({
+      source: 'library',
+      url: 'joy-asset://library/audio/song.wav',
+      mimeType: 'audio/wav',
+    });
+    expect(resolver.resolve).not.toHaveBeenCalled();
+  });
+
+  it('uses an audio element for a cached original with generic MIME metadata', async () => {
+    const asset = {
+      ...IMAGE,
+      kind: 'audio' as const,
+      descriptor: { mimeType: 'application/octet-stream' },
+    };
     const result = await resolveAssetThumb({
       asset,
       derivatives: [],
       projectId: 'prj-1',
       resolver: fakeResolver({ state: 'unavailable' }),
-      originalCache: fakeOriginal(undefined),
-      libraryUrl: (relativePath) => `joy-asset://library/${relativePath}`,
+      originalCache: fakeOriginal(new Blob(['sample'], { type: 'application/octet-stream' })),
     });
-
-    expect(result.source).toBe('none');
-    expect(result.url).toBeUndefined();
+    try {
+      expect(result).toMatchObject({ source: 'opfs', mimeType: 'audio/unknown' });
+    } finally {
+      result.revoke();
+    }
   });
 
   it('does not use the library URL for an empty relative path', async () => {
