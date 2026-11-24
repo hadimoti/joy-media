@@ -268,6 +268,8 @@ it('publishes project rename syntax in command help', async () => {
         'open',
         'rename',
         'duplicate',
+        'trash',
+        'restore',
         'status',
         'export',
         'import',
@@ -275,7 +277,7 @@ it('publishes project rename syntax in command help', async () => {
       notes: [
         'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
         'Duplicate creates a new native project head and reuses the source project’s saved media references in this profile.',
-        'Native project heads do not have a reversible trash/restore marker; the native store only exposes irreversible purge to the Desktop host.',
+        'Trash and restore update versioned native lifecycle metadata without changing the saved project head or media. SQLite guards reject writes from older clients while a project is trashed.',
       ],
     },
   });

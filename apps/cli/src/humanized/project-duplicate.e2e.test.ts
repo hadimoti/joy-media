@@ -432,6 +432,8 @@ it('publishes native project duplicate syntax in command help', async () => {
         'open',
         'rename',
         'duplicate',
+        'trash',
+        'restore',
         'status',
         'export',
         'import',
