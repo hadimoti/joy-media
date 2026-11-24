@@ -3,9 +3,11 @@ import {
   type Composition,
   type SpikeProject,
   type TimeUs,
+  type TimelineTrackFamily,
   type VideoClip,
 } from '@joy-media/project-schema';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
+import { timelineTrackFamily } from './timeline-track-family.js';
 
 /**
  * A video leaf projected into the root timeline coordinate space. Compound
@@ -28,6 +30,7 @@ function flattenComposition(
   path: readonly string[],
   visiting: ReadonlySet<string>,
   output: RootTimelineVideoClip[],
+  leafTrackFamily: TimelineTrackFamily | undefined,
 ): void {
   for (const track of composition.tracks) {
     if (!track.enabled) continue;
@@ -39,6 +42,8 @@ function flattenComposition(
       const endUs = Math.min(absoluteEndUs, visibleEndUs);
       if (endUs <= startUs) continue;
       if (clip.kind === 'video') {
+        if (leafTrackFamily !== undefined && timelineTrackFamily(track) !== leafTrackFamily)
+          continue;
         const localCompositionTimeUs = clip.startUs + (startUs - absoluteStartUs);
         output.push({
           ...clip,
@@ -66,6 +71,7 @@ function flattenComposition(
         [...path, clip.id],
         new Set([...visiting, clip.compositionId]),
         output,
+        leafTrackFamily,
       );
     }
   }
@@ -74,6 +80,7 @@ function flattenComposition(
 /** Returns all enabled video leaves in root-time order, including compounds. */
 export function flattenRootTimelineVideoClips(
   project: SpikeProject,
+  leafTrackFamily?: TimelineTrackFamily,
 ): readonly RootTimelineVideoClip[] {
   const root = project.compositions[project.rootCompositionId];
   if (root === undefined) return [];
@@ -88,6 +95,7 @@ export function flattenRootTimelineVideoClips(
     [],
     new Set([root.id]),
     output,
+    leafTrackFamily,
   );
   return output.sort(
     (a, b) =>

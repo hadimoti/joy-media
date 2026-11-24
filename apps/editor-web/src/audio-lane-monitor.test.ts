@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildReferenceSpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
+import {
+  buildReferenceSpikeProject,
+  makeCompositionClip,
+  makeVideoClip,
+} from '@joy-media/test-fixtures';
 import { EMPTY_AUDIO_STATE } from './audio-session.js';
 import { AudioLaneMonitor, type AudioLaneMonitorInput } from './audio-lane-monitor.js';
 
@@ -104,7 +108,12 @@ describe('AudioLaneMonitor', () => {
     const monitor = new AudioLaneMonitor();
     monitor.sync(input);
     await vi.waitFor(() => expect(nodes).toHaveLength(1));
-    expect(decode).toHaveBeenCalledWith(clip, 'voice.wav', 48_000, expect.any(AbortSignal));
+    expect(decode).toHaveBeenCalledWith(
+      expect.objectContaining(clip),
+      'voice.wav',
+      48_000,
+      expect.any(AbortSignal),
+    );
     expect(nodes[0]!.buffer.copyToChannel).toHaveBeenCalledTimes(2);
     expect(nodes[0]!.source.buffer).toBe(nodes[0]!.buffer);
     expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(input.context.destination);
@@ -203,6 +212,51 @@ describe('AudioLaneMonitor', () => {
     pending[3]!.settle(decoded);
     await vi.waitFor(() => expect(nodes).toHaveLength(2));
     expect(nodes[0]!.source.start).toHaveBeenCalledWith(10.01, 0.6);
+    monitor.dispose();
+  });
+
+  it('plays the visible child source window and honors a muted compound ancestor', async () => {
+    const { input, nodes, decode, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audioTrack = root.tracks.find((track) => track.id === 'A1')!;
+    const compound = makeCompositionClip('compound-a', 4_000_000, 900_000, 'child', 1_400_000);
+    const parent = { ...root.tracks[0]!, enabled: true, clips: [compound] };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        root: { ...root, tracks: [parent] },
+        child: { ...root, id: 'child', tracks: [audioTrack] },
+      },
+    };
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({ ...input, timeline, playheadUs: 4_300_000 });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(decode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: clip.id,
+        startUs: 4_000_000,
+        sourceInUs: 3_400_000,
+        durationUs: 900_000,
+        compositionPath: ['compound-a', clip.id],
+      }),
+      'voice.wav',
+      48_000,
+      expect.any(AbortSignal),
+    );
+    expect(nodes[0]!.source.start).toHaveBeenCalledWith(10.01, 0.3);
+    monitor.sync({
+      ...input,
+      playheadUs: 4_300_000,
+      timeline: {
+        ...timeline,
+        compositions: {
+          ...timeline.compositions,
+          root: { ...timeline.compositions.root, tracks: [{ ...parent, muted: true }] },
+        },
+      },
+    });
+    expect(nodes[0]!.gain.gain.value).toBe(0);
+    expect(decode).toHaveBeenCalledOnce();
     monitor.dispose();
   });
 

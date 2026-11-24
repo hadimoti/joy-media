@@ -1,6 +1,9 @@
 import type { AudioState } from '@joy-media/commands';
 import type { SpikeProject, VideoClip } from '@joy-media/project-schema';
-import { timelineTrackFamily } from './timeline-track-family.js';
+import {
+  flattenRootTimelineVideoClips,
+  type RootTimelineVideoClip,
+} from './timeline-nested-playback.js';
 
 export interface AudioLaneDecodedClip {
   readonly channels: readonly Float32Array[];
@@ -75,6 +78,8 @@ export class AudioLaneMonitor {
   readonly #cache = new Map<string, CachedVoice>();
   readonly #failed = new Set<string>();
   #cacheBytes = 0;
+  #timeline: SpikeProject | undefined;
+  #leaves = new Map<string, RootTimelineVideoClip>();
   #input: AudioLaneMonitorInput | undefined;
   #lastTick:
     | {
@@ -120,50 +125,62 @@ export class AudioLaneMonitor {
     };
     if (!input.playing) return;
 
-    const composition = input.timeline.compositions[input.timeline.rootCompositionId];
-    if (composition === undefined) return;
+    if (this.#timeline !== input.timeline) {
+      this.#timeline = input.timeline;
+      this.#leaves = new Map(
+        flattenRootTimelineVideoClips(input.timeline, 'audio').map((clip) => [
+          JSON.stringify(clip.compositionPath),
+          clip,
+        ]),
+      );
+    }
     const activeIds = new Set<string>();
     const hasSolo = Object.values(input.audio.clips).some((config) => config.solo);
     const master = input.audio.buses.find((bus) => bus.id === 'master') ?? input.audio.buses[0];
 
-    for (const track of composition.tracks) {
-      if (timelineTrackFamily(track) !== 'audio' || track.enabled === false) continue;
-      for (const clip of track.clips) {
-        if (clip.kind !== 'video' || !isSupportedClip(clip)) continue;
-        if (input.playheadUs < clip.startUs || input.playheadUs >= clip.startUs + clip.durationUs)
-          continue;
-        activeIds.add(clip.id);
-        const config = input.audio.clips[clip.id] ?? {
-          gain: 1,
-          pan: 0,
-          mute: false,
-          solo: false,
-        };
-        const assetId = config.sourceAssetId ?? clip.assetId;
-        const key = voiceKey(input.projectId, clip, assetId);
-        let active = this.#active.get(clip.id);
-        if (active !== undefined && active.key !== key) {
-          this.#stop(clip.id, active);
-          active = undefined;
-        }
-        if (active !== undefined) {
-          this.#setMix(active, config, track.muted === true, hasSolo, master);
-          continue;
-        }
-        if (
-          track.muted === true ||
-          config.mute ||
-          (hasSolo && !config.solo) ||
-          master?.mute === true ||
-          this.#active.size >= MAX_ACTIVE_VOICES ||
-          this.#pending.size >= MAX_CONCURRENT_DECODES
-        )
-          continue;
-        if (this.#failed.has(key) || this.#pending.has(clip.id)) continue;
-        const pending = { key, epoch: this.#epoch, controller: new AbortController() };
-        this.#pending.set(clip.id, pending);
-        void this.#prepareAndStart(clip, assetId, pending);
+    for (const [placementId, clip] of this.#leaves) {
+      if (
+        !isSupportedClip(clip) ||
+        input.playheadUs < clip.startUs ||
+        input.playheadUs >= clip.startUs + clip.durationUs
+      )
+        continue;
+      activeIds.add(placementId);
+      const config = input.audio.clips[clip.id] ?? {
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+      };
+      const assetId = config.sourceAssetId ?? clip.assetId;
+      const key = voiceKey(input.projectId, clip, assetId);
+      let active = this.#active.get(placementId);
+      if (active !== undefined && active.key !== key) {
+        this.#stop(placementId, active);
+        active = undefined;
       }
+      if (active !== undefined) {
+        this.#setMix(active, config, clip.isTrackMuted === true, hasSolo, master);
+        continue;
+      }
+      if (
+        clip.isTrackMuted === true ||
+        config.mute ||
+        (hasSolo && !config.solo) ||
+        master?.mute === true ||
+        this.#active.size >= MAX_ACTIVE_VOICES ||
+        this.#pending.size >= MAX_CONCURRENT_DECODES ||
+        this.#failed.has(key)
+      )
+        continue;
+      const previous = this.#pending.get(placementId);
+      if (previous !== undefined) {
+        if (previous.key !== key) previous.controller.abort();
+        continue;
+      }
+      const pending = { key, epoch: this.#epoch, controller: new AbortController() };
+      this.#pending.set(placementId, pending);
+      void this.#prepareAndStart(placementId, clip, assetId, pending);
     }
     for (const [clipId, pending] of this.#pending) {
       if (!activeIds.has(clipId)) pending.controller.abort();
@@ -178,12 +195,19 @@ export class AudioLaneMonitor {
     this.#cache.clear();
     this.#failed.clear();
     this.#cacheBytes = 0;
+    this.#timeline = undefined;
+    this.#leaves.clear();
     this.#input = undefined;
     this.#lastTick = undefined;
     this.#epoch += 1;
   }
 
-  async #prepareAndStart(clip: VideoClip, assetId: string, pending: PendingDecode): Promise<void> {
+  async #prepareAndStart(
+    placementId: string,
+    clip: RootTimelineVideoClip,
+    assetId: string,
+    pending: PendingDecode,
+  ): Promise<void> {
     const initial = this.#input;
     if (initial === undefined) return;
     const { key, epoch, controller } = pending;
@@ -231,16 +255,9 @@ export class AudioLaneMonitor {
         !current.playing
       )
         return;
-      const composition = current.timeline.compositions[current.timeline.rootCompositionId];
-      const currentTrack = composition?.tracks.find((candidate) =>
-        candidate.clips.some((candidateClip) => candidateClip.id === clip.id),
-      );
-      const currentClip = currentTrack?.clips.find((candidateClip) => candidateClip.id === clip.id);
+      const currentClip = this.#leaves.get(placementId);
       if (
-        currentTrack === undefined ||
-        timelineTrackFamily(currentTrack) !== 'audio' ||
-        currentTrack.enabled === false ||
-        currentClip?.kind !== 'video' ||
+        currentClip === undefined ||
         !isSupportedClip(currentClip) ||
         voiceKey(
           current.projectId,
@@ -276,7 +293,7 @@ export class AudioLaneMonitor {
           pan,
         }),
         audioConfig,
-        currentTrack?.muted === true,
+        currentClip.isTrackMuted === true,
         currentHasSolo,
         currentMaster,
       );
@@ -284,10 +301,10 @@ export class AudioLaneMonitor {
       source.start(current.context.currentTime + 0.01, offsetUs / 1_000_000);
       const active = unownedVoice;
       if (active === undefined) return;
-      this.#active.set(clip.id, active);
+      this.#active.set(placementId, active);
       unownedVoice = undefined;
       source.onended = () => {
-        if (this.#active.get(clip.id) === active) this.#stop(clip.id, active);
+        if (this.#active.get(placementId) === active) this.#stop(placementId, active);
       };
     } catch {
       // A non-decodable or unsupported source stays silent; monitor failures must not stop video.
@@ -295,7 +312,7 @@ export class AudioLaneMonitor {
       if (unownedVoice !== undefined) this.#disconnect(unownedVoice);
     } finally {
       // An aborted decoder can still be unwinding. It owns its slot until settlement.
-      this.#pending.delete(clip.id);
+      this.#pending.delete(placementId);
       queueMicrotask(() => {
         const latest = this.#input;
         if (latest?.playing === true) this.sync(latest);
@@ -326,7 +343,7 @@ export class AudioLaneMonitor {
   }
 
   #cacheVoice(key: string, voice: CachedVoice): void {
-    if (voice.bytes > MAX_BUFFER_CACHE_BYTES) return;
+    if (voice.bytes > MAX_BUFFER_CACHE_BYTES || this.#cache.has(key)) return;
     while (this.#cacheBytes + voice.bytes > MAX_BUFFER_CACHE_BYTES) {
       const oldestKey = this.#cache.keys().next().value as string | undefined;
       if (oldestKey === undefined) break;
