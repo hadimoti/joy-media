@@ -2,9 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
-// @ts-expect-error The evaluator is used only by this focused test, not a CLI runtime dependency.
-import { buildActiveTimelineRenderPlan } from '@joy-media/evaluator';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
@@ -645,12 +644,15 @@ describe('native edit command', () => {
       },
     });
     const before = store.readHead(projectId)!;
-    const overlappingIds = (timeUs: number) =>
-      buildActiveTimelineRenderPlan(before.bundle.visual, timeUs).items.map(
-        (item: { readonly id: string }) => item.id,
-      );
-    expect(overlappingIds(2_500_000)).toEqual(['movie', peer.id]);
-    expect(overlappingIds(3_500_000)).toEqual(['movie', peer.id]);
+    const overlappingIds = (bundle: ProjectDocumentBundle, timeUs: number) =>
+      normalizeUniversalTimeline(bundle.visual)
+        .items.filter(
+          (item) =>
+            item.trackEnabled && item.startUs <= timeUs && timeUs < item.startUs + item.durationUs,
+        )
+        .map((item) => item.id);
+    expect(overlappingIds(before.bundle, 2_500_000)).toEqual(['movie', peer.id]);
+    expect(overlappingIds(before.bundle, 3_500_000)).toEqual(['movie', peer.id]);
 
     const prepared = await invoke([
       'prepare',
@@ -667,16 +669,11 @@ describe('native edit command', () => {
     expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
 
     const after = store.readHead(projectId)!;
-    expect(
-      buildActiveTimelineRenderPlan(after.bundle.visual, 2_500_000).items.map(
-        (item: { readonly id: string }) => item.id,
-      ),
-    ).toEqual(['movie', peer.id]);
-    expect(
-      buildActiveTimelineRenderPlan(after.bundle.visual, 3_500_000).items.map(
-        (item: { readonly id: string }) => item.id,
-      ),
-    ).toEqual([prepared.value.operation.newClipId, peer.id]);
+    expect(overlappingIds(after.bundle, 2_500_000)).toEqual(['movie', peer.id]);
+    expect(overlappingIds(after.bundle, 3_500_000)).toEqual([
+      prepared.value.operation.newClipId,
+      peer.id,
+    ]);
   });
 
   it('prepares a source-continuous visual split and replays or undoes the exact mirrored edit', async () => {

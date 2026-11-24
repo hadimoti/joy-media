@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openPanel } from '../e2e/wp29-r5-harness.js';
 
@@ -327,6 +327,43 @@ function runFixtureCli(profile: string, args: readonly string[], standalone = fa
     },
   );
   return JSON.parse(output);
+}
+
+function runPackagedMachineCli(profile: string, args: readonly string[]): unknown {
+  const packageRoot = installedExecutable === undefined ? undefined : dirname(installedExecutable);
+  const systemRoot = process.env.SystemRoot;
+  const output = execFileSync(
+    packageRoot === undefined ? process.execPath : join(packageRoot, 'bin', 'joy-cli-node.exe'),
+    [
+      packageRoot === undefined
+        ? resolve('apps/cli/dist/joy-media-bundle.mjs')
+        : join(packageRoot, 'resources', 'app', 'cli', 'joy-media-bundle.mjs'),
+      ...args,
+      '--sqlite-path',
+      join(profile, 'joy-media.sqlite3'),
+      '--format=json',
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        SystemRoot: systemRoot,
+        WINDIR: process.env.WINDIR,
+        PATH:
+          systemRoot === undefined
+            ? ''
+            : [join(systemRoot, 'System32'), systemRoot].join(delimiter),
+        JOY_MEDIA_HOME: profile,
+        JOY_MEDIA_EDGE_URL: 'off',
+        TEMP: join(profile, 'temp'),
+        TMP: join(profile, 'temp'),
+      },
+      timeout: 20_000,
+      windowsHide: true,
+    },
+  );
+  const response = JSON.parse(output) as { schemaVersion: number; ok: boolean; result: unknown };
+  expect(response).toMatchObject({ schemaVersion: 1, ok: true });
+  return response.result;
 }
 
 test.describe('desktop.file-project-package', () => {
@@ -1413,6 +1450,114 @@ test.describe('desktop.file-project-package', () => {
       expect(await invokeProjectHead(reopened, 'get', { version: 1, projectId })).toMatchObject({
         kind: 'missing',
       });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('reopens CLI-imported captions on the editable Classic timeline and exports a Desktop cue edit', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-caption-'));
+    const title = 'CrossHostCaptionFixture';
+    const originalCue = 'حالا می‌رویم';
+    const revisedCue = 'حالا برمی‌گردیم';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      const readHead = async () =>
+        (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+          revision?: string;
+          bundle?: {
+            visual: {
+              captionDocuments: Record<string, { segments: { textOverride?: string }[] }>;
+            };
+          };
+        };
+      await expect.poll(async () => (await readHead()).revision).toBeTruthy();
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = (await readHead()).revision!;
+      await app.close();
+      app = undefined;
+
+      const srt = join(profile, 'Synthetic Persian captions.srt');
+      writeFileSync(srt, `\uFEFF1\r\n00:00:00,100 --> 00:00:01,250\r\n${originalCue}\r\n`, 'utf8');
+      const scope = ['--project', projectId];
+      const importArgs = [
+        'caption',
+        'import',
+        srt,
+        '--start',
+        '2',
+        '--expected-revision',
+        before,
+        '--idempotency-key',
+        'windows-caption-round-trip',
+        '--apply',
+        ...scope,
+      ];
+      const imported = runPackagedMachineCli(profile, importArgs) as {
+        clipId: string;
+        documentId: string;
+        resultingRevision: string;
+      };
+      expect(imported).toMatchObject({ baseRevision: before, cueCount: 1, replayed: false });
+      expect(runPackagedMachineCli(profile, importArgs)).toEqual({ ...imported, replayed: true });
+      expect(
+        runPackagedMachineCli(profile, ['timeline', 'query', '--clip', imported.clipId, ...scope]),
+      ).toMatchObject({
+        baseRevision: imported.resultingRevision,
+        items: [{ id: imported.clipId, elementKind: 'caption', startUs: 2_000_000 }],
+      });
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      const clip = page.locator(`.timeline-clip[data-clip-id="${imported.clipId}"]`);
+      await expect(clip).toBeVisible();
+      await expect(clip).toHaveAttribute('data-element-kind', 'caption');
+      await expect(clip).toHaveAttribute('data-start-us', '2000000');
+      await openPanel(page, 'Captions');
+      const cue = page.getByRole('textbox', { name: 'Caption text 1', exact: true });
+      await expect(cue).toHaveValue(originalCue);
+      await cue.fill(revisedCue);
+      await cue.press('Tab');
+      await expect
+        .poll(
+          async () =>
+            (await readHead()).bundle?.visual.captionDocuments[imported.documentId]?.segments[0]
+              ?.textOverride,
+        )
+        .toBe(revisedCue);
+      const revised = (await readHead()).revision!;
+      expect(revised).not.toBe(imported.resultingRevision);
+      await app.close();
+      app = undefined;
+
+      const vtt = join(profile, 'Desktop cue revision.vtt');
+      expect(
+        runPackagedMachineCli(profile, [
+          'caption',
+          'export',
+          '--clip',
+          imported.clipId,
+          '--expected-revision',
+          revised,
+          '--output',
+          vtt,
+          ...scope,
+        ]),
+      ).toMatchObject({ revision: revised, timeBase: 'clip-relative', cueCount: 1 });
+      expect(readFileSync(vtt, 'utf8')).toContain(`00:00:00.100 --> 00:00:01.250\n${revisedCue}`);
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
