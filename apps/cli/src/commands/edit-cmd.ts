@@ -343,7 +343,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   }
 
   if (operation.kind === 'timeline.splitClip') {
-    return compileTimelineSplit(head, operation, planId);
+    return compileTimelineSplit(head, operation);
   }
 
   if (operation.kind === 'timeline.trimClip') {
@@ -741,11 +741,7 @@ function assertTimelineTrackEditable(
     );
 }
 
-function compileTimelineSplit(
-  head: ProjectHead,
-  operation: TimelineSplitOperation,
-  requestKey: string,
-) {
+function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperation) {
   const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
   const visualComposition = head.bundle.visual.compositions[operation.compositionId];
   const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
@@ -790,6 +786,15 @@ function compileTimelineSplit(
     throw new CommandFailure(
       'EDIT_SPLIT_UNSUPPORTED',
       'Only ordinary asset clips can be split by this CLI operation.',
+      2,
+    );
+  if (
+    source.timeRemap !== undefined ||
+    Reflect.get(visualSource as object, 'timeRemap') !== undefined
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'The clip has a custom source time remap that the CLI cannot rebase safely.',
       2,
     );
   if (
@@ -851,6 +856,25 @@ function compileTimelineSplit(
       2,
     );
 
+  const audioConfig = visual.audio?.clips[operation.clipId];
+  const splitOffsetUs = operation.atUs - source.startUs;
+  const fadeInUs = audioConfig?.fadeInUs ?? 0;
+  const fadeOutUs = audioConfig?.fadeOutUs ?? 0;
+  if (
+    !Number.isSafeInteger(fadeInUs) ||
+    !Number.isSafeInteger(fadeOutUs) ||
+    fadeInUs < 0 ||
+    fadeOutUs < 0 ||
+    fadeInUs > source.durationUs ||
+    fadeOutUs > source.durationUs ||
+    (fadeInUs > 0 && splitOffsetUs < fadeInUs) ||
+    (fadeOutUs > 0 && splitOffsetUs > source.durationUs - fadeOutUs)
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'The split falls inside an active audio fade or the saved fade range is invalid.',
+      2,
+    );
   const propertyAnimationOwners = new Set(['clip', 'color-clip', 'audio-clip', 'caption-clip']);
   const hasClipAnimation = Object.values(visual.propertyAnimations ?? {}).some(
     (animation) =>
@@ -885,7 +909,10 @@ function compileTimelineSplit(
       2,
     );
   const sourceItems = normalized.items.filter(
-    (item) => item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`),
+    (item) =>
+      item.compositionId === operation.compositionId &&
+      item.trackId === operation.trackId &&
+      (item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`)),
   );
   const sourceClipItems = sourceItems.filter(
     (item) =>
@@ -936,7 +963,9 @@ function compileTimelineSplit(
   });
   let items = normalized.items.flatMap((item) => {
     const isSourceItem =
-      item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`);
+      item.compositionId === operation.compositionId &&
+      item.trackId === operation.trackId &&
+      (item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`));
     if (!isSourceItem) return [item];
     const suffix = item.id.slice(operation.clipId.length);
     return [
@@ -1014,14 +1043,23 @@ function compileTimelineSplit(
           },
         }),
   };
-  const audioConfig = visual.audio?.clips[operation.clipId];
   const audio =
-    visual.audio === undefined || audioConfig === undefined
-      ? visual.audio
-      : {
-          ...visual.audio,
-          clips: { ...visual.audio.clips, [operation.newClipId]: { ...audioConfig } },
-        };
+    visual.audio === undefined
+      ? undefined
+      : audioConfig === undefined
+        ? visual.audio
+        : (() => {
+            const { fadeOutUs: _fadeOutUs, ...firstAudioConfig } = audioConfig;
+            const { fadeInUs: _fadeInUs, ...secondAudioConfig } = audioConfig;
+            return {
+              ...visual.audio,
+              clips: {
+                ...visual.audio.clips,
+                [operation.clipId]: firstAudioConfig,
+                [operation.newClipId]: secondAudioConfig,
+              },
+            };
+          })();
   const clipColorGrade = visual.clipColorGrades?.[operation.clipId];
   const clipColorGrades =
     clipColorGrade === undefined

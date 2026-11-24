@@ -365,10 +365,25 @@ describe('native edit command', () => {
       pan: -0.25,
       mute: false,
       solo: true,
+      fadeInUs: 100_000,
       fadeOutUs: 250_000,
+    };
+    const peerBinding = {
+      id: 'movie:object:peer',
+      compositionId: 'other',
+      trackId: 'other-movie-track',
+      elementKind: 'text' as const,
+      startUs: 100_000,
+      durationUs: 500_000,
+      source: { kind: 'object' as const, id: 'title' },
+      withinTrackOrder: 100,
     };
     const visual = {
       ...initial.bundle.visual,
+      universalTimeline: {
+        ...initial.bundle.visual.universalTimeline!,
+        items: [...initial.bundle.visual.universalTimeline!.items, peerBinding],
+      },
       compositions: {
         ...initial.bundle.visual.compositions,
         root: {
@@ -480,9 +495,13 @@ describe('native edit command', () => {
         ?.enabled,
     ).toBe(false);
     expect(saved.bundle.visual.audio?.clips).toEqual({
-      movie: audioConfig,
-      [secondId]: audioConfig,
+      movie: { gain: 0.65, pan: -0.25, mute: false, solo: true, fadeInUs: 100_000 },
+      [secondId]: { gain: 0.65, pan: -0.25, mute: false, solo: true, fadeOutUs: 250_000 },
     });
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(peerBinding);
+    expect(saved.bundle.visual.universalTimeline?.items).not.toContainEqual(
+      expect.objectContaining({ id: `${secondId}:object:peer` }),
+    );
     expect(saved.bundle.visual.universalTimeline?.items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -508,6 +527,113 @@ describe('native edit command', () => {
     });
   });
 
+  it('refuses a custom time-remap split without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const root = initial.bundle.timeline.compositions.root!;
+    const remap = {
+      version: 2 as const,
+      direction: 'forward' as const,
+      keyframes: [
+        { timeUs: 0, sourceTimeUs: 1_000_000, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, sourceTimeUs: 3_000_000, interpolation: 'linear' as const },
+      ],
+    };
+    const timeline = {
+      ...initial.bundle.timeline,
+      compositions: {
+        ...initial.bundle.timeline.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track) =>
+            track.id === 'movie-track'
+              ? {
+                  ...track,
+                  clips: track.clips.map((clip) =>
+                    clip.id === 'movie' && clip.kind === 'video'
+                      ? { ...clip, timeRemap: remap }
+                      : clip,
+                  ),
+                }
+              : track,
+          ),
+        },
+      },
+    };
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: { ...visualRoot, width: 1920, height: 1080 },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-remap',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-remap',
+      bundle: { ...initial.bundle, timeline, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
+  it('refuses a split inside an active audio fade without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: {
+          ...initial.bundle.visual.compositions.root!,
+          width: 1920,
+          height: 1080,
+        },
+      },
+      audio: {
+        clips: { movie: { gain: 1, pan: 0, mute: false, solo: false, fadeOutUs: 250_000 } },
+        buses: [],
+        effects: [],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-active-fade',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-active-fade',
+      bundle: { ...initial.bundle, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '4.9',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
   it('refuses a locked split without writing', async () => {
     const initial = store.readHead(projectId)!;
     const timelineRoot = initial.bundle.timeline.compositions.root!;
