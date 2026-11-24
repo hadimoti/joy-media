@@ -3,6 +3,7 @@ import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit } from '@joy-media/agent-tools';
 import type { SpikeCommand } from '@joy-media/commands';
+import type { ClipV1 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
   textDocumentFromString,
@@ -214,9 +215,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       timeline,
       visual: updateVisualClipTiming(
         head.bundle.visual,
+        timeline,
+        operation.compositionId,
+        operation.trackId,
         operation.clipId,
-        operation.newStartUs,
-        operation.newEndUs - operation.newStartUs,
       ),
     };
   }
@@ -234,22 +236,15 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       },
     ];
     const timeline = applyEditTransaction(head, `Move ${operation.clipId}`, commands);
-    const clip = findTimelineClip(head, operation.clipId);
-    const source =
-      clip &&
-      head.bundle.timeline.compositions[clip.compositionId]?.tracks
-        .find((track) => track.id === clip.trackId)
-        ?.clips.find((candidate) => candidate.id === clip.clipId);
-    if (source === undefined)
-      throw new CommandFailure('EDIT_TARGET_MISSING', 'The clip could not be read.', 2);
     return {
       ...head.bundle,
       timeline,
       visual: updateVisualClipTiming(
         head.bundle.visual,
+        timeline,
+        operation.compositionId,
+        operation.sourceTrackId,
         operation.clipId,
-        operation.newStartUs,
-        source.durationUs,
       ),
     };
   }
@@ -472,33 +467,104 @@ function applyEditTransaction(head: ProjectHead, label: string, commands: readon
 
 function updateVisualClipTiming(
   visual: ProjectHead['bundle']['visual'],
+  timeline: ProjectHead['bundle']['timeline'],
+  compositionId: string,
+  trackId: string,
   clipId: string,
-  startUs: number,
-  durationUs: number,
 ) {
+  const spikeComposition = timeline.compositions[compositionId];
+  const spikeClip = spikeComposition?.tracks
+    .find((track) => track.id === trackId)
+    ?.clips.find((clip) => clip.id === clipId);
+  const visualComposition = visual.compositions[compositionId];
+  const companionTrack = visualComposition?.tracks.find((track) => track.id === trackId);
+  const companionClip = companionTrack?.clips.find((clip) => clip.id === clipId);
+  if (spikeClip === undefined || companionClip === undefined) {
+    throw new CommandFailure(
+      'EDIT_TARGET_MISSING',
+      'The edited timeline clip has no matching visual timeline projection.',
+      2,
+    );
+  }
+  if (spikeClip.kind !== companionClip.kind)
+    throw new CommandFailure(
+      'EDIT_TARGET_MISMATCH',
+      'The timeline clip and visual projection have incompatible clip kinds.',
+      2,
+    );
+  let sourceInUs: number | undefined;
+  let projectedClip: ClipV1;
+  if (spikeClip.kind === 'video' && companionClip.kind === 'video') {
+    const { sourceInUs: _sourceInUs, playbackRate: _playbackRate, ...clipFields } = companionClip;
+    sourceInUs = spikeClip.sourceInUs;
+    projectedClip = {
+      ...clipFields,
+      startUs: spikeClip.startUs,
+      durationUs: spikeClip.durationUs,
+      sourceInUs: spikeClip.sourceInUs,
+      ...(spikeClip.playbackRate === undefined ? {} : { playbackRate: spikeClip.playbackRate }),
+    };
+  } else if (spikeClip.kind === 'composition' && companionClip.kind === 'composition') {
+    const { childOffsetUs: _childOffsetUs, ...clipFields } = companionClip;
+    sourceInUs = spikeClip.childOffsetUs;
+    projectedClip = {
+      ...clipFields,
+      startUs: spikeClip.startUs,
+      durationUs: spikeClip.durationUs,
+      childOffsetUs: spikeClip.childOffsetUs,
+    };
+  } else {
+    const { startUs: _startUs, durationUs: _durationUs, ...clipFields } = companionClip;
+    projectedClip = {
+      ...clipFields,
+      startUs: spikeClip.startUs,
+      durationUs: spikeClip.durationUs,
+    };
+  }
   const compositions = Object.fromEntries(
-    Object.entries(visual.compositions).map(([compositionId, composition]) => [
-      compositionId,
+    Object.entries(visual.compositions).map(([entryCompositionId, composition]) => [
+      entryCompositionId,
       {
         ...composition,
-        tracks: composition.tracks.map((track) => ({
-          ...track,
-          clips: track.clips.map((clip) =>
-            clip.id === clipId ? { ...clip, startUs, durationUs } : clip,
-          ),
-        })),
+        tracks: composition.tracks.map((track) =>
+          entryCompositionId === compositionId && track.id === trackId
+            ? {
+                ...track,
+                clips: track.clips.map((clip) => (clip.id === clipId ? projectedClip : clip)),
+              }
+            : track,
+        ),
       },
     ]),
   );
   const normalized = universalTimelineForProject(visual);
+  const companionItems = normalized.items.filter(
+    (item) =>
+      item.id === clipId && item.compositionId === compositionId && item.trackId === trackId,
+  );
+  if (companionItems.length !== 1) {
+    throw new CommandFailure(
+      'EDIT_TARGET_MISMATCH',
+      'The edited timeline clip does not have one exact universal timeline binding.',
+      2,
+    );
+  }
   return {
     ...visual,
     compositions,
     universalTimeline: {
       ...normalized,
-      items: normalized.items.map((item) =>
-        item.id === clipId ? { ...item, startUs, durationUs } : item,
-      ),
+      items: normalized.items.map((item) => {
+        if (item.id !== clipId || item.compositionId !== compositionId || item.trackId !== trackId)
+          return item;
+        const { sourceInUs: _oldSourceInUs, ...itemFields } = item;
+        return {
+          ...itemFields,
+          startUs: spikeClip.startUs,
+          durationUs: spikeClip.durationUs,
+          ...(sourceInUs === undefined ? {} : { sourceInUs }),
+        };
+      }),
     },
   };
 }
@@ -793,7 +859,7 @@ function parseOperation(
   if (kind === 'timeline.trimClip') {
     const startUs = secondsToMicroseconds(flags.start);
     const endUs = secondsToMicroseconds(flags.end);
-    const target = findTimelineClip(head, flags.clip);
+    const target = findTimelineClip(head, flags.clip, flags.track);
     if (args.length === 2 && target !== undefined && startUs !== undefined && endUs !== undefined)
       return {
         kind,
@@ -804,12 +870,12 @@ function parseOperation(
         newEndUs: endUs,
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare timeline.trimClip --clip <clip-id> --start <seconds> --end <seconds> --project <catalog-id>.',
+      'Usage: joy-media edit prepare timeline.trimClip --clip <clip-id> [--track <track-id>] --start <seconds> --end <seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'timeline.moveClip') {
     const startUs = secondsToMicroseconds(flags.start);
-    const target = findTimelineClip(head, flags.clip);
+    const target = findTimelineClip(head, flags.clip, flags.track);
     if (args.length === 2 && target !== undefined && startUs !== undefined)
       return {
         kind,
@@ -820,7 +886,7 @@ function parseOperation(
         newStartUs: startUs,
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare timeline.moveClip --clip <clip-id> --start <seconds> --project <catalog-id>.',
+      'Usage: joy-media edit prepare timeline.moveClip --clip <clip-id> [--track <track-id>] --start <seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'timeline.insertExistingAsset') {
@@ -959,12 +1025,14 @@ function textContentOperation(
 function findTimelineClip(
   head: ProjectHead,
   clipId: string | undefined,
+  trackId?: string,
 ):
   | { readonly compositionId: string; readonly trackId: string; readonly clipId: string }
   | undefined {
   if (!isSafeIdentifier(clipId)) return undefined;
   const matches = Object.values(head.bundle.timeline.compositions).flatMap((composition) =>
     composition.tracks.flatMap((track) =>
+      (trackId === undefined || track.id === trackId) &&
       track.clips.some((clip) => clip.id === clipId)
         ? [{ compositionId: composition.id, trackId: track.id, clipId }]
         : [],

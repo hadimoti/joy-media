@@ -11,6 +11,51 @@ const projectId = 'studio-fixture';
 
 function studioBundle(): ProjectDocumentBundle {
   const visual = createDefaultProject('Studio fixture');
+  const movieClip = {
+    id: 'movie',
+    kind: 'video' as const,
+    assetId: 'movie-source',
+    startUs: 2_000_000,
+    durationUs: 3_000_000,
+    sourceInUs: 1_000_000,
+    playbackRate: 2,
+  };
+  const duplicateMovieClip = {
+    ...movieClip,
+    startUs: 0,
+    durationUs: 1_000_000,
+    sourceInUs: 7_000_000,
+    playbackRate: 1.5,
+  };
+  const visualRoot = visual.compositions[visual.rootCompositionId]!;
+  const visualMovieTrack = {
+    id: 'movie-track',
+    kind: 'video' as const,
+    family: 'visual' as const,
+    name: 'Movie',
+    order: 0,
+    enabled: true,
+    locked: false,
+    clips: [movieClip],
+  };
+  const visualDuplicateMovieTrack = {
+    ...visualMovieTrack,
+    id: 'other-movie-track',
+    clips: [duplicateMovieClip],
+  };
+  const visualCompositions = {
+    ...visual.compositions,
+    [visual.rootCompositionId]: {
+      ...visualRoot,
+      tracks: [...visualRoot.tracks, visualMovieTrack],
+    },
+    other: {
+      ...visualRoot,
+      id: 'other',
+      name: 'Other',
+      tracks: [visualDuplicateMovieTrack],
+    },
+  };
   return {
     timeline: {
       schemaVersion: 0,
@@ -32,16 +77,7 @@ function studioBundle(): ProjectDocumentBundle {
               name: 'Movie',
               order: 0,
               enabled: true,
-              clips: [
-                {
-                  id: 'movie',
-                  kind: 'video',
-                  assetId: 'movie-source',
-                  startUs: 2_000_000,
-                  durationUs: 3_000_000,
-                  sourceInUs: 0,
-                },
-              ],
+              clips: [movieClip],
             },
             {
               id: 'audio-track',
@@ -54,11 +90,58 @@ function studioBundle(): ProjectDocumentBundle {
             },
           ],
         },
+        other: {
+          id: 'other',
+          name: 'Other',
+          width: 1920,
+          height: 1080,
+          frameRate: { num: 30, den: 1 },
+          durationUs: 10_000_000,
+          tracks: [
+            {
+              id: 'other-movie-track',
+              kind: 'video',
+              family: 'visual',
+              name: 'Other movie',
+              order: 0,
+              enabled: true,
+              clips: [duplicateMovieClip],
+            },
+          ],
+        },
       },
     },
     visual: {
       ...visual,
       id: projectId,
+      compositions: visualCompositions,
+      universalTimeline: {
+        schemaVersion: 1,
+        items: [
+          {
+            id: 'movie',
+            compositionId: visual.rootCompositionId,
+            trackId: 'movie-track',
+            elementKind: 'video',
+            startUs: movieClip.startUs,
+            durationUs: movieClip.durationUs,
+            source: { kind: 'asset', id: movieClip.assetId },
+            sourceInUs: movieClip.sourceInUs,
+            withinTrackOrder: 0,
+          },
+          {
+            id: 'other-movie-binding',
+            compositionId: 'other',
+            trackId: 'other-movie-track',
+            elementKind: 'video',
+            startUs: duplicateMovieClip.startUs,
+            durationUs: duplicateMovieClip.durationUs,
+            source: { kind: 'asset', id: duplicateMovieClip.assetId },
+            sourceInUs: duplicateMovieClip.sourceInUs,
+            withinTrackOrder: 0,
+          },
+        ],
+      },
       assets: {
         ...visual.assets,
         'movie-source': {
@@ -347,15 +430,29 @@ describe('native edit command', () => {
   });
 
   it('prepares clip trim and move operations against the shared timeline compiler', async () => {
-    const trim = await invoke([
+    const ambiguous = await invoke([
       'prepare',
       'timeline.trimClip',
       '--clip',
       'movie',
       '--start',
-      '2',
+      '3',
       '--end',
-      '4',
+      '5',
+    ]);
+    expect(ambiguous.code).toBe(2);
+
+    const trim = await invoke([
+      'prepare',
+      'timeline.trimClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--start',
+      '3',
+      '--end',
+      '5',
     ]);
     expect(trim.code).toBe(0);
     expect(trim.value.operation).toMatchObject({
@@ -363,8 +460,8 @@ describe('native edit command', () => {
       compositionId: 'root',
       trackId: 'movie-track',
       clipId: 'movie',
-      newStartUs: 2_000_000,
-      newEndUs: 4_000_000,
+      newStartUs: 3_000_000,
+      newEndUs: 5_000_000,
     });
     writeFileSync(planFile, JSON.stringify(trim.value));
     const trimmed = await invoke(['apply', planFile, '--apply']);
@@ -374,9 +471,67 @@ describe('native edit command', () => {
     ).toMatchObject({
       id: 'movie',
       durationUs: 2_000_000,
+      startUs: 3_000_000,
+      sourceInUs: 3_000_000,
+      playbackRate: 2,
     });
+    const trimmedHead = store.readHead(projectId)!;
+    expect(
+      trimmedHead.bundle.visual.compositions.root?.tracks.find(
+        (track) => track.id === 'movie-track',
+      )?.clips[0],
+    ).toMatchObject({
+      id: 'movie',
+      startUs: 3_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 3_000_000,
+      playbackRate: 2,
+    });
+    expect(trimmedHead.bundle.visual.compositions.other?.tracks[0]?.clips[0]).toMatchObject({
+      id: 'movie',
+      startUs: 0,
+      durationUs: 1_000_000,
+      sourceInUs: 7_000_000,
+      playbackRate: 1.5,
+    });
+    expect(trimmedHead.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: 'movie',
+        compositionId: 'root',
+        trackId: 'movie-track',
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 3_000_000,
+      }),
+    );
+    expect(trimmedHead.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: 'other-movie-binding',
+        compositionId: 'other',
+        sourceInUs: 7_000_000,
+      }),
+    );
+    expect(trimmedHead.bundle.visual.visualObjects.title).toMatchObject({ text: 'Opening title' });
+    writeFileSync(planFile, JSON.stringify(trim.value));
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    const undoneHead = store.readHead(projectId)!;
+    expect(
+      undoneHead.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips[0],
+    ).toMatchObject({ sourceInUs: 1_000_000, playbackRate: 2 });
+    expect(undoneHead.bundle.visual.visualObjects.title).toMatchObject({ text: 'Opening title' });
 
-    const move = await invoke(['prepare', 'timeline.moveClip', '--clip', 'movie', '--start', '6']);
+    const move = await invoke([
+      'prepare',
+      'timeline.moveClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+    ]);
     expect(move.code).toBe(0);
     writeFileSync(planFile, JSON.stringify(move.value));
     const moved = await invoke(['apply', planFile, '--apply']);
