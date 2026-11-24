@@ -344,6 +344,223 @@ describe('native edit command', () => {
       revision: undone.value.receipt.resultingRevision,
     });
   });
+  it('does not split an unrelated same-track item whose ID shares the clip prefix', async () => {
+    const initial = store.readHead(projectId)!;
+    const peer = {
+      id: 'movie:object:title',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      elementKind: 'text' as const,
+      startUs: 7_000_000,
+      durationUs: 500_000,
+      source: { kind: 'object' as const, id: 'title' },
+      withinTrackOrder: 1,
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-unbound-prefix-object',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-unbound-prefix-object',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          compositions: {
+            ...initial.bundle.visual.compositions,
+            root: { ...initial.bundle.visual.compositions.root!, width: 1920, height: 1080 },
+          },
+          universalTimeline: {
+            ...initial.bundle.visual.universalTimeline!,
+            items: [...initial.bundle.visual.universalTimeline!.items, peer],
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    expect(before.bundle.visual.pluginData['joy.clipObjects']).toBeUndefined();
+
+    const prepared = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const saved = store.readHead(projectId)!;
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: peer.id,
+        compositionId: peer.compositionId,
+        trackId: peer.trackId,
+        startUs: peer.startUs,
+        durationUs: peer.durationUs,
+        source: peer.source,
+      }),
+    );
+    expect(saved.bundle.visual.universalTimeline?.items).not.toContainEqual(
+      expect.objectContaining({ id: `${prepared.value.operation.newClipId}:object:title` }),
+    );
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({ id: 'movie', startUs: 2_000_000, durationUs: 1_000_000 }),
+    );
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: prepared.value.operation.newClipId,
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+      }),
+    );
+    expect(saved.revision).not.toBe(seeded.resultingRevision);
+  });
+
+  it('splits only the object item bound to the clip at the clip timing', async () => {
+    const initial = store.readHead(projectId)!;
+    const boundObject = {
+      id: 'movie:object:title',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      elementKind: 'text' as const,
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      source: { kind: 'object' as const, id: 'title' },
+      withinTrackOrder: 1,
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-bound-clip-object',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-bound-clip-object',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          compositions: {
+            ...initial.bundle.visual.compositions,
+            root: { ...initial.bundle.visual.compositions.root!, width: 1920, height: 1080 },
+          },
+          pluginData: {
+            ...initial.bundle.visual.pluginData,
+            'joy.clipObjects': { movie: 'title' },
+          },
+          universalTimeline: {
+            ...initial.bundle.visual.universalTimeline!,
+            items: [...initial.bundle.visual.universalTimeline!.items, boundObject],
+          },
+        },
+      },
+    });
+
+    const prepared = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const items = store.readHead(projectId)!.bundle.visual.universalTimeline!.items;
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        id: boundObject.id,
+        source: boundObject.source,
+        startUs: 2_000_000,
+        durationUs: 1_000_000,
+      }),
+    );
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        id: `${prepared.value.operation.newClipId}:object:title`,
+        source: boundObject.source,
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+      }),
+    );
+  });
+
+  it('keeps existing same-track compositing order and inserts the split half after its source', async () => {
+    const initial = store.readHead(projectId)!;
+    const peer = {
+      id: 'layer-title',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      elementKind: 'text' as const,
+      startUs: 0,
+      durationUs: 10_000_000,
+      source: { kind: 'object' as const, id: 'title' },
+      withinTrackOrder: 1,
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-overlapping-layer-order',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-overlapping-layer-order',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          compositions: {
+            ...initial.bundle.visual.compositions,
+            root: { ...initial.bundle.visual.compositions.root!, width: 1920, height: 1080 },
+          },
+          universalTimeline: {
+            ...initial.bundle.visual.universalTimeline!,
+            items: [...initial.bundle.visual.universalTimeline!.items, peer],
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const beforeItems = before.bundle.visual
+      .universalTimeline!.items.filter(
+        (item) => item.compositionId === 'root' && item.trackId === 'movie-track',
+      )
+      .sort((left, right) => left.withinTrackOrder - right.withinTrackOrder);
+    expect(beforeItems.map((item) => item.id)).toEqual(['movie', 'layer-title']);
+
+    const prepared = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const afterItems = store
+      .readHead(projectId)!
+      .bundle.visual.universalTimeline!.items.filter(
+        (item) => item.compositionId === 'root' && item.trackId === 'movie-track',
+      )
+      .sort((left, right) => left.withinTrackOrder - right.withinTrackOrder);
+    expect(afterItems.map((item) => item.id)).toEqual([
+      'movie',
+      prepared.value.operation.newClipId,
+      'layer-title',
+    ]);
+    expect(afterItems.map((item) => item.withinTrackOrder)).toEqual([0, 1, 2]);
+  });
+
   it('prepares a source-continuous visual split and replays or undoes the exact mirrored edit', async () => {
     const initial = store.readHead(projectId)!;
     const timelineRoot = initial.bundle.timeline.compositions.root!;

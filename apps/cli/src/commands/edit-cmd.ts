@@ -908,11 +908,19 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       'The deterministic split clip ID already exists in the render project.',
       2,
     );
+  const boundObjectId = clipObjects[operation.clipId];
+  const boundObjectItemId =
+    boundObjectId === undefined ? undefined : `${operation.clipId}:object:${boundObjectId}`;
   const sourceItems = normalized.items.filter(
     (item) =>
       item.compositionId === operation.compositionId &&
       item.trackId === operation.trackId &&
-      (item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`)),
+      (item.id === operation.clipId ||
+        (item.id === boundObjectItemId &&
+          item.startUs === source.startUs &&
+          item.durationUs === source.durationUs &&
+          (item.source.kind === 'object' || item.source.kind === 'controller') &&
+          item.source.id === boundObjectId)),
   );
   const sourceClipItems = sourceItems.filter(
     (item) =>
@@ -926,6 +934,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       'The source clip does not have one exact render-project timeline binding.',
       2,
     );
+  const sourceItemIds = new Set(sourceItems.map((item) => item.id));
 
   const command: SpikeCommand = {
     type: 'timeline.splitClip',
@@ -962,29 +971,18 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     ...(item.id === operation.clipId ? { sourceInUs: clip.sourceInUs } : {}),
   });
   let items = normalized.items.flatMap((item) => {
-    const isSourceItem =
-      item.compositionId === operation.compositionId &&
-      item.trackId === operation.trackId &&
-      (item.id === operation.clipId || item.id.startsWith(`${operation.clipId}:object:`));
-    if (!isSourceItem) return [item];
+    if (!sourceItemIds.has(item.id)) return [item];
     const suffix = item.id.slice(operation.clipId.length);
     return [
       updateItem(item, firstAfter),
       updateItem(item, secondAfter, `${operation.newClipId}${suffix}`),
     ];
   });
-  const targetItems = items
-    .filter(
-      (item) =>
-        item.compositionId === operation.compositionId && item.trackId === operation.trackId,
-    )
-    .sort(
-      (left, right) =>
-        left.startUs - right.startUs ||
-        left.withinTrackOrder - right.withinTrackOrder ||
-        left.id.localeCompare(right.id),
-    );
-  const order = new Map(targetItems.map((item, index) => [item.id, index]));
+  const order = new Map<string, number>();
+  for (const item of items) {
+    if (item.compositionId === operation.compositionId && item.trackId === operation.trackId)
+      order.set(item.id, order.size);
+  }
   items = items.map((item) => {
     const withinTrackOrder = order.get(item.id);
     return withinTrackOrder === undefined ? item : { ...item, withinTrackOrder };
