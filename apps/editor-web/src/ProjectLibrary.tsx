@@ -8,6 +8,7 @@ import {
   type ProjectCatalogEntry,
 } from './project-catalog.js';
 import { usePopupManager } from './popup-manager.js';
+import { promptDialog } from './app-dialogs.js';
 import { POPUP_IDS } from './popup-ids.js';
 import {
   loadEditorUiPreferences,
@@ -54,6 +55,7 @@ type DialogState =
 export function ProjectLibrary({
   storage,
   onOpen,
+  onOpenSaved,
   onCreate,
   onRename,
   onDuplicate,
@@ -63,6 +65,7 @@ export function ProjectLibrary({
 }: {
   readonly storage: BrowserKeyValueStore;
   readonly onOpen: (entry: ProjectCatalogEntry) => void;
+  readonly onOpenSaved?: (projectId: string, signal: AbortSignal) => Promise<void>;
   readonly onCreate: (title: string, spec: NewProjectSpec) => void;
   readonly onRename: (
     entry: ProjectCatalogEntry,
@@ -79,6 +82,9 @@ export function ProjectLibrary({
   const [, setTick] = useState(0);
   const [draftTitle, setDraftTitle] = useState('');
   const [creating, setCreating] = useState(false);
+  const [openingSaved, setOpeningSaved] = useState(false);
+  const openSavedRequest = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => openSavedRequest.current?.abort(), []);
   const [createError, setCreateError] = useState<string | undefined>(undefined);
   const [formatId, setFormatId] = useState<NewProjectFormatId>(DEFAULT_NEW_PROJECT_FORMAT_ID);
   const [customWidth, setCustomWidth] = useState(String(CUSTOM_DEFAULT_CANVAS.width));
@@ -132,6 +138,32 @@ export function ProjectLibrary({
       projectLibrary: { view, sort },
     });
   }, [sort, storage, view]);
+
+  async function chooseSavedProject(): Promise<void> {
+    if (onOpenSaved === undefined || openSavedRequest.current !== undefined) return;
+    const controller = new AbortController();
+    openSavedRequest.current = controller;
+    setOpeningSaved(true);
+    setNotice(undefined);
+    try {
+      const projectId = await promptDialog({
+        title: 'Open saved project',
+        message: 'Project ID',
+        confirmLabel: 'Open',
+      });
+      if (projectId !== null && !controller.signal.aborted)
+        await onOpenSaved(projectId.trim(), controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setNotice({
+          kind: 'error',
+          text: error instanceof Error ? error.message : 'The saved project could not be opened.',
+        });
+    } finally {
+      openSavedRequest.current = undefined;
+      if (!controller.signal.aborted) setOpeningSaved(false);
+    }
+  }
 
   const closeMenu = useCallback(
     (restoreFocus: boolean) => {
@@ -560,6 +592,21 @@ export function ProjectLibrary({
                 >
                   <PlusIcon />
                   <span>New project</span>
+                </button>
+              </li>
+            )}
+            {!showTrash && onOpenSaved !== undefined && (
+              <li>
+                <button
+                  type="button"
+                  className="project-library-new-tile"
+                  disabled={openingSaved}
+                  onClick={() => {
+                    void chooseSavedProject();
+                  }}
+                >
+                  <FolderIcon />
+                  <span>Open saved project</span>
                 </button>
               </li>
             )}

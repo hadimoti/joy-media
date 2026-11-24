@@ -1058,6 +1058,50 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     [storage],
   );
 
+  const openSavedNativeProject = useCallback(
+    async (projectId: string, signal: AbortSignal) => {
+      const bridge = window.joyDesktop;
+      if (!bridge?.channels?.includes('desktop.media.project.head.get'))
+        throw new Error('Saved local projects are unavailable.');
+      const native = await import('./project-head-client.js');
+      signal.throwIfAborted();
+      writer.assertActive();
+      if (!native.isProjectHeadProjectId(projectId))
+        throw new Error('Enter a valid saved project ID.');
+      const previous = getCatalogProject(storage, projectId);
+      if (previous?.trashedAt !== undefined)
+        throw new Error('Restore this project from Trash before opening it.');
+      if (previous !== undefined) {
+        openProject(previous);
+        return;
+      }
+      const client = new native.ProjectHeadClient({
+        transport: native.createDesktopProjectHeadTransport(bridge),
+        store: new native.IndexedDbPendingProjectHeadStore(),
+      });
+      const head = await client.get(projectId);
+      signal.throwIfAborted();
+      writer.assertActive();
+      if (head.kind !== 'found')
+        throw new Error('No saved project matches this ID in the current Desktop profile.');
+      const { timeline, visual } = head.bundle;
+      const entry: ProjectCatalogEntry = {
+        id: projectId,
+        title: visual.title,
+        createdAt: visual.createdAt,
+        updatedAt: visual.updatedAt,
+        timelineProjectId: timeline.id,
+        visualProjectId: visual.id,
+      };
+      const adoption = await import('./native-editor-draft-adoption.js');
+      signal.throwIfAborted();
+      writer.assertActive();
+      adoption.adoptNativeEditorSessionDraft(storage, entry, head.bundle, writer);
+      openProject(entry);
+    },
+    [openProject, storage, writer],
+  );
+
   const importProjectFromFile = useCallback(
     async (file: File) => {
       try {
@@ -1327,6 +1371,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       <ProjectLibrary
         storage={storage}
         onOpen={openProject}
+        {...(createDesktopProjectLifecycle === undefined
+          ? {}
+          : { onOpenSaved: openSavedNativeProject })}
         onCreate={createProject}
         onRename={renameProject}
         onDuplicate={duplicateProject}

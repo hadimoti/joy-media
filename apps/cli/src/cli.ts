@@ -29,6 +29,7 @@ import { handleRenderEncodeCommand } from './commands/render-encode.js';
 
 export interface CliFlags {
   replace?: boolean | undefined;
+  native?: boolean | undefined;
   idempotencyKey?: string | undefined;
   project: string | undefined;
   apply: boolean;
@@ -81,6 +82,7 @@ export const CLI_OPTIONS = {
   project: { type: 'string', short: 'p' },
   apply: { type: 'boolean' },
   replace: { type: 'boolean' },
+  native: { type: 'boolean' },
   'idempotency-key': { type: 'string' },
   name: { type: 'string', short: 'n' },
   provider: { type: 'string' },
@@ -172,6 +174,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],
+      ['--native', 'Create a saved project for the Desktop editor'],
       ['--output, -o <file.json>', 'Export destination'],
       [
         '--sqlite-path <path>',
@@ -418,6 +421,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     project: str('project'),
     apply: v.apply === true,
     replace: v.replace === true,
+    native: v.native === true,
     idempotencyKey: str('idempotency-key'),
     name: str('name'),
     provider: str('provider'),

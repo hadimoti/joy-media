@@ -1,11 +1,17 @@
 /* global console */
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
   readSavedProjectHead,
+  SqliteProjectHeadStore,
 } from '@joy-media/project-persistence/desktop';
-import type { JoyProjectV1 } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES } from '../utils/flags.js';
 import {
@@ -180,6 +186,7 @@ function runCreate(args: string[], flags: CliFlags, json: boolean): number {
     );
   }
   const title = named ?? positional ?? 'Untitled Project';
+  if (flags.native === true) return runCreateNative(title, flags, json);
 
   const project = createDefaultProject(title, {
     width: flags.width,
@@ -207,6 +214,59 @@ function runCreate(args: string[], flags: CliFlags, json: boolean): number {
     `Created project: ${c(project.title, 'bold')} (${c(project.id, 'cyan')}) at revision ${rev}.`,
   );
   return 0;
+}
+
+function runCreateNative(title: string, flags: CliFlags, json: boolean): number {
+  const projectId = randomUUID();
+  const width = flags.width ?? 1920;
+  const height = flags.height ?? 1080;
+  const fps = flags.fps ?? 30;
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId,
+    title,
+    now: new Date().toISOString(),
+    width,
+    height,
+    fps,
+    exportPreset: 'custom',
+  });
+  const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath());
+  const store = new SqliteProjectHeadStore(databasePath);
+  try {
+    const { resultingRevision: revision } = store.commit({
+      projectId,
+      requestKey: projectId,
+      expectedRevision: null,
+      policyDigest: 'cli-native-project-create-v1',
+      operationDigest: 'project.create-native',
+      bundle: { timeline, visual, lookInstances: emptyLookInstancesDocument(projectId) },
+    });
+    const tracks = timeline.compositions[timeline.rootCompositionId]?.tracks.map(
+      ({ id, name, family }) => ({ id, name, family }),
+    );
+    if (json)
+      emitJson({
+        version: 1,
+        kind: 'project-created',
+        projectId,
+        title,
+        revision,
+        width,
+        height,
+        fps,
+        tracks,
+      });
+    else {
+      logSuccess(`Created saved project ${title} (${projectId}).`);
+      logStep(
+        'Desktop',
+        'Choose Open saved project in the Projects Library and enter the project ID.',
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
 }
 
 /** `<projectId|file.json>` as a positional or, since `-p/--project` is global, as that flag. */

@@ -2,7 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  readSavedProjectHead,
+  SqliteProjectHeadStore,
+} from '@joy-media/project-persistence/desktop';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
@@ -46,6 +49,52 @@ describe('project open', () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(profile, { recursive: true, force: true });
+  });
+
+  it('creates a Desktop-compatible project with an opaque revision and its editable track IDs', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    expect(
+      await runCli([
+        'project',
+        'create',
+        'سلام JOY',
+        '--native',
+        '--width',
+        '640',
+        '--height',
+        '360',
+        '--fps',
+        '30',
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(output).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(String(output.mock.calls[0]?.[0])) as {
+      projectId: string;
+      revision: string;
+    };
+    expect(saved).toMatchObject({
+      version: 1,
+      kind: 'project-created',
+      title: 'سلام JOY',
+      width: 640,
+      height: 360,
+      projectId: expect.any(String),
+      revision: expect.stringMatching(/^revision-/),
+      tracks: [
+        { id: 'track-0', family: 'visual' },
+        { id: 'track-1', family: 'audio' },
+      ],
+    });
+    const head = readSavedProjectHead(databasePath, saved.projectId);
+    expect(head).toMatchObject({
+      revision: saved.revision,
+      bundle: {
+        timeline: { id: saved.projectId, compositions: { root: { width: 640, height: 360 } } },
+        visual: { id: saved.projectId, title: 'سلام JOY' },
+        lookInstances: { id: saved.projectId, instances: {} },
+      },
+    });
   });
 
   it('returns a bounded versioned summary and the exact native revision', async () => {

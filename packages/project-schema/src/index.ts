@@ -375,3 +375,5 @@ export {
   getRuleDefinition,
   formatDurationUs,
 } from './semantic-intelligence.js';
+
+export { createEmptyEditorProject } from './editor-project-factory.js';
