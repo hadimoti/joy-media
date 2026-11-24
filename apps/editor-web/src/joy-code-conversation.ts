@@ -104,17 +104,29 @@ export function saveJoyCodeConversation(
   conversation: JoyCodeConversation,
 ): void {
   const normalized = normalizeConversation(conversation);
-  // The readable v1 record is authoritative for this single-active-session UI.
-  // Do not advance the mirror unless that durable write succeeds.
+  // The readable v1 record remains the only browser-local write. A v2 mirror
+  // shares localStorage quota across projects and waits for a native session
+  // adapter before it can become durable.
   storage.setItem(joyCodeConversationKey(projectId), JSON.stringify(normalized));
+}
 
-  const v2Raw = storage.getItem(joyCodeSessionStoreKey(projectId));
-  const existing = v2Raw === null ? undefined : parseSessionStore(v2Raw, projectId);
-  // Unknown or damaged v2 data is recoverable user data. Never replace it.
-  if (v2Raw === null || existing !== undefined) {
+/**
+ * Produce a bounded v2 record for a future native session adapter. This is a
+ * read-only projection; normal browser saves must not persist it to localStorage.
+ */
+export function projectJoyCodeSessionStore(
+  storage: JoyCodeHistoryStorage,
+  projectId: string,
+  conversation: JoyCodeConversation,
+): string | undefined {
+  try {
+    const normalized = normalizeConversation(conversation);
+    const v2Raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+    const existing = v2Raw === null ? undefined : parseSessionStore(v2Raw, projectId);
+    // Unknown or damaged v2 data is recoverable user data. Never project over it.
+    if (v2Raw !== null && existing === undefined) return undefined;
     const sessions = existing?.sessions ?? legacySessions(storage, projectId, normalized);
-    const currentSessionId =
-      existing?.activeSessionId ?? deterministicSessionId(projectId, normalized.id);
+    const currentSessionId = existing?.activeSessionId ?? deterministicSessionId(normalized.id);
     const target = sessions.find((session) => session.id === currentSessionId);
     const session: JoyCodeSession = {
       id: currentSessionId,
@@ -124,17 +136,16 @@ export function saveJoyCodeConversation(
       conversation: normalized,
     };
     const nextSessions = [session, ...sessions.filter((item) => item.id !== currentSessionId)];
-    try {
-      const bounded = boundSessionStore({
-        version: 2,
-        projectId,
-        activeSessionId: currentSessionId,
-        sessions: nextSessions,
-      });
-      storage.setItem(joyCodeSessionStoreKey(projectId), JSON.stringify(bounded));
-    } catch {
-      // The v1 conversation is durable; the v2 mirror can retry on a later save.
-    }
+    const bounded = boundSessionStore({
+      version: 2,
+      projectId,
+      activeSessionId: currentSessionId,
+      sessions: nextSessions,
+    });
+    return JSON.stringify(bounded);
+  } catch {
+    // Projection is optional and must not affect authoritative v1 storage.
+    return undefined;
   }
 }
 
@@ -144,7 +155,12 @@ export function removeJoyCodeSessionStore(
   projectId: string,
 ): void {
   const key = joyCodeSessionStoreKey(projectId);
-  const raw = storage.getItem(key);
+  let raw: string | null;
+  try {
+    raw = storage.getItem(key);
+  } catch {
+    return;
+  }
   if (raw === null) return;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -182,7 +198,7 @@ function legacySessions(
       updatedAt: thread.updatedAt,
     });
     byId.set(thread.id, {
-      id: deterministicSessionId(projectId, thread.id),
+      id: deterministicSessionId(thread.id),
       legacyThreadId: thread.id,
       createdAt: thread.createdAt,
       updatedAt: thread.updatedAt,
@@ -191,7 +207,7 @@ function legacySessions(
   }
   // The current v1 conversation wins over a legacy thread with the same id.
   byId.set(activeConversation.id, {
-    id: deterministicSessionId(projectId, activeConversation.id),
+    id: deterministicSessionId(activeConversation.id),
     legacyThreadId: activeConversation.id,
     createdAt: activeConversation.updatedAt,
     updatedAt: activeConversation.updatedAt,
@@ -200,23 +216,22 @@ function legacySessions(
   return [...byId.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-function deterministicSessionId(projectId: string, threadId: string): string {
-  // FNV-1a over the scope and legacy identity gives repeatable, project-specific IDs.
-  const source = `${projectId}\u0000${threadId}`;
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < source.length; index += 1) {
-    hash ^= source.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return `session-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+function deterministicSessionId(threadId: string): string {
+  // The containing storage key already scopes the ID to a project. Retaining
+  // the exact bounded thread ID is deterministic and cannot hash-collide.
+  return threadId;
 }
 
 function readSessionStore(
   storage: JoyCodeHistoryStorage,
   projectId: string,
 ): JoyCodeSessionStore | undefined {
-  const raw = storage.getItem(joyCodeSessionStoreKey(projectId));
-  return raw === null ? undefined : parseSessionStore(raw, projectId);
+  try {
+    const raw = storage.getItem(joyCodeSessionStoreKey(projectId));
+    return raw === null ? undefined : parseSessionStore(raw, projectId);
+  } catch {
+    return undefined;
+  }
 }
 
 function parseSessionStore(raw: string, projectId: string): JoyCodeSessionStore | undefined {
@@ -234,7 +249,11 @@ function parseSessionStore(raw: string, projectId: string): JoyCodeSessionStore 
     )
       return undefined;
     const store = candidate as JoyCodeSessionStore;
-    if (!store.sessions.some((session) => session.id === store.activeSessionId)) return undefined;
+    if (
+      !store.sessions.some((session) => session.id === store.activeSessionId) ||
+      new Set(store.sessions.map((session) => session.id)).size !== store.sessions.length
+    )
+      return undefined;
     if (JSON.stringify(store).length * 2 > MAX_SESSION_STORE_BYTES) return undefined;
     return store;
   } catch {

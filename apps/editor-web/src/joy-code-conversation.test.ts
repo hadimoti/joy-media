@@ -4,6 +4,7 @@ import {
   createJoyCodeConversation,
   joyCodeConversationKey,
   loadJoyCodeConversation,
+  projectJoyCodeSessionStore,
   removeJoyCodeSessionStore,
   saveJoyCodeConversation,
   setJoyCodeConversationEntityReferences,
@@ -143,21 +144,20 @@ describe('Joy Code project conversation', () => {
     expect(storage.getItem(joyCodeConversationKey(projectId))).toBeNull();
   });
 
-  it('migrates the valid v1 conversation to a deterministic project session and reopens it', () => {
+  it('projects the valid v1 conversation to a deterministic v2 session without persisting it', () => {
     const storage = memoryStorage();
     const legacy = createJoyCodeConversation('v1-thread-id', '2026-11-15T10:00:00.000Z');
     saveJoyCodeConversation(storage, 'project-a', legacy);
 
-    const firstLoad = loadJoyCodeConversation(storage, 'project-a');
-    const persistedV2 = storage.getItem('joy-media.joy-code-sessions.v2:project-a');
+    const projection = projectJoyCodeSessionStore(storage, 'project-a', legacy);
     const afterRestart = loadJoyCodeConversation(storage, 'project-a');
 
-    expect(firstLoad).toEqual(legacy);
     expect(afterRestart).toEqual(legacy);
-    expect(persistedV2).not.toBeNull();
-    expect(JSON.parse(persistedV2!).activeSessionId).toMatch(/^session-[0-9a-f]{8}$/);
-    expect(JSON.parse(persistedV2!).sessions).toHaveLength(1);
+    expect(projection).not.toBeUndefined();
+    expect(JSON.parse(projection!).activeSessionId).toBe('v1-thread-id');
+    expect(JSON.parse(projection!).sessions).toHaveLength(1);
     expect(storage.getItem(joyCodeConversationKey('project-a'))).not.toBeNull();
+    expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).toBeNull();
   });
 
   it('does not overwrite a future session schema or cross project scope', () => {
@@ -190,33 +190,31 @@ describe('Joy Code project conversation', () => {
     expect(loadJoyCodeConversation(storage, 'project-a')).toBeUndefined();
   });
 
-  it('reloads the newest v1 conversation when the v2 mirror write is denied', () => {
-    const projectId = 'project-a';
-    const initial = createJoyCodeConversation('thread-a', '2026-11-15T10:00:00.000Z');
+  it('normal saves across projects write only the v1 authoritative records', () => {
     const entries = new Map<string, string>();
+    const writes: string[] = [];
     const storage = {
       getItem: (key: string) => entries.get(key) ?? null,
       setItem: (key: string, value: string) => {
-        if (key.startsWith('joy-media.joy-code-sessions.v2:')) {
-          if (!entries.has(key)) entries.set(key, value);
-          else throw new Error('quota exceeded');
-        } else entries.set(key, value);
+        writes.push(key);
+        entries.set(key, value);
       },
     };
-    saveJoyCodeConversation(storage, projectId, initial);
-    const v2Before = entries.get('joy-media.joy-code-sessions.v2:project-a');
-    const updated = addJoyCodeConversationMessage(initial, {
-      id: 'message-new',
-      role: 'user',
-      body: 'Keep this edit',
-      // Same timestamp demonstrates that load does not infer mirror freshness.
-      createdAt: initial.updatedAt,
-    });
+    const projectA = createJoyCodeConversation('thread-a', '2026-11-15T10:00:00.000Z');
+    const projectB = createJoyCodeConversation('thread-b', '2026-11-15T10:00:00.000Z');
 
-    saveJoyCodeConversation(storage, projectId, updated);
+    saveJoyCodeConversation(storage, 'project-a', projectA);
+    saveJoyCodeConversation(storage, 'project-b', projectB);
 
-    expect(entries.get('joy-media.joy-code-sessions.v2:project-a')).toBe(v2Before);
-    expect(loadJoyCodeConversation(storage, projectId)).toEqual(updated);
+    expect(writes).toEqual([
+      joyCodeConversationKey('project-a'),
+      joyCodeConversationKey('project-b'),
+    ]);
+    expect(loadJoyCodeConversation(storage, 'project-a')).toEqual(projectA);
+    expect(loadJoyCodeConversation(storage, 'project-b')).toEqual(projectB);
+    expect(
+      [...entries.keys()].some((key) => key.startsWith('joy-media.joy-code-sessions.v2:')),
+    ).toBe(false);
   });
 
   it('does not write migration data from the load path or update v2 when the v1 write fails', () => {
@@ -250,7 +248,7 @@ describe('Joy Code project conversation', () => {
     expect(entries.get('joy-media.joy-code-sessions.v2:project-a')).toBe(v2);
   });
 
-  it('migrates legacy threads once, retaining their IDs and deduplicating the active thread', () => {
+  it('projects legacy threads with exact IDs and deduplicates the active thread', () => {
     const projectId = 'project-a';
     const legacy = [
       {
@@ -278,9 +276,8 @@ describe('Joy Code project conversation', () => {
 
     const loaded = loadJoyCodeConversation(storage, projectId);
     expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).toBeNull();
-    saveJoyCodeConversation(storage, projectId, loaded!);
-    const migrated = JSON.parse(storage.getItem('joy-media.joy-code-sessions.v2:project-a')!);
-    loadJoyCodeConversation(storage, projectId);
+    const projection = projectJoyCodeSessionStore(storage, projectId, loaded!);
+    const migrated = JSON.parse(projection!);
 
     expect(migrated.sessions).toHaveLength(2);
     expect(
@@ -292,6 +289,91 @@ describe('Joy Code project conversation', () => {
       ).conversation.updatedAt,
     ).toBe(active.updatedAt);
     expect(storage.getItem(joyCodeHistoryKey(projectId))).toBe(JSON.stringify(legacy));
+    expect(storage.getItem('joy-media.joy-code-sessions.v2:project-a')).toBeNull();
+  });
+
+  it('does not collide for legacy thread IDs that collided under FNV-32', () => {
+    const projectId = 'project-a';
+    const collisionIds = ['thread-1i16rpz', 'thread-1r33qxu'] as const;
+    const legacy = collisionIds.map((id, index) => ({
+      id,
+      title: id,
+      createdAt: `2026-11-${14 - index}T10:00:00.000Z`,
+      updatedAt: `2026-11-${14 - index}T11:00:00.000Z`,
+      status: 'draft',
+      messages: [],
+    }));
+    const active = createJoyCodeConversation(collisionIds[0], '2026-11-15T10:00:00.000Z');
+    const storage = memoryStorage({ [joyCodeHistoryKey(projectId)]: JSON.stringify(legacy) });
+
+    const projected = JSON.parse(projectJoyCodeSessionStore(storage, projectId, active)!);
+
+    expect(projected.sessions.map((session: { id: string }) => session.id)).toEqual(collisionIds);
+    expect(new Set(projected.sessions.map((session: { id: string }) => session.id)).size).toBe(2);
+  });
+
+  it('rejects duplicate v2 session IDs and falls back to the legacy thread', () => {
+    const projectId = 'project-a';
+    const legacy = [
+      {
+        id: 'legacy-fallback',
+        title: 'Fallback',
+        createdAt: '2026-11-14T10:00:00.000Z',
+        updatedAt: '2026-11-14T11:00:00.000Z',
+        status: 'completed',
+        messages: [],
+      },
+    ];
+    const conversation = createJoyCodeConversation('same', '2026-11-15T10:00:00.000Z');
+    const duplicateStore = {
+      version: 2,
+      projectId,
+      activeSessionId: 'same',
+      sessions: [
+        {
+          id: 'same',
+          createdAt: conversation.updatedAt,
+          updatedAt: conversation.updatedAt,
+          conversation,
+        },
+        {
+          id: 'same',
+          createdAt: conversation.updatedAt,
+          updatedAt: conversation.updatedAt,
+          conversation,
+        },
+      ],
+    };
+    const storage = memoryStorage({
+      [joyCodeHistoryKey(projectId)]: JSON.stringify(legacy),
+      'joy-media.joy-code-sessions.v2:project-a': JSON.stringify(duplicateStore),
+    });
+
+    expect(loadJoyCodeConversation(storage, projectId)?.id).toBe('legacy-fallback');
+  });
+
+  it('isolates a failed v2 read and still loads the legacy thread', () => {
+    const projectId = 'project-a';
+    const legacy = [
+      {
+        id: 'legacy-after-read-error',
+        title: 'Fallback',
+        createdAt: '2026-11-14T10:00:00.000Z',
+        updatedAt: '2026-11-14T11:00:00.000Z',
+        status: 'completed',
+        messages: [],
+      },
+    ];
+    const storage = {
+      getItem: (key: string) => {
+        if (key === 'joy-media.joy-code-sessions.v2:project-a') throw new Error('storage denied');
+        if (key === joyCodeHistoryKey(projectId)) return JSON.stringify(legacy);
+        return null;
+      },
+      setItem: () => undefined,
+    };
+
+    expect(loadJoyCodeConversation(storage, projectId)?.id).toBe('legacy-after-read-error');
   });
 
   it('bounds the v2 session store by entries and bytes', () => {
@@ -305,8 +387,7 @@ describe('Joy Code project conversation', () => {
         createdAt: '2026-11-15T10:00:00.000Z',
       });
     }
-    saveJoyCodeConversation(storage, 'project-a', conversation);
-    const raw = storage.getItem('joy-media.joy-code-sessions.v2:project-a')!;
+    const raw = projectJoyCodeSessionStore(storage, 'project-a', conversation)!;
     const stored = JSON.parse(raw);
 
     expect(raw.length * 2).toBeLessThanOrEqual(512 * 1024);
