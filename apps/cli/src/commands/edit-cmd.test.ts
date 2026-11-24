@@ -208,6 +208,52 @@ function studioBundle(): ProjectDocumentBundle {
   };
 }
 
+function bundleWithRenamedRootMovieClip(
+  bundle: ProjectDocumentBundle,
+  clipId: string,
+): ProjectDocumentBundle {
+  const timelineRoot = bundle.timeline.compositions.root!;
+  const visualRoot = bundle.visual.compositions.root!;
+  const timeline = {
+    ...bundle.timeline,
+    compositions: {
+      ...bundle.timeline.compositions,
+      root: {
+        ...timelineRoot,
+        tracks: timelineRoot.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) => (clip.id === 'movie' ? { ...clip, id: clipId } : clip)),
+        })),
+      },
+    },
+  };
+  const visual = {
+    ...bundle.visual,
+    compositions: {
+      ...bundle.visual.compositions,
+      root: {
+        ...visualRoot,
+        width: 1920,
+        height: 1080,
+        tracks: visualRoot.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) => (clip.id === 'movie' ? { ...clip, id: clipId } : clip)),
+        })),
+      },
+    },
+    ...(bundle.visual.universalTimeline === undefined
+      ? {}
+      : {
+          universalTimeline: {
+            ...bundle.visual.universalTimeline,
+            items: bundle.visual.universalTimeline.items.map((item) =>
+              item.id === 'movie' && item.compositionId === 'root' ? { ...item, id: clipId } : item,
+            ),
+          },
+        }),
+  };
+  return { ...bundle, timeline, visual };
+}
 describe('native edit command', () => {
   let profile: string;
   let database: string;
@@ -944,6 +990,311 @@ describe('native edit command', () => {
     ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
     expect(store.readHead(projectId)).toEqual(before);
   });
+  it('prepares a native clip removal, mirrors metadata cleanup, rejects stale apply, then replays and undoes', async () => {
+    const initial = store.readHead(projectId)!;
+    const targetClipId = 'remove-target';
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const visual = {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
+      },
+      audio: {
+        clips: { 'remove-target': { gain: 0.7, pan: 0.1, mute: false, solo: false } },
+        buses: [],
+        effects: [],
+      },
+      clipColorGrades: {
+        'remove-target': {
+          version: 2 as const,
+          enabled: true,
+          lift: 0,
+          gamma: 1,
+          gain: 1,
+          saturation: 1,
+        },
+      },
+      pluginData: {
+        ...renamed.visual.pluginData,
+        ['joy.timelineElementKinds']: { 'remove-target': 'video' },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-removal-metadata',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-removal-metadata',
+      bundle: { ...renamed, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const prepare = () =>
+      invoke(['prepare', 'timeline.removeClip', '--clip', targetClipId, '--track', 'movie-track']);
+    const preview = await prepare();
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision,
+      operation: {
+        kind: 'timeline.removeClip',
+        compositionId: 'root',
+        trackId: 'movie-track',
+        clipId: targetClipId,
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const winner = store.commit({
+      projectId,
+      requestKey: 'remove-race-winner',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'remove-race-winner',
+      bundle: before.bundle,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    const current = store.readHead(projectId)!;
+    expect(current).toEqual({ ...before, revision: winner.resultingRevision });
+
+    const approved = await prepare();
+    expect(approved.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(approved.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const removed = store.readHead(projectId)!;
+    expect(removed.bundle.timeline.compositions.root?.tracks[0]?.clips).toEqual([]);
+    expect(
+      removed.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toEqual([]);
+    expect(removed.bundle.visual.universalTimeline?.items).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: targetClipId })]),
+    );
+    expect(removed.bundle.visual.audio?.clips).not.toHaveProperty(targetClipId);
+    expect(removed.bundle.visual.clipColorGrades).not.toHaveProperty(targetClipId);
+    expect(removed.bundle.visual.pluginData['joy.timelineElementKinds']).not.toHaveProperty(
+      targetClipId,
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...current,
+      revision: undone.value.receipt.resultingRevision,
+    });
+  });
+
+  it('refuses clip removal with audio effects or clip-owned objects without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const targetClipId = 'remove-target';
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const visual = {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
+      },
+      audio: {
+        clips: { 'remove-target': { gain: 1, pan: 0, mute: false, solo: false } },
+        buses: [],
+        effects: [{ id: 'movie-eq', targetId: targetClipId, effect: { kind: 'eq' } }],
+      },
+      pluginData: {
+        ...renamed.visual.pluginData,
+        ['joy.clipObjects']: { 'remove-target': 'title' },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-removal-dependency',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-removal-dependency',
+      bundle: { ...renamed, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.removeClip',
+        '--clip',
+        targetClipId,
+        '--track',
+        'movie-track',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+  it('refuses removal from a locked scoped track without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const targetClipId = 'remove-target';
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const timeline = {
+      ...renamed.timeline,
+      compositions: {
+        ...renamed.timeline.compositions,
+        root: {
+          ...renamed.timeline.compositions.root!,
+          tracks: renamed.timeline.compositions.root!.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    };
+    const visual = {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: {
+          ...renamed.visual.compositions.root!,
+          tracks: renamed.visual.compositions.root!.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-locked-removal',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-locked-removal',
+      bundle: { ...renamed, timeline, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.removeClip',
+        '--clip',
+        targetClipId,
+        '--track',
+        'movie-track',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+  it('ripples a scoped clip removal across timeline, render, and universal bindings', async () => {
+    const initial = store.readHead(projectId)!;
+    const targetClipId = 'remove-target';
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const timelineRoot = renamed.timeline.compositions.root!;
+    const visualRoot = renamed.visual.compositions.root!;
+    const source = timelineRoot.tracks.find((track) => track.id === 'movie-track')!.clips[0]!;
+    if (source.kind !== 'video') throw new Error('Expected ordinary asset clip fixture.');
+    const laterClip = {
+      ...source,
+      id: 'remove-after',
+      startUs: 5_000_000,
+      durationUs: 2_000_000,
+      sourceInUs: 6_000_000,
+      playbackRate: 2,
+    };
+    const timeline = {
+      ...renamed.timeline,
+      compositions: {
+        ...renamed.timeline.compositions,
+        root: {
+          ...timelineRoot,
+          tracks: timelineRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, clips: [...track.clips, laterClip] } : track,
+          ),
+        },
+      },
+    };
+    const visual = {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: {
+          ...visualRoot,
+          tracks: visualRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, clips: [...track.clips, laterClip] } : track,
+          ),
+        },
+      },
+      universalTimeline: {
+        ...renamed.visual.universalTimeline!,
+        items: [
+          ...renamed.visual.universalTimeline!.items,
+          {
+            id: laterClip.id,
+            compositionId: 'root',
+            trackId: 'movie-track',
+            elementKind: 'video' as const,
+            startUs: laterClip.startUs,
+            durationUs: laterClip.durationUs,
+            source: { kind: 'asset' as const, id: laterClip.assetId },
+            sourceInUs: laterClip.sourceInUs,
+            withinTrackOrder: 1,
+          },
+        ],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-ripple-removal',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-ripple-removal',
+      bundle: { ...renamed, timeline, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'timeline.removeClip',
+      '--clip',
+      targetClipId,
+      '--track',
+      'movie-track',
+      '--ripple',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value.operation).toMatchObject({ kind: 'timeline.removeClip', ripple: true });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(
+      after.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toEqual([
+      expect.objectContaining({
+        id: laterClip.id,
+        startUs: 2_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 6_000_000,
+        playbackRate: 2,
+      }),
+    ]);
+    expect(
+      after.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toEqual(
+      after.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    );
+    expect(after.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({ id: laterClip.id, startUs: 2_000_000, sourceInUs: 6_000_000 }),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
+  });
+
   it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {
     const text = 'می‌خواهم بروم';
     const preview = await invoke([

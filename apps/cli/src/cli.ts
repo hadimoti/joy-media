@@ -90,6 +90,7 @@ export interface CliFlags {
   json: boolean;
   system: boolean;
   'media-engine': boolean;
+  ripple?: boolean | undefined;
   /** `render`: render even when a used clip's file is missing (black and silent). */
   allowMissing?: boolean | undefined;
   slot?: string | undefined;
@@ -154,6 +155,7 @@ export const CLI_OPTIONS = {
   concurrency: { type: 'string', numeric: true },
   system: { type: 'boolean' },
   'media-engine': { type: 'boolean' },
+  ripple: { type: 'boolean' },
   'allow-missing': { type: 'boolean' },
   slot: { type: 'string' },
   'accept-public-endpoint': { type: 'boolean' },
@@ -456,6 +458,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a source-continuous asset split',
       ],
       [
+        'prepare timeline.removeClip --clip <id> --track <id> [--ripple]',
+        'Prepare a scoped clip removal',
+      ],
+      [
         'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
         'Prepare bounded title font size and/or solid color',
       ],
@@ -650,6 +656,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     json: v.json === true,
     system: v.system === true,
     'media-engine': v['media-engine'] === true,
+    ripple: v.ripple === true,
     allowMissing: v['allow-missing'] === true,
     slot: str('slot'),
     acceptPublicEndpoint: v['accept-public-endpoint'] === true,

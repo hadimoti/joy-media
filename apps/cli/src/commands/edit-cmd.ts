@@ -63,6 +63,14 @@ interface TimelineSplitOperation {
   readonly newClipId: string;
 }
 
+interface TimelineRemoveOperation {
+  readonly kind: 'timeline.removeClip';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly ripple: boolean;
+}
+
 interface TimelineTrimOperation {
   readonly kind: 'timeline.trimClip';
   readonly compositionId: string;
@@ -127,6 +135,7 @@ type EditOperation =
   | TextStyleOperation
   | TextInsertTemplateOperation
   | TimelineSplitOperation
+  | TimelineRemoveOperation
   | TimelineTrimOperation
   | TimelineMoveOperation
   | TimelineInsertAssetOperation
@@ -344,6 +353,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'timeline.splitClip') {
     return compileTimelineSplit(head, operation);
+  }
+
+  if (operation.kind === 'timeline.removeClip') {
+    return compileTimelineRemove(head, operation);
   }
 
   if (operation.kind === 'timeline.trimClip') {
@@ -739,6 +752,310 @@ function assertTimelineTrackEditable(
       'Unlock track "' + trackId + '" before editing it.',
       2,
     );
+}
+
+function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOperation) {
+  const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
+  const visualComposition = head.bundle.visual.compositions[operation.compositionId];
+  const timelineTrack = timelineComposition?.tracks.find((track) => track.id === operation.trackId);
+  const visualTrack = visualComposition?.tracks.find((track) => track.id === operation.trackId);
+  const source = timelineTrack?.clips.find((clip) => clip.id === operation.clipId);
+  const visualSource = visualTrack?.clips.find((clip) => clip.id === operation.clipId);
+  if (
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineTrack === undefined ||
+    visualTrack === undefined ||
+    source === undefined ||
+    visualSource === undefined
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_SCOPE_MISMATCH',
+      'The saved timeline and render project do not share the requested composition, track, and clip.',
+      2,
+    );
+  if (timelineTrack.locked === true || visualTrack.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+      2,
+    );
+  const timelineFamily = timelineTrack.family ?? 'visual';
+  const visualFamily = visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual');
+  if (
+    timelineFamily !== visualFamily ||
+    timelineTrack.enabled !== visualTrack.enabled ||
+    timelineTrack.order !== visualTrack.order ||
+    timelineComposition.width !== visualComposition.width ||
+    timelineComposition.height !== visualComposition.height ||
+    timelineComposition.durationUs !== visualComposition.durationUs
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_SCOPE_MISMATCH',
+      'The saved timeline and render project disagree about the target track or composition.',
+      2,
+    );
+  if (source.kind !== 'video' || visualSource.kind !== 'video')
+    throw new CommandFailure(
+      'EDIT_REMOVE_UNSUPPORTED',
+      'Only ordinary asset clips can be removed by this CLI operation.',
+      2,
+    );
+  const asset = head.bundle.visual.assets[source.assetId];
+  if (
+    asset === undefined ||
+    (timelineFamily === 'audio' ? asset.kind !== 'audio' : !['video', 'image'].includes(asset.kind))
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_MEDIA_MISMATCH',
+      'The source asset does not match the target timeline family.',
+      2,
+    );
+  if (
+    source.assetId !== visualSource.assetId ||
+    source.startUs !== visualSource.startUs ||
+    source.durationUs !== visualSource.durationUs ||
+    source.sourceInUs !== visualSource.sourceInUs ||
+    (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
+    (source.reversed === true) !== (visualSource.reversed === true) ||
+    JSON.stringify(source.timeRemap ?? null) !==
+      JSON.stringify(Reflect.get(visualSource as object, 'timeRemap') ?? null)
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_SCOPE_MISMATCH',
+      'The source clip has different timing in the saved timeline and render project.',
+      2,
+    );
+
+  const timelineMatches = Object.values(head.bundle.timeline.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.filter((clip) => clip.id === operation.clipId).map(() => 1),
+    ),
+  );
+  const visualMatches = Object.values(head.bundle.visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.filter((clip) => clip.id === operation.clipId).map(() => 1),
+    ),
+  );
+  const sharedClipId = timelineMatches.length > 1 || visualMatches.length > 1;
+
+  const visual = head.bundle.visual;
+  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
+  const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  const normalized = normalizeUniversalTimeline(visual).document;
+  const sourceItems = normalized.items.filter((item) => item.id === operation.clipId);
+  const item = sourceItems[0];
+  if (
+    sourceItems.length !== 1 ||
+    item?.compositionId !== operation.compositionId ||
+    item.trackId !== operation.trackId ||
+    item.startUs !== source.startUs ||
+    item.durationUs !== source.durationUs ||
+    item.source.kind !== 'asset' ||
+    item.source.id !== source.assetId ||
+    item.sourceInUs !== source.sourceInUs
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_SCOPE_MISMATCH',
+      'The target clip does not have one exact render-project timeline binding.',
+      2,
+    );
+  const hasAnimation = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) => animation.binding.ownerId === operation.clipId,
+  );
+  const hasTransition = (visual.transitions ?? []).some(
+    (transition) =>
+      transition.trackId === operation.trackId &&
+      (transition.leftClipId === operation.clipId || transition.rightClipId === operation.clipId),
+  );
+  const hasAudioEffect = (visual.audio?.effects ?? []).some(
+    (effect) => effect.targetId === operation.clipId,
+  );
+  const hasAttachedObject = Object.hasOwn(clipObjects, operation.clipId);
+  const hasAuxiliaryBinding = normalized.items.some(
+    (binding) =>
+      binding.compositionId === operation.compositionId &&
+      binding.trackId === operation.trackId &&
+      binding.id.startsWith(`${operation.clipId}:object:`),
+  );
+  const hasSharedMetadata =
+    Object.hasOwn(visual.audio?.clips ?? {}, operation.clipId) ||
+    Object.hasOwn(visual.clipColorGrades ?? {}, operation.clipId) ||
+    Object.hasOwn(elementKinds, operation.clipId) ||
+    hasAttachedObject;
+  if (
+    hasAnimation ||
+    hasTransition ||
+    hasAudioEffect ||
+    hasAttachedObject ||
+    hasAuxiliaryBinding ||
+    (sharedClipId && hasSharedMetadata)
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
+      'The clip has animation, transition, audio-effect, or shared-object references the CLI cannot remove safely.',
+      2,
+    );
+
+  const downstream = operation.ripple
+    ? timelineTrack.clips
+        .filter((clip) => clip.startUs >= source.startUs + source.durationUs)
+        .sort((left, right) => left.startUs - right.startUs)
+    : [];
+  const rippleStarts = new Map(
+    downstream.map((clip) => [clip.id, clip.startUs - source.durationUs]),
+  );
+  for (const clip of downstream) {
+    const visualClip = visualTrack.clips.find((candidate) => candidate.id === clip.id);
+    const bindings = normalized.items.filter(
+      (binding) =>
+        binding.id === clip.id &&
+        binding.compositionId === operation.compositionId &&
+        binding.trackId === operation.trackId,
+    );
+    const binding = bindings[0];
+    const hasTransition = (visual.transitions ?? []).some(
+      (transition) =>
+        transition.trackId === operation.trackId &&
+        (transition.leftClipId === clip.id || transition.rightClipId === clip.id),
+    );
+    if (
+      clip.kind !== 'video' ||
+      visualClip?.kind !== 'video' ||
+      visualClip.startUs !== clip.startUs ||
+      visualClip.durationUs !== clip.durationUs ||
+      visualClip.assetId !== clip.assetId ||
+      visualClip.sourceInUs !== clip.sourceInUs ||
+      (visualClip.playbackRate ?? 1) !== (clip.playbackRate ?? 1) ||
+      (visualClip.reversed === true) !== (clip.reversed === true) ||
+      JSON.stringify(Reflect.get(visualClip as object, 'timeRemap') ?? null) !==
+        JSON.stringify(clip.timeRemap ?? null) ||
+      bindings.length !== 1 ||
+      binding?.startUs !== clip.startUs ||
+      binding.durationUs !== clip.durationUs ||
+      binding.source.kind !== 'asset' ||
+      binding.source.id !== clip.assetId ||
+      binding.sourceInUs !== clip.sourceInUs ||
+      hasTransition
+    )
+      throw new CommandFailure(
+        'EDIT_REMOVE_SCOPE_MISMATCH',
+        'A ripple target has a different render or timeline binding, or a transition reference.',
+        2,
+      );
+  }
+
+  const commands: SpikeCommand[] = [
+    {
+      type: 'timeline.removeClip',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: operation.clipId,
+      },
+    },
+    ...downstream.map((clip): SpikeCommand => ({
+      type: 'timeline.moveClip',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: clip.id,
+        newStartUs: rippleStarts.get(clip.id)!,
+      },
+    })),
+  ];
+  const timeline = applyEditTransaction(head, `Remove ${operation.clipId}`, commands);
+  const afterTrack = timeline.compositions[operation.compositionId]?.tracks.find(
+    (track) => track.id === operation.trackId,
+  );
+  if (
+    afterTrack?.clips.some((clip) => clip.id === operation.clipId) !== false ||
+    [...rippleStarts].some(
+      ([clipId, startUs]) =>
+        afterTrack?.clips.find((clip) => clip.id === clipId)?.startUs !== startUs,
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_REMOVE_COMMAND_MISMATCH',
+      'The shared timeline command did not remove and ripple the target clips.',
+      2,
+    );
+
+  const compositions = Object.fromEntries(
+    Object.entries(visual.compositions).map(([compositionId, composition]) => [
+      compositionId,
+      {
+        ...composition,
+        tracks: composition.tracks.map((track) =>
+          compositionId === operation.compositionId && track.id === operation.trackId
+            ? {
+                ...track,
+                clips: track.clips
+                  .filter((clip) => clip.id !== operation.clipId)
+                  .map((clip) => {
+                    const startUs = rippleStarts.get(clip.id);
+                    return startUs === undefined ? clip : { ...clip, startUs };
+                  }),
+              }
+            : track,
+        ),
+      },
+    ]),
+  );
+  const itemsWithoutTarget = normalized.items
+    .filter((binding) => binding.id !== operation.clipId)
+    .map((binding) => {
+      const startUs =
+        binding.compositionId === operation.compositionId && binding.trackId === operation.trackId
+          ? rippleStarts.get(binding.id)
+          : undefined;
+      return startUs === undefined ? binding : { ...binding, startUs };
+    });
+  const targetItems = itemsWithoutTarget
+    .filter(
+      (binding) =>
+        binding.compositionId === operation.compositionId && binding.trackId === operation.trackId,
+    )
+    .sort((left, right) => left.withinTrackOrder - right.withinTrackOrder);
+  const order = new Map(targetItems.map((binding, index) => [binding.id, index]));
+  const items = itemsWithoutTarget.map((binding) => {
+    const withinTrackOrder = order.get(binding.id);
+    return withinTrackOrder === undefined ? binding : { ...binding, withinTrackOrder };
+  });
+  const { [operation.clipId]: _removedElementKind, ...remainingElementKinds } = elementKinds;
+  const audio =
+    visual.audio === undefined
+      ? undefined
+      : {
+          ...visual.audio,
+          clips: Object.fromEntries(
+            Object.entries(visual.audio.clips).filter(([clipId]) => clipId !== operation.clipId),
+          ),
+        };
+  const clipColorGrades = visual.clipColorGrades;
+  const remainingColorGrades =
+    clipColorGrades === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(clipColorGrades).filter(([clipId]) => clipId !== operation.clipId),
+        );
+  return {
+    ...head.bundle,
+    timeline,
+    visual: {
+      ...visual,
+      compositions,
+      universalTimeline: { ...normalized, items },
+      pluginData: {
+        ...visual.pluginData,
+        ...(Object.hasOwn(visual.pluginData, 'joy.timelineElementKinds')
+          ? { ['joy.timelineElementKinds']: remainingElementKinds }
+          : {}),
+      },
+      ...(audio === undefined ? {} : { audio }),
+      ...(remainingColorGrades === undefined ? {} : { clipColorGrades: remainingColorGrades }),
+    },
+  };
 }
 
 function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperation) {
@@ -1665,6 +1982,19 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.splitClip --clip <clip-id> --track <track-id> --at <seconds> --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.removeClip') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      target !== undefined
+    )
+      return { kind, ...target, ripple: flags.ripple === true };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.trimClip') {
     const startUs = secondsToMicroseconds(flags.start);
     const endUs = secondsToMicroseconds(flags.end);
@@ -1767,7 +2097,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -1873,6 +2203,21 @@ function operationFromPlan(
       newClipId: value.newClipId,
     };
 
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'timeline.removeClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    typeof value.ripple === 'boolean'
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      ripple: value.ripple,
+    };
   if (
     Object.keys(value).length === 6 &&
     value.kind === 'timeline.trimClip' &&
