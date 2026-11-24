@@ -1061,7 +1061,7 @@ test.describe('desktop.file-project-package', () => {
   test('connects a saved workflow graph through the bundled CLI and exports it from Desktop', async () => {
     test.setTimeout(120_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-graph-'));
-    const title = 'Saved Graph CLI Fixture';
+    const title = 'SavedGraphCliFixture';
     const graph = {
       schemaVersion: 1,
       nodes: ['source', 'target'].map((id) => ({
@@ -1080,9 +1080,9 @@ test.describe('desktop.file-project-package', () => {
     try {
       app = await launchPackagedEditor(profile);
       let page = await openEditorPage(app);
-      await createHostProject(page, 'Synthetic Graph Package Source');
+      await createHostProject(page, 'SyntheticGraphPackageSource');
       const hostPackage = readPackage(
-        await exportEditableProject(app, page, profile, 'Synthetic Graph Package Source'),
+        await exportEditableProject(app, page, profile, 'SyntheticGraphPackageSource'),
       );
       const draft = join(profile, 'saved workflow.joyproject.json');
       writeFileSync(

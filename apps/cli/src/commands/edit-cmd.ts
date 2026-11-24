@@ -3275,6 +3275,8 @@ function operationFromPlan(
   if (value.kind === 'graph.edge.connect' && isRecord(value.edge)) {
     const { id, fromNodeId, fromPortId, toNodeId, toPortId } = value.edge;
     if (
+      Object.keys(value).length === 2 &&
+      Object.keys(value.edge).length === 5 &&
       id === `${requestKey}-edge-0` &&
       isSafeIdentifier(fromNodeId) &&
       isSafeIdentifier(fromPortId) &&

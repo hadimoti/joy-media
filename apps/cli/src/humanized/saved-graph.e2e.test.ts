@@ -105,6 +105,23 @@ describe('saved workflow graph through the real CLI', () => {
       expect(store.readHead(projectId)).toEqual(before);
       const plan = prepared.json<{ result: Record<string, unknown> }>().result;
       const planFile = sandbox.path('reviewed graph edge.json');
+      const operation = plan.operation as { edge: Record<string, unknown> };
+      for (const tampered of [
+        { ...operation, unrecognizedApproval: true },
+        { ...operation, edge: { ...operation.edge, unrecognizedEndpoint: 'third-node' } },
+      ]) {
+        writeFileSync(planFile, JSON.stringify({ ...plan, operation: tampered }));
+        const refused = await run([
+          'edit',
+          'apply',
+          planFile,
+          '--apply',
+          '--expected-revision',
+          before.revision,
+        ]);
+        expect(refused.json()).toMatchObject({ error: { code: 'EDIT_PLAN_INVALID' } });
+        expect(store.readHead(projectId)).toEqual(before);
+      }
       writeFileSync(planFile, JSON.stringify(plan));
       const denied = await run(['edit', 'apply', planFile, '--expected-revision', before.revision]);
       expect(denied.json()).toMatchObject({ error: { code: 'APPROVAL_REQUIRED' } });
