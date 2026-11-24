@@ -80,6 +80,17 @@ describe('JOY editor operation discovery descriptor', () => {
     );
   });
 
+  it('discovers the prepared native static positioning route', () => {
+    const descriptor = createJoyEditorOperationDescriptor();
+    expect(descriptor.nativeOnlyCli.find(({ id }) => id === 'transform.setProperty')).toMatchObject(
+      {
+        id: 'transform.setProperty',
+        description: expect.stringContaining('static position'),
+        preparedCli: { prepare: expect.stringContaining('edit prepare transform.setProperty') },
+      },
+    );
+  });
+
   it('reports timing units and source-backed title/timeline examples without inventing operations', () => {
     const descriptor = createJoyEditorOperationDescriptor();
     const trim = descriptor.operations.find((operation) => operation.id === 'timeline.trimClip');

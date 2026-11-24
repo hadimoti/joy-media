@@ -949,6 +949,247 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(before);
   });
 
+  it('positions a real inserted title through a reviewed edit with replay and exact Undo', async () => {
+    const insertion = await invoke([
+      'prepare',
+      'text.insertTemplate',
+      'clean-title',
+      'HELLO',
+      '--start',
+      '2',
+      '--duration',
+      '2',
+      '--preset',
+      'center',
+    ]);
+    expect(insertion.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(insertion.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const objectId = `text-clean-title-${insertion.value.requestKey}-0`;
+    const clipId = `clip-${objectId}`;
+    const head = store.readHead(projectId)!;
+    const trackId = head.bundle.timeline.compositions.root!.tracks.find((track) =>
+      track.clips.some((clip) => clip.id === clipId),
+    )!.id;
+    const original = head.bundle.visual.visualObjects[objectId]!;
+    const plan = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      objectId,
+      '--clip',
+      clipId,
+      '--track',
+      trackId,
+      '--property',
+      'x',
+      '--value',
+      '240',
+    ]);
+    expect(plan.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(head);
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]?.transform.x).toBe(240);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]).toEqual(original);
+  });
+
+  it('refuses static position when selected clip differs from canonical or shared object ownership', async () => {
+    const before = store.readHead(projectId)!;
+    const root = before.bundle.timeline.compositions.root!;
+    const movieTrack = root.tracks.find((track) => track.id === 'movie-track')!;
+    store.commit({
+      projectId,
+      requestKey: 'position-scope-fixture',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'position-scope-fixture',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...root,
+              tracks: root.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? {
+                      ...track,
+                      clips: [
+                        ...track.clips,
+                        {
+                          id: 'movie-b',
+                          kind: 'video' as const,
+                          assetId: 'movie-source',
+                          startUs: 5_000_000,
+                          durationUs: 1_000_000,
+                          sourceInUs: 0,
+                        },
+                      ],
+                    }
+                  : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            ['joy.clipObjects']: { movie: 'title' },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(projectId)!;
+    const wrongClip = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      'title',
+      '--clip',
+      'movie-b',
+      '--track',
+      'movie-track',
+      '--property',
+      'x',
+      '--value',
+      '240',
+    ]);
+    expect(wrongClip).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(seeded);
+    store.commit({
+      projectId,
+      requestKey: 'position-shared-owner',
+      expectedRevision: seeded.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'position-shared-owner',
+      bundle: {
+        ...seeded.bundle,
+        visual: {
+          ...seeded.bundle.visual,
+          pluginData: {
+            ...seeded.bundle.visual.pluginData,
+            ['joy.clipObjects']: { movie: 'title', 'movie-b': 'title' },
+          },
+        },
+      },
+    });
+    const shared = store.readHead(projectId)!;
+    const sharedOwner = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      'title',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--property',
+      'x',
+      '--value',
+      '240',
+    ]);
+    expect(sharedOwner).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(shared);
+    const conflicting = store.readHead(projectId)!;
+    const visual = conflicting.bundle.visual;
+    store.commit({
+      projectId,
+      requestKey: 'position-canonical-conflict',
+      expectedRevision: conflicting.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'position-canonical-conflict',
+      bundle: {
+        ...conflicting.bundle,
+        visual: {
+          ...visual,
+          visualObjects: {
+            ...visual.visualObjects,
+            'other-title': { ...visual.visualObjects.title!, id: 'other-title' },
+          },
+          pluginData: { ...visual.pluginData, ['joy.clipObjects']: { movie: 'title' } },
+          universalTimeline: {
+            ...visual.universalTimeline!,
+            items: visual.universalTimeline!.items.map((item) =>
+              item.id === 'movie'
+                ? { ...item, source: { kind: 'object' as const, id: 'other-title' } }
+                : item,
+            ),
+          },
+        },
+      },
+    });
+    const mismatchedAuthority = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'transform.setProperty',
+        '--object',
+        'title',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--property',
+        'x',
+        '--value',
+        '240',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(mismatchedAuthority);
+  });
+
+  it('refuses an unmapped alternate image controller even when it shares the selected asset', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const imageAsset = { ...visual.assets['movie-source']!, kind: 'image' as const };
+    store.commit({
+      projectId,
+      requestKey: 'alternate-image-controller',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'alternate-image-controller',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...visual,
+          assets: { ...visual.assets, 'movie-source': imageAsset },
+          visualObjects: {
+            ...visual.visualObjects,
+            alternateImage: {
+              id: 'alternateImage',
+              kind: 'image',
+              assetId: 'movie-source',
+              transform: { ...visual.visualObjects.title!.transform },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(projectId)!;
+    const result = await invoke([
+      'prepare',
+      'transform.setProperty',
+      '--object',
+      'alternateImage',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--property',
+      'x',
+      '--value',
+      '240',
+    ]);
+    expect(result).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)).toEqual(seeded);
+  });
+
   it('prepares and applies bounded clip color grade edits while preserving untouched grade channels', async () => {
     const initial = store.readHead(projectId)!;
     const renamed = bundleWithRenamedRootMovieClip(initial.bundle, 'grade-footage');

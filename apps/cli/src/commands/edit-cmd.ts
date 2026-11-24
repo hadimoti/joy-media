@@ -72,6 +72,15 @@ interface MotionSetKeyframeOperation {
   readonly value: number;
 }
 
+interface StaticPositionOperation {
+  readonly kind: 'transform.setProperty';
+  readonly objectId: string;
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly propertyId: 'x' | 'y';
+  readonly value: number;
+}
+
 interface TextContentOperation {
   readonly kind: 'text.setContent';
   readonly objectId: string;
@@ -234,6 +243,7 @@ interface TransitionAddOperation {
 
 type EditOperation =
   | ClipEffectOperation
+  | StaticPositionOperation
   | GraphConnectOperation
   | AudioMixOperation
   | MotionSetKeyframeOperation
@@ -490,6 +500,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         2,
       );
     }
+  }
+
+  if (operation.kind === 'transform.setProperty') {
+    return compileStaticPosition(head, operation);
   }
 
   if (operation.kind === 'motion.setKeyframe') {
@@ -1107,6 +1121,149 @@ function compileTitleInsertion(
     },
   };
   return { ...head.bundle, timeline, visual };
+}
+
+function compileStaticPosition(head: ProjectHead, operation: StaticPositionOperation) {
+  const visual = head.bundle.visual;
+  const timeline = head.bundle.timeline;
+  const rootId = timeline.rootCompositionId;
+  const object = visual.visualObjects[operation.objectId];
+  const composition = timeline.compositions[rootId];
+  const track = composition?.tracks.find((candidate) => candidate.id === operation.trackId);
+  const visualComposition = visual.compositions[rootId];
+  const visualTrack = visualComposition?.tracks.find(
+    (candidate) => candidate.id === operation.trackId,
+  );
+  const clipMatches = Object.values(timeline.compositions).flatMap((comp) =>
+    comp.tracks.flatMap((candidate) =>
+      candidate.clips
+        .filter((clip) => clip.id === operation.clipId)
+        .map((clip) => ({ comp, track: candidate, clip })),
+    ),
+  );
+  if (object === undefined)
+    throw new CommandFailure(
+      'EDIT_MOTION_TARGET_MISSING',
+      'The saved visual object is unavailable.',
+      2,
+    );
+  if (
+    visual.rootCompositionId !== rootId ||
+    composition === undefined ||
+    clipMatches.length !== 1 ||
+    clipMatches[0]?.comp.id !== rootId ||
+    clipMatches[0]?.track.id !== operation.trackId
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The object, clip, track, and saved roots do not identify one root layer.',
+      2,
+    );
+  if (
+    object.parentId !== undefined ||
+    object.kind === 'camera' ||
+    object.kind === 'null' ||
+    visualComposition?.activeCameraId !== undefined
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'Static positioning requires an unparented non-camera layer without an active camera.',
+      2,
+    );
+  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']) ?? {};
+  const objectBindings = Object.entries(clipObjects).filter(
+    ([, ownerId]) => ownerId === operation.objectId,
+  );
+  const requestedClipObject = clipObjects[operation.clipId];
+  const allItems = normalizeUniversalTimeline(visual).document.items;
+  const selectedItems = allItems.filter((item) => item.id === operation.clipId);
+  const ownerItems = allItems.filter(
+    (item) => item.source.kind === 'object' && item.source.id === operation.objectId,
+  );
+  const selectedClip = clipMatches[0]?.clip;
+  const selectedCanonicalConflict = selectedItems.some((item) => {
+    const exactObjectSource =
+      item.source.kind === 'object' && item.source.id === operation.objectId;
+    const exactStillAssetSource =
+      item.source.kind === 'asset' &&
+      selectedClip?.kind === 'video' &&
+      item.source.id === selectedClip.assetId &&
+      visual.assets[selectedClip.assetId]?.kind === 'image' &&
+      object.kind === 'image' &&
+      object.assetId === selectedClip.assetId &&
+      requestedClipObject === operation.objectId;
+    return (
+      item.compositionId !== rootId ||
+      item.trackId !== operation.trackId ||
+      (!exactObjectSource && !exactStillAssetSource)
+    );
+  });
+  const bindingConflict =
+    selectedItems.length > 1 ||
+    selectedCanonicalConflict ||
+    objectBindings.some(([clipId]) => clipId !== operation.clipId) ||
+    (requestedClipObject !== undefined && requestedClipObject !== operation.objectId) ||
+    ownerItems.some(
+      (item) =>
+        item.id !== operation.clipId ||
+        item.compositionId !== rootId ||
+        item.trackId !== operation.trackId,
+    );
+  if (bindingConflict || (requestedClipObject !== operation.objectId && selectedItems.length !== 1))
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'Every saved object binding must identify only the selected clip and track.',
+      2,
+    );
+  if (track === undefined)
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The selected timeline track is unavailable.',
+      2,
+    );
+  if (
+    track.locked ||
+    visualTrack?.locked ||
+    visual.timelineTrackDeck?.rows.find(
+      (row) => row.compositionId === rootId && row.trackId === operation.trackId,
+    )?.locked
+  )
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before positioning its object.`,
+      2,
+    );
+  const animated = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) =>
+      animation.binding.ownerId === operation.objectId &&
+      ['x', 'y'].includes(animation.binding.propertyId),
+  );
+  if (
+    animated ||
+    object.expressions !== undefined ||
+    object.animations?.x !== undefined ||
+    object.animations?.y !== undefined
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'Static positioning cannot rewrite active transform animation or expressions.',
+      2,
+    );
+  if (Reflect.get(object as object, 'locked') === true)
+    throw new CommandFailure('EDIT_TRACK_LOCKED', 'The target object is locked.', 2);
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      visualObjects: {
+        ...visual.visualObjects,
+        [operation.objectId]: {
+          ...object,
+          transform: { ...object.transform, [operation.propertyId]: operation.value },
+        },
+      },
+    },
+  };
 }
 
 function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
@@ -3851,6 +4008,27 @@ function parseOperation(
       'Usage: joy-media edit prepare color.setClipGrade --clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] --project <catalog-id>.',
     );
   }
+  if (kind === 'transform.setProperty') {
+    const objectId = flags.object;
+    const clipId = flags.clip;
+    const trackId = flags.track;
+    const propertyId = flags.property;
+    const value = flags.value;
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(objectId) &&
+      isSafeIdentifier(clipId) &&
+      isSafeIdentifier(trackId) &&
+      (propertyId === 'x' || propertyId === 'y') &&
+      value !== undefined &&
+      Number.isFinite(value) &&
+      Math.abs(value) <= 100000
+    )
+      return { kind, objectId, clipId, trackId, propertyId, value };
+    throw usageFailure(
+      'Usage: joy-media edit prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y --value <-100000..100000> --project <catalog-id>.',
+    );
+  }
   if (kind === 'motion.setKeyframe') {
     const timeUs = secondsToMicroseconds(flags.at);
     const objectId = flags.object;
@@ -4082,7 +4260,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, motion.setKeyframe, effect.addClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, motion.setKeyframe, effect.addClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -4286,6 +4464,26 @@ function operationFromPlan(
       ...(value.gain === undefined ? {} : { gain: value.gain as number }),
       ...(value.saturation === undefined ? {} : { saturation: value.saturation as number }),
       ...(value.enabled === undefined ? {} : { enabled: value.enabled as boolean }),
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'transform.setProperty' &&
+    isSafeIdentifier(value.objectId) &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    (value.propertyId === 'x' || value.propertyId === 'y') &&
+    typeof value.value === 'number' &&
+    Number.isFinite(value.value) &&
+    Math.abs(value.value) <= 100000
+  )
+    return {
+      kind: value.kind,
+      objectId: value.objectId,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      propertyId: value.propertyId,
+      value: value.value,
     };
 
   if (

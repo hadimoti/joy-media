@@ -238,6 +238,11 @@ const NATIVE_ONLY_CLI = [
     'Connect compatible saved workflow ports without executing the graph.',
   ],
   [
+    'transform.setProperty',
+    '--object <id> --clip <id> --track <id> --property x|y --value <-100000..100000>',
+    'Set one static position coordinate on a uniquely bound root layer; animated, parented, or camera-scoped targets are refused.',
+  ],
+  [
     'caption.splitCue',
     '--clip <caption-clip-id> <cue-id> <new-cue-id> <caret-utf16> <text>',
     'Split one cue at a grapheme-safe caret; caret units are UTF-16 code units.',
