@@ -27,6 +27,7 @@ import type { SpikeCommand } from '@joy-media/commands';
 import type {
   ClipV1,
   ColorGradeV2,
+  EffectInstanceV1,
   JsonValue,
   Track,
   TrackV1,
@@ -234,6 +235,21 @@ interface ClipEffectOperation {
   readonly amount: number;
 }
 
+interface ClipEffectAmountOperation {
+  readonly kind: 'effect.setClipAmount';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly effectInstanceId: string;
+  readonly amount: number;
+}
+
+interface ClipEffectRemoveOperation {
+  readonly kind: 'effect.removeClip';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly effectInstanceId: string;
+}
+
 interface TransitionAddOperation {
   readonly kind: 'transition.addAtJunction';
   readonly compositionId: string;
@@ -266,6 +282,8 @@ type EditOperation =
   | CaptionTimingOperation
   | CaptionSplitCueOperation
   | CaptionJoinCueOperation
+  | ClipEffectAmountOperation
+  | ClipEffectRemoveOperation
   | TransitionAddOperation;
 
 interface EditIntent {
@@ -290,6 +308,42 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       throw usageFailure('Specify the target catalog ID with --project.');
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    if (args[0] === 'effects') {
+      if (
+        args.length !== 1 ||
+        !isSafeIdentifier(flags.clip) ||
+        !isSafeIdentifier(flags.track) ||
+        flags.apply
+      )
+        throw usageFailure(
+          'Usage: joy-media edit effects --clip <clip-id> --track <track-id> --project <catalog-id> [--expected-revision <revision>] [--json].',
+        );
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      const effects = readClipEffectStack(head, flags.clip, flags.track);
+      const result = {
+        version: 1,
+        kind: 'clip-effect-list',
+        projectId,
+        clipId: flags.clip,
+        trackId: flags.track,
+        baseRevision: head.revision,
+        effects: effects.map((effect) => ({
+          id: effect.id,
+          effectId: effect.effectId,
+          enabled: effect.enabled,
+          amount: typeof effect.params.amount === 'number' ? effect.params.amount : null,
+        })),
+      };
+      if (flags.json) emitJson(result);
+      else {
+        logStep('Saved revision', head.revision);
+        for (const effect of result.effects)
+          logStep(`${effect.id} · ${effect.effectId}`, `amount ${effect.amount ?? 'n/a'}`);
+        if (effects.length === 0) logStep('Effect stack', 'empty');
+      }
+      return 0;
+    }
     if (args[0] === 'prepare') {
       if (args[1] === 'text.setContent') {
         const operation = textContentOperation(args[1], args[2], args[3]);
@@ -372,6 +426,10 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       'Use edit prepare, or edit apply/undo <plan.json> --project <catalog-id> --apply.',
     );
   } catch (error) {
+    if (error instanceof StaleProjectHeadError && flags.json) {
+      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+      return 1;
+    }
     if (flags.machine !== undefined && error instanceof StaleProjectHeadError) {
       emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
       return 1;
@@ -412,6 +470,8 @@ function readHead(database: string, projectId: string): ProjectHead {
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
+  if (operation.kind === 'effect.setClipAmount' || operation.kind === 'effect.removeClip')
+    return compileClipEffectMutation(head, operation);
 
   if (operation.kind === 'graph.edge.connect') {
     const graph = head.bundle.graph;
@@ -2046,7 +2106,171 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
   };
 }
 
-function compileClipEffect(head: ProjectHead, operation: ClipEffectOperation, planId: string) {
+function readClipEffectStack(
+  head: ProjectHead,
+  clipId: string,
+  trackId: string,
+  requireExistingController = false,
+  allowLocked = true,
+): readonly EffectInstanceV1[] {
+  try {
+    compileClipEffect(
+      head,
+      { kind: 'effect.addClip', clipId, trackId, effectId: 'sepia', amount: 0.5 },
+      `effect-stack-inspect-${randomUUID()}`,
+      requireExistingController,
+      allowLocked,
+    );
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    throw new CommandFailure(
+      'EDIT_EFFECT_STACK_INVALID',
+      'The saved effect stack is malformed.',
+      2,
+    );
+  }
+  const visual = head.bundle.visual;
+  const rawBindings = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const objectId = rawBindings?.[clipId];
+  if (objectId === undefined) return [];
+  if (typeof objectId !== 'string')
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip controller mapping is invalid.',
+      2,
+    );
+  const object = visual.visualObjects[objectId];
+  if (object === undefined || object.id !== objectId || object.assetId === undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The saved effect controller is missing or inconsistent.',
+      2,
+    );
+  const values = object.effects ?? [];
+  if (!Array.isArray(values))
+    throw new CommandFailure(
+      'EDIT_EFFECT_STACK_INVALID',
+      'The saved effect stack is malformed.',
+      2,
+    );
+  const ids = new Set<string>();
+  for (const value of values) {
+    if (
+      !isRecord(value) ||
+      !isSafeIdentifier(value.id) ||
+      typeof value.effectId !== 'string' ||
+      typeof value.enabled !== 'boolean' ||
+      !isRecord(value.params) ||
+      ids.has(value.id)
+    )
+      throw new CommandFailure(
+        'EDIT_EFFECT_STACK_INVALID',
+        'The saved effect stack has duplicate IDs or invalid entries.',
+        2,
+      );
+    ids.add(value.id);
+  }
+  return values as readonly EffectInstanceV1[];
+}
+
+function compileClipEffectMutation(
+  head: ProjectHead,
+  operation: ClipEffectAmountOperation | ClipEffectRemoveOperation,
+) {
+  const effects = readClipEffectStack(head, operation.clipId, operation.trackId, true, false);
+  const index = effects.findIndex((effect) => effect.id === operation.effectInstanceId);
+  if (index < 0)
+    throw new CommandFailure(
+      'EDIT_EFFECT_NOT_FOUND',
+      'No saved effect has that exact instance ID on this clip.',
+      2,
+    );
+  const selected = effects[index]!;
+  if (selected.effectId !== 'sepia')
+    throw new CommandFailure(
+      'EDIT_EFFECT_UNSUPPORTED',
+      'Only supported Sepia effect instances can be changed or removed.',
+      2,
+    );
+  if (
+    typeof selected.params.amount !== 'number' ||
+    !Number.isFinite(selected.params.amount) ||
+    selected.params.amount < 0 ||
+    selected.params.amount > 1
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_STACK_INVALID',
+      'The selected Sepia effect has an invalid amount.',
+      2,
+    );
+  const visual = head.bundle.visual;
+  const effectOwners = Object.values(visual.visualObjects).flatMap((candidate) =>
+    (candidate.effects ?? []).filter((effect) => effect.id === selected.id),
+  );
+  const canonicalAnimations = Object.values(visual.propertyAnimations ?? {}).filter(
+    (animation) =>
+      animation.binding.ownerKind === 'object-effect' && animation.binding.ownerId === selected.id,
+  );
+  const hasAnyLegacyAnimation = effectOwners.some(
+    (effect) => Object.keys(effect.animations ?? {}).length > 0,
+  );
+  if (effectOwners.length > 1 && (hasAnyLegacyAnimation || canonicalAnimations.length > 0))
+    throw new CommandFailure(
+      'EDIT_EFFECT_ANIMATION_AMBIGUOUS',
+      'This effect ID is shared by multiple saved effects and has animation data; its owner is ambiguous.',
+      2,
+    );
+  const removesEffect = operation.kind === 'effect.removeClip';
+  const legacyAnimated = Object.keys(selected.animations ?? {}).some(
+    (propertyId) => removesEffect || propertyId === 'amount',
+  );
+  const canonicalAnimated = canonicalAnimations.some(
+    (animation) => removesEffect || animation.binding.propertyId === 'amount',
+  );
+  if (legacyAnimated || canonicalAnimated)
+    throw new CommandFailure(
+      'EDIT_EFFECT_ANIMATED',
+      removesEffect
+        ? 'An animated Sepia effect cannot be removed while its animation remains attached.'
+        : 'An animated Sepia amount cannot be changed as a static value.',
+      2,
+    );
+  const bindings = stringRecord(projectMetadataRecord(visual.pluginData['joy.clipObjects']));
+  const objectId = bindings[operation.clipId];
+  const object = objectId === undefined ? undefined : visual.visualObjects[objectId];
+  if (objectId === undefined || object === undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The selected effect has no exact saved controller.',
+      2,
+    );
+  const nextEffects =
+    operation.kind === 'effect.removeClip'
+      ? effects.filter((effect) => effect.id !== operation.effectInstanceId)
+      : effects.map((effect) =>
+          effect.id === operation.effectInstanceId
+            ? { ...effect, params: { ...effect.params, amount: operation.amount } }
+            : effect,
+        );
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      visualObjects: {
+        ...visual.visualObjects,
+        [objectId]: { ...object, effects: nextEffects },
+      },
+    },
+  };
+}
+
+function compileClipEffect(
+  head: ProjectHead,
+  operation: ClipEffectOperation,
+  planId: string,
+  requireExistingController = false,
+  allowLocked = false,
+) {
   const matches = Object.entries(head.bundle.timeline.compositions).flatMap(
     ([compositionId, composition]) =>
       composition.tracks.flatMap((track) =>
@@ -2079,7 +2303,10 @@ function compileClipEffect(head: ProjectHead, operation: ClipEffectOperation, pl
   const deck = visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === target.compositionId && row.trackId === operation.trackId,
   );
-  if (target.track.locked === true || renderTrack?.locked === true || deck?.locked === true)
+  if (
+    !allowLocked &&
+    (target.track.locked === true || renderTrack?.locked === true || deck?.locked === true)
+  )
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
@@ -2200,6 +2427,15 @@ function compileClipEffect(head: ProjectHead, operation: ClipEffectOperation, pl
     );
   const objectId = typeof mappedObjectId === 'string' ? mappedObjectId : expectedObjectId;
   const existingObject = visual.visualObjects[objectId];
+  if (
+    requireExistingController &&
+    (mappedObjectId !== expectedObjectId || existingObject === undefined)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip has no existing exact media-effect controller.',
+      2,
+    );
   const unboundCliStill =
     asset.kind === 'image' &&
     item?.elementKind === 'image' &&
@@ -3834,6 +4070,44 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'effect.setClipAmount') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(flags.effectInstance) &&
+      flags.amount !== undefined &&
+      flags.amount >= 0.01 &&
+      flags.amount <= 1
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectInstanceId: flags.effectInstance,
+        amount: flags.amount,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare effect.setClipAmount --clip <clip-id> --track <track-id> --effect-instance <id> --amount <0.01..1> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'effect.removeClip') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(flags.effectInstance)
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectInstanceId: flags.effectInstance,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare effect.removeClip --clip <clip-id> --track <track-id> --effect-instance <id> --project <catalog-id>.',
+    );
+  }
   if (kind === 'effect.addClip') {
     if (
       args.length === 2 &&
@@ -4349,6 +4623,39 @@ function operationFromPlan(
       trackId: value.trackId,
       effectId: 'sepia',
       amount: value.amount,
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'effect.setClipAmount' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.effectInstanceId) &&
+    typeof value.amount === 'number' &&
+    Number.isFinite(value.amount) &&
+    value.amount >= 0.01 &&
+    value.amount <= 1
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      effectInstanceId: value.effectInstanceId,
+      amount: value.amount,
+    };
+
+  if (
+    Object.keys(value).length === 4 &&
+    value.kind === 'effect.removeClip' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.effectInstanceId)
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      effectInstanceId: value.effectInstanceId,
     };
 
   if (value.kind === 'graph.edge.connect' && isRecord(value.edge)) {

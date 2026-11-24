@@ -32,6 +32,7 @@ const ACTIONS = [
   'tracks',
   'graph',
   'cues',
+  'effects',
   'edit',
   'apply',
   'discard',
@@ -207,7 +208,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -236,6 +237,35 @@ export async function handleStudioCommand(
           }),
         );
         showCaptionCues(result, say);
+        continue;
+      }
+      if (action === 'effects') {
+        const tokens = studioEditTokens(value.replace(/^effects\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 2) {
+          say('Use effects with a clip ID and track ID.');
+          continue;
+        }
+        const clipId = tokens[0] ?? (await ask('Visual clip ID: '))?.trim();
+        const trackId = tokens[1] ?? (await ask('Visual track ID: '))?.trim();
+        if (!clipId || !trackId) {
+          say('No clip effect stack selected.');
+          continue;
+        }
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleEditCommand(['effects'], {
+            ...baseFlags,
+            clip: clipId,
+            track: trackId,
+            json: true,
+            expectedRevision: queryHead.revision,
+          }),
+        );
+        showClipEffects(result, say);
         continue;
       }
       if (action === 'edit') {
@@ -834,6 +864,7 @@ function resolveAction(
 ): Action | undefined {
   const normalized = value.toLowerCase();
   if (/^edit\s/u.test(normalized)) return 'edit';
+  if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (normalized === '/history') {
@@ -854,6 +885,43 @@ function resolveAction(
     q: 'quit',
   };
   return aliases[normalized] ?? ACTIONS.find((action) => action === normalized);
+}
+
+function showClipEffects(
+  result: { readonly code: number; readonly output: string },
+  say: (value: string) => void,
+): void {
+  if (result.code !== 0) {
+    const message = safeMessage(result.output);
+    say(`Could not inspect clip effects: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.output);
+  } catch {
+    say('The saved effect stack was malformed; no project data was changed.');
+    return;
+  }
+  if (
+    !isRecord(parsed) ||
+    parsed.kind !== 'clip-effect-list' ||
+    typeof parsed.baseRevision !== 'string' ||
+    !Array.isArray(parsed.effects)
+  ) {
+    say('The saved effect stack was incomplete; no project data was changed.');
+    return;
+  }
+  say(`Saved effect stack · revision ${parsed.baseRevision} · ${parsed.effects.length} entries.`);
+  if (parsed.effects.length === 0) {
+    say('No effects are attached to this clip.');
+    return;
+  }
+  parsed.effects.forEach((value, index) => {
+    if (!isRecord(value)) return;
+    const amount = typeof value.amount === 'number' ? ` · amount ${value.amount}` : '';
+    say(`${index + 1}. ${String(value.id)} · ${String(value.effectId)}${amount}`);
+  });
 }
 
 function studioEditTokens(line: string): string[] | undefined {

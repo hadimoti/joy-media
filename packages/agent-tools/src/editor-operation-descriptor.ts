@@ -268,6 +268,16 @@ const NATIVE_ONLY_CLI = [
     'Append one supported built-in Sepia effect to a saved visual asset clip.',
   ],
   [
+    'effect.setClipAmount',
+    '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id> --amount <0.01..1>',
+    'Update the amount of one exact saved Sepia effect instance.',
+  ],
+  [
+    'effect.removeClip',
+    '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id>',
+    'Remove one exact saved Sepia effect instance while preserving the rest of the ordered stack.',
+  ],
+  [
     'text.setStyle',
     '<object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
     'Set the font size or color of a saved title.',

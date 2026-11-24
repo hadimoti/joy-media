@@ -239,6 +239,29 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
   });
 
+  it('discovers prepared Sepia amount and exact removal routes in Studio edit help', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-effects-discovery-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams('edit\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('effect.setClipAmount');
+    expect(io.text()).toContain('effect.removeClip');
+    expect(io.text()).toMatch(/effect\.setClipAmount[\s\S]{0,180}--effect-instance/u);
+    expect(io.text()).toMatch(/effect\.removeClip[\s\S]{0,180}--effect-instance/u);
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
   it('reports a saved timeline query failure interactively without changing the project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-failure-'));
     const database = join(profile, 'projects.sqlite3');

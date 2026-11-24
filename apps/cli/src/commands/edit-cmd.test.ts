@@ -2993,6 +2993,375 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.revision).toBe(locked.resultingRevision);
   });
 
+  it('discovers ordered effect IDs and updates or removes one Sepia through replay and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const seededBundle = {
+      ...bundle,
+      visual: {
+        ...bundle.visual,
+        visualObjects: {
+          ...bundle.visual.visualObjects,
+          [objectId]: {
+            id: objectId,
+            kind: 'null' as const,
+            assetId: 'movie-source',
+            transform: {
+              x: 0,
+              y: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+            effects: [
+              { id: 'keep-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+              {
+                id: 'keep-brightness',
+                effectId: 'brightness',
+                enabled: true,
+                params: { amount: 0.3 },
+              },
+              { id: 'remove-sepia', effectId: 'sepia', enabled: false, params: { amount: 0.4 } },
+            ],
+          },
+        },
+        pluginData: {
+          ...bundle.visual.pluginData,
+          'joy.clipObjects': { 'effect-footage': objectId },
+          'joy.clipMediaKinds': { 'effect-footage': 'video' },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-ordered-effect-stack',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-ordered-effect-stack',
+      bundle: seededBundle,
+    });
+    const original = store.readHead(projectId)!;
+
+    const listed = await invoke(['effects', '--clip', 'effect-footage', '--track', 'movie-track']);
+    expect(listed.code).toBe(0);
+    expect(listed.value).toMatchObject({
+      kind: 'clip-effect-list',
+      baseRevision: original.revision,
+      effects: [
+        { id: 'keep-sepia', effectId: 'sepia', amount: 0.2 },
+        { id: 'keep-brightness', effectId: 'brightness', amount: 0.3 },
+        { id: 'remove-sepia', effectId: 'sepia', amount: 0.4 },
+      ],
+    });
+
+    const update = await invoke([
+      'prepare',
+      'effect.setClipAmount',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'keep-sepia',
+      '--amount',
+      '0.85',
+    ]);
+    expect(update.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    writeFileSync(planFile, JSON.stringify(update.value));
+    const updated = await invoke(['apply', planFile, '--apply']);
+    expect(updated.code).toBe(0);
+    const updatedHead = store.readHead(projectId)!;
+    expect(updatedHead.bundle.visual.visualObjects[objectId]?.effects).toEqual([
+      { id: 'keep-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.85 } },
+      { id: 'keep-brightness', effectId: 'brightness', enabled: true, params: { amount: 0.3 } },
+      { id: 'remove-sepia', effectId: 'sepia', enabled: false, params: { amount: 0.4 } },
+    ]);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(updated);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    const restored = store.readHead(projectId)!;
+    expect(restored.bundle).toEqual(original.bundle);
+
+    const removal = await invoke([
+      'prepare',
+      'effect.removeClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'remove-sepia',
+    ]);
+    expect(removal.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(removal.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]?.effects).toEqual([
+      { id: 'keep-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+      { id: 'keep-brightness', effectId: 'brightness', enabled: true, params: { amount: 0.3 } },
+    ]);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
+  it('refuses stale, locked, missing, animated, or unsupported effect targets', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const controller = {
+      id: objectId,
+      kind: 'null' as const,
+      assetId: 'movie-source',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      effects: [
+        {
+          id: 'animated-sepia',
+          effectId: 'sepia',
+          enabled: true,
+          params: { amount: 0.2 },
+          animations: { amount: { keyframes: [] } },
+        },
+        { id: 'other-kind', effectId: 'pixelate', enabled: true, params: { amount: 0.4 } },
+      ],
+    };
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-effect-mutation-scope',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-effect-mutation-scope',
+      bundle: {
+        ...bundle,
+        visual: {
+          ...bundle.visual,
+          visualObjects: { ...bundle.visual.visualObjects, [objectId]: controller },
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': { 'effect-footage': objectId },
+            'joy.clipMediaKinds': { 'effect-footage': 'video' },
+          },
+        },
+      },
+    });
+    const seededHead = store.readHead(projectId)!;
+    const base = [
+      'prepare',
+      'effect.setClipAmount',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'animated-sepia',
+      '--amount',
+      '0.9',
+    ];
+    expect(await invoke([...base, '--expected-revision', before.revision])).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(await invoke(base)).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.removeClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'animated-sepia',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
+    expect(await invoke([...base.slice(0, -1), '0'])).toMatchObject({ code: 2 });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.removeClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'other-kind',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_UNSUPPORTED' } });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.removeClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'missing-effect',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_NOT_FOUND' } });
+
+    const lockedBundle = {
+      ...seededHead.bundle,
+      timeline: {
+        ...seededHead.bundle.timeline,
+        compositions: {
+          ...seededHead.bundle.timeline.compositions,
+          root: {
+            ...seededHead.bundle.timeline.compositions.root!,
+            tracks: seededHead.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: store.readHead(projectId)!.revision,
+      requestKey: 'lock-effect-mutation',
+      policyDigest: 'fixture',
+      operationDigest: 'lock-effect-mutation',
+      bundle: lockedBundle,
+    });
+    expect(await invoke(base)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+  });
+
+  it('refuses canonical animated Sepia updates and removals without touching unrelated curves', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const controller = {
+      id: objectId,
+      kind: 'null' as const,
+      assetId: 'movie-source',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      effects: [
+        { id: 'animated-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+        { id: 'static-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.4 } },
+      ],
+    };
+    const effectBinding = {
+      ownerKind: 'object-effect' as const,
+      ownerId: 'animated-sepia',
+      propertyId: 'amount',
+      timeDomain: 'composition' as const,
+    };
+    const unrelatedBinding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: 'title',
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const curve = {
+      keyframes: [
+        { timeUs: 0, value: 0.3, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.6, interpolation: 'linear' as const },
+      ],
+    };
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-canonical-effect-animation',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-canonical-effect-animation',
+      bundle: {
+        ...bundle,
+        visual: {
+          ...bundle.visual,
+          visualObjects: { ...bundle.visual.visualObjects, [objectId]: controller },
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': { 'effect-footage': objectId },
+            'joy.clipMediaKinds': { 'effect-footage': 'video' },
+          },
+          propertyAnimations: {
+            [canonicalBindingKey(effectBinding)]: {
+              binding: effectBinding,
+              value: { kind: 'scalar', curve },
+            },
+            [canonicalBindingKey(unrelatedBinding)]: {
+              binding: unrelatedBinding,
+              value: { kind: 'scalar', curve },
+            },
+          },
+        },
+      },
+    });
+    const animatedHead = store.readHead(projectId)!;
+    const target = [
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'animated-sepia',
+    ];
+    expect(
+      await invoke(['prepare', 'effect.setClipAmount', ...target, '--amount', '0.9']),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
+    expect(await invoke(['prepare', 'effect.removeClip', ...target])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ANIMATED' },
+    });
+    expect(store.readHead(projectId)).toEqual(animatedHead);
+    expect(store.readHead(projectId)?.bundle.visual.propertyAnimations).toEqual(
+      animatedHead.bundle.visual.propertyAnimations,
+    );
+
+    const duplicateId = {
+      ...animatedHead.bundle,
+      visual: {
+        ...animatedHead.bundle.visual,
+        visualObjects: {
+          ...animatedHead.bundle.visual.visualObjects,
+          'unbound-duplicate-controller': {
+            id: 'unbound-duplicate-controller',
+            kind: 'null' as const,
+            assetId: 'movie-source',
+            transform: controller.transform,
+            effects: [
+              { id: 'animated-sepia', effectId: 'sepia', enabled: true, params: { amount: 0.5 } },
+            ],
+          },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: animatedHead.revision,
+      requestKey: 'seed-duplicate-effect-animation-owner',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-duplicate-effect-animation-owner',
+      bundle: duplicateId,
+    });
+    const duplicateHead = store.readHead(projectId)!;
+    expect(
+      await invoke(['prepare', 'effect.setClipAmount', ...target, '--amount', '0.9']),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATION_AMBIGUOUS' } });
+    expect(await invoke(['prepare', 'effect.removeClip', ...target])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ANIMATION_AMBIGUOUS' },
+    });
+    expect(store.readHead(projectId)).toEqual(duplicateHead);
+  });
+
   it('refuses to append when another clip shares the mapped media controller', async () => {
     const before = store.readHead(projectId)!;
     const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');

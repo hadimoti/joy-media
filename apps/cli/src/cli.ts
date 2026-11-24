@@ -97,6 +97,7 @@ export interface CliFlags {
   saturation?: number | undefined;
   enabled?: string | undefined;
   effect?: string | undefined;
+  effectInstance?: string | undefined;
   amount?: number | undefined;
   sqlitePath: string | undefined;
   preset: string | undefined;
@@ -177,6 +178,7 @@ export const CLI_OPTIONS = {
   saturation: { type: 'string', numeric: true },
   enabled: { type: 'string' },
   effect: { type: 'string' },
+  'effect-instance': { type: 'string' },
   amount: { type: 'string', numeric: true },
   'sqlite-path': { type: 'string' },
   preset: { type: 'string' },
@@ -518,8 +520,20 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   edit: {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
-    usage: 'joy-media edit <prepare|apply|undo> --project <catalog-id> [options]',
+    usage: 'joy-media edit <effects|prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
+      [
+        'effects --clip <id> --track <id>',
+        'List the saved ordered effect IDs on one exact visual clip',
+      ],
+      [
+        'prepare effect.setClipAmount --clip <id> --track <id> --effect-instance <id> --amount <0.01..1>',
+        'Prepare an exact Sepia amount update',
+      ],
+      [
+        'prepare effect.removeClip --clip <id> --track <id> --effect-instance <id>',
+        'Prepare removal of one exact Sepia entry',
+      ],
       [
         'prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y|scaleX|scaleY|rotationDeg --value <property-bounds>',
         'Prepare a scoped static position, scale, or rotation',
@@ -576,6 +590,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     options: [
       ['--project <catalog-id>', 'Select the saved native project explicitly'],
       ['--sqlite-path <path>', 'Use the selected local project profile'],
+      ['--effect-instance <id>', 'Select one exact saved effect instance'],
       ['--json', 'Emit the versioned edit receipt or structured error'],
     ],
   },
@@ -747,6 +762,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     saturation: parseFloatFlag('saturation', v.saturation, { min: 0, max: 2 }),
     enabled: str('enabled'),
     effect: str('effect'),
+    effectInstance: str('effect-instance'),
     amount: parseFloatFlag('amount', v.amount),
     sqlitePath: str('sqlite-path'),
     preset: str('preset'),
