@@ -1,4 +1,8 @@
-import { textDocumentFromString, type JoyProjectV1 } from '@joy-media/project-schema';
+import {
+  DEFAULT_TEXT_STYLE_V1,
+  textDocumentFromString,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
 
 export type TextContentEditResult =
   | { readonly ok: true; readonly document: JoyProjectV1 }
@@ -43,6 +47,68 @@ export function compileTextContentEdit(
           ...object,
           text: content,
           textDocument: textDocumentFromString(content, `${objectId}-block`),
+        },
+      },
+    },
+  };
+}
+
+export interface TextStyleEditOperation {
+  readonly objectId: string;
+  readonly fontSizePx?: number;
+  readonly color?: string;
+}
+
+/** Compile the bounded native title style edit for any host with a confirmed document. */
+export function compileTextStyleEdit(
+  project: JoyProjectV1,
+  operation: TextStyleEditOperation,
+): TextContentEditResult {
+  const object = Object.hasOwn(project.visualObjects, operation.objectId)
+    ? project.visualObjects[operation.objectId]
+    : undefined;
+  if (object?.kind !== 'text') {
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_OBJECT_UNKNOWN',
+        message: `text object "${operation.objectId}" does not exist`,
+      },
+    };
+  }
+  if (
+    (operation.fontSizePx === undefined && operation.color === undefined) ||
+    (operation.fontSizePx !== undefined &&
+      (!Number.isInteger(operation.fontSizePx) ||
+        operation.fontSizePx < 8 ||
+        operation.fontSizePx > 512)) ||
+    (operation.color !== undefined && !/^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(operation.color))
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_STYLE_INVALID',
+        message: 'text style requires a font size from 8 to 512 px and/or a #RGB or #RRGGBB color',
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    document: {
+      ...project,
+      visualObjects: {
+        ...project.visualObjects,
+        [operation.objectId]: {
+          ...object,
+          textStyle: {
+            ...DEFAULT_TEXT_STYLE_V1,
+            ...object.textStyle,
+            ...(operation.fontSizePx === undefined ? {} : { fontSizePx: operation.fontSizePx }),
+            ...(operation.color === undefined
+              ? {}
+              : { fill: { kind: 'solid' as const, color: operation.color } }),
+          },
         },
       },
     },

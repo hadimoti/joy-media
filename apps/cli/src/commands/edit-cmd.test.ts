@@ -289,6 +289,61 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
   });
 
+  it('prepares a bounded title style without writing, then applies, replays, and undoes it', async () => {
+    const before = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'text.setStyle',
+      'title',
+      '--font-size',
+      '72',
+      '--color',
+      '#FFB347',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      version: 1,
+      kind: 'prepared-edit',
+      projectId,
+      baseRevision,
+      operation: {
+        kind: 'text.setStyle',
+        objectId: 'title',
+        fontSizePx: 72,
+        color: '#FFB347',
+      },
+    });
+    expect(Object.keys(preview.value).sort()).toEqual([
+      'baseRevision',
+      'kind',
+      'operation',
+      'operationDigest',
+      'policyDigest',
+      'projectId',
+      'requestKey',
+      'version',
+    ]);
+    expect(store.readHead(projectId)).toEqual(before);
+    expect(
+      await invoke(['prepare', 'text.setStyle', 'missing', '--font-size', '72']),
+    ).toMatchObject({ code: 2 });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects.title?.textStyle).toMatchObject({
+      fontSizePx: 72,
+      fill: { kind: 'solid', color: '#FFB347' },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone).toMatchObject({ code: 0 });
+    expect(store.readHead(projectId)).toEqual({
+      ...before,
+      revision: undone.value.receipt.resultingRevision,
+    });
+  });
   it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {
     const text = 'می‌خواهم بروم';
     const preview = await invoke([

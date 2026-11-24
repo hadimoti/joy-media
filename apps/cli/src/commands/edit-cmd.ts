@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
-import { compileTextContentEdit } from '@joy-media/agent-tools';
+import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
 import type { ClipV1, Track, TrackV1 } from '@joy-media/project-schema';
@@ -35,6 +35,13 @@ interface TextContentOperation {
   readonly kind: 'text.setContent';
   readonly objectId: string;
   readonly content: string;
+}
+
+interface TextStyleOperation {
+  readonly kind: 'text.setStyle';
+  readonly objectId: string;
+  readonly fontSizePx?: number;
+  readonly color?: string;
 }
 
 interface TextInsertTemplateOperation {
@@ -107,6 +114,7 @@ interface CaptionTimingOperation {
 
 type EditOperation =
   | TextContentOperation
+  | TextStyleOperation
   | TextInsertTemplateOperation
   | TimelineTrimOperation
   | TimelineMoveOperation
@@ -309,6 +317,12 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'text.setContent') {
     const result = compileTextContentEdit(head.bundle.visual, operation);
+    if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
+    return { ...head.bundle, visual: result.document };
+  }
+
+  if (operation.kind === 'text.setStyle') {
+    const result = compileTextStyleEdit(head.bundle.visual, operation);
     if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
     return { ...head.bundle, visual: result.document };
   }
@@ -1230,6 +1244,29 @@ function parseOperation(
       'Usage: joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id>.',
     );
   }
+  if (kind === 'text.setStyle') {
+    const objectId = args[2];
+    const object = isSafeIdentifier(objectId)
+      ? head.bundle.visual.visualObjects[objectId]
+      : undefined;
+    const color = flags.color;
+    if (
+      args.length === 3 &&
+      typeof objectId === 'string' &&
+      object?.kind === 'text' &&
+      (flags.fontSize !== undefined || color !== undefined) &&
+      (color === undefined || /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(color))
+    )
+      return {
+        kind,
+        objectId,
+        ...(flags.fontSize === undefined ? {} : { fontSizePx: flags.fontSize }),
+        ...(color === undefined ? {} : { color }),
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>] --project <catalog-id>.',
+    );
+  }
   if (kind === 'text.insertTemplate') {
     const startUs = secondsToMicroseconds(flags.start);
     const durationUs = secondsToMicroseconds(flags.duration);
@@ -1358,7 +1395,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare text.setContent, text.insertTemplate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare text.setContent, text.setStyle, text.insertTemplate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -1405,6 +1442,26 @@ function operationFromPlan(
 
   if (Object.keys(value).length === 3 && value.kind === 'text.setContent')
     return textContentOperation(value.kind, value.objectId, value.content);
+
+  if (
+    value.kind === 'text.setStyle' &&
+    isSafeIdentifier(value.objectId) &&
+    (value.fontSizePx === undefined ||
+      (typeof value.fontSizePx === 'number' &&
+        Number.isInteger(value.fontSizePx) &&
+        value.fontSizePx >= 8 &&
+        value.fontSizePx <= 512)) &&
+    (value.color === undefined ||
+      (typeof value.color === 'string' && /^#(?:[\da-f]{3}|[\da-f]{6})$/iu.test(value.color))) &&
+    (value.fontSizePx !== undefined || value.color !== undefined) &&
+    Object.keys(value).every((key) => ['kind', 'objectId', 'fontSizePx', 'color'].includes(key))
+  )
+    return {
+      kind: value.kind,
+      objectId: value.objectId,
+      ...(value.fontSizePx === undefined ? {} : { fontSizePx: value.fontSizePx as number }),
+      ...(value.color === undefined ? {} : { color: value.color as string }),
+    };
 
   if (
     Object.keys(value).length === 6 &&
