@@ -71,6 +71,8 @@ describe('preload channel allow-list', () => {
         'desktop.media.project.head.get',
         'desktop.media.project.head.inspect',
         'desktop.media.project.head.put',
+        'desktop.media.project.head.commit-approved',
+        'desktop.media.project.head.receipt',
         'desktop.media.project.head.purge',
       ]),
     );

@@ -328,6 +328,36 @@ describe('IPC dispatch', () => {
     expect(invoked).toHaveBeenCalledOnce();
   });
 
+  it('allows approved project-head channels only from the packaged editor origin', async () => {
+    const invoked = vi.fn((payload: unknown) => ({ ok: true, data: payload }));
+    const mediaChannel = {
+      ...Object.fromEntries(MEDIA_CHANNELS.map((channel) => [channel, () => ({ ok: true })])),
+      'desktop.media.project.head.commit-approved': invoked,
+      'desktop.media.project.head.receipt': invoked,
+    } as unknown as NonNullable<Parameters<typeof createIpcHandlers>[0]['mediaChannel']>;
+    const handlers = createIpcHandlers({ ...deps(), mediaChannel });
+    for (const channel of [
+      'desktop.media.project.head.commit-approved',
+      'desktop.media.project.head.receipt',
+    ]) {
+      await expect(
+        dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel,
+          payload: { version: 1 },
+        }),
+      ).resolves.toEqual({ ok: true, data: { version: 1 } });
+      await expect(
+        dispatchIpcRequest(handlers, {
+          origin: 'http://localhost:5173',
+          channel,
+          payload: { version: 1 },
+        }),
+      ).resolves.toEqual({ ok: false, error: `Blocked IPC request: ${channel}` });
+    }
+    expect(invoked).toHaveBeenCalledTimes(2);
+  });
+
   it('flushes Electron DOM storage when the renderer requests it', () => {
     const flushStorageData = vi.fn();
     const handlers = createIpcHandlers({ ...deps(), flushStorageData });

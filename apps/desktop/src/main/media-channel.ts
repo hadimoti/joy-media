@@ -83,6 +83,8 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.head.get',
   'desktop.media.project.head.inspect',
   'desktop.media.project.head.put',
+  'desktop.media.project.head.commit-approved',
+  'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
@@ -110,6 +112,8 @@ export interface ProjectHeadPort {
   readHead(projectId: string): ProjectHead | undefined;
   inspectHead(projectId: string): ProjectHeadStatus;
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
+  commitWithUndo?(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
+  readReceiptForRequest?(request: ProjectHeadCommitRequest): ProjectHeadReceipt | undefined;
   purgeHead(projectId: string, expectedRevision: string | null): void;
 }
 
@@ -510,6 +514,32 @@ function asProjectHeadWrite(
     operationDigest,
     bundle: bundle as unknown as ProjectHeadCommitRequest['bundle'],
   };
+}
+
+function asProjectHeadApprovedWrite(
+  payload: unknown,
+): (ProjectHeadCommitRequest & { readonly version: 1 }) | undefined {
+  if (
+    !isPlainObject(payload) ||
+    !hasExactKeys(payload, [
+      'version',
+      'projectId',
+      'requestKey',
+      'expectedRevision',
+      'policyDigest',
+      'operationDigest',
+      'bundle',
+    ]) ||
+    payload['expectedRevision'] === null
+  )
+    return undefined;
+  return asProjectHeadWrite(payload);
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return (
+    Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key))
+  );
 }
 
 function asProjectHeadProjectId(value: unknown): string | undefined {
@@ -1210,6 +1240,51 @@ export function createMediaChannelHandlers(
     }
   };
 
+  const commitApprovedProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadApprovedWrite(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
+    if (deps.projectHeads?.commitWithUndo === undefined) return notAvailable();
+    const { version: _version, ...commitRequest } = request;
+    try {
+      const receipt = deps.projectHeads.commitWithUndo(commitRequest);
+      return { ok: true, data: { version: 1, kind: 'saved', receipt } };
+    } catch (error) {
+      if (error instanceof StaleProjectHeadError) {
+        return {
+          ok: true,
+          data: { version: 1, kind: 'stale', currentRevision: error.currentRevision },
+        };
+      }
+      if (error instanceof ProjectHeadRequestConflictError) {
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      }
+      if (error instanceof InvalidProjectHeadInputError) {
+        return { ok: false, error: 'Invalid approved project head request' };
+      }
+      return { ok: false, error: 'Approved project head could not be committed' };
+    }
+  };
+
+  const readApprovedProjectHeadReceipt = (payload: unknown): MediaResult => {
+    const request = asProjectHeadApprovedWrite(payload);
+    if (request === undefined)
+      return { ok: false, error: 'Invalid approved project head receipt request' };
+    if (deps.projectHeads?.readReceiptForRequest === undefined) return notAvailable();
+    const { version: _version, ...commitRequest } = request;
+    try {
+      const receipt = deps.projectHeads.readReceiptForRequest(commitRequest);
+      return receipt === undefined
+        ? { ok: true, data: { version: 1, kind: 'missing' } }
+        : { ok: true, data: { version: 1, kind: 'found', receipt } };
+    } catch (error) {
+      if (error instanceof ProjectHeadRequestConflictError)
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      if (error instanceof InvalidProjectHeadInputError)
+        return { ok: false, error: 'Invalid approved project head receipt request' };
+      return { ok: false, error: 'Approved project head receipt could not be read' };
+    }
+  };
+
   const purgeProjectHead = (payload: unknown): MediaResult => {
     const request = asProjectHeadRead(payload);
     if (request === undefined || !isPlainObject(payload)) {
@@ -1255,6 +1330,8 @@ export function createMediaChannelHandlers(
     'desktop.media.project.head.get': getProjectHead,
     'desktop.media.project.head.inspect': inspectProjectHead,
     'desktop.media.project.head.put': putProjectHead,
+    'desktop.media.project.head.commit-approved': commitApprovedProjectHead,
+    'desktop.media.project.head.receipt': readApprovedProjectHeadReceipt,
     'desktop.media.project.head.purge': purgeProjectHead,
     'desktop.media.preview.frame': notAvailable,
     'desktop.media.render.enqueue': (payload) => submitJob('render.export', payload),

@@ -35,7 +35,7 @@ import { createStorageFlushController } from './storage-flush.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
-import { isJoyCodeSessionChannel } from '../ipc.js';
+import { isApprovedProjectHeadChannel, isJoyCodeSessionChannel } from '../ipc.js';
 import { isAllowedEditorOrigin, originOfPageUrl } from '../origin-policy.js';
 import { isPermissionGranted } from '../permission-policy.js';
 import {
@@ -435,6 +435,7 @@ if (!app.requestSingleInstanceLock()) {
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
       isJoyCodeSessionChannel(request?.channel ?? '') ||
+      isApprovedProjectHeadChannel(request?.channel ?? '') ||
       (!isDev &&
         typeof request?.channel === 'string' &&
         request.channel.startsWith('desktop.media.project.head.'));

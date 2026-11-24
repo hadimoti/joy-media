@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAllowedIpcRequest, isJoyCodeSessionChannel } from '../ipc.js';
+import {
+  isAllowedIpcRequest,
+  isApprovedProjectHeadChannel,
+  isJoyCodeSessionChannel,
+} from '../ipc.js';
 import type { IpcChannel, IpcRequest } from '../ipc.js';
 import type { DerivativeKind, OpaqueFileRef } from '../file-boundary.js';
 import { normalizeStartupPreference } from '../worker-status.js';
@@ -929,7 +933,10 @@ function safeIsAllowedIpcRequest(
   request: IpcRequest,
 ): request is IpcRequest & { channel: IpcChannel } {
   try {
-    if (isJoyCodeSessionChannel(request.channel) && request.origin !== 'joy-media-app://renderer')
+    if (
+      (isJoyCodeSessionChannel(request.channel) || isApprovedProjectHeadChannel(request.channel)) &&
+      request.origin !== 'joy-media-app://renderer'
+    )
       return false;
     return isAllowedIpcRequest(request);
   } catch {

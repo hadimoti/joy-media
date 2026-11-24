@@ -56,6 +56,8 @@ export const IPC_CHANNELS = [
   'desktop.media.project.head.get',
   'desktop.media.project.head.inspect',
   'desktop.media.project.head.put',
+  'desktop.media.project.head.commit-approved',
+  'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
   'desktop.media.render.enqueue',
   'desktop.media.qc.run',
@@ -90,5 +92,12 @@ export function isAllowedIpcRequest(
 export function isJoyCodeSessionChannel(channel: string): boolean {
   return (
     channel === 'desktop.joy-code.session.read' || channel === 'desktop.joy-code.session.commit'
+  );
+}
+
+export function isApprovedProjectHeadChannel(channel: string): boolean {
+  return (
+    channel === 'desktop.media.project.head.commit-approved' ||
+    channel === 'desktop.media.project.head.receipt'
   );
 }

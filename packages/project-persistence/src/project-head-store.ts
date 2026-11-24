@@ -297,6 +297,27 @@ export class SqliteProjectHeadStore {
     return row === undefined ? undefined : receiptFromRow(row);
   }
 
+  /** Read-only confirmation of one frozen request, including the normalized bundle digest. */
+  readReceiptForRequest(request: ProjectHeadCommitRequest): ProjectHeadReceipt | undefined {
+    const { inputDigest } = validateRequest(request);
+    const row = this.db
+      .prepare(
+        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                operation_digest_hash, resulting_revision
+         FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+      )
+      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+    if (row === undefined) return undefined;
+    if (
+      row.base_revision !== request.expectedRevision ||
+      row.input_digest !== inputDigest ||
+      row.policy_digest_hash !== hash(request.policyDigest) ||
+      row.operation_digest_hash !== hash(request.operationDigest)
+    )
+      throw new ProjectHeadRequestConflictError();
+    return receiptFromRow(row);
+  }
+
   /** Reconcile a trusted deterministic operation even when its starting head has advanced. */
   readOperationReceipt(
     request: Omit<ProjectHeadCommitRequest, 'bundle'>,

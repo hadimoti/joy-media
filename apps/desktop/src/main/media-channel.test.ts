@@ -141,7 +141,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(32);
+    expect(MEDIA_CHANNELS).toHaveLength(34);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -1364,6 +1364,155 @@ describe('desktop.media channels', () => {
       ok: true,
       data: { version: 1, projectId: maxProjectId, kind: 'missing' },
     });
+    reopened.db.close();
+  });
+
+  it('commits only reviewed existing heads and reads exact receipt identity without writing', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-media-approved-head-'));
+    tempDirs.push(directory);
+    const filePath = join(directory, 'profile.sqlite3');
+    const first = setup(undefined, undefined, {}, filePath);
+    const approvedHandlers = first.handlers as Record<string, (payload: unknown) => unknown>;
+    const projectId = 'approved-project';
+    const originalBundle = {
+      timeline: { ...emptySpikeProject(), id: 'timeline-approved' },
+      visual: { ...createLegacyAnimationFixture(), id: 'visual-approved' },
+      lookInstances: { id: 'looks-approved', schemaVersion: 1, instances: {} },
+    } satisfies ProjectDocumentBundle;
+    const initial = first.handlers['desktop.media.project.head.put']({
+      version: 1,
+      projectId,
+      requestKey: 'initial-head',
+      expectedRevision: null,
+      policyDigest: 'policy-v1',
+      operationDigest: 'seed-v1',
+      bundle: originalBundle,
+    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    const baseRevision = initial.data.receipt.resultingRevision;
+    const approvedBundle = {
+      ...originalBundle,
+      visual: { ...originalBundle.visual, title: 'Reviewed title' },
+    };
+    const approved = {
+      version: 1 as const,
+      projectId,
+      requestKey: 'approved-edit-1',
+      expectedRevision: baseRevision,
+      policyDigest: 'policy-v1',
+      operationDigest: 'approved-operation-v1',
+      bundle: approvedBundle,
+    };
+
+    const committed = approvedHandlers['desktop.media.project.head.commit-approved']!(approved);
+    expect(committed).toMatchObject({
+      ok: true,
+      data: { version: 1, kind: 'saved', receipt: { projectId, baseRevision } },
+    });
+    const receipt = (
+      committed as { readonly data: { readonly receipt: { readonly resultingRevision: string } } }
+    ).data.receipt;
+    expect(
+      first.db.projectHeads.readUndoHead(projectId, receipt.resultingRevision)?.bundle,
+    ).toEqual(originalBundle);
+
+    expect(approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
+      committed,
+    );
+    expect(approvedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        kind: 'found',
+        receipt: { projectId, baseRevision, resultingRevision: receipt.resultingRevision },
+      },
+    });
+    expect(
+      approvedHandlers['desktop.media.project.head.receipt']!({
+        ...approved,
+        bundle: originalBundle,
+      }),
+    ).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'request-conflict' },
+    });
+    expect(
+      approvedHandlers['desktop.media.project.head.commit-approved']!({
+        ...approved,
+        bundle: originalBundle,
+      }),
+    ).toEqual({ ok: true, data: { version: 1, kind: 'request-conflict' } });
+
+    const beforeMissingReceiptRead = first.db.projectHeads.readHead(projectId)!;
+    expect(
+      approvedHandlers['desktop.media.project.head.receipt']!({
+        ...approved,
+        requestKey: 'unknown-key',
+      }),
+    ).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'missing' },
+    });
+    expect(first.db.projectHeads.readHead(projectId)).toEqual(beforeMissingReceiptRead);
+    expect(first.db.projectHeads.readReceipt(projectId, 'unknown-key')).toBeUndefined();
+
+    expect(
+      approvedHandlers['desktop.media.project.head.commit-approved']!({
+        ...approved,
+        requestKey: 'stale-approved-edit',
+        operationDigest: 'stale-op',
+      }),
+    ).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'stale', currentRevision: receipt.resultingRevision },
+    });
+    expect(
+      approvedHandlers['desktop.media.project.head.commit-approved']!({
+        ...approved,
+        expectedRevision: null,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      approvedHandlers['desktop.media.project.head.commit-approved']!({
+        ...approved,
+        unexpected: true,
+      }),
+    ).toMatchObject({ ok: false });
+
+    const laterBundle = {
+      ...approvedBundle,
+      visual: { ...approvedBundle.visual, title: 'Later edit' },
+    };
+    const later = first.handlers['desktop.media.project.head.put']({
+      version: 1,
+      projectId,
+      requestKey: 'later-edit',
+      expectedRevision: receipt.resultingRevision,
+      policyDigest: 'policy-v1',
+      operationDigest: 'later-op',
+      bundle: laterBundle,
+    });
+    expect(later).toMatchObject({ ok: true, data: { kind: 'saved' } });
+    const headAfterLaterEdit = first.db.projectHeads.readHead(projectId);
+    expect(approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
+      committed,
+    );
+    expect(first.db.projectHeads.readHead(projectId)).toEqual(headAfterLaterEdit);
+    first.db.close();
+
+    const reopened = setup(undefined, undefined, {}, filePath);
+    const reopenedApprovedHandlers = reopened.handlers as Record<
+      string,
+      (payload: unknown) => unknown
+    >;
+    expect(reopenedApprovedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
+      ok: true,
+      data: {
+        version: 1,
+        kind: 'found',
+        receipt: { projectId, baseRevision, resultingRevision: receipt.resultingRevision },
+      },
+    });
+    expect(reopened.db.projectHeads.readHead(projectId)?.bundle).toEqual(laterBundle);
     reopened.db.close();
   });
 
