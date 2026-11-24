@@ -233,6 +233,47 @@ describe('versioned machine interface at the normal process entry point', () => 
     },
   );
 
+  it.runIf(process.platform !== 'win32').each(['json', 'ndjson'])(
+    'finishes writing a committed %s terminal record after a first interrupt',
+    async (format) => {
+      const displayName = 'B'.repeat(2_000_000);
+      writeFileSync(sandbox.path('asset.dat'), 'x');
+      writeFileSync(
+        sandbox.path('catalog.json'),
+        JSON.stringify({
+          assets: [
+            {
+              id: 'fixture-asset',
+              kind: 'audio',
+              bytes: 1,
+              displayName,
+              relativePath: 'asset.dat',
+            },
+          ],
+        }),
+      );
+      const result = await spawnCli(
+        sandbox,
+        ['assets', 'list', '--library', sandbox.cwd, '--format', format],
+        {
+          timeoutMs: 8000,
+          onSpawn(child) {
+            child.stdout.once('data', () => {
+              child.stdout.pause();
+              setTimeout(() => child.kill('SIGINT'), 450);
+              setTimeout(() => child.stdout.resume(), 1100);
+            });
+          },
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      const terminal = JSON.parse(result.stdout.trim().split('\n').at(-1)!);
+      expect(terminal.ok).toBe(true);
+      expect(terminal.result[0].displayName).toBe(displayName);
+    },
+  );
+
   it('keeps the command exit code when the stdout reader closes the pipe', async () => {
     const result = await spawnCli(sandbox, ['operations', '--format=ndjson'], {
       closeStdoutImmediately: true,

@@ -12,7 +12,9 @@ when omitted. NDJSON starts with `started`, may emit `progress` and
 record. Sequence starts at 1 and increases by 1 per emitted record. Progress
 can be coalesced when the consumer is slow. The terminal record contains the
 result or a safe error, matching the JSON response. Consumers may ignore new
-fields. See the [v1 response schema](cli-machine-v1.schema.json).
+fields. A first interrupt during terminal output preserves the settled
+result and lets its record drain. A second interrupt forces process exit.
+See the [v1 response schema](cli-machine-v1.schema.json).
 
 | Exit status | Meaning                                                         |
 | ----------- | --------------------------------------------------------------- |

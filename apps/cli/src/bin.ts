@@ -7,6 +7,7 @@ import { signalMachineCommand, usesMachineContract } from './machine-command.js'
 
 let exiting = false;
 let versionedOutput = false;
+let machineSignalsReceived = 0;
 
 /** Conventional shell exit status for a process stopped by a signal (128 + signo). */
 export const SIGNAL_EXIT_CODES: Readonly<Partial<Record<NodeJS.Signals, number>>> = {
@@ -85,7 +86,16 @@ function installStreamErrorHandlers(): void {
 function installSignalHandlers(): void {
   const onSignal = (sig: NodeJS.Signals): void => {
     const code = SIGNAL_EXIT_CODES[sig] ?? 130;
-    if (!exiting && signalMachineCommand(sig)) return;
+    if (versionedOutput) {
+      machineSignalsReceived += 1;
+      if (machineSignalsReceived > 1) {
+        process.exit(code);
+        return;
+      }
+      // The terminal record has already been chosen once flushing starts.
+      // A first signal must not split that record or contradict its result.
+      if (exiting || signalMachineCommand(sig)) return;
+    }
     // A second signal while shutting down exits immediately.
     if (exiting) {
       process.exit(code);
