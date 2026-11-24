@@ -10,6 +10,7 @@ import { createDefaultProject } from '../utils/project-loader.js';
 const projectId = 'studio-fixture';
 
 function studioBundle(): ProjectDocumentBundle {
+  const visual = createDefaultProject('Studio fixture');
   return {
     timeline: {
       schemaVersion: 0,
@@ -22,14 +23,57 @@ function studioBundle(): ProjectDocumentBundle {
           width: 1920,
           height: 1080,
           frameRate: { num: 30, den: 1 },
-          durationUs: 1_000_000,
-          tracks: [],
+          durationUs: 10_000_000,
+          tracks: [
+            {
+              id: 'movie-track',
+              kind: 'video',
+              family: 'visual',
+              name: 'Movie',
+              order: 0,
+              enabled: true,
+              clips: [
+                {
+                  id: 'movie',
+                  kind: 'video',
+                  assetId: 'movie-source',
+                  startUs: 2_000_000,
+                  durationUs: 3_000_000,
+                  sourceInUs: 0,
+                },
+              ],
+            },
+            {
+              id: 'audio-track',
+              kind: 'video',
+              family: 'audio',
+              name: 'Audio',
+              order: 1,
+              enabled: true,
+              clips: [],
+            },
+          ],
         },
       },
     },
     visual: {
-      ...createDefaultProject('Studio fixture'),
+      ...visual,
       id: projectId,
+      assets: {
+        ...visual.assets,
+        'movie-source': {
+          id: 'movie-source',
+          kind: 'video',
+          displayName: 'Movie source',
+          descriptor: { mimeType: 'video/mp4', durationUs: 10_000_000 },
+        },
+        'voice-source': {
+          id: 'voice-source',
+          kind: 'audio',
+          displayName: 'Voice source',
+          descriptor: { mimeType: 'audio/wav', durationUs: 10_000_000 },
+        },
+      },
       visualObjects: {
         title: {
           id: 'title',
@@ -250,5 +294,135 @@ describe('native edit command', () => {
       value: { code: 'PROJECT_HEAD_STALE' },
     });
     expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
+  });
+
+  it('prepares and applies a timed title after a real movie clip with a timeline binding', async () => {
+    const before = store.readHead(projectId)!;
+    const preview = await invoke([
+      'prepare',
+      'text.insertTemplate',
+      'clean-title',
+      'Opening card',
+      '--start',
+      '5',
+      '--duration',
+      '2',
+      '--preset',
+      'center',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value.operation).toMatchObject({
+      kind: 'text.insertTemplate',
+      templateId: 'clean-title',
+      content: 'Opening card',
+      startUs: 5_000_000,
+      durationUs: 2_000_000,
+    });
+    expect(store.readHead(projectId)?.revision).toBe(before.revision);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    const objectId = `text-clean-title-${preview.value.requestKey}-0`;
+    const clipId = `clip-${objectId}`;
+    expect(saved.bundle.visual.visualObjects[objectId]).toMatchObject({
+      kind: 'text',
+      text: 'Opening card',
+    });
+    expect(
+      saved.bundle.timeline.compositions.root?.tracks.flatMap((track) => track.clips),
+    ).toContainEqual(
+      expect.objectContaining({
+        id: clipId,
+        startUs: 5_000_000,
+        durationUs: 2_000_000,
+      }),
+    );
+    expect(
+      saved.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips[0]?.startUs,
+    ).toBe(2_000_000);
+  });
+
+  it('prepares clip trim and move operations against the shared timeline compiler', async () => {
+    const trim = await invoke([
+      'prepare',
+      'timeline.trimClip',
+      '--clip',
+      'movie',
+      '--start',
+      '2',
+      '--end',
+      '4',
+    ]);
+    expect(trim.code).toBe(0);
+    expect(trim.value.operation).toMatchObject({
+      kind: 'timeline.trimClip',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      clipId: 'movie',
+      newStartUs: 2_000_000,
+      newEndUs: 4_000_000,
+    });
+    writeFileSync(planFile, JSON.stringify(trim.value));
+    const trimmed = await invoke(['apply', planFile, '--apply']);
+    expect(trimmed.code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.clips[0],
+    ).toMatchObject({
+      id: 'movie',
+      durationUs: 2_000_000,
+    });
+
+    const move = await invoke(['prepare', 'timeline.moveClip', '--clip', 'movie', '--start', '6']);
+    expect(move.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(move.value));
+    const moved = await invoke(['apply', planFile, '--apply']);
+    expect(moved.code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.clips[0],
+    ).toMatchObject({
+      id: 'movie',
+      startUs: 6_000_000,
+    });
+  });
+
+  it('places an imported project audio asset and exposes its deterministic clip ID', async () => {
+    const preview = await invoke([
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'voice-source',
+      '--track',
+      'audio-track',
+      '--start',
+      '0',
+      '--duration',
+      '3',
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value.operation).toMatchObject({
+      kind: 'timeline.insertExistingAsset',
+      assetId: 'voice-source',
+      targetTrackId: 'audio-track',
+      startUs: 0,
+      durationUs: 3_000_000,
+      clipId: `${preview.value.requestKey}-asset-0`,
+    });
+    writeFileSync(planFile, JSON.stringify(preview.value));
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+
+    expect(applied.code).toBe(0);
+    const audioTrack = store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[1];
+    expect(audioTrack?.clips[0]).toMatchObject({
+      id: preview.value.operation.clipId,
+      kind: 'video',
+      assetId: 'voice-source',
+      startUs: 0,
+      durationUs: 3_000_000,
+    });
   });
 });

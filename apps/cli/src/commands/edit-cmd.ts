@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit } from '@joy-media/agent-tools';
+import type { SpikeCommand } from '@joy-media/commands';
+import {
+  DEFAULT_TEXT_STYLE_V1,
+  textDocumentFromString,
+  universalTimelineForProject,
+} from '@joy-media/project-schema';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
@@ -22,11 +29,55 @@ import {
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
 const MAX_PLAN_BYTES = 8192;
 
-interface TextOperation {
+interface TextContentOperation {
   readonly kind: 'text.setContent';
   readonly objectId: string;
   readonly content: string;
 }
+
+interface TextInsertTemplateOperation {
+  readonly kind: 'text.insertTemplate';
+  readonly templateId: string;
+  readonly content: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly placementPreset: 'center' | 'top' | 'bottom' | 'lower-third';
+}
+
+interface TimelineTrimOperation {
+  readonly kind: 'timeline.trimClip';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly newStartUs: number;
+  readonly newEndUs: number;
+}
+
+interface TimelineMoveOperation {
+  readonly kind: 'timeline.moveClip';
+  readonly compositionId: string;
+  readonly sourceTrackId: string;
+  readonly targetTrackId: string;
+  readonly clipId: string;
+  readonly newStartUs: number;
+}
+
+interface TimelineInsertAssetOperation {
+  readonly kind: 'timeline.insertExistingAsset';
+  readonly compositionId: string;
+  readonly targetTrackId: string;
+  readonly assetId: string;
+  readonly startUs: number;
+  readonly durationUs: number;
+  readonly clipId: string;
+}
+
+type EditOperation =
+  | TextContentOperation
+  | TextInsertTemplateOperation
+  | TimelineTrimOperation
+  | TimelineMoveOperation
+  | TimelineInsertAssetOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -34,7 +85,7 @@ interface EditIntent {
   readonly projectId: string;
   readonly baseRevision: string;
   readonly requestKey: string;
-  readonly operation: TextOperation;
+  readonly operation: EditOperation;
   readonly policyDigest: typeof POLICY;
 }
 
@@ -51,20 +102,39 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
     if (args[0] === 'prepare') {
-      const operation = textOperation(args[1], args[2], args[3]);
-      if (args.length !== 4 || operation === undefined || flags.apply) {
-        throw usageFailure(
-          'Usage: joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id>.',
-        );
+      if (args[1] === 'text.setContent') {
+        const operation = textContentOperation(args[1], args[2], args[3]);
+        if (args.length !== 4 || operation === undefined || flags.apply) {
+          throw usageFailure(
+            'Usage: joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id>.',
+          );
+        }
+        const head = readHead(database, projectId);
+        const requestKey = randomUUID();
+        compileEdit(head, operation, requestKey);
+        const intent: EditIntent = {
+          version: 1,
+          kind: 'prepared-edit',
+          projectId,
+          baseRevision: head.revision,
+          requestKey,
+          operation,
+          policyDigest: POLICY,
+        };
+        emitJson({ ...intent, operationDigest: digest(intent) } satisfies PreparedEdit);
+        return 0;
       }
+      if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
       const head = readHead(database, projectId);
-      compileEdit(head, operation);
+      const requestKey = randomUUID();
+      const operation = parseOperation(args, flags, head, requestKey);
+      compileEdit(head, operation, requestKey);
       const intent: EditIntent = {
         version: 1,
         kind: 'prepared-edit',
         projectId,
         baseRevision: head.revision,
-        requestKey: randomUUID(),
+        requestKey,
         operation,
         policyDigest: POLICY,
       };
@@ -104,10 +174,428 @@ function readHead(database: string, projectId: string): ProjectHead {
   return head;
 }
 
-function compileEdit(head: ProjectHead, operation: TextOperation) {
-  const result = compileTextContentEdit(head.bundle.visual, operation);
-  if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
-  return { ...head.bundle, visual: result.document };
+function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+  if (operation.kind === 'text.setContent') {
+    const result = compileTextContentEdit(head.bundle.visual, operation);
+    if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
+    return { ...head.bundle, visual: result.document };
+  }
+
+  if (operation.kind === 'text.insertTemplate') {
+    return compileTitleInsertion(head, operation, planId);
+  }
+
+  if (operation.kind === 'timeline.trimClip') {
+    if (operation.newEndUs <= operation.newStartUs)
+      throw new CommandFailure('EDIT_RANGE_INVALID', 'Clip end must be after its start.', 2);
+    const commands: SpikeCommand[] = [
+      {
+        type: 'timeline.trimClipStart',
+        payload: {
+          compositionId: operation.compositionId,
+          trackId: operation.trackId,
+          clipId: operation.clipId,
+          newStartUs: operation.newStartUs,
+        },
+      },
+      {
+        type: 'timeline.trimClipEnd',
+        payload: {
+          compositionId: operation.compositionId,
+          trackId: operation.trackId,
+          clipId: operation.clipId,
+          newEndUs: operation.newEndUs,
+        },
+      },
+    ];
+    const timeline = applyEditTransaction(head, `Trim ${operation.clipId}`, commands);
+    return {
+      ...head.bundle,
+      timeline,
+      visual: updateVisualClipTiming(
+        head.bundle.visual,
+        operation.clipId,
+        operation.newStartUs,
+        operation.newEndUs - operation.newStartUs,
+      ),
+    };
+  }
+
+  if (operation.kind === 'timeline.moveClip') {
+    const commands: SpikeCommand[] = [
+      {
+        type: 'timeline.moveClip',
+        payload: {
+          compositionId: operation.compositionId,
+          trackId: operation.sourceTrackId,
+          clipId: operation.clipId,
+          newStartUs: operation.newStartUs,
+        },
+      },
+    ];
+    const timeline = applyEditTransaction(head, `Move ${operation.clipId}`, commands);
+    const clip = findTimelineClip(head, operation.clipId);
+    const source =
+      clip &&
+      head.bundle.timeline.compositions[clip.compositionId]?.tracks
+        .find((track) => track.id === clip.trackId)
+        ?.clips.find((candidate) => candidate.id === clip.clipId);
+    if (source === undefined)
+      throw new CommandFailure('EDIT_TARGET_MISSING', 'The clip could not be read.', 2);
+    return {
+      ...head.bundle,
+      timeline,
+      visual: updateVisualClipTiming(
+        head.bundle.visual,
+        operation.clipId,
+        operation.newStartUs,
+        source.durationUs,
+      ),
+    };
+  }
+
+  const asset = head.bundle.visual.assets[operation.assetId];
+  if (asset === undefined || asset.kind !== 'audio')
+    throw new CommandFailure(
+      'EDIT_AUDIO_ASSET_UNAVAILABLE',
+      'The selected project asset is not a registered audio asset.',
+      2,
+    );
+  const composition = head.bundle.timeline.compositions[operation.compositionId];
+  const targetTrack = composition?.tracks.find((track) => track.id === operation.targetTrackId);
+  if (composition === undefined || targetTrack?.family !== 'audio')
+    throw new CommandFailure(
+      'EDIT_AUDIO_TRACK_UNAVAILABLE',
+      'The selected target is not an audio track in the project composition.',
+      2,
+    );
+  if (
+    operation.startUs + operation.durationUs > composition.durationUs ||
+    (asset.descriptor?.durationUs !== undefined &&
+      operation.durationUs > asset.descriptor.durationUs)
+  )
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      'The audio placement must fit within the composition and source asset duration.',
+      2,
+    );
+  const commands: SpikeCommand[] = [
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.targetTrackId,
+        expectedFamily: 'audio',
+        clip: {
+          id: operation.clipId,
+          kind: 'video',
+          assetId: operation.assetId,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          sourceInUs: 0,
+        },
+      },
+    },
+  ];
+  const timeline = applyEditTransaction(head, `Place audio ${operation.assetId}`, commands);
+  return {
+    ...head.bundle,
+    timeline,
+    visual: addVisualAudioClip(head.bundle.visual, operation),
+  };
+}
+
+function compileTitleInsertion(
+  head: ProjectHead,
+  operation: TextInsertTemplateOperation,
+  planId: string,
+) {
+  if (operation.templateId !== 'clean-title')
+    throw new CommandFailure(
+      'EDIT_TEMPLATE_UNAVAILABLE',
+      'Only the clean-title template is available in the deterministic CLI editor.',
+      2,
+    );
+  const timelineComposition =
+    head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId];
+  const visualComposition = head.bundle.visual.compositions[head.bundle.visual.rootCompositionId];
+  if (
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineComposition.id !== visualComposition.id
+  )
+    throw new CommandFailure(
+      'EDIT_COMPOSITION_MISMATCH',
+      'The project timeline and visual document do not share a root composition.',
+      2,
+    );
+  if (
+    operation.durationUs < 500_000 ||
+    operation.durationUs > 10_000_000 ||
+    operation.startUs + operation.durationUs > timelineComposition.durationUs
+  )
+    throw new CommandFailure(
+      'EDIT_RANGE_INVALID',
+      'The clean title must fit within the composition and last between 0.5 and 10 seconds.',
+      2,
+    );
+
+  const objectId = `text-clean-title-${planId}-0`;
+  const clipId = `clip-${objectId}`;
+  const trackId = `text-track-${planId}`;
+  const trackOrder =
+    timelineComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+  const clip = {
+    id: clipId,
+    kind: 'video' as const,
+    assetId: 'joy.text:clean-title',
+    startUs: operation.startUs,
+    durationUs: operation.durationUs,
+    sourceInUs: 0,
+  };
+  const timelineCommands: SpikeCommand[] = [
+    {
+      type: 'timeline.addTrack',
+      payload: {
+        compositionId: timelineComposition.id,
+        track: {
+          id: trackId,
+          kind: 'video',
+          family: 'visual',
+          name: 'Text',
+          order: trackOrder,
+          enabled: true,
+          clips: [],
+        },
+      },
+    },
+    {
+      type: 'timeline.insertClip',
+      payload: {
+        compositionId: timelineComposition.id,
+        trackId,
+        expectedFamily: 'visual',
+        clip,
+      },
+    },
+  ];
+  const timeline = applyEditTransaction(head, 'Add text Clean Title', timelineCommands);
+
+  const object = {
+    id: objectId,
+    kind: 'text' as const,
+    text: operation.content,
+    textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
+    textStyle: { ...DEFAULT_TEXT_STYLE_V1, fontSizePx: 102, fontWeight: 600 },
+    transform: {
+      x: visualComposition.width / 2,
+      y:
+        operation.placementPreset === 'top'
+          ? visualComposition.height * 0.2
+          : operation.placementPreset === 'bottom'
+            ? visualComposition.height * 0.8
+            : operation.placementPreset === 'lower-third'
+              ? visualComposition.height * 0.72
+              : visualComposition.height / 2,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    },
+  };
+  const normalized = universalTimelineForProject(head.bundle.visual);
+  const nextWithinTrackOrder =
+    normalized.items
+      .filter((item) => item.compositionId === visualComposition.id && item.trackId === trackId)
+      .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
+  const clipObjects = stringRecord(head.bundle.visual.pluginData['joy.clipObjects']);
+  const elementKinds = stringRecord(head.bundle.visual.pluginData['joy.timelineElementKinds']);
+  const visual = {
+    ...head.bundle.visual,
+    visualObjects: { ...head.bundle.visual.visualObjects, [objectId]: object },
+    compositions: {
+      ...head.bundle.visual.compositions,
+      [visualComposition.id]: {
+        ...visualComposition,
+        tracks: [
+          ...visualComposition.tracks,
+          {
+            id: trackId,
+            kind: 'video' as const,
+            family: 'visual' as const,
+            name: 'Text',
+            order: trackOrder,
+            enabled: true,
+            locked: false,
+            clips: [clip],
+          },
+        ],
+      },
+    },
+    pluginData: {
+      ...head.bundle.visual.pluginData,
+      ['joy.clipObjects']: { ...clipObjects, [clipId]: objectId },
+      ['joy.timelineElementKinds']: { ...elementKinds, [clipId]: 'text' },
+    },
+    universalTimeline: {
+      ...normalized,
+      items: [
+        ...normalized.items.filter((item) => item.id !== clipId),
+        {
+          id: clipId,
+          compositionId: visualComposition.id,
+          trackId,
+          elementKind: 'text' as const,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          source: { kind: 'object' as const, id: objectId },
+          withinTrackOrder: nextWithinTrackOrder,
+        },
+      ],
+    },
+  };
+  return { ...head.bundle, timeline, visual };
+}
+
+function applyEditTransaction(head: ProjectHead, label: string, commands: readonly SpikeCommand[]) {
+  try {
+    return applyTransaction(head.bundle.timeline, { label, commands }).project;
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_OPERATION_REJECTED',
+      error instanceof Error ? error.message : 'The edit was rejected by the shared command rules.',
+      2,
+    );
+  }
+}
+
+function updateVisualClipTiming(
+  visual: ProjectHead['bundle']['visual'],
+  clipId: string,
+  startUs: number,
+  durationUs: number,
+) {
+  const compositions = Object.fromEntries(
+    Object.entries(visual.compositions).map(([compositionId, composition]) => [
+      compositionId,
+      {
+        ...composition,
+        tracks: composition.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) =>
+            clip.id === clipId ? { ...clip, startUs, durationUs } : clip,
+          ),
+        })),
+      },
+    ]),
+  );
+  const normalized = universalTimelineForProject(visual);
+  return {
+    ...visual,
+    compositions,
+    universalTimeline: {
+      ...normalized,
+      items: normalized.items.map((item) =>
+        item.id === clipId ? { ...item, startUs, durationUs } : item,
+      ),
+    },
+  };
+}
+
+function addVisualAudioClip(
+  visual: ProjectHead['bundle']['visual'],
+  operation: TimelineInsertAssetOperation,
+) {
+  const composition = visual.compositions[operation.compositionId];
+  if (composition === undefined)
+    throw new CommandFailure(
+      'EDIT_COMPOSITION_MISMATCH',
+      'The audio timeline composition is missing.',
+      2,
+    );
+  const existingTrack = composition.tracks.find((track) => track.id === operation.targetTrackId);
+  const trackOrder =
+    existingTrack?.order ??
+    composition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
+  const clip = {
+    id: operation.clipId,
+    kind: 'video' as const,
+    assetId: operation.assetId,
+    startUs: operation.startUs,
+    durationUs: operation.durationUs,
+    sourceInUs: 0,
+  };
+  const tracks =
+    existingTrack === undefined
+      ? [
+          ...composition.tracks,
+          {
+            id: operation.targetTrackId,
+            kind: 'audio' as const,
+            family: 'audio' as const,
+            name: 'Audio',
+            order: trackOrder,
+            enabled: true,
+            locked: false,
+            clips: [clip],
+          },
+        ]
+      : composition.tracks.map((track) =>
+          track.id === operation.targetTrackId
+            ? {
+                ...track,
+                kind: 'audio' as const,
+                family: 'audio' as const,
+                clips: [...track.clips, clip],
+              }
+            : track,
+        );
+  const normalized = universalTimelineForProject(visual);
+  const withinTrackOrder =
+    normalized.items
+      .filter(
+        (item) => item.compositionId === composition.id && item.trackId === operation.targetTrackId,
+      )
+      .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
+  const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  return {
+    ...visual,
+    compositions: {
+      ...visual.compositions,
+      [composition.id]: { ...composition, tracks },
+    },
+    pluginData: {
+      ...visual.pluginData,
+      ['joy.timelineElementKinds']: { ...elementKinds, [operation.clipId]: 'audio' },
+    },
+    universalTimeline: {
+      ...normalized,
+      items: [
+        ...normalized.items.filter((item) => item.id !== operation.clipId),
+        {
+          id: operation.clipId,
+          compositionId: composition.id,
+          trackId: operation.targetTrackId,
+          elementKind: 'audio' as const,
+          startUs: operation.startUs,
+          durationUs: operation.durationUs,
+          source: { kind: 'asset' as const, id: operation.assetId },
+          sourceInUs: 0,
+          withinTrackOrder,
+        },
+      ],
+    },
+  };
+}
+
+function stringRecord(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string',
+    ),
+  );
 }
 
 function commitEdit(
@@ -159,7 +647,10 @@ function commitEdit(
     }
     if (existing !== undefined) return existing;
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-    return store.commitWithUndo({ ...identity, bundle: compileEdit(head, plan.operation) });
+    return store.commitWithUndo({
+      ...identity,
+      bundle: compileEdit(head, plan.operation, plan.requestKey),
+    });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (
@@ -214,14 +705,9 @@ function loadPlan(path: string, projectId: string): PreparedEdit {
     value.baseRevision.length <= 256 &&
     typeof value.requestKey === 'string' &&
     /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value.requestKey) &&
-    isRecord(value.operation) &&
-    Object.keys(value.operation).length === 3
+    isRecord(value.operation)
   ) {
-    const operation = textOperation(
-      value.operation.kind,
-      value.operation.objectId,
-      value.operation.content,
-    );
+    const operation = operationFromPlan(value.operation, value.requestKey);
     if (operation !== undefined) {
       const intent: EditIntent = {
         version: 1,
@@ -243,11 +729,201 @@ function loadPlan(path: string, projectId: string): PreparedEdit {
   );
 }
 
-function textOperation(
+function parseOperation(
+  args: readonly string[],
+  flags: CliFlags,
+  head: ProjectHead,
+  requestKey: string,
+): EditOperation {
+  const kind = args[1];
+  if (kind === 'text.setContent') {
+    const operation = textContentOperation(kind, args[2], args[3]);
+    if (args.length === 4 && operation !== undefined) return operation;
+    throw usageFailure(
+      'Usage: joy-media edit prepare text.setContent <object-id> <text> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'text.insertTemplate') {
+    const startUs = secondsToMicroseconds(flags.start);
+    const durationUs = secondsToMicroseconds(flags.duration);
+    const placementPreset = flags.preset ?? 'center';
+    if (
+      args.length === 4 &&
+      isSafeIdentifier(args[2]) &&
+      typeof args[3] === 'string' &&
+      args[3].trim().length > 0 &&
+      args[3].length <= 500 &&
+      startUs !== undefined &&
+      durationUs !== undefined &&
+      ['center', 'top', 'bottom', 'lower-third'].includes(placementPreset)
+    )
+      return {
+        kind,
+        templateId: args[2],
+        content: args[3],
+        startUs,
+        durationUs,
+        placementPreset: placementPreset as TextInsertTemplateOperation['placementPreset'],
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare text.insertTemplate <template-id> <text> --start <seconds> --duration <seconds> [--preset center|top|bottom|lower-third] --project <catalog-id>.',
+    );
+  }
+  if (kind === 'timeline.trimClip') {
+    const startUs = secondsToMicroseconds(flags.start);
+    const endUs = secondsToMicroseconds(flags.end);
+    const target = findTimelineClip(head, flags.clip);
+    if (args.length === 2 && target !== undefined && startUs !== undefined && endUs !== undefined)
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        newStartUs: startUs,
+        newEndUs: endUs,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.trimClip --clip <clip-id> --start <seconds> --end <seconds> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'timeline.moveClip') {
+    const startUs = secondsToMicroseconds(flags.start);
+    const target = findTimelineClip(head, flags.clip);
+    if (args.length === 2 && target !== undefined && startUs !== undefined)
+      return {
+        kind,
+        compositionId: target.compositionId,
+        sourceTrackId: target.trackId,
+        targetTrackId: target.trackId,
+        clipId: target.clipId,
+        newStartUs: startUs,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.moveClip --clip <clip-id> --start <seconds> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'timeline.insertExistingAsset') {
+    const startUs = secondsToMicroseconds(flags.start);
+    const durationUs = secondsToMicroseconds(flags.duration);
+    const compositionId = head.bundle.timeline.rootCompositionId;
+    const composition = head.bundle.timeline.compositions[compositionId];
+    const targetTrack = composition?.tracks.find((track) => track.id === flags.track);
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.asset) &&
+      isSafeIdentifier(flags.track) &&
+      targetTrack?.family === 'audio' &&
+      startUs !== undefined &&
+      durationUs !== undefined
+    )
+      return {
+        kind,
+        compositionId,
+        targetTrackId: flags.track,
+        assetId: flags.asset,
+        startUs,
+        durationUs,
+        clipId: `${requestKey}-asset-0`,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.insertExistingAsset --asset <asset-id> --track <track-id> --start <seconds> --duration <seconds> --project <catalog-id>.',
+    );
+  }
+  throw usageFailure(
+    'Use edit prepare text.setContent, text.insertTemplate, timeline.trimClip, timeline.moveClip, or timeline.insertExistingAsset.',
+  );
+}
+
+function operationFromPlan(
+  value: Record<string, unknown>,
+  requestKey: string,
+): EditOperation | undefined {
+  if (Object.keys(value).length === 3 && value.kind === 'text.setContent')
+    return textContentOperation(value.kind, value.objectId, value.content);
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'text.insertTemplate' &&
+    isSafeIdentifier(value.templateId) &&
+    typeof value.content === 'string' &&
+    value.content.trim().length > 0 &&
+    value.content.length <= 500 &&
+    isNonNegativeInteger(value.startUs) &&
+    isPositiveInteger(value.durationUs) &&
+    ['center', 'top', 'bottom', 'lower-third'].includes(String(value.placementPreset))
+  )
+    return {
+      kind: value.kind,
+      templateId: value.templateId,
+      content: value.content,
+      startUs: value.startUs,
+      durationUs: value.durationUs,
+      placementPreset: value.placementPreset as TextInsertTemplateOperation['placementPreset'],
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'timeline.trimClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isNonNegativeInteger(value.newStartUs) &&
+    isPositiveInteger(value.newEndUs)
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      newStartUs: value.newStartUs,
+      newEndUs: value.newEndUs,
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'timeline.moveClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.sourceTrackId) &&
+    isSafeIdentifier(value.targetTrackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isNonNegativeInteger(value.newStartUs)
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      sourceTrackId: value.sourceTrackId,
+      targetTrackId: value.targetTrackId,
+      clipId: value.clipId,
+      newStartUs: value.newStartUs,
+    };
+
+  if (
+    Object.keys(value).length === 7 &&
+    value.kind === 'timeline.insertExistingAsset' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.targetTrackId) &&
+    isSafeIdentifier(value.assetId) &&
+    isNonNegativeInteger(value.startUs) &&
+    isPositiveInteger(value.durationUs) &&
+    value.clipId === `${requestKey}-asset-0`
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      targetTrackId: value.targetTrackId,
+      assetId: value.assetId,
+      startUs: value.startUs,
+      durationUs: value.durationUs,
+      clipId: value.clipId,
+    };
+  return undefined;
+}
+
+function textContentOperation(
   kind: unknown,
   objectId: unknown,
   content: unknown,
-): TextOperation | undefined {
+): TextContentOperation | undefined {
   if (
     kind !== 'text.setContent' ||
     typeof objectId !== 'string' ||
@@ -257,6 +933,41 @@ function textOperation(
     return undefined;
   if (content.trim().length === 0 || content.length > 500) return undefined;
   return { kind, objectId, content };
+}
+
+function findTimelineClip(
+  head: ProjectHead,
+  clipId: string | undefined,
+):
+  | { readonly compositionId: string; readonly trackId: string; readonly clipId: string }
+  | undefined {
+  if (!isSafeIdentifier(clipId)) return undefined;
+  const matches = Object.values(head.bundle.timeline.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.some((clip) => clip.id === clipId)
+        ? [{ compositionId: composition.id, trackId: track.id, clipId }]
+        : [],
+    ),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function secondsToMicroseconds(seconds: number | undefined): number | undefined {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return undefined;
+  const microseconds = Math.round(seconds * 1_000_000);
+  return Number.isSafeInteger(microseconds) ? microseconds : undefined;
+}
+
+function isSafeIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,255}$/u.test(value);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
