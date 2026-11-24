@@ -14,7 +14,7 @@ function track(id: string, order: number, family: 'visual' | 'audio', extra: Par
 }
 
 describe('collectLinkedAudioInputs', () => {
-  it('returns the video clips and the real clips of the first audio row', () => {
+  it('returns video clips and real clips across shown audio rows', () => {
     const tracks = [
       track('v1', 1, 'visual', { clips: [makeVideoClip('clip-a', 0, 2 * SECOND_US)] }),
       track('a-low', 0, 'audio', { clips: [makeVideoClip('clip-low', 0, SECOND_US)] }),
@@ -25,7 +25,10 @@ describe('collectLinkedAudioInputs', () => {
     const inputs = collectLinkedAudioInputs(tracks);
     // Audio rows display in descending order, so the highest order is A1.
     expect(inputs.a1TrackId).toBe('a-high');
-    expect(inputs.a1Clips).toEqual([{ startUs: SECOND_US, durationUs: SECOND_US }]);
+    expect(inputs.a1Clips).toEqual([
+      { startUs: SECOND_US, durationUs: SECOND_US },
+      { startUs: 0, durationUs: SECOND_US },
+    ]);
     expect(inputs.videoClips.map((clip) => clip.clipId)).toEqual(['clip-a']);
     expect(inputs.videoClips[0]).toMatchObject({
       assetId: 'asset-clip-a',
@@ -42,6 +45,22 @@ describe('collectLinkedAudioInputs', () => {
       track('a-shown', 2, 'audio'),
     ];
     expect(collectLinkedAudioInputs(tracks).a1TrackId).toBe('a-shown');
+  });
+
+  it('lets an independent clip on A2 hide the source video audio strip on A1', () => {
+    const inputs = collectLinkedAudioInputs([
+      track('v1', 2, 'visual', {
+        clips: [makeVideoClip('source-video', 0, 4 * SECOND_US, { assetId: 'camera' })],
+      }),
+      track('a1', 1, 'audio', { clips: [makeVideoClip('other-audio', 0, SECOND_US)] }),
+      track('a2', 0, 'audio', {
+        clips: [
+          makeVideoClip('source-video-detached-audio', 0, 4 * SECOND_US, { assetId: 'camera' }),
+        ],
+      }),
+    ]);
+    expect(inputs.a1Clips).toHaveLength(2);
+    expect(inputs.videoClips).toHaveLength(1);
   });
 
   it('has no A1 row when the timeline has no audio row', () => {

@@ -589,6 +589,7 @@ export function buildClipContextMenu(
   onExecute: (cmd: SpikeCommand) => void,
   trackLocked = false,
   clipboardActions?: ClipContextClipboardActions,
+  onDetachAudio?: () => void,
 ): readonly ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
 
@@ -715,6 +716,14 @@ export function buildClipContextMenu(
         action: () => onExecute(result),
       });
     }
+  }
+
+  if (ctx.selectedClip?.clip.kind === 'video' && onDetachAudio !== undefined) {
+    items.push({
+      label: 'Detach embedded audio',
+      disabled: trackLocked,
+      action: onDetachAudio,
+    });
   }
 
   return items;

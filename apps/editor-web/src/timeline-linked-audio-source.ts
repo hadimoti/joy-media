@@ -29,6 +29,7 @@ export interface LinkedAudioVideoClip extends LinkedAudioSourceClip {
 export interface LinkedAudioLaneInputs {
   /** The first shown audio row in display order (A1), or `undefined` when there is none. */
   readonly a1TrackId: string | undefined;
+  /** Real clips across shown audio rows; these take precedence over linked strips. */
   readonly a1Clips: readonly LinkedAudioLaneSpan[];
   readonly videoClips: readonly LinkedAudioVideoClip[];
 }
@@ -66,10 +67,16 @@ export function collectLinkedAudioInputs(
   }
   return {
     a1TrackId: a1?.id,
-    a1Clips: (a1?.clips ?? []).map((clip) => ({
-      startUs: clip.startUs,
-      durationUs: clip.durationUs,
-    })),
+    a1Clips: ordered
+      .filter(
+        (track) => timelineTrackFamily(track, elementKinds) === 'audio' && track.enabled !== false,
+      )
+      .flatMap((track) =>
+        track.clips.map((clip) => ({
+          startUs: clip.startUs,
+          durationUs: clip.durationUs,
+        })),
+      ),
     videoClips,
   };
 }

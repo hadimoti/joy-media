@@ -166,6 +166,13 @@ import { TimelineElementGlyph, TimelineElementMedia } from './TimelineElementVis
 import { TimelineLinkedAudioStrips } from './TimelineLinkedAudio.js';
 import { collectLinkedAudioInputs } from './timeline-linked-audio-source.js';
 import { EditorPanelContext } from './editor-panel-context.js';
+import { buildAudioDetachPlan } from './audio-detach.js';
+import { audioStateFromProject } from './timeline-presentation.js';
+import {
+  decodeTimelineWaveform,
+  getCachedWaveformPeaks,
+  loadTimelineAssetBlob,
+} from './timeline-media-cache.js';
 import type { TimelineElementMediaSource } from './timeline-media.js';
 import {
   timelineElementKindForClip,
@@ -2667,6 +2674,94 @@ export function TimelinePanel({
         copy: () => copyClipIds(clipIdsFor(clip.id)),
         cut: () => cutClipIds(clipIdsFor(clip.id)),
       },
+      clip.kind !== 'video' ||
+        timelineElementKindForClip(clip, elementKinds) !== 'video' ||
+        panelContext === undefined
+        ? undefined
+        : () => {
+            void (async () => {
+              const session = panelContext.session;
+              const initialComposition = session.timelineProject.compositions[composition.id];
+              const initialTrack = initialComposition?.tracks.find(
+                (candidate) => candidate.id === trackId,
+              );
+              const initialClip = initialTrack?.clips.find((candidate) => candidate.id === clip.id);
+              if (initialClip?.kind !== 'video') {
+                panelContext.showToast('The selected video clip is no longer available.', 'error');
+                return;
+              }
+              if (initialClip.timeRemap !== undefined) {
+                panelContext.showToast(
+                  'Audio detach does not support custom time remaps yet.',
+                  'info',
+                );
+                return;
+              }
+              const blob = await loadTimelineAssetBlob(
+                initialClip.assetId,
+                panelContext.loadProjectAssetBlob,
+              );
+              const peaks =
+                blob === undefined
+                  ? undefined
+                  : await getCachedWaveformPeaks(initialClip.assetId, () =>
+                      decodeTimelineWaveform(blob),
+                    );
+              if (peaks === undefined || peaks.length === 0) {
+                panelContext.showToast('This video has no readable audio stream.', 'info');
+                return;
+              }
+              const liveProject = session.timelineProject;
+              const liveComposition = liveProject.compositions[composition.id];
+              if (liveComposition === undefined) {
+                panelContext.showToast(
+                  'The timeline changed before audio could be detached.',
+                  'error',
+                );
+                return;
+              }
+              const lockedTrackIds = new Set(
+                tracks.filter((candidate) => candidate.locked).map((candidate) => candidate.id),
+              );
+              const mutedTrackIds = new Set(
+                tracks.filter((candidate) => candidate.muted).map((candidate) => candidate.id),
+              );
+              const liveAudio = audioStateFromProject(session.visualProject);
+              const plan = buildAudioDetachPlan({
+                project: liveProject,
+                compositionId: composition.id,
+                sourceTrackId: trackId,
+                sourceClipId: clip.id,
+                expectedClip: initialClip,
+                audio: liveAudio,
+                hasAudio: true,
+                lockedTrackIds,
+                mutedTrackIds,
+              });
+              if (!plan.ok) {
+                const messages = {
+                  stale: 'The selected clip changed before audio could be detached.',
+                  locked: 'Unlock the source track before detaching audio.',
+                  'missing-audio': 'This video has no readable audio stream.',
+                  unsupported:
+                    'This clip uses a custom time remap or replacement audio source, which detach does not support yet.',
+                  'already-detached': 'This clip already has a detached audio clip.',
+                  'no-audio-track': 'Unlock an audio track before detaching audio.',
+                } as const;
+                panelContext.showToast(messages[plan.reason], 'info');
+                return;
+              }
+              panelContext.dispatchTimelineAndProjectAudio(
+                'Detach embedded audio',
+                plan.transaction,
+                session.visualProject,
+                plan.audio,
+              );
+              panelContext.showToast('Embedded audio detached.', 'success');
+            })().catch(() =>
+              panelContext.showToast('Audio detach could not be completed.', 'error'),
+            );
+          },
     );
     // A locked lane must reject every timeline mutation, including mutations
     // reached through a context menu rather than pointer drag/trim. Keep the

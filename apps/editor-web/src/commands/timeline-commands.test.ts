@@ -80,6 +80,31 @@ describe('buildTrackHeaderContextMenu', () => {
     expect(cutItem?.shortcut).toBe('Ctrl+X');
   });
 
+  it('exposes audio detach only for video clips and disables it on locked tracks', () => {
+    const project = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, 5_000_000),
+    ]);
+    const track = project.compositions.root!.tracks[0]!;
+    const detach = vi.fn();
+    const menu = buildClipContextMenu(
+      {
+        project,
+        compositionId: 'root',
+        playheadUs: 1_000_000,
+        selectedTrackIds: [track.id],
+        selectedClip: { track, clip: track.clips[0]! },
+      },
+      vi.fn(),
+      true,
+      undefined,
+      detach,
+    );
+    const item = menu.find((entry) => entry.label === 'Detach embedded audio');
+    expect(item?.disabled).toBe(true);
+    item?.action?.();
+    expect(detach).toHaveBeenCalledOnce();
+  });
+
   it('includes paste in empty canvas context menu when onPaste is provided', () => {
     const onPaste = vi.fn();
     const items = buildEmptyCanvasContextMenu(vi.fn(), vi.fn(), onPaste);

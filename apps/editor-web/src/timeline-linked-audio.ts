@@ -4,7 +4,7 @@
  * Pure: it reads clip spans and never writes the document, so the project
  * model and the export are untouched. A video clip contributes a strip only
  * when its asset is known to have an audio stream; an unknown answer draws
- * nothing. Where the A1 lane already holds a real audio clip, the real clip
+ * nothing. Where a shown audio lane already holds a real audio clip, the real clip
  * wins and the strip is cut out for that span.
  */
 
@@ -30,7 +30,7 @@ export interface LinkedAudioStrip {
 export interface LinkedAudioInput {
   /** Video clips on visual tracks, in any order. */
   readonly videoClips: readonly LinkedAudioSourceClip[];
-  /** Real clips already on the A1 lane; these take precedence. */
+  /** Real clips on shown audio lanes; these take precedence. */
   readonly a1Clips: readonly LinkedAudioLaneSpan[];
   /** `true` only when the asset is known to carry an audio stream. */
   readonly hasAudioStream: (assetId: string) => boolean | undefined;
