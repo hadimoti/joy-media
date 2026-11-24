@@ -3,6 +3,7 @@ import { linkSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { parseSrt, parseWebVtt, formatSrt, formatWebVtt } from '@joy-media/captions-core';
+import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
@@ -26,7 +27,7 @@ const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 const MAX_IMPORT_DURATION_US = 3 * 60 * 60 * 1_000_000;
 const IMPORT_POLICY = 'joy-caption-file-import-v1';
 
-/** Exports the selected saved caption document using the Desktop formatters. */
+/** Interchanges saved caption documents using the Desktop parsers and formatters. */
 export async function handleCaptionCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
     if (args[0] === 'import') return await importCaptionFile(args.slice(1), flags);
@@ -139,7 +140,11 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
       return 1;
     }
-    return reportFailure(error, flags.json, 'caption export');
+    return reportFailure(
+      error,
+      flags.json,
+      args[0] === 'import' ? 'caption import' : 'caption export',
+    );
   }
 }
 
@@ -200,7 +205,9 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
     );
   const inputDigest = createHash('sha256').update(sourceBytes).digest('hex');
   const startUs = Math.round(start * 1_000_000);
-  const documentId = `caption-${createHash('sha256').update(requestKey).digest('hex').slice(0, 32)}`;
+  const suffix = createHash('sha256').update(requestKey).digest('hex').slice(0, 32);
+  const documentId = `caption-${suffix}`;
+  const clipId = `caption-clip-${suffix}`;
   const parsed =
     extension === '.srt' ? parseSrt(text, { documentId }) : parseWebVtt(text, { documentId });
   if (parsed.diagnostics.length > 0 || parsed.document.segments.length === 0)
@@ -208,7 +215,10 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
       'CAPTION_IMPORT_INVALID',
       'The caption file contains invalid or empty cues.',
     );
-  const durationUs = Math.max(...parsed.document.segments.map((segment) => segment.endUs));
+  const durationUs = parsed.document.segments.reduce(
+    (max, segment) => Math.max(max, segment.endUs),
+    0,
+  );
   if (
     durationUs <= 0 ||
     durationUs > MAX_IMPORT_DURATION_US ||
@@ -230,6 +240,15 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
     )
     .digest('hex');
   const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
+  const resultMetadata = {
+    version: 1,
+    kind: 'caption-imported',
+    projectId,
+    clipId,
+    documentId,
+    cueCount: parsed.document.segments.length,
+    durationUs,
+  };
   let store: SqliteProjectHeadStore | undefined;
   try {
     store = new SqliteProjectHeadStore(database);
@@ -237,13 +256,9 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
     if (previous !== undefined) {
       if (flags.json)
         emitJson({
-          version: 1,
-          kind: 'caption-imported',
-          projectId,
+          ...resultMetadata,
           baseRevision: previous.baseRevision,
           resultingRevision: previous.resultingRevision,
-          cueCount: parsed.document.segments.length,
-          durationUs,
           replayed: true,
         });
       else logSuccess(`Caption import already saved at revision ${previous.resultingRevision}.`);
@@ -273,18 +288,45 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
         'CAPTION_IMPORT_OVERLAP',
         'The import would overlap an existing caption clip.',
       );
-    if (visual.captionDocuments[documentId] !== undefined)
+    const universalTimeline = normalizeUniversalTimeline(visual).document;
+    if (
+      visual.captionDocuments[documentId] !== undefined ||
+      universalTimeline.items.some((item) => item.id === clipId)
+    )
       throw new CommandFailure(
         'CAPTION_IMPORT_ID_COLLISION',
         'This import key is already used by different caption data.',
       );
 
-    const clipId = `caption-clip-${createHash('sha256').update(requestKey).digest('hex').slice(0, 32)}`;
+    const withinTrackOrder =
+      universalTimeline.items.reduce(
+        (highest, item) =>
+          item.compositionId === root.id && item.trackId === track.id
+            ? Math.max(highest, item.withinTrackOrder)
+            : highest,
+        -1,
+      ) + 1;
     const bundle = {
       ...head.bundle,
       visual: {
         ...visual,
         captionDocuments: { ...visual.captionDocuments, [documentId]: parsed.document },
+        universalTimeline: {
+          ...universalTimeline,
+          items: [
+            ...universalTimeline.items,
+            {
+              id: clipId,
+              compositionId: root.id,
+              trackId: track.id,
+              elementKind: 'caption' as const,
+              source: { kind: 'caption' as const, id: documentId },
+              startUs,
+              durationUs,
+              withinTrackOrder,
+            },
+          ],
+        },
         compositions: {
           ...visual.compositions,
           [root.id]: {
@@ -310,18 +352,13 @@ async function importCaptionFile(args: string[], flags: CliFlags): Promise<numbe
         },
       },
     };
+    flags.machine?.signal.throwIfAborted();
     const receipt = store.commitWithUndo({ ...identity, bundle });
     if (flags.json)
       emitJson({
-        version: 1,
-        kind: 'caption-imported',
-        projectId,
+        ...resultMetadata,
         baseRevision: receipt.baseRevision,
         resultingRevision: receipt.resultingRevision,
-        clipId,
-        documentId,
-        cueCount: parsed.document.segments.length,
-        durationUs,
         replayed: false,
       });
     else

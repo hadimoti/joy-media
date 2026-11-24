@@ -3,7 +3,11 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { parseSrt } from '@joy-media/captions-core';
-import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import {
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  normalizeUniversalTimeline,
+} from '@joy-media/project-schema';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import { createSandbox, type Sandbox } from './harness.js';
 
@@ -180,7 +184,10 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       operationDigest: 'fixture',
       bundle: {
         timeline,
-        visual: visualWithExistingCaption,
+        visual: {
+          ...visualWithExistingCaption,
+          universalTimeline: normalizeUniversalTimeline(visualWithExistingCaption).document,
+        },
         lookInstances: emptyLookInstancesDocument(projectId),
       },
     });
@@ -245,6 +252,35 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(
       importedDocument.segments[0]!.wordIds.map((id) => importedDocument.words[id]!.text),
     ).toEqual(['سلام', 'دنیا']);
+    const query = await sandbox.run([
+      'timeline',
+      'query',
+      '--project',
+      projectId,
+      '--clip',
+      imported.id,
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(query.code, query.all).toBe(0);
+    expect(query.json()).toMatchObject({
+      result: {
+        baseRevision: saved.revision,
+        items: [
+          {
+            id: imported.id,
+            elementKind: 'caption',
+            startUs: 2_000_000,
+            durationUs: 1_250_000,
+            source: { kind: 'caption', id: importedDocument.id },
+          },
+        ],
+      },
+    });
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({ id: 'existing-caption-clip', startUs: 20_000_000 }),
+    );
 
     const laterEdit = store.commit({
       projectId,
@@ -277,6 +313,8 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
       result: {
         kind: 'caption-imported',
         replayed: true,
+        clipId: imported.id,
+        documentId: importedDocument.id,
         resultingRevision: saved.revision,
       },
     });
