@@ -92,11 +92,21 @@ export function saveJoyCodeLocalSessionProject(
   storage: JoyCodeHistoryStorage,
   projectId: string,
   record: JoyCodeProjectSessionContract,
+  expectedRaw?: string | null,
 ): void {
   if (!isJoyCodeProjectSessionContract(record, projectId))
     throw new Error('The Joy Code session project is invalid.');
   const key = joyCodeLocalSessionIndexKey(projectId);
   const serialized = JSON.stringify(record);
+  if (expectedRaw !== undefined) {
+    let actual: string | null;
+    try {
+      actual = storage.getItem(key);
+    } catch {
+      throw new Error('Joy Code sessions could not be saved in this browser.');
+    }
+    if (actual !== expectedRaw) throw new Error('JOY_CODE_SESSION_INDEX_CONFLICT');
+  }
   try {
     storage.setItem(key, serialized);
     if (storage.getItem(key) !== serialized) throw new Error('readback mismatch');

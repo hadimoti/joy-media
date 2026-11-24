@@ -57,6 +57,7 @@ export interface JoyCodeProjectSessionNativeTransport {
 }
 
 export interface JoyCodeProjectSessionNativeHost {
+  readonly browserProjectId: string;
   readonly catalogProjectId: string;
   readProject(): Promise<unknown>;
   commitProject(
@@ -93,6 +94,7 @@ export function createDesktopJoyCodeProjectSessionNativeTransport(
 /** Rechecks the verified project mapping and native head before every session operation. */
 export function createDesktopJoyCodeProjectSessionNativeHost(options: {
   readonly bridge: JoyCodeSessionDesktopBridge;
+  readonly browserProjectId: string;
   readonly catalogProjectId: string;
   readonly resolveNativeHead: () => Promise<JoyCodeNativeProjectHead>;
 }): JoyCodeProjectSessionNativeHost {
@@ -101,6 +103,7 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
     const head = await options.resolveNativeHead();
     if (
       !isProjectId(head.browserProjectId) ||
+      head.browserProjectId !== options.browserProjectId ||
       !isProjectId(head.catalogProjectId) ||
       head.catalogProjectId !== options.catalogProjectId ||
       !isRevision(head.projectRevision) ||
@@ -110,14 +113,23 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
     return head;
   };
   return {
+    browserProjectId: options.browserProjectId,
     catalogProjectId: options.catalogProjectId,
     async readProject() {
       const head = await resolveHead();
-      return transport.readProject({
+      const response = await transport.readProject({
         schemaVersion: 1,
         projectId: head.catalogProjectId,
         expectedProjectRevision: head.projectRevision,
       });
+      if (
+        isRecord(response) &&
+        (response.status === 'ready' || response.status === 'missing') &&
+        (response.projectId !== head.catalogProjectId ||
+          response.projectRevision !== head.projectRevision)
+      )
+        throw new Error('Native Joy Code session readback is outside the verified project head.');
+      return response;
     },
     async commitProject(request) {
       const head = await resolveHead();
@@ -126,6 +138,7 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
         projectId: head.catalogProjectId,
         expectedProjectRevision: head.projectRevision,
         ...request,
+        record: mapContractProjectId(request.record, head.catalogProjectId),
       });
     },
   };
@@ -313,7 +326,7 @@ function assertExactSource(
   }
 }
 
-function mapContractProjectId(
+export function mapContractProjectId(
   contract: JoyCodeProjectSessionContract,
   projectId: string,
 ): JoyCodeProjectSessionContract {

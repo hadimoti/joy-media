@@ -143,6 +143,40 @@ describe('Browser project session fallback', () => {
     expect(storage.getItem(joyCodeLocalSessionIndexKey(projectId))).toBeNull();
   });
 
+  it('rejects a stale Browser tab instead of overwriting the newer session index', () => {
+    const storage = memoryStorage();
+    const projectId = 'shared-project';
+    const initial = createJoyCodeSessionProject(
+      projectId,
+      'session-one',
+      '2026-11-24T10:00:00.000Z',
+    );
+    saveJoyCodeLocalSessionProject(storage, projectId, initial, null);
+    const expected = storage.getItem(joyCodeLocalSessionIndexKey(projectId));
+    if (expected === null) throw new Error('missing saved index');
+
+    const newer = createJoyCodeProjectSession(
+      initial,
+      'session-two',
+      '2026-11-24T10:01:00.000Z',
+      'event-create-two',
+    );
+    saveJoyCodeLocalSessionProject(storage, projectId, newer, expected);
+    const latest = storage.getItem(joyCodeLocalSessionIndexKey(projectId));
+    expect(latest).not.toBe(expected);
+
+    const stale = createJoyCodeProjectSession(
+      initial,
+      'session-stale',
+      '2026-11-24T10:02:00.000Z',
+      'event-create-stale',
+    );
+    expect(() => saveJoyCodeLocalSessionProject(storage, projectId, stale, expected)).toThrow(
+      /CONFLICT/i,
+    );
+    expect(storage.getItem(joyCodeLocalSessionIndexKey(projectId))).toBe(latest);
+  });
+
   it('deletes one session and only its event rows while keeping the remaining index valid', () => {
     let contract = createJoyCodeSessionProject(
       'project-delete',

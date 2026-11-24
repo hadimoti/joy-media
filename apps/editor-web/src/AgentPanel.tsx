@@ -51,6 +51,7 @@ import {
   createJoyCodeSessionProject,
   deleteJoyCodeProjectSession,
   loadJoyCodeLocalSessionProject,
+  joyCodeLocalSessionIndexKey,
   renameJoyCodeProjectSession,
   restoreJoyCodeProjectSession,
   saveJoyCodeLocalSessionProject,
@@ -58,6 +59,9 @@ import {
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
+import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence';
+import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
+import { mapContractProjectId } from './joy-code-session-native-adapter.js';
 
 function makeSessionEventId(): string {
   return `event-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -671,7 +675,8 @@ export function AgentPanel({
   resolveAudioAssetUrl,
   loadProjectAssetBlob,
   storage,
-  migrateNativeSession,
+  nativeProjectSessionHostFactory,
+  onJoyCodeSessionIdentityChange,
   nativeApprovalRequired,
   nativeApproval,
   onOpenSettings,
@@ -720,7 +725,10 @@ export function AgentPanel({
   readonly loadProjectAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
   /** Writer-fenced browser persistence owned by the writable editor root. */
   readonly storage: ProjectWriterStorage;
-  readonly migrateNativeSession?: (editorProjectId: string, signal: AbortSignal) => Promise<void>;
+  readonly nativeProjectSessionHostFactory?: () => Promise<
+    JoyCodeProjectSessionNativeHost | undefined
+  >;
+  readonly onJoyCodeSessionIdentityChange?: (sessionId: string) => void;
   readonly nativeApprovalRequired?: boolean;
   readonly nativeApproval?: AgentPanelNativeApproval;
   readonly onOpenSettings?: () => void;
@@ -834,15 +842,198 @@ export function AgentPanel({
   });
   const sessionContractRef = useRef(sessionContract);
   sessionContractRef.current = sessionContract;
+  const nativeSessionHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
+  const nativeIndexRevisionRef = useRef<string | null | undefined>(undefined);
+  const nativeLastCommittedRef = useRef<string | undefined>(undefined);
+  const nativeCommitQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const nativeWritesBlockedRef = useRef(false);
+  const nativeSessionReadCompleteRef = useRef(false);
+  const [nativeReadyVersion, setNativeReadyVersion] = useState(0);
+  const [sessionPersistenceNotice, setSessionPersistenceNotice] = useState<string | undefined>();
+  const localSessionIndexRawRef = useRef(readLocalSessionIndexRaw(storage, project.id));
+  const [sessionRenameValue, setSessionRenameValue] = useState('');
+  const [sessionRenameOpen, setSessionRenameOpen] = useState(false);
+  const commitNativeSessionContract = useCallback(
+    async (record: JoyCodeProjectSessionContract): Promise<void> => {
+      const host = nativeSessionHostRef.current;
+      if (host === undefined) {
+        if (nativeProjectSessionHostFactory !== undefined && !nativeSessionReadCompleteRef.current)
+          throw new Error('native session index is still loading');
+        return;
+      }
+      const serialized = JSON.stringify(record);
+      if (serialized === nativeLastCommittedRef.current) return;
+      const operation = nativeCommitQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          if (nativeSessionHostRef.current !== host)
+            throw new Error('native session scope changed');
+          const expectedIndexRevision = nativeIndexRevisionRef.current;
+          if (expectedIndexRevision === undefined)
+            throw new Error('native session index is not loaded');
+          const nextIndexRevision = `joy-code-index-${Date.now()}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
+          const response = await host.commitProject({
+            expectedIndexRevision,
+            indexRevision: nextIndexRevision,
+            operationId: `joy-code-operation-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`,
+            record,
+          });
+          if (
+            !isRecord(response) ||
+            (response.status !== 'committed' && response.status !== 'replayed') ||
+            response.indexRevision !== nextIndexRevision
+          )
+            throw new Error('native session compare-and-swap did not commit');
+          nativeIndexRevisionRef.current = nextIndexRevision;
+          nativeLastCommittedRef.current = serialized;
+          setSessionPersistenceNotice(undefined);
+        });
+      nativeCommitQueueRef.current = operation;
+      try {
+        await operation;
+      } catch (error) {
+        nativeWritesBlockedRef.current = true;
+        setSessionPersistenceNotice(
+          'Native session save conflicted or failed. Your Browser copy is preserved; reload before retrying.',
+        );
+        throw error;
+      }
+    },
+    [nativeProjectSessionHostFactory],
+  );
   const activeSession = sessionContract.sessions.find(
     (candidate) => candidate.id === sessionContract.activeSessionId,
   );
   const [draft, setDraft] = useState(() => activeSession?.draft ?? '');
+  const draftEditEpochRef = useRef(0);
   const [conversation, setConversationState] = useState<JoyCodeConversation>(
     () => activeSession?.conversation ?? initialJoyCodeConversation(storage, project.id),
   );
+  const persistLocalSessionContract = useCallback(
+    (record: JoyCodeProjectSessionContract) => {
+      const serialized = JSON.stringify(record);
+      saveJoyCodeLocalSessionProject(storage, project.id, record, localSessionIndexRawRef.current);
+      localSessionIndexRawRef.current = serialized;
+    },
+    [project.id, storage],
+  );
+  const contractWithCurrentDraft = () => {
+    const current = sessionContractRef.current;
+    const active = current.sessions.find((entry) => entry.id === current.activeSessionId);
+    if (active?.draft === draft) return current;
+    const next = updateJoyCodeSessionDraft(current, draft);
+    sessionContractRef.current = next;
+    setSessionContract(next);
+    persistLocalSessionContract(next);
+    return next;
+  };
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
+  useEffect(() => {
+    nativeSessionHostRef.current = undefined;
+    nativeIndexRevisionRef.current = undefined;
+    nativeLastCommittedRef.current = undefined;
+    nativeWritesBlockedRef.current = false;
+    nativeSessionReadCompleteRef.current = nativeProjectSessionHostFactory === undefined;
+    if (nativeProjectSessionHostFactory === undefined) return;
+    let current = true;
+    const original = JSON.stringify(sessionContractRef.current);
+    const originalDraftEpoch = draftEditEpochRef.current;
+    void nativeProjectSessionHostFactory()
+      .then(async (host) => {
+        if (!current) return;
+        if (host === undefined) {
+          nativeSessionReadCompleteRef.current = true;
+          return;
+        }
+        nativeSessionHostRef.current = host;
+        const response = await host.readProject();
+        if (!current) return;
+        if (!isRecord(response)) throw new Error('invalid native session read');
+        if (response.status === 'missing') {
+          if (
+            response.projectId !== host.catalogProjectId ||
+            typeof response.projectRevision !== 'string'
+          )
+            throw new Error('native missing-session scope could not be verified');
+          nativeIndexRevisionRef.current = null;
+          nativeSessionReadCompleteRef.current = true;
+          setNativeReadyVersion((value) => value + 1);
+          setSessionPersistenceNotice('Native session store is ready.');
+          return;
+        }
+        if (
+          response.status !== 'ready' ||
+          response.projectId !== host.catalogProjectId ||
+          typeof response.indexRevision !== 'string' ||
+          !isJoyCodeProjectSessionContract(response.record, host.catalogProjectId)
+        )
+          throw new Error('native session record could not be verified');
+        const browserRecord = mapContractProjectId(response.record, host.browserProjectId);
+        if (
+          localSessionIndexRawRef.current !== null &&
+          JSON.stringify(sessionContractRef.current) !== JSON.stringify(browserRecord)
+        ) {
+          nativeSessionHostRef.current = undefined;
+          nativeSessionReadCompleteRef.current = true;
+          setSessionPersistenceNotice(
+            'The native and Browser session copies differ. Both are preserved; reload or compare before continuing.',
+          );
+          return;
+        }
+        if (
+          JSON.stringify(sessionContractRef.current) !== original ||
+          draftEditEpochRef.current !== originalDraftEpoch
+        ) {
+          nativeSessionHostRef.current = undefined;
+          nativeSessionReadCompleteRef.current = true;
+          setSessionPersistenceNotice(
+            'A native session changed while this panel was opening. Local edits are preserved; reload to compare.',
+          );
+          return;
+        }
+        nativeIndexRevisionRef.current = response.indexRevision;
+        nativeSessionReadCompleteRef.current = true;
+        nativeLastCommittedRef.current = JSON.stringify(browserRecord);
+        setNativeReadyVersion((value) => value + 1);
+        sessionContractRef.current = browserRecord;
+        setSessionContract(browserRecord);
+        const selected = browserRecord.sessions.find(
+          (entry) => entry.id === browserRecord.activeSessionId,
+        )!;
+        conversationRef.current = selected.conversation;
+        setConversationState(selected.conversation);
+        setDraft(selected.draft ?? '');
+        setSessionPersistenceNotice(undefined);
+      })
+      .catch(() => {
+        nativeSessionReadCompleteRef.current = true;
+        nativeSessionHostRef.current = undefined;
+        setSessionPersistenceNotice(
+          'Native sessions are unavailable. Your Browser copy is preserved.',
+        );
+      });
+    return () => {
+      current = false;
+    };
+  }, [nativeProjectSessionHostFactory, project.id]);
+
+  useEffect(() => {
+    const expectedIndexRevision = nativeIndexRevisionRef.current;
+    if (
+      nativeSessionHostRef.current === undefined ||
+      expectedIndexRevision === undefined ||
+      nativeWritesBlockedRef.current
+    )
+      return;
+    const record = sessionContract;
+    if (JSON.stringify(record) === nativeLastCommittedRef.current) return;
+    void commitNativeSessionContract(record).catch(() => undefined);
+  }, [commitNativeSessionContract, nativeReadyVersion, sessionContract]);
+
+  useEffect(() => {
+    onJoyCodeSessionIdentityChange?.(sessionContract.activeSessionId);
+  }, [onJoyCodeSessionIdentityChange, sessionContract.activeSessionId]);
   const setConversation: typeof setConversationState = (action) => {
     const next = typeof action === 'function' ? action(conversationRef.current) : action;
     conversationRef.current = next;
@@ -851,15 +1042,13 @@ export function AgentPanel({
       const contract = updateJoyCodeSessionConversation(sessionContractRef.current, next);
       sessionContractRef.current = contract;
       setSessionContract(contract);
-      saveJoyCodeLocalSessionProject(storage, project.id, contract);
-      saveJoyCodeConversation(storage, project.id, next);
-    } catch {
-      // Preserve the live and legacy conversation if the session index cannot be written.
-      try {
+      persistLocalSessionContract(contract);
+      if (nativeProjectSessionHostFactory === undefined)
         saveJoyCodeConversation(storage, project.id, next);
-      } catch {
-        // Browser storage can be unavailable; the in-memory conversation remains usable.
-      }
+    } catch {
+      setSessionPersistenceNotice(
+        'This session changed in another window or storage is unavailable. Your current conversation is still open; reload before continuing.',
+      );
     }
   };
   const generationAdapterRef = useRef(generationAdapter);
@@ -1997,6 +2186,7 @@ export function AgentPanel({
     // persists only the replacement conversation owned by this project.
     if (conversationProjectIdRef.current !== project.id) {
       conversationProjectIdRef.current = project.id;
+      localSessionIndexRawRef.current = readLocalSessionIndexRaw(storage, project.id);
       const loaded = loadJoyCodeLocalSessionProject(storage, project.id);
       const nextContract =
         loaded.status === 'ready'
@@ -2018,21 +2208,20 @@ export function AgentPanel({
       return;
     }
     try {
-      saveJoyCodeLocalSessionProject(storage, project.id, sessionContract);
-      saveJoyCodeConversation(storage, project.id, conversation);
+      persistLocalSessionContract(sessionContract);
+      if (nativeProjectSessionHostFactory === undefined)
+        saveJoyCodeConversation(storage, project.id, conversation);
     } catch {
       // Conversation persistence is optional; never block editing when storage is unavailable.
     }
-  }, [conversation, project.id, sessionContract, storage]);
-
-  useEffect(() => {
-    if (migrateNativeSession === undefined || conversationRef.current.messages.length === 0) return;
-    const controller = new AbortController();
-    void migrateNativeSession(project.id, controller.signal).catch(() => {
-      // Keep the existing conversation readable while the native copy is unconfirmed.
-    });
-    return () => controller.abort();
-  }, [migrateNativeSession, project.id]);
+  }, [
+    conversation,
+    nativeProjectSessionHostFactory,
+    persistLocalSessionContract,
+    project.id,
+    sessionContract,
+    storage,
+  ]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -2040,38 +2229,37 @@ export function AgentPanel({
         const next = updateJoyCodeSessionDraft(sessionContractRef.current, draft);
         sessionContractRef.current = next;
         setSessionContract(next);
-        saveJoyCodeLocalSessionProject(storage, project.id, next);
+        persistLocalSessionContract(next);
       } catch {
-        // Keep unsaved text in the composer when browser storage is unavailable.
+        setSessionPersistenceNotice(
+          'This session draft changed in another window or could not be saved.',
+        );
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [draft, project.id, storage]);
+  }, [draft, persistLocalSessionContract, project.id, storage]);
 
-  const switchJoyCodeSession = (sessionId: string) => {
-    if (sessionId === sessionContractRef.current.activeSessionId) return;
+  const cancelActiveSessionRun = (reason: string) => {
     const run = runController.getSnapshot().run;
     if (run !== undefined && !['completed', 'failed', 'cancelled'].includes(run.state)) {
       const lease = activeComposerHostLeaseRef.current;
       if (lease !== undefined) {
-        interruptJoyAgentComposerHostLease(
-          lease,
-          new Date().toISOString(),
-          'JOY run interrupted because the active session changed.',
-        );
+        interruptJoyAgentComposerHostLease(lease, new Date().toISOString(), reason);
       }
-      cancelRunLifecycle(run.scope.runId, 'JOY run cancelled after switching sessions.');
+      cancelRunLifecycle(run.scope.runId, reason);
       void joyAgentEngineClient?.cancel(run.scope.runId).catch(() => undefined);
     }
     if (recipeRunScopeRef.current !== undefined)
-      cancelRecipeInvocation(
-        recipeRunScopeRef.current.runId,
-        'JOY recipe run cancelled after switching sessions.',
-      );
+      cancelRecipeInvocation(recipeRunScopeRef.current.runId, reason);
     recipeRunScopeRef.current = undefined;
+  };
+
+  const switchJoyCodeSession = async (sessionId: string) => {
+    if (sessionId === sessionContractRef.current.activeSessionId) return;
+    cancelActiveSessionRun('JOY run cancelled after switching sessions.');
     const now = new Date().toISOString();
     try {
-      const current = sessionContractRef.current;
+      const current = contractWithCurrentDraft();
       const target = current.sessions.find((entry) => entry.id === sessionId);
       if (target === undefined) throw new Error('JOY_CODE_SESSION_MISSING');
       const restored =
@@ -2079,6 +2267,8 @@ export function AgentPanel({
           ? current
           : restoreJoyCodeProjectSession(current, sessionId, now, makeSessionEventId());
       const next = activateJoyCodeProjectSession(restored, sessionId, now, makeSessionEventId());
+      persistLocalSessionContract(next);
+      await commitNativeSessionContract(next);
       sessionContractRef.current = next;
       setSessionContract(next);
       const selected = next.sessions.find((entry) => entry.id === sessionId)!;
@@ -2088,7 +2278,6 @@ export function AgentPanel({
       setPending(undefined);
       setLastRun(undefined);
       setAgentRunId(undefined);
-      saveJoyCodeLocalSessionProject(storage, project.id, next);
     } catch {
       setAttachError(
         'This session could not be switched because the project session record could not be saved.',
@@ -2096,15 +2285,18 @@ export function AgentPanel({
     }
   };
 
-  const createJoyCodeSession = () => {
+  const createJoyCodeSession = async () => {
     const now = new Date().toISOString();
     try {
+      const current = contractWithCurrentDraft();
       const next = createJoyCodeProjectSession(
-        sessionContractRef.current,
+        current,
         globalThis.crypto?.randomUUID?.() ?? `session-${Date.now()}`,
         now,
         makeSessionEventId(),
       );
+      persistLocalSessionContract(next);
+      await commitNativeSessionContract(next);
       sessionContractRef.current = next;
       setSessionContract(next);
       const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
@@ -2113,65 +2305,71 @@ export function AgentPanel({
       setDraft('');
       setPending(undefined);
       setLastRun(undefined);
-      saveJoyCodeLocalSessionProject(storage, project.id, next);
     } catch {
       setAttachError('A new session could not be created.');
     }
   };
 
-  const manageJoyCodeSession = (action: 'rename' | 'archive' | 'restore' | 'delete') => {
-    const activeId = sessionContractRef.current.activeSessionId;
+  const manageJoyCodeSession = async (action: 'rename' | 'archive' | 'restore' | 'delete') => {
     const now = new Date().toISOString();
     try {
+      const current = contractWithCurrentDraft();
+      const activeId = current.activeSessionId;
+      const previousActiveId = activeId;
       let next: JoyCodeProjectSessionContract;
       if (action === 'rename') {
-        const title = window.prompt(
-          'Session name',
+        setSessionRenameValue(
           sessionContractRef.current.sessions.find((entry) => entry.id === activeId)?.title ?? '',
         );
-        if (title === null) return;
-        next = renameJoyCodeProjectSession(
-          sessionContractRef.current,
-          activeId,
-          title,
-          now,
-          makeSessionEventId(),
-        );
+        setSessionRenameOpen(true);
+        return;
       } else if (action === 'archive') {
-        const current = sessionContractRef.current;
         const replacement = current.sessions.find(
           (entry) => entry.id !== activeId && entry.archivedAt === undefined,
         );
         if (replacement === undefined) throw new Error('JOY_CODE_SESSION_LAST_SESSION');
         next = activateJoyCodeProjectSession(current, replacement.id, now, makeSessionEventId());
         next = archiveJoyCodeProjectSession(next, activeId, now, makeSessionEventId());
-        conversationRef.current = replacement.conversation;
-        setConversationState(replacement.conversation);
-        setDraft(replacement.draft ?? '');
       } else if (action === 'restore') {
-        next = restoreJoyCodeProjectSession(
-          sessionContractRef.current,
-          activeId,
-          now,
-          makeSessionEventId(),
-        );
+        next = restoreJoyCodeProjectSession(current, activeId, now, makeSessionEventId());
       } else {
-        next = deleteJoyCodeProjectSession(
-          sessionContractRef.current,
-          activeId,
-          makeSessionEventId(),
-          now,
-        );
-        const replacement = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
-        conversationRef.current = replacement.conversation;
-        setConversationState(replacement.conversation);
-        setDraft(replacement.draft ?? '');
+        next = deleteJoyCodeProjectSession(current, activeId, makeSessionEventId(), now);
+      }
+      if (next.activeSessionId !== previousActiveId)
+        cancelActiveSessionRun('JOY run cancelled after changing the active session.');
+      persistLocalSessionContract(next);
+      await commitNativeSessionContract(next);
+      if (next.activeSessionId !== previousActiveId) {
+        const selected = next.sessions.find((entry) => entry.id === next.activeSessionId)!;
+        conversationRef.current = selected.conversation;
+        setConversationState(selected.conversation);
+        setDraft(selected.draft ?? '');
       }
       sessionContractRef.current = next;
       setSessionContract(next);
-      saveJoyCodeLocalSessionProject(storage, project.id, next);
     } catch {
       setAttachError('The session change could not be saved.');
+    }
+  };
+
+  const saveSessionRename = async () => {
+    const now = new Date().toISOString();
+    try {
+      const current = contractWithCurrentDraft();
+      const next = renameJoyCodeProjectSession(
+        current,
+        current.activeSessionId,
+        sessionRenameValue,
+        now,
+        makeSessionEventId(),
+      );
+      persistLocalSessionContract(next);
+      await commitNativeSessionContract(next);
+      sessionContractRef.current = next;
+      setSessionContract(next);
+      setSessionRenameOpen(false);
+    } catch {
+      setAttachError('The session name could not be saved.');
     }
   };
 
@@ -4882,6 +5080,36 @@ export function AgentPanel({
               Delete
             </button>
           </div>
+          {sessionPersistenceNotice !== undefined && (
+            <div role="status" className="joy-code-session-notice">
+              {sessionPersistenceNotice}
+            </div>
+          )}
+          {sessionRenameOpen && (
+            <div role="dialog" aria-modal="true" aria-labelledby="joy-code-session-rename-title">
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveSessionRename();
+                }}
+              >
+                <label id="joy-code-session-rename-title" htmlFor="joy-code-session-rename-input">
+                  Session name
+                </label>
+                <input
+                  id="joy-code-session-rename-input"
+                  autoFocus
+                  maxLength={120}
+                  value={sessionRenameValue}
+                  onChange={(event) => setSessionRenameValue(event.currentTarget.value)}
+                />
+                <button type="submit">Save name</button>
+                <button type="button" onClick={() => setSessionRenameOpen(false)}>
+                  Cancel
+                </button>
+              </form>
+            </div>
+          )}
           <div className="joy-code-capabilities" role="toolbar" aria-label="Composer capabilities">
             <button
               type="button"
@@ -5616,7 +5844,10 @@ export function AgentPanel({
                   value={draft}
                   aria-label="Message Joy Code"
                   placeholder="Describe the timeline edit you want…"
-                  onChange={(event) => setDraft(event.currentTarget.value)}
+                  onChange={(event) => {
+                    draftEditEpochRef.current += 1;
+                    setDraft(event.currentTarget.value);
+                  }}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     setTextMenu({
@@ -5731,4 +5962,16 @@ function isExplicitGenerationPrompt(prompt: string): boolean {
     /\b(?:generate|create|make|draw|produce)\b/i.test(prompt) &&
     /\b(?:image|picture|illustration|video)\b/i.test(prompt)
   );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readLocalSessionIndexRaw(storage: ProjectWriterStorage, projectId: string): string | null {
+  try {
+    return storage.getItem(joyCodeLocalSessionIndexKey(projectId));
+  } catch {
+    return null;
+  }
 }

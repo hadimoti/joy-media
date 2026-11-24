@@ -450,6 +450,7 @@ import {
   type JoyAgentAttachedAsset,
 } from './AgentPanel.js';
 import { openJoyCodeOpfsAssetCache } from './joycode-opfs-assets.js';
+import { loadJoyCodeLocalSessionProject } from './joy-code-session-project.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import { Scene3DPanel } from './Scene3DPanel.js';
 import { JoyAgentSettingsDialog, type JoyAgentSettingsTab } from './JoyAgentSettingsDialog.js';
@@ -896,6 +897,7 @@ async function openForwardExportFrameSource(
 
 interface ProjectJoyAgentRunLifecycle {
   readonly projectId: string;
+  readonly conversationId: string;
   readonly controller: JoyAgentRunController;
   readonly store: JoyAgentRunStore;
 }
@@ -927,25 +929,29 @@ function guardBrowserStorage(
 function createProjectJoyAgentRunLifecycle(
   storage: GuardedBrowserStorage,
   projectId: string,
+  conversationId: string,
 ): ProjectJoyAgentRunLifecycle {
   const controller = createJoyAgentRunController({
     projectId,
-    conversationId: projectId,
+    conversationId,
     eventVersion: 2,
   });
   const store = createJoyAgentRunStore();
   try {
-    const serialized = storage.getItem(joyAgentRunCheckpointStorageKey(projectId));
+    const serialized = storage.getItem(joyAgentRunCheckpointStorageKey(projectId, conversationId));
     if (serialized !== null) {
       const checkpoint = store.import(serialized);
-      if (checkpoint?.snapshot.projectId === projectId)
+      if (
+        checkpoint?.snapshot.projectId === projectId &&
+        checkpoint.snapshot.conversationId === conversationId
+      )
         controller.restore(checkpoint.snapshot, new Date().toISOString());
     }
   } catch {
     // Lifecycle recovery is optional evidence. A malformed or unavailable
     // browser cache must never prevent this project's editor from opening.
   }
-  return { projectId, controller, store };
+  return { projectId, conversationId, controller, store };
 }
 
 export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
@@ -1455,16 +1461,34 @@ function EditorWorkspace({
   readonly nativeSave?: DesktopProjectSaveStatus | undefined;
   readonly initialSession?: EditorSession | undefined;
 }) {
+  const [joyCodeSessionId, setJoyCodeSessionId] = useState(() => {
+    const loaded = loadJoyCodeLocalSessionProject(storage, projectId);
+    if (loaded.status === 'ready') return loaded.record.activeSessionId;
+    if (loaded.status === 'corrupt' && loaded.fallback !== undefined)
+      return loaded.fallback.activeSessionId;
+    return projectId;
+  });
+  useEffect(() => {
+    const loaded = loadJoyCodeLocalSessionProject(storage, projectId);
+    if (loaded.status === 'ready') setJoyCodeSessionId(loaded.record.activeSessionId);
+    else if (loaded.status === 'corrupt' && loaded.fallback !== undefined)
+      setJoyCodeSessionId(loaded.fallback.activeSessionId);
+    else setJoyCodeSessionId(projectId);
+  }, [projectId, storage]);
   const joyAgentRunLifecycleRef = useRef<ProjectJoyAgentRunLifecycle | null>(null);
   let joyAgentRunLifecycle = joyAgentRunLifecycleRef.current;
-  if (joyAgentRunLifecycle === null || joyAgentRunLifecycle.projectId !== projectId) {
-    joyAgentRunLifecycle = createProjectJoyAgentRunLifecycle(storage, projectId);
+  if (
+    joyAgentRunLifecycle === null ||
+    joyAgentRunLifecycle.projectId !== projectId ||
+    joyAgentRunLifecycle.conversationId !== joyCodeSessionId
+  ) {
+    joyAgentRunLifecycle = createProjectJoyAgentRunLifecycle(storage, projectId, joyCodeSessionId);
     joyAgentRunLifecycleRef.current = joyAgentRunLifecycle;
   }
   const joyAgentRunController = joyAgentRunLifecycle.controller;
   const joyAgentRunStore = joyAgentRunLifecycle.store;
   useEffect(() => {
-    const storageKey = joyAgentRunCheckpointStorageKey(projectId);
+    const storageKey = joyAgentRunCheckpointStorageKey(projectId, joyCodeSessionId);
     const persist = () => {
       try {
         joyAgentRunStore.save(joyAgentRunController.getSnapshot());
@@ -1477,7 +1501,7 @@ function EditorWorkspace({
     };
     persist();
     return joyAgentRunController.subscribe(persist);
-  }, [joyAgentRunController, joyAgentRunStore, projectId, storage]);
+  }, [joyAgentRunController, joyAgentRunStore, joyCodeSessionId, projectId, storage]);
   const [state, setState] = useState<EditorRuntimeState>({ ...EMPTY_EDITOR_STATE, playing: false });
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>({
@@ -2117,54 +2141,53 @@ function EditorWorkspace({
       active = false;
     };
   }, [nativeApprovalRequired, projectId, session, showToast, storage, writer]);
-  const migrateNativeJoyCodeSession = useCallback(
-    async (editorProjectId: string, signal: AbortSignal) => {
-      const bridge = window.joyDesktop;
-      if (
-        !bridge?.channels?.includes('desktop.joy-code.session.read') ||
-        !bridge.channels.includes('desktop.joy-code.session.commit')
-      )
-        return;
-      const [scope, adapters, migration] = await Promise.all([
-        import('./project-head-client.js'),
-        import('./joy-code-session-native-adapter.js'),
-        import('./joy-code-session-contract.js'),
-      ]);
-      signal.throwIfAborted();
-      const adapter = adapters.createDesktopJoyCodeSessionNativeMigrationAdapter({
-        sourceStorage: storage,
-        writer,
-        bridge,
-        isCurrent: () => !signal.aborted,
-        resolveNativeHead: async (browserProjectId) => {
-          signal.throwIfAborted();
-          writer.assertActive();
-          const entry = getCatalogProject(storage, projectId);
-          if (
-            browserProjectId !== editorProjectId ||
-            entry?.timelineProjectId !== browserProjectId ||
-            entry.visualProjectId !== session.visualProject.id ||
-            session.timelineProject.id !== browserProjectId
-          ) {
-            throw new Error('The active Joy Code session does not match this project.');
-          }
-          const head = await scope.inspectDesktopProjectHead(bridge, projectId);
-          signal.throwIfAborted();
-          writer.assertActive();
-          if (head.kind !== 'found')
-            throw new Error('Could not verify the saved project revision.');
-          return {
-            browserProjectId,
-            catalogProjectId: projectId,
-            projectRevision: head.revision,
-            mappingVerified: true,
-          };
-        },
-      });
-      await migration.migrateJoyCodeSessionToAdapter(storage, editorProjectId, adapter);
-    },
-    [projectId, session, storage, writer],
-  );
+  const latestNativeSessionRef = useRef(session);
+  latestNativeSessionRef.current = session;
+  const browserProjectId = session.timelineProject.id;
+  const nativeProjectSessionHostFactory = useCallback(async () => {
+    const bridge = window.joyDesktop;
+    if (
+      !bridge?.channels?.includes('desktop.joy-code.project.read') ||
+      !bridge.channels.includes('desktop.joy-code.project.commit') ||
+      !bridge.channels.includes('desktop.media.project.head.inspect')
+    )
+      return undefined;
+    const [scope, adapters] = await Promise.all([
+      import('./project-head-client.js'),
+      import('./joy-code-session-native-adapter.js'),
+    ]);
+    return adapters.createDesktopJoyCodeProjectSessionNativeHost({
+      bridge,
+      browserProjectId,
+      catalogProjectId: projectId,
+      resolveNativeHead: async () => {
+        writer.assertActive();
+        const entry = getCatalogProject(storage, projectId);
+        const currentSession = latestNativeSessionRef.current;
+        if (
+          entry?.timelineProjectId !== browserProjectId ||
+          entry.visualProjectId !== currentSession.visualProject.id ||
+          currentSession.timelineProject.id !== browserProjectId
+        )
+          throw new Error(
+            'The active Joy Code session does not match the verified project mapping.',
+          );
+        const head = await scope.inspectDesktopProjectHead(bridge, projectId);
+        writer.assertActive();
+        if (head.kind !== 'found') throw new Error('Could not verify the saved project revision.');
+        return {
+          browserProjectId,
+          catalogProjectId: projectId,
+          projectRevision: head.revision,
+          mappingVerified: true,
+        };
+      },
+    });
+  }, [browserProjectId, projectId, storage, writer]);
+  const nativeProjectSessionChannelsAvailable =
+    window.joyDesktop?.channels.includes('desktop.joy-code.project.read') === true &&
+    window.joyDesktop.channels.includes('desktop.joy-code.project.commit') &&
+    window.joyDesktop.channels.includes('desktop.media.project.head.inspect');
   // Dockview keeps the panel component type stable across workspace renders.
   // Its cached PanelContent therefore cannot close over changing host props;
   // keep the live Native approval capability behind a stable ref instead.
@@ -2172,13 +2195,17 @@ function EditorWorkspace({
     nativeSave,
     nativeApprovalRequired,
     nativeApprovalHost,
-    migrateNativeJoyCodeSession,
+    nativeProjectSessionHostFactory: nativeProjectSessionChannelsAvailable
+      ? nativeProjectSessionHostFactory
+      : undefined,
   });
   nativeApprovalPanelPropsRef.current = {
     nativeSave,
     nativeApprovalRequired,
     nativeApprovalHost,
-    migrateNativeJoyCodeSession,
+    nativeProjectSessionHostFactory: nativeProjectSessionChannelsAvailable
+      ? nativeProjectSessionHostFactory
+      : undefined,
   };
   // Missing project media for the timeline, the Inspector and the monitor (T-R03). The list comes
   // from the same host as the Assets panel, so every surface agrees with the Review dialog.
@@ -8244,10 +8271,16 @@ function EditorWorkspace({
       return (
         <AgentPanel
           storage={context.storage}
+          {...(nativeApprovalProps.nativeProjectSessionHostFactory === undefined
+            ? {}
+            : {
+                nativeProjectSessionHostFactory:
+                  nativeApprovalProps.nativeProjectSessionHostFactory,
+              })}
+          onJoyCodeSessionIdentityChange={setJoyCodeSessionId}
           {...(nativeApprovalProps.nativeSave === undefined
             ? {}
             : {
-                migrateNativeSession: nativeApprovalProps.migrateNativeJoyCodeSession,
                 nativeApprovalRequired: nativeApprovalProps.nativeApprovalRequired,
                 ...(nativeApprovalProps.nativeApprovalHost === undefined
                   ? {}

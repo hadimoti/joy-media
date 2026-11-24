@@ -5,6 +5,7 @@ import {
   saveJoyCodeConversation,
 } from './joy-code-conversation.js';
 import { migrateJoyCodeSessionToAdapter } from './joy-code-session-contract.js';
+import { createJoyCodeSessionProject } from './joy-code-session-project.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
   createDesktopJoyCodeProjectSessionNativeHost,
@@ -516,6 +517,7 @@ describe('native Joy Code session migration adapter', () => {
           throw new Error('native transport offline');
         },
       },
+      browserProjectId: 'browser-id',
       catalogProjectId: 'catalog-id',
       resolveNativeHead: async () => ({
         browserProjectId: 'browser-id',
@@ -534,6 +536,7 @@ describe('native Joy Code session migration adapter', () => {
           throw new Error('native transport offline');
         },
       },
+      browserProjectId: 'browser-id',
       catalogProjectId: 'catalog-id',
       resolveNativeHead: async () => ({
         browserProjectId: 'browser-id',
@@ -544,5 +547,37 @@ describe('native Joy Code session migration adapter', () => {
     });
     await expect(validHost.readProject()).rejects.toThrow(/native transport offline/i);
     expect(bridgeCalls).toEqual(['desktop.joy-code.project.read']);
+  });
+
+  it('maps project commit records to the verified catalog id and carries index CAS values', async () => {
+    let committed: unknown;
+    const host = createDesktopJoyCodeProjectSessionNativeHost({
+      bridge: {
+        async invoke(_channel, payload) {
+          committed = payload;
+          return { schemaVersion: 1, status: 'committed', indexRevision: 'index-2' };
+        },
+      },
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: 'head-1',
+        mappingVerified: true,
+      }),
+    });
+    await host.commitProject({
+      expectedIndexRevision: 'index-1',
+      indexRevision: 'index-2',
+      operationId: 'operation-2',
+      record: createJoyCodeSessionProject('browser-id', 'session-a', '2026-11-24T00:00:00.000Z'),
+    });
+    expect(committed).toMatchObject({
+      projectId: 'catalog-id',
+      expectedIndexRevision: 'index-1',
+      indexRevision: 'index-2',
+      record: { projectId: 'catalog-id' },
+    });
   });
 });

@@ -26,6 +26,15 @@ describe('JOY run checkpoint store', () => {
     );
   });
 
+  it('isolates run checkpoint identity by stable session id', () => {
+    expect(joyAgentRunCheckpointStorageKey('project-one', 'session-a')).toBe(
+      'joy-media.joy-agent-run-checkpoint.v1:project-one:session-a',
+    );
+    expect(joyAgentRunCheckpointStorageKey('project-one', 'session-a')).not.toBe(
+      joyAgentRunCheckpointStorageKey('project-one', 'session-b'),
+    );
+  });
+
   it('round-trips only a defensive safe lifecycle checkpoint by project', () => {
     const store = createJoyAgentRunStore();
     const first = snapshot('project-1');
