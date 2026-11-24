@@ -161,10 +161,11 @@ export function readProjectBundle(
     visual: session.visualProject,
     lookInstances: session.lookInstances,
   };
-  if (session.graphEnabled) {
-    return { ...bundle, graph: session.workflowGraph, artifacts: session.artifacts };
-  }
-  return bundle;
+  return {
+    ...bundle,
+    ...(session.graphDocumentState === 'loaded' ? { graph: session.workflowGraph } : {}),
+    ...(session.artifactDocumentState === 'loaded' ? { artifacts: session.artifacts } : {}),
+  };
 }
 
 export function trashLocalProject(storage: BrowserKeyValueStore, entry: ProjectCatalogEntry): void {

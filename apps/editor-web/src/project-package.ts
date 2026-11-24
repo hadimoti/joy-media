@@ -13,7 +13,7 @@ import {
   validateSpikeProject,
   validateWorkflowGraph,
 } from '@joy-media/project-schema';
-import { EditorSession } from './editor-session.js';
+import { EditorSession, validateArtifactStore } from './editor-session.js';
 import {
   getCatalogProject,
   upsertCatalogProject,
@@ -235,7 +235,7 @@ export async function importProjectPackage(
   // EditorSession performs the same checks while persisting, but doing them at
   // this boundary keeps collision:'replace' non-destructive for malformed
   // packages (including documents that parse as JSON but violate their schema).
-  assertImportedDocumentsValid(timeline, visual, graph, lookInstances);
+  assertImportedDocumentsValid(timeline, visual, graph, artifacts, lookInstances);
   const entry: ProjectCatalogEntry = {
     id,
     title: visual.title,
@@ -272,6 +272,7 @@ function assertImportedDocumentsValid(
   timeline: SpikeProject,
   visual: JoyProjectV1,
   graph: WorkflowGraphV2 | undefined,
+  artifacts: ArtifactStore | undefined,
   lookInstances: LookInstancesDocument | undefined,
 ): void {
   const diagnostics = [
@@ -285,6 +286,13 @@ function assertImportedDocumentsValid(
       : validateWorkflowGraph(graph, 'graph').map((diagnostic) => ({
           ...diagnostic,
           document: 'graph',
+        }))),
+    ...(artifacts === undefined
+      ? []
+      : validateArtifactStore(artifacts).map((diagnostic) => ({
+          ...diagnostic,
+          document: 'artifacts',
+          path: diagnostic.code,
         }))),
     ...(lookInstances === undefined
       ? []

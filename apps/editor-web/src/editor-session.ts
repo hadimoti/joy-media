@@ -261,6 +261,9 @@ export class EditorSession {
   readonly recoveryWarnings: readonly string[];
   /** Dual Lens graph editing (ADR-0023). Off unless the flag says otherwise. */
   readonly graphEnabled: boolean;
+  /** A loaded document can be empty; unavailable means no log or explicit seed exists. */
+  readonly graphDocumentState: 'loaded' | 'unavailable';
+  readonly artifactDocumentState: 'loaded' | 'unavailable';
   readonly #graphPersistence?: LocalProjectPersistence<PersistedGraphDocument, GraphTransaction>;
   /**
    * Per-family record stacks, like `EditorCommandController` and
@@ -388,41 +391,38 @@ export class EditorSession {
       id: initialTimeline.id,
       graph: initialSeed.graph ?? EMPTY_WORKFLOW_GRAPH,
     };
-    if (this.graphEnabled) {
-      this.#graphPersistence = new LocalProjectPersistence(
-        new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY),
-        graphAdapter,
-      );
-      const recovered = recoverOrInitialize(this.#graphPersistence, emptyGraphDocument);
-      this.#graphDocument = recovered.project;
-      this.#graphRevision = recovered.revision;
-      recoveryWarnings.push(...recovered.warnings);
-    } else {
-      // No log is opened when the feature is off, so a disabled Dual Lens adds
-      // no storage key and no recovery path — the flag's off state stays a
-      // property of what is stored, not only of what is drawn.
-      this.#graphDocument = emptyGraphDocument;
-      this.#graphRevision = 0;
-    }
+    this.#graphPersistence = new LocalProjectPersistence(
+      new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY),
+      graphAdapter,
+    );
+    const graph = recoverOptionalDocument(
+      this.#graphPersistence,
+      emptyGraphDocument,
+      this.graphEnabled || initialSeed.graph !== undefined,
+    );
+    this.#graphDocument = graph.project;
+    this.#graphRevision = graph.revision;
+    this.graphDocumentState = graph.loaded ? 'loaded' : 'unavailable';
+    recoveryWarnings.push(...graph.warnings);
 
     const emptyArtifactDocument: PersistedArtifactDocument = {
       id: initialTimeline.id,
       schemaVersion: 1,
       store: initialSeed.artifacts ?? EMPTY_ARTIFACT_STORE,
     };
-    if (this.graphEnabled) {
-      this.#artifactPersistence = new LocalProjectPersistence(
-        new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY),
-        artifactAdapter,
-      );
-      const recovered = recoverOrInitialize(this.#artifactPersistence, emptyArtifactDocument);
-      this.#artifactDocument = recovered.project;
-      this.#artifactRevision = recovered.revision;
-      recoveryWarnings.push(...recovered.warnings);
-    } else {
-      this.#artifactDocument = emptyArtifactDocument;
-      this.#artifactRevision = 0;
-    }
+    this.#artifactPersistence = new LocalProjectPersistence(
+      new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY),
+      artifactAdapter,
+    );
+    const artifacts = recoverOptionalDocument(
+      this.#artifactPersistence,
+      emptyArtifactDocument,
+      this.graphEnabled || initialSeed.artifacts !== undefined,
+    );
+    this.#artifactDocument = artifacts.project;
+    this.#artifactRevision = artifacts.revision;
+    this.artifactDocumentState = artifacts.loaded ? 'loaded' : 'unavailable';
+    recoveryWarnings.push(...artifacts.warnings);
     this.recoveryWarnings = recoveryWarnings;
   }
 
@@ -1667,7 +1667,9 @@ function assertRecordRecoversWithAdapter<P, T>(
     throw new Error('rollback record recovered a different project id');
 }
 
-function validateArtifactStore(store: ArtifactStore): readonly { code: string; message: string }[] {
+export function validateArtifactStore(
+  store: ArtifactStore,
+): readonly { code: string; message: string }[] {
   const value = store as unknown;
   if (!isRecord(value) || !isRecord(value.artifacts) || !isRecord(value.versions))
     return [{ code: 'ARTIFACT_STORE_INVALID', message: 'artifact store has invalid maps' }];
@@ -1925,6 +1927,33 @@ function recoverOrInitialize<P, T>(
     if (!(error instanceof PersistenceError) || error.code !== 'PERSISTENCE_NOT_FOUND') throw error;
     persistence.initialize(initial);
     return { project: initial, revision: 0, warnings: [] };
+  }
+}
+
+/**
+ * Optional bundle documents are distinct from absent documents. Recover an
+ * existing log even while editing is disabled, and initialize only when the
+ * feature is enabled or an importer explicitly supplied that document.
+ */
+function recoverOptionalDocument<P, T>(
+  persistence: LocalProjectPersistence<P, T>,
+  initial: P,
+  initializeWhenMissing: boolean,
+): {
+  readonly project: P;
+  readonly revision: number;
+  readonly warnings: readonly string[];
+  readonly loaded: boolean;
+} {
+  try {
+    const recovered = persistence.recover(persistenceProjectId(initial));
+    return { ...recovered, loaded: true };
+  } catch (error) {
+    if (!(error instanceof PersistenceError) || error.code !== 'PERSISTENCE_NOT_FOUND') throw error;
+    if (!initializeWhenMissing)
+      return { project: initial, revision: 0, warnings: [], loaded: false };
+    persistence.initialize(initial);
+    return { project: initial, revision: 0, warnings: [], loaded: true };
   }
 }
 
