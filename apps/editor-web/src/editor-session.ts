@@ -1503,6 +1503,15 @@ export function editorSessionCompoundJournalKey(projectId: string): string {
   return compoundWriteJournalKey(projectId);
 }
 
+/** Recover a prepared journal for a transient hydration overlay before raw-log validation. */
+export function recoverEditorSessionCompoundWrite(
+  storage: BrowserKeyValueStore,
+  timelineProjectId: string,
+  visualProjectId: string,
+): void {
+  recoverPreparedCompoundWrite(storage, { timelineProjectId, visualProjectId });
+}
+
 function recoverPreparedCompoundWrite(
   storage: BrowserKeyValueStore,
   scope: CompoundJournalScope,

@@ -1,15 +1,18 @@
+import { BrowserProjectStore, PersistenceError } from '@joy-media/project-persistence';
 import type { BrowserKeyValueStore, ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   CREATIVE_ARTIFACT_LOG_KEY,
   EditorSession,
   editorSessionCompoundJournalKey,
   LOOK_INSTANCES_LOG_KEY,
+  recoverEditorSessionCompoundWrite,
   TIMELINE_PROJECT_LOG_KEY,
   VISUAL_OBJECT_PROJECT_LOG_KEY,
   WORKFLOW_GRAPH_LOG_KEY,
 } from './editor-session.js';
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import { seedsForCatalogEntry } from './project-factory.js';
+import { agentIdempotencyStorageKey } from './agent-idempotency-store.js';
 import type { ProjectWriterHandle, ProjectWriterStorage } from './project-writer.js';
 
 export type OptionalHydrationState = 'loaded' | 'absent' | 'corrupt' | 'unreadable';
@@ -42,9 +45,12 @@ export function hydrateLegacyEditorSessionDraft(
   writer.assertActive();
   const staged = new EditorSessionStorageOverlay(writer.guardStorage(storage));
   const seeds = seedsForCatalogEntry(entry);
+  recoverEditorSessionCompoundWrite(staged, entry.timelineProjectId, entry.visualProjectId);
+  assertRequiredLegacyLogsAreReadable(staged, entry);
   const session = new EditorSession(staged, seeds.timeline, seeds.visual, {}, writer);
   writer.assertActive();
-  return draftFromSession(staged, session);
+  assertRecoveredDocumentsMatchCatalog(entry, session);
+  return draftFromSession(staged, session, session.recoveryWarnings.length > 0);
 }
 
 /**
@@ -63,7 +69,10 @@ export function hydrateNativeEditorSessionDraft(
   const timelineId = entry.timelineProjectId;
   const visualId = entry.visualProjectId;
   const staged = new EditorSessionStorageOverlay(writer.guardStorage(storage), {
-    hiddenKeys: [editorSessionCompoundJournalKey(timelineId)],
+    hiddenKeys: [
+      editorSessionCompoundJournalKey(timelineId),
+      agentIdempotencyStorageKey(timelineId),
+    ],
     maskedProjectRows: [
       { storageKey: TIMELINE_PROJECT_LOG_KEY, projectIds: [timelineId] },
       { storageKey: VISUAL_OBJECT_PROJECT_LOG_KEY, projectIds: [visualId] },
@@ -98,6 +107,7 @@ function assertBundleMatchesCatalog(
 function draftFromSession(
   storage: BrowserKeyValueStore,
   session: EditorSession,
+  hasRequiredRecoveryWarnings = false,
 ): EditorSessionHydrationDraft {
   const graphState = optionalState(session.graphDocumentState);
   const artifactState = optionalState(session.artifactDocumentState);
@@ -106,15 +116,16 @@ function draftFromSession(
     graphState === 'unreadable' ||
     artifactState === 'corrupt' ||
     artifactState === 'unreadable';
-  const bundle: ProjectDocumentBundle | undefined = corrupt
-    ? undefined
-    : {
-        timeline: session.timelineProject,
-        visual: session.visualProject,
-        ...(graphState === 'loaded' ? { graph: session.workflowGraph } : {}),
-        ...(artifactState === 'loaded' ? { artifacts: session.artifacts } : {}),
-        lookInstances: session.lookInstances,
-      };
+  const bundle: ProjectDocumentBundle | undefined =
+    corrupt || hasRequiredRecoveryWarnings
+      ? undefined
+      : {
+          timeline: session.timelineProject,
+          visual: session.visualProject,
+          ...(graphState === 'loaded' ? { graph: session.workflowGraph } : {}),
+          ...(artifactState === 'loaded' ? { artifacts: session.artifacts } : {}),
+          lookInstances: session.lookInstances,
+        };
   return {
     storage,
     session,
@@ -123,6 +134,58 @@ function draftFromSession(
     artifactState,
     recoveryWarnings: session.recoveryWarnings,
   };
+}
+
+function assertRequiredLegacyLogsAreReadable(
+  storage: BrowserKeyValueStore,
+  entry: ProjectCatalogEntry,
+): void {
+  assertTargetedProjectLogIsReadable(storage, TIMELINE_PROJECT_LOG_KEY, entry.timelineProjectId);
+  assertTargetedProjectLogIsReadable(storage, VISUAL_OBJECT_PROJECT_LOG_KEY, entry.visualProjectId);
+  assertTargetedProjectLogIsReadable(storage, LOOK_INSTANCES_LOG_KEY, entry.timelineProjectId);
+}
+
+function assertTargetedProjectLogIsReadable(
+  storage: BrowserKeyValueStore,
+  storageKey: string,
+  projectId: string,
+): void {
+  try {
+    const store = new BrowserProjectStore<unknown, unknown>(storage, storageKey, true);
+    store.snapshots(projectId);
+    store.transactions(projectId);
+    const raw = storage.getItem(storageKey);
+    if (raw === null) return;
+    const database = JSON.parse(raw) as { projects?: Record<string, unknown> };
+    const row = database.projects?.[projectId];
+    if (
+      row !== undefined &&
+      (!isRecord(row) || !Array.isArray(row.snapshots) || row.snapshots.length === 0)
+    ) {
+      throw new Error('targeted project row has no recoverable snapshots');
+    }
+  } catch (error) {
+    throw new PersistenceError(
+      'PERSISTENCE_DATABASE_CORRUPT',
+      `legacy project log "${storageKey}" is malformed for catalog binding "${projectId}": ${errorMessage(error)}`,
+    );
+  }
+}
+
+function assertRecoveredDocumentsMatchCatalog(
+  entry: ProjectCatalogEntry,
+  session: EditorSession,
+): void {
+  if (
+    session.timelineProject.id !== entry.timelineProjectId ||
+    session.visualProject.id !== entry.visualProjectId ||
+    session.lookInstances.id !== entry.timelineProjectId
+  ) {
+    throw new PersistenceError(
+      'PERSISTENCE_PROJECT_INVALID',
+      'recovered legacy documents do not match the catalog bindings',
+    );
+  }
 }
 
 function optionalState(state: EditorSession['graphDocumentState']): OptionalHydrationState {
@@ -196,4 +259,8 @@ function emptyProjectDatabase(): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

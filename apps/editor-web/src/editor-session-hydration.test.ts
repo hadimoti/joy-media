@@ -3,6 +3,7 @@ import type { ArtifactStore } from '@joy-media/commands';
 import { emptyLookInstancesDocument, type WorkflowGraphV2 } from '@joy-media/project-schema';
 import type { BrowserKeyValueStore, ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { createBlankProjectDocuments } from './project-factory.js';
+import { agentIdempotencyStorageKey } from './agent-idempotency-store.js';
 import {
   EditorSession,
   LOOK_INSTANCES_LOG_KEY,
@@ -95,6 +96,33 @@ function projectRow(storage: BrowserKeyValueStore, key: string, id: string): unk
   return (JSON.parse(raw) as { projects?: Record<string, unknown> }).projects?.[id];
 }
 
+function checksum(value: unknown): string {
+  const text = JSON.stringify(value);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function writeSnapshot(
+  storage: MemoryStorage,
+  key: string,
+  projectId: string,
+  payload: unknown,
+  schemaVersion: number,
+) {
+  const raw = storage.getItem(key);
+  const database =
+    raw === null ? { projects: {} } : (JSON.parse(raw) as { projects: Record<string, unknown> });
+  database.projects[projectId] = {
+    snapshots: [{ revision: 1, schemaVersion, payload, checksum: checksum(payload) }],
+    transactions: [],
+  };
+  storage.setItem(key, JSON.stringify(database));
+}
+
 describe('EditorSession hydration drafts', () => {
   it('reads a full legacy bundle under the writer fence, recovers journals in the overlay, and leaves browser storage untouched', async () => {
     const storage = new MemoryStorage();
@@ -184,6 +212,122 @@ describe('EditorSession hydration drafts', () => {
     }
   });
 
+  it.each([
+    ['timeline', TIMELINE_PROJECT_LOG_KEY, 'required-timeline'],
+    ['visual', VISUAL_OBJECT_PROJECT_LOG_KEY, 'required-visual'],
+    ['Looks', LOOK_INSTANCES_LOG_KEY, 'required-timeline'],
+  ])(
+    'rejects malformed targeted %s rows instead of seeding a blank bundle',
+    async (_label, key, projectId) => {
+      const storage = new MemoryStorage();
+      const ids = { timelineId: 'required-timeline', visualId: 'required-visual' };
+      const initial = boundDocuments(ids.timelineId, ids.visualId, 'Legacy title');
+      new EditorSession(storage, initial.timeline, initial.visual);
+      storage.setItem(
+        key,
+        JSON.stringify({ projects: { [projectId]: { snapshots: [null], transactions: [] } } }),
+      );
+      const writer = await acquireWriter(storage);
+      const originalBytes = storageSnapshot(storage);
+      try {
+        expect(() =>
+          hydrateLegacyEditorSessionDraft(storage, entry(ids.timelineId, ids.visualId), writer),
+        ).toThrow(/corrupt|invalid/i);
+        expect(storageSnapshot(storage)).toEqual(originalBytes);
+      } finally {
+        await writer.release();
+      }
+    },
+  );
+
+  it('withholds the complete bundle when required recovery emitted warnings', async () => {
+    const storage = new MemoryStorage();
+    const timelineId = 'warn-timeline';
+    const visualId = 'warn-visual';
+    const initial = boundDocuments(timelineId, visualId, 'Legacy title');
+    new EditorSession(storage, initial.timeline, initial.visual);
+    const raw = storage.getItem(TIMELINE_PROJECT_LOG_KEY)!;
+    const database = JSON.parse(raw) as {
+      projects: Record<
+        string,
+        {
+          snapshots: {
+            checksum: string;
+            revision: number;
+            schemaVersion: number;
+            payload: unknown;
+          }[];
+        }
+      >;
+    };
+    const snapshots = database.projects[timelineId]!.snapshots;
+    snapshots.push({ ...snapshots[0]!, revision: snapshots[0]!.revision + 1, checksum: 'broken' });
+    storage.setItem(TIMELINE_PROJECT_LOG_KEY, JSON.stringify(database));
+    const writer = await acquireWriter(storage);
+    try {
+      const draft = hydrateLegacyEditorSessionDraft(storage, entry(timelineId, visualId), writer);
+      expect(draft.recoveryWarnings.join('\n')).toMatch(/snapshot revision/i);
+      expect(draft.bundle).toBeUndefined();
+    } finally {
+      await writer.release();
+    }
+  });
+
+  it('rejects present required log rows with no snapshot instead of treating them as absent', async () => {
+    const storage = new MemoryStorage();
+    const timelineId = 'empty-row-timeline';
+    const visualId = 'empty-row-visual';
+    const initial = boundDocuments(timelineId, visualId, 'Legacy title');
+    new EditorSession(storage, initial.timeline, initial.visual);
+    storage.setItem(
+      TIMELINE_PROJECT_LOG_KEY,
+      JSON.stringify({ projects: { [timelineId]: { snapshots: [], transactions: [] } } }),
+    );
+    const writer = await acquireWriter(storage);
+    const originalBytes = storageSnapshot(storage);
+    try {
+      expect(() =>
+        hydrateLegacyEditorSessionDraft(storage, entry(timelineId, visualId), writer),
+      ).toThrow(/recoverable snapshots/i);
+      expect(storageSnapshot(storage)).toEqual(originalBytes);
+    } finally {
+      await writer.release();
+    }
+  });
+
+  it.each([
+    ['timeline', TIMELINE_PROJECT_LOG_KEY],
+    ['visual', VISUAL_OBJECT_PROJECT_LOG_KEY],
+    ['Looks', LOOK_INSTANCES_LOG_KEY],
+  ])(
+    'rejects a recovered %s document whose embedded id differs from its catalog binding',
+    async (label, key) => {
+      const storage = new MemoryStorage();
+      const timelineId = 'bound-timeline';
+      const visualId = 'bound-visual';
+      const initial = boundDocuments(timelineId, visualId, 'Legacy title');
+      new EditorSession(storage, initial.timeline, initial.visual);
+      const wrongId = 'other-payload-id';
+      const payload =
+        label === 'timeline'
+          ? { ...initial.timeline, id: wrongId }
+          : label === 'visual'
+            ? { ...initial.visual, id: wrongId }
+            : { ...emptyLookInstancesDocument(wrongId), instances: {} };
+      const schemaVersion = label === 'timeline' ? 0 : 1;
+      const projectId = label === 'visual' ? visualId : timelineId;
+      writeSnapshot(storage, key, projectId, payload, schemaVersion);
+      const writer = await acquireWriter(storage);
+      try {
+        expect(() =>
+          hydrateLegacyEditorSessionDraft(storage, entry(timelineId, visualId), writer),
+        ).toThrow(/catalog bindings/i);
+      } finally {
+        await writer.release();
+      }
+    },
+  );
+
   it('seeds a native winner over stale bound browser rows while retaining unrelated rows in the BrowserKeyValueStore draft', async () => {
     const storage = new MemoryStorage();
     const timelineId = 'native-timeline';
@@ -215,6 +359,8 @@ describe('EditorSession hydration drafts', () => {
       graph: { schemaVersion: 1, nodes: [], edges: [] },
       artifacts: { artifacts: {}, versions: {} },
     });
+    const receiptKey = agentIdempotencyStorageKey(timelineId);
+    storage.setItem(receiptKey, JSON.stringify({ version: 2, records: [], executionReceipts: [] }));
     const writer = await acquireWriter(storage);
     const browserBytes = storageSnapshot(storage);
     try {
@@ -257,6 +403,7 @@ describe('EditorSession hydration drafts', () => {
       ).toBeDefined();
       expect(projectRow(draft.storage, WORKFLOW_GRAPH_LOG_KEY, 'other-timeline')).toBeDefined();
       expect(projectRow(draft.storage, WORKFLOW_GRAPH_LOG_KEY, timelineId)).toBeDefined();
+      expect(draft.storage.getItem(receiptKey)).toBeNull();
       expect(storageSnapshot(storage)).toEqual(browserBytes);
       draft.session.replaceVisualProject({
         ...draft.session.visualProject,
