@@ -59,6 +59,8 @@ import {
   updateJoyCodeSessionDraft,
 } from './joy-code-session-project.js';
 import type { JoyCodeProjectSessionContract } from './joy-code-session-contract.js';
+import { projectJoyCodeSessionSupportReport } from './joy-code-diagnostics.js';
+import { JoyCodeSessionDiagnostics } from './JoyCodeSessionDiagnostics.js';
 import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence';
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
@@ -5087,6 +5089,13 @@ export function AgentPanel({
             <button type="button" onClick={() => manageJoyCodeSession('delete')}>
               Delete
             </button>
+            <JoyCodeSessionDiagnostics
+              report={projectJoyCodeSessionSupportReport(
+                sessionContract,
+                sessionContract.activeSessionId,
+                runLifecycle,
+              )}
+            />
           </div>
           {sessionPersistenceNotice !== undefined && (
             <div role="status" className="joy-code-session-notice">

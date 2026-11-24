@@ -107,6 +107,28 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('opens a selected-session support report without exposing the composer draft', async () => {
+    const storage = memoryStorage();
+    mount(storage);
+    const privateDraft = 'do not export this prompt or file C:\\private\\draft.txt';
+    typeDraft(privateDraft);
+    await flushDraft();
+
+    const support = [...(container?.querySelectorAll('button') ?? [])].find(
+      (candidate) => candidate.textContent === 'Support info',
+    );
+    if (support === undefined) throw new Error('support info button missing');
+    await act(async () => support.click());
+    const dialog = container?.querySelector('[role="dialog"]');
+    const serialized = dialog?.querySelector('pre')?.textContent ?? '';
+
+    expect(dialog?.textContent).toContain(sessionSelect().value);
+    expect(serialized).toContain('"sessionId"');
+    expect(serialized).toContain('"draftPresent": true');
+    expect(serialized).not.toContain(privateDraft);
+    expect(serialized).not.toContain('private');
+  });
+
   it('switches, persists drafts, and reopens the active Browser session after restart', async () => {
     const identities: string[] = [];
     mount(sharedStorage, undefined, (sessionId) => identities.push(sessionId));
