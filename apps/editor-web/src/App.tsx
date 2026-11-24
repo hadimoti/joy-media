@@ -2156,6 +2156,21 @@ function EditorWorkspace({
     },
     [projectId, session, storage, writer],
   );
+  // Dockview keeps the panel component type stable across workspace renders.
+  // Its cached PanelContent therefore cannot close over changing host props;
+  // keep the live Native approval capability behind a stable ref instead.
+  const nativeApprovalPanelPropsRef = useRef({
+    nativeSave,
+    nativeApprovalRequired,
+    nativeApprovalHost,
+    migrateNativeJoyCodeSession,
+  });
+  nativeApprovalPanelPropsRef.current = {
+    nativeSave,
+    nativeApprovalRequired,
+    nativeApprovalHost,
+    migrateNativeJoyCodeSession,
+  };
   // Missing project media for the timeline, the Inspector and the monitor (T-R03). The list comes
   // from the same host as the Assets panel, so every surface agrees with the Review dialog.
   const [missingMediaEntries, setMissingMediaEntries] = useState<readonly MissingMediaEntry[]>([]);
@@ -8150,23 +8165,24 @@ function EditorWorkspace({
         />,
       );
     if (api.id === 'agent') {
+      const nativeApprovalProps = nativeApprovalPanelPropsRef.current;
       return (
         <AgentPanel
           storage={context.storage}
-          {...(nativeSave === undefined
+          {...(nativeApprovalProps.nativeSave === undefined
             ? {}
             : {
-                migrateNativeSession: migrateNativeJoyCodeSession,
-                nativeApprovalRequired,
-                ...(nativeApprovalHost === undefined
+                migrateNativeSession: nativeApprovalProps.migrateNativeJoyCodeSession,
+                nativeApprovalRequired: nativeApprovalProps.nativeApprovalRequired,
+                ...(nativeApprovalProps.nativeApprovalHost === undefined
                   ? {}
                   : {
                       nativeApproval: {
-                        host: nativeApprovalHost,
+                        host: nativeApprovalProps.nativeApprovalHost,
                         catalogProjectId: projectId,
-                        observedRevision: nativeSave.confirmedRevision,
-                        beginApprovedWrite: nativeSave.beginApprovedWrite,
-                        acceptProjectedHead: nativeSave.acceptProjectedHead,
+                        observedRevision: nativeApprovalProps.nativeSave.confirmedRevision,
+                        beginApprovedWrite: nativeApprovalProps.nativeSave.beginApprovedWrite,
+                        acceptProjectedHead: nativeApprovalProps.nativeSave.acceptProjectedHead,
                       },
                     }),
               })}
