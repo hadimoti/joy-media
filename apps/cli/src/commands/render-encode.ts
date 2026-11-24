@@ -14,6 +14,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
@@ -239,24 +240,44 @@ async function isStagingDirectory(directory: string, expectedParent: string): Pr
 }
 
 async function publish(staged: string, output: string, original: FileDigest | null): Promise<void> {
-  if (original === null) {
-    if ((await outputState(output)) !== 'missing')
+  try {
+    if (original === null) {
+      await link(staged, output);
+      return;
+    }
+    const parent = dirname(output);
+    const locks = join(parent, '.joy-render-publications');
+    await mkdir(locks, { recursive: true });
+    if ((await realpath(locks)) !== locks)
+      throw new RenderEncodeError(
+        'invalid_output',
+        'The publication lock directory is unavailable.',
+      );
+    const pathKey = process.platform === 'win32' ? output.toLowerCase() : output;
+    const lockPath = join(locks, createHash('sha256').update(pathKey).digest('hex') + '.sqlite3');
+    if ((await outputState(lockPath)) === 'unsupported')
+      throw new RenderEncodeError('invalid_output', 'The publication lock path is unavailable.');
+    const lock = new DatabaseSync(lockPath);
+    try {
+      // SQLite releases the OS lock when the process exits, including a forced stop.
+      lock.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE');
+      const current = await fileDigest(output, false);
+      if (current?.bytes !== original.bytes || current?.sha256 !== original.sha256)
+        throw new RenderEncodeError(
+          'artifact_changed',
+          'The file approved for replacement has changed.',
+        );
+      await rename(staged, output);
+    } finally {
+      lock.close();
+    }
+  } catch (error) {
+    if (error instanceof RenderEncodeError) throw error;
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
       throw new RenderEncodeError(
         'artifact_changed',
         'A different file appeared at the output path.',
       );
-  } else {
-    const current = await fileDigest(output, false);
-    if (current?.bytes !== original.bytes || current?.sha256 !== original.sha256)
-      throw new RenderEncodeError(
-        'artifact_changed',
-        'The file approved for replacement has changed.',
-      );
-  }
-  try {
-    if (original === null) await link(staged, output);
-    else await rename(staged, output);
-  } catch {
     throw new RenderEncodeError(
       'publication_failed',
       'The verified MP4 could not be published atomically.',

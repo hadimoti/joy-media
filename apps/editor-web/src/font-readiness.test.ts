@@ -4,10 +4,15 @@ import { FontReadinessError, waitForContentFonts } from './font-readiness.js';
 describe('content font readiness', () => {
   it('waits for the requested bundled families', async () => {
     const checked: string[] = [];
+    const loaded: string[] = [];
     await waitForContentFonts(['YekanBakh', 'Vazin'], {
       timeoutMs: 100,
       platform: {
+        load: async (family) => {
+          loaded.push(family);
+        },
         check: (family) => {
+          expect(loaded).toContain(family);
           checked.push(family);
           return true;
         },
@@ -15,6 +20,7 @@ describe('content font readiness', () => {
       },
     });
     expect(checked).toEqual(['Vazirmatn Variable']);
+    expect(loaded).toEqual(checked);
   });
 
   it('fails with a bounded typed error when a family is unavailable', async () => {

@@ -2,6 +2,7 @@ import { resolveContentFontFamily } from '@joy-media/project-schema';
 
 export interface FontReadinessPlatform {
   readonly check: (family: string) => boolean;
+  readonly load?: (family: string) => Promise<unknown>;
   readonly ready: Promise<unknown>;
 }
 
@@ -32,7 +33,7 @@ export async function waitForContentFonts(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      platform.ready,
+      Promise.all(unique.map((family) => platform.load?.(family))).then(() => platform.ready),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new FontReadinessError(unique)), timeoutMs);
       }),
@@ -50,5 +51,13 @@ function resolvePlatform(): FontReadinessPlatform {
   const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
   return fonts === undefined
     ? { check: () => true, ready: Promise.resolve() }
-    : { check: (family) => fonts.check(`16px "${family}"`), ready: fonts.ready };
+    : {
+        check: (family) => fonts.check(`16px "${family}"`),
+        // Hidden renderers have no DOM text to trigger a font-face load.
+        load: (family) =>
+          Promise.all(
+            [400, 700].map((weight) => fonts.load(`${weight} 16px "${family}"`, 'Aa سلام')),
+          ),
+        ready: fonts.ready,
+      };
 }
