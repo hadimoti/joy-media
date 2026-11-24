@@ -213,6 +213,44 @@ describe('EditorSession hydration drafts', () => {
   });
 
   it.each([
+    ['graph', WORKFLOW_GRAPH_LOG_KEY],
+    ['artifacts', CREATIVE_ARTIFACT_LOG_KEY],
+  ])(
+    'marks a legacy %s transaction-only row corrupt and keeps the other optional document',
+    async (label, key) => {
+      const storage = new MemoryStorage();
+      const timelineId = `transaction-only-${label}`;
+      const visualId = `transaction-only-visual-${label}`;
+      const initial = boundDocuments(timelineId, visualId, 'Legacy title');
+      const graph: WorkflowGraphV2 = { schemaVersion: 1, nodes: [], edges: [] };
+      const artifacts: ArtifactStore = { artifacts: {}, versions: {} };
+      new EditorSession(storage, initial.timeline, initial.visual, { graph, artifacts });
+      const database = JSON.parse(storage.getItem(key)!) as {
+        projects: Record<string, { snapshots: unknown[]; transactions: unknown[] }>;
+      };
+      database.projects[timelineId]!.snapshots = [];
+      database.projects[timelineId]!.transactions = [
+        { revision: 1, payload: {}, checksum: 'record-only' },
+      ];
+      storage.setItem(key, JSON.stringify(database));
+      const writer = await acquireWriter(storage);
+      const originalBytes = storageSnapshot(storage);
+      try {
+        const draft = hydrateLegacyEditorSessionDraft(storage, entry(timelineId, visualId), writer);
+        expect(label === 'graph' ? draft.graphState : draft.artifactState).toBe('corrupt');
+        expect(label === 'graph' ? draft.artifactState : draft.graphState).toBe('loaded');
+        expect(draft.bundle).toBeUndefined();
+        expect(draft.recoveryWarnings.join('\n')).toMatch(
+          new RegExp(label === 'graph' ? 'graph' : 'artifact', 'i'),
+        );
+        expect(storageSnapshot(storage)).toEqual(originalBytes);
+      } finally {
+        await writer.release();
+      }
+    },
+  );
+
+  it.each([
     ['timeline', TIMELINE_PROJECT_LOG_KEY, 'required-timeline'],
     ['visual', VISUAL_OBJECT_PROJECT_LOG_KEY, 'required-visual'],
     ['Looks', LOOK_INSTANCES_LOG_KEY, 'required-timeline'],

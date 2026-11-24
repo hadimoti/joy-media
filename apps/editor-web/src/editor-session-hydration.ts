@@ -47,10 +47,31 @@ export function hydrateLegacyEditorSessionDraft(
   const seeds = seedsForCatalogEntry(entry);
   recoverEditorSessionCompoundWrite(staged, entry.timelineProjectId, entry.visualProjectId);
   assertRequiredLegacyLogsAreReadable(staged, entry);
+  const optionalCorruption = inspectLegacyOptionalLogs(staged, entry, (key, id) =>
+    staged.maskProjectRows(key, [id]),
+  );
   const session = new EditorSession(staged, seeds.timeline, seeds.visual, {}, writer);
   writer.assertActive();
   assertRecoveredDocumentsMatchCatalog(entry, session);
-  return draftFromSession(staged, session, session.recoveryWarnings.length > 0);
+  const optionalWarnings = [
+    ...(optionalCorruption.graph
+      ? [
+          'Workflow graph legacy log is corrupt: no recoverable snapshot exists for its targeted row.',
+        ]
+      : []),
+    ...(optionalCorruption.artifacts
+      ? [
+          'Creative artifact legacy log is corrupt: no recoverable snapshot exists for its targeted row.',
+        ]
+      : []),
+  ];
+  return draftFromSession(
+    staged,
+    session,
+    session.recoveryWarnings.length > 0 || optionalWarnings.length > 0,
+    optionalCorruption,
+    optionalWarnings,
+  );
 }
 
 /**
@@ -108,9 +129,11 @@ function draftFromSession(
   storage: BrowserKeyValueStore,
   session: EditorSession,
   hasRequiredRecoveryWarnings = false,
+  optionalOverrides: Partial<Record<'graph' | 'artifacts', 'corrupt'>> = {},
+  extraWarnings: readonly string[] = [],
 ): EditorSessionHydrationDraft {
-  const graphState = optionalState(session.graphDocumentState);
-  const artifactState = optionalState(session.artifactDocumentState);
+  const graphState = optionalOverrides.graph ?? optionalState(session.graphDocumentState);
+  const artifactState = optionalOverrides.artifacts ?? optionalState(session.artifactDocumentState);
   const corrupt =
     graphState === 'corrupt' ||
     graphState === 'unreadable' ||
@@ -132,8 +155,47 @@ function draftFromSession(
     ...(bundle === undefined ? {} : { bundle }),
     graphState,
     artifactState,
-    recoveryWarnings: session.recoveryWarnings,
+    recoveryWarnings: [...session.recoveryWarnings, ...extraWarnings],
   };
+}
+
+function inspectLegacyOptionalLogs(
+  storage: BrowserKeyValueStore,
+  entry: ProjectCatalogEntry,
+  maskTarget: (storageKey: string, projectId: string) => void,
+): Partial<Record<'graph' | 'artifacts', 'corrupt'>> {
+  const result: Partial<Record<'graph' | 'artifacts', 'corrupt'>> = {};
+  if (hasUnrecoverableOptionalRow(storage, WORKFLOW_GRAPH_LOG_KEY, entry.timelineProjectId)) {
+    result.graph = 'corrupt';
+    maskTarget(WORKFLOW_GRAPH_LOG_KEY, entry.timelineProjectId);
+  }
+  if (hasUnrecoverableOptionalRow(storage, CREATIVE_ARTIFACT_LOG_KEY, entry.timelineProjectId)) {
+    result.artifacts = 'corrupt';
+    maskTarget(CREATIVE_ARTIFACT_LOG_KEY, entry.timelineProjectId);
+  }
+  return result;
+}
+
+function hasUnrecoverableOptionalRow(
+  storage: BrowserKeyValueStore,
+  storageKey: string,
+  projectId: string,
+): boolean {
+  try {
+    const store = new BrowserProjectStore<unknown, unknown>(storage, storageKey, true);
+    store.snapshots(projectId);
+    store.transactions(projectId);
+    const raw = storage.getItem(storageKey);
+    if (raw === null) return false;
+    const database = JSON.parse(raw) as { projects?: Record<string, unknown> };
+    const row = database.projects?.[projectId];
+    return (
+      row !== undefined &&
+      (!isRecord(row) || !Array.isArray(row.snapshots) || row.snapshots.length === 0)
+    );
+  } catch {
+    return true;
+  }
 }
 
 function assertRequiredLegacyLogsAreReadable(
@@ -206,7 +268,7 @@ interface EditorSessionStorageOverlayOptions {
 class EditorSessionStorageOverlay implements BrowserKeyValueStore {
   readonly #writes = new Map<string, string | null>();
   readonly #hiddenKeys: ReadonlySet<string>;
-  readonly #maskedProjectRows: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly #maskedProjectRows: Map<string, ReadonlySet<string>>;
 
   constructor(
     private readonly base: BrowserKeyValueStore,
@@ -235,6 +297,12 @@ class EditorSessionStorageOverlay implements BrowserKeyValueStore {
 
   removeItem(key: string): void {
     this.#writes.set(key, null);
+  }
+
+  maskProjectRows(storageKey: string, projectIds: readonly string[]): void {
+    const masked = new Set(this.#maskedProjectRows.get(storageKey) ?? []);
+    for (const projectId of projectIds) masked.add(projectId);
+    this.#maskedProjectRows.set(storageKey, masked);
   }
 }
 
