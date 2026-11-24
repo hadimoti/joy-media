@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CliFlags } from '../cli.js';
 import { cliDiagnosticsEnabled, emitStructuredCliValue } from '../utils/logger.js';
 import { handleAssetsImport } from './assets-import.js';
+import { inspectSavedAsset } from './assets-inspect.js';
 
 interface AssetEntry {
   id: string;
@@ -198,11 +199,12 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
   const [action, id] = args;
   const json = flags.json;
   if (action === 'import') return handleAssetsImport(args, flags);
+  if (action === 'inspect') return inspectSavedAsset(args.slice(1), flags);
   const libraryDirectory = resolveAssetLibraryDirectory(flags.library);
   if (!['list', 'show', 'path'].includes(action ?? '')) {
     reportError(
       'usage_error',
-      'Usage: joy-media assets <list|show|path|import> [id] [options]',
+      'Usage: joy-media assets <list|show|path|import|inspect> [id] [options]',
       json,
     );
     return 2;

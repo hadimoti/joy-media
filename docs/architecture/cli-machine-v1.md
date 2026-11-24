@@ -72,3 +72,9 @@ The Windows shims use the bundled Node.js console runtime. Encoding and
 verification start the packaged Electron renderer in the background. The
 release manifest records the console runtime version and SHA-256. Its
 complete Node.js license is included as `bin/NODE-LICENSE.txt`.
+
+Use `assets inspect <asset-id> --project <catalog-id> --format json` to check
+a saved asset's bound native original. The result includes the saved revision
+and reports `verified`, `missing`, `changed`, `unregistered`, `unavailable`
+or `not-file-backed`. This check reads the same native original location as
+the packaged renderer and leaves the project unchanged.

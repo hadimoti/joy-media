@@ -14,17 +14,17 @@ import {
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { basename, dirname, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
-import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
-import { SqliteLocalAssetStore } from '../store/local-assets.js';
+import {
+  readSavedProjectHead,
+  resolveNativeProjectOriginal,
+} from '@joy-media/project-persistence/desktop';
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
 
 export const HEADLESS_RENDER_ARGUMENT = '--joy-media-render-request=';
 const RENDER_PAGE = PACKAGED_RENDERER_ORIGIN + '/headless-render.html';
 const ASSET_PREFIX = '/headless-asset/';
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
-const SHA256 = /^[a-f0-9]{64}$/;
 const MAX_MEDIA_BYTES = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 1024 * 1024;
@@ -230,34 +230,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           return undefined;
         const expected = head.bundle.visual.assets[id];
         if (expected === undefined) return undefined;
-        const db = new DatabaseSync(request.databasePath, { readOnly: true });
-        let asset;
-        try {
-          asset = new SqliteLocalAssetStore(db, () => '').get(id);
-        } finally {
-          db.close();
-        }
-        if (
-          asset?.storedPath === undefined ||
-          !SHA256.test(asset.sha256) ||
-          asset.bytes <= 0 ||
-          asset.kind !== expected.kind ||
-          (expected.sha256 !== undefined && expected.sha256 !== asset.sha256) ||
-          (expected.bytes !== undefined && expected.bytes !== asset.bytes)
-        )
-          return undefined;
-        const originals = join(dirname(request.databasePath), 'media', 'originals');
-        const expectedPath = join(originals, asset.sha256 + '.bin');
-        if (
-          resolve(asset.storedPath) !== expectedPath ||
-          realpathSync(expectedPath) !== join(realpathSync(originals), asset.sha256 + '.bin') ||
-          statSync(expectedPath).size !== asset.bytes
-        )
-          return undefined;
+        const asset = resolveNativeProjectOriginal(request.databasePath, expected);
+        if (asset.status !== 'ready') return undefined;
         totalMediaBytes += asset.bytes;
         if (totalMediaBytes > MAX_MEDIA_BYTES)
           throw new Error('The offscreen media limit was exceeded.');
-        const contents = await readFile(expectedPath);
+        const contents = await readFile(asset.path);
         if (
           contents.byteLength !== asset.bytes ||
           createHash('sha256').update(contents).digest('hex') !== asset.sha256

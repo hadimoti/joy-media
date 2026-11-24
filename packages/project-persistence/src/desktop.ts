@@ -40,3 +40,6 @@ export type {
   JoyCodeSessionRecord,
   JoyCodeSessionScopedReadResult,
 } from './joy-code-session-store.js';
+
+export { resolveNativeProjectOriginal } from './native-project-original.js';
+export type { NativeOriginalResolution } from './native-project-original.js';

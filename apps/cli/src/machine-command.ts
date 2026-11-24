@@ -23,7 +23,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
   project: ['list', 'create', 'show', 'open', 'export', 'import'],
-  assets: ['list', 'show', 'path', 'import'],
+  assets: ['list', 'show', 'path', 'import', 'inspect'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   render: ['plan', 'encode'],
@@ -311,6 +311,7 @@ export async function runMachineCommand(
     }
     const commitRoute = command === 'edit apply' || command === 'edit undo';
     const timelineRead = command === 'timeline query' || command === 'track list';
+    const assetInspect = command === 'assets inspect';
     if (
       [values.composition, values.limit, values.cursor].some(
         (selection) => selection !== undefined,
@@ -324,7 +325,7 @@ export async function runMachineCommand(
     }
     if (
       values['expected-revision'] !== undefined &&
-      ((entry !== 'edit' && !timelineRead) ||
+      ((entry !== 'edit' && !timelineRead && !assetInspect) ||
         typeof values['expected-revision'] !== 'string' ||
         !REVISION.test(values['expected-revision']))
     ) {
@@ -338,7 +339,8 @@ export async function runMachineCommand(
     }
     const limit = values['timeout-ms'];
     if (limit !== undefined) {
-      const abortable = entry === 'render' || command === 'verify export' || values.input === '-';
+      const abortable =
+        entry === 'render' || command === 'verify export' || assetInspect || values.input === '-';
       if (
         !abortable ||
         typeof limit !== 'string' ||

@@ -1,0 +1,68 @@
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
+
+describe('saved asset inspection through separate CLI processes', () => {
+  let sandbox: Sandbox;
+  beforeEach(() => {
+    sandbox = createSandbox('native-asset-inspect');
+  });
+  afterEach(() => sandbox.cleanup());
+
+  it('checks the exact bound bytes and reports a changed, missing, or wrong-project original', async () => {
+    const database = sandbox.path('asset inspect.sqlite3');
+    const db = ['--sqlite-path', database, '--format=json'];
+    const created = await sandbox.run([
+      'project',
+      'create',
+      'Synthetic asset inspect',
+      '--native',
+      ...db,
+    ]);
+    expect(created.code, created.all).toBe(0);
+    const { projectId } = created.json<{ result: { projectId: string } }>().result;
+    const wav = sandbox.path('spaced reference.wav');
+    writeFileSync(wav, readFileSync(join(REPO_ROOT, 'packages/test-fixtures/media/audio.wav')));
+    const imported = await sandbox.run(['assets', 'import', wav, '--project', projectId, ...db]);
+    expect(imported.code, imported.all).toBe(0);
+    const { assetId, revision, sha256 } = imported.json<{
+      result: { assetId: string; revision: string; sha256: string };
+    }>().result;
+    const probe = ['assets', 'inspect', assetId, '--project', projectId, ...db];
+    const ready = await sandbox.run([...probe, '--expected-revision', revision]);
+    expect(ready.code, ready.all).toBe(0);
+    expect(ready.json()).toMatchObject({
+      command: 'assets inspect',
+      projectId,
+      baseRevision: revision,
+      result: { assetId, mediaKind: 'audio', sha256, state: 'verified' },
+    });
+
+    const native = sandbox.path('media', 'originals', sha256 + '.bin');
+    const bytes = readFileSync(native);
+    bytes[bytes.length - 1]! ^= 0xff;
+    writeFileSync(native, bytes);
+    const changed = await sandbox.run(probe);
+    expect(changed.code, changed.all).toBe(0);
+    expect(changed.json()).toMatchObject({ result: { state: 'changed', baseRevision: revision } });
+    renameSync(native, native + '.retained');
+    const missing = await sandbox.run(probe);
+    expect(missing.code, missing.all).toBe(0);
+    expect(missing.json()).toMatchObject({ result: { state: 'missing', baseRevision: revision } });
+
+    const other = await sandbox.run([
+      'project',
+      'create',
+      'Other synthetic project',
+      '--native',
+      ...db,
+    ]);
+    const otherId = other.json<{ result: { projectId: string } }>().result.projectId;
+    const refused = await sandbox.run(['assets', 'inspect', assetId, '--project', otherId, ...db]);
+    expect(refused.code, refused.all).toBe(1);
+    expect(refused.json()).toMatchObject({ error: { code: 'ASSET_NOT_FOUND' } });
+    const reopened = await sandbox.run(['project', 'open', projectId, ...db]);
+    expect(reopened.json()).toMatchObject({ result: { revision } });
+  });
+});
