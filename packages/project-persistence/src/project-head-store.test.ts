@@ -232,4 +232,82 @@ describe('SqliteProjectHeadStore', () => {
     expect(store.readReceipt('catalog-a', 'bad-bundle')).toBeUndefined();
     store.close();
   });
+
+  it('rejects future and malformed timeline shapes without changing the current head', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    const first = store.commit(request('catalog-a', bundle(), 'first', null));
+    const futureTimeline = { ...bundle().timeline, schemaVersion: 999 };
+    const malformedTimeline = { ...bundle().timeline, rootCompositionId: 'missing-root' };
+
+    expect(() =>
+      store.commit(
+        request(
+          'catalog-a',
+          { ...bundle('Future'), timeline: futureTimeline } as never,
+          'future-version',
+          first.resultingRevision,
+        ),
+      ),
+    ).toThrow(InvalidProjectHeadInputError);
+    expect(() =>
+      store.commit(
+        request(
+          'catalog-a',
+          { ...bundle('Malformed'), timeline: malformedTimeline } as never,
+          'missing-root',
+          first.resultingRevision,
+        ),
+      ),
+    ).toThrow(InvalidProjectHeadInputError);
+    expect(store.readHead('catalog-a')).toMatchObject({
+      revision: first.resultingRevision,
+      bundle: bundle(),
+    });
+    store.close();
+  });
+
+  it('rejects ill-formed Unicode in every key or digest before SQLite can alias it', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    const loneHigh = '\ud800';
+    const otherLoneHigh = '\ud801';
+
+    for (const malformed of [loneHigh, otherLoneHigh]) {
+      expect(() => store.commit(request('catalog-a', bundle(), `key-${malformed}`, null))).toThrow(
+        InvalidProjectHeadInputError,
+      );
+      expect(() =>
+        store.commit({
+          ...request('catalog-a', bundle(), 'valid-key', null),
+          policyDigest: `policy-${malformed}`,
+        }),
+      ).toThrow(InvalidProjectHeadInputError);
+      expect(() =>
+        store.commit({
+          ...request('catalog-a', bundle(), 'valid-key', null),
+          operationDigest: `operation-${malformed}`,
+        }),
+      ).toThrow(InvalidProjectHeadInputError);
+    }
+    expect(() => store.commit(request(loneHigh, bundle(), 'valid-key', null))).toThrow(
+      InvalidProjectHeadInputError,
+    );
+
+    const initial = store.commit(request('catalog-a', bundle(), 'normal-key', null));
+    expect(() =>
+      store.commit(request('catalog-a', bundle('Changed'), 'next-key', `revision-${loneHigh}`)),
+    ).toThrow(InvalidProjectHeadInputError);
+    expect(store.readHead('catalog-a')?.revision).toBe(initial.resultingRevision);
+    store.close();
+  });
+
+  it('accepts a well-formed supplementary Unicode pair in opaque request identity', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    const result = store.commit({
+      ...request('catalog-a', bundle(), 'request-😀', null),
+      policyDigest: 'policy-😀',
+      operationDigest: 'operation-😀',
+    });
+    expect(store.readReceipt('catalog-a', 'request-😀')).toEqual(result);
+    store.close();
+  });
 });

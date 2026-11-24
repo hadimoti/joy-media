@@ -215,13 +215,8 @@ function validateRequest(request: ProjectHeadCommitRequest): {
   }
   validateProjectId(request.projectId);
   validateBoundedString(request.requestKey, 'requestKey', 256);
-  if (
-    request.expectedRevision !== null &&
-    (typeof request.expectedRevision !== 'string' || request.expectedRevision.length === 0)
-  ) {
-    throw new InvalidProjectHeadInputError(
-      'expectedRevision must be null or a non-empty revision.',
-    );
+  if (request.expectedRevision !== null) {
+    validateBoundedString(request.expectedRevision, 'expectedRevision', 256);
   }
   validateBoundedString(request.policyDigest, 'policyDigest', 256);
   validateBoundedString(request.operationDigest, 'operationDigest', 256);
@@ -254,9 +249,28 @@ function validateBundle(value: unknown): readonly string[] {
   const timeline = value.timeline;
   const visual = value.visual;
   const lookInstances = value.lookInstances;
-  if (!isRecord(timeline) || typeof timeline.id !== 'string' || timeline.id.length === 0) {
-    diagnostics.push('timeline document is missing or has no embedded id');
-  } else diagnostics.push(...validateSpikeProject(timeline as never).map((item) => item.message));
+  if (!isRecord(timeline)) {
+    diagnostics.push('timeline document is missing');
+  } else {
+    const compositions = timeline.compositions;
+    const rootCompositionId = timeline.rootCompositionId;
+    const validContainers =
+      timeline.schemaVersion === 0 &&
+      typeof timeline.id === 'string' &&
+      timeline.id.length > 0 &&
+      typeof rootCompositionId === 'string' &&
+      rootCompositionId.length > 0 &&
+      isRecord(compositions) &&
+      Object.prototype.hasOwnProperty.call(compositions, rootCompositionId) &&
+      Object.values(compositions).every(
+        (composition) => isRecord(composition) && Array.isArray(composition.tracks),
+      );
+    if (!validContainers) {
+      diagnostics.push('timeline document has an unsupported version or malformed containers');
+    } else {
+      diagnostics.push(...validateSpikeProject(timeline as never).map((item) => item.message));
+    }
+  }
   diagnostics.push(...validateJoyProjectV1(visual).map((item) => item.message));
   diagnostics.push(...validateLookInstancesDocument(lookInstances).map((item) => item.message));
   if (value.graph !== undefined) {
@@ -340,6 +354,23 @@ function validateBoundedString(
       `${name} must be a non-empty string of at most ${maxLength} characters.`,
     );
   }
+  if (!isWellFormedUnicode(value)) {
+    throw new InvalidProjectHeadInputError(`${name} must contain well-formed Unicode.`);
+  }
+}
+
+function isWellFormedUnicode(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
