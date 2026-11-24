@@ -53,7 +53,10 @@ import {
   type AgentSlotResult,
 } from '@joy-media/provider-sdk';
 import { evaluateEndpoint, normalizeBaseUrl } from '@joy-media/provider-sdk';
-import { validateJoyCodeProjectSessionRecord } from '@joy-media/project-persistence';
+import {
+  isJoyCodeProjectSessionContract,
+  validateJoyCodeProjectSessionRecord,
+} from '@joy-media/project-persistence';
 import type { SecretStore } from '@joy-media/provider-sdk';
 import {
   endpointBindingDigest,
@@ -790,6 +793,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       joyCodeSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.session.commit': (payload): IpcResult =>
       joyCodeSessionCommit(deps.localDatabase, payload),
+    'desktop.joy-code.project.read': (payload): IpcResult =>
+      joyCodeProjectSessionRead(deps.localDatabase, payload),
+    'desktop.joy-code.project.commit': (payload): IpcResult =>
+      joyCodeProjectSessionCommit(deps.localDatabase, payload),
     'desktop.agent.cancel': (payload): IpcResult => {
       const requestId = asAgentRequestId(
         typeof payload === 'object' && payload !== null
@@ -1215,6 +1222,201 @@ function joyCodeSessionCommit(database: LocalDatabase, payload: unknown): IpcRes
       data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
     };
   }
+}
+
+function joyCodeProjectSessionRead(database: LocalDatabase, payload: unknown): IpcResult {
+  if (
+    !isScopedProjectSessionRequest(payload, [
+      'schemaVersion',
+      'projectId',
+      'expectedProjectRevision',
+    ])
+  )
+    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
+  const request = payload as {
+    readonly projectId: string;
+    readonly expectedProjectRevision: string;
+  };
+  try {
+    const result = database.joyCodeSessions.readProjectInProjectScope(
+      request.projectId,
+      request.expectedProjectRevision,
+    );
+    if (result.status === 'project-missing')
+      return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
+    if (result.status === 'stale-project')
+      return {
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'stale-project',
+          currentProjectRevision: result.currentProjectRevision,
+        },
+      };
+    if (result.status === 'missing')
+      return {
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'missing',
+          projectId: request.projectId,
+          projectRevision: request.expectedProjectRevision,
+        },
+      };
+    if (result.status === 'corrupt')
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
+      };
+    let value: unknown;
+    try {
+      value = JSON.parse(result.record.payload);
+    } catch {
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
+      };
+    }
+    if (!isJoyCodeProjectSessionContract(value, request.projectId))
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
+      };
+    return {
+      ok: true,
+      data: {
+        schemaVersion: 1,
+        status: 'ready',
+        projectId: request.projectId,
+        projectRevision: result.projectRevision,
+        indexRevision: result.record.revision,
+        record: value,
+      },
+    };
+  } catch {
+    return {
+      ok: true,
+      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
+    };
+  }
+}
+
+function joyCodeProjectSessionCommit(database: LocalDatabase, payload: unknown): IpcResult {
+  const keys = [
+    'schemaVersion',
+    'projectId',
+    'expectedProjectRevision',
+    'expectedIndexRevision',
+    'indexRevision',
+    'operationId',
+    'record',
+  ];
+  if (!isScopedProjectSessionRequest(payload, keys))
+    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
+  const request = payload as {
+    readonly projectId: string;
+    readonly expectedProjectRevision: string;
+    readonly expectedIndexRevision: string | null;
+    readonly indexRevision: string;
+    readonly operationId: string;
+    readonly record: unknown;
+  };
+  if (
+    typeof request.record !== 'object' ||
+    request.record === null ||
+    Array.isArray(request.record) ||
+    typeof (request.record as { activeSessionId?: unknown }).activeSessionId !== 'string'
+  )
+    return {
+      ok: true,
+      data: { schemaVersion: 1, status: 'invalid-record', code: 'INVALID_RECORD' },
+    };
+  const activeSessionId = (request.record as { activeSessionId: string }).activeSessionId;
+  const valid = validateJoyCodeProjectSessionRecord(
+    request.record,
+    request.projectId,
+    activeSessionId,
+  );
+  if (!valid.valid)
+    return {
+      ok: true,
+      data: {
+        schemaVersion: 1,
+        status: 'invalid-record',
+        code: valid.code === 'project-mismatch' ? 'PROJECT_MISMATCH' : 'INVALID_RECORD',
+      },
+    };
+  try {
+    const result = database.joyCodeSessions.commitProject({
+      projectId: request.projectId,
+      expectedProjectRevision: request.expectedProjectRevision,
+      operationId: request.operationId,
+      expectedRevision: request.expectedIndexRevision,
+      revision: request.indexRevision,
+      payload: JSON.stringify(valid.record),
+    });
+    if (result.status === 'project-missing')
+      return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
+    if (result.status === 'stale-project')
+      return {
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'stale-project',
+          currentProjectRevision: result.currentProjectRevision,
+        },
+      };
+    if (result.status === 'stale')
+      return {
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'stale',
+          currentIndexRevision: result.actualRevision,
+        },
+      };
+    if (result.status === 'conflict')
+      return { ok: true, data: { schemaVersion: 1, status: 'conflict' } };
+    return {
+      ok: true,
+      data: {
+        schemaVersion: 1,
+        status: result.status,
+        projectRevision: request.expectedProjectRevision,
+        indexRevision: result.revision,
+      },
+    };
+  } catch {
+    return {
+      ok: true,
+      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
+    };
+  }
+}
+
+function isScopedProjectSessionRequest(
+  value: unknown,
+  keys: readonly string[],
+): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  if (
+    Object.keys(candidate).length !== keys.length ||
+    !keys.every((key) => Object.hasOwn(candidate, key)) ||
+    candidate.schemaVersion !== 1 ||
+    !isSessionId(candidate.projectId) ||
+    !isSessionRevision(candidate.expectedProjectRevision)
+  )
+    return false;
+  if (
+    'expectedIndexRevision' in candidate &&
+    candidate.expectedIndexRevision !== null &&
+    !isSessionRevision(candidate.expectedIndexRevision)
+  )
+    return false;
+  if ('indexRevision' in candidate && !isSessionRevision(candidate.indexRevision)) return false;
+  if ('operationId' in candidate && !isSessionId(candidate.operationId)) return false;
+  return true;
 }
 
 function isScopedSessionRequest(

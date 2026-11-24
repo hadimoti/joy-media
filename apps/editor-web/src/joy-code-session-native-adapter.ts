@@ -37,6 +37,25 @@ export interface JoyCodeSessionNativeTransport {
   commit(request: JoyCodeSessionNativeCommitRequest): Promise<unknown>;
 }
 
+export interface JoyCodeProjectSessionNativeReadRequest {
+  readonly schemaVersion: 1;
+  readonly projectId: string;
+  readonly expectedProjectRevision: string;
+}
+
+export interface JoyCodeProjectSessionNativeCommitRequest extends JoyCodeProjectSessionNativeReadRequest {
+  readonly expectedIndexRevision: string | null;
+  readonly indexRevision: string;
+  readonly operationId: string;
+  readonly record: JoyCodeProjectSessionContract;
+}
+
+/** Project-wide CAS API for ordinary session-index, lifecycle, and event-page writes. */
+export interface JoyCodeProjectSessionNativeTransport {
+  readProject(request: JoyCodeProjectSessionNativeReadRequest): Promise<unknown>;
+  commitProject(request: JoyCodeProjectSessionNativeCommitRequest): Promise<unknown>;
+}
+
 export interface JoyCodeSessionDesktopBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
 }
@@ -48,6 +67,15 @@ export function createDesktopJoyCodeSessionNativeTransport(
   return {
     read: (request) => bridge.invoke('desktop.joy-code.session.read', request),
     commit: (request) => bridge.invoke('desktop.joy-code.session.commit', request),
+  };
+}
+
+export function createDesktopJoyCodeProjectSessionNativeTransport(
+  bridge: JoyCodeSessionDesktopBridge,
+): JoyCodeProjectSessionNativeTransport {
+  return {
+    readProject: (request) => bridge.invoke('desktop.joy-code.project.read', request),
+    commitProject: (request) => bridge.invoke('desktop.joy-code.project.commit', request),
   };
 }
 

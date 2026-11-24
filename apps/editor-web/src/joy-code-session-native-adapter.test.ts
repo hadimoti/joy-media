@@ -7,6 +7,7 @@ import {
 import { migrateJoyCodeSessionToAdapter } from './joy-code-session-contract.js';
 import type { ProjectWriterStorage } from './project-writer.js';
 import {
+  createDesktopJoyCodeProjectSessionNativeTransport,
   createDesktopJoyCodeSessionNativeTransport,
   createJoyCodeSessionNativeMigrationAdapter,
   type JoyCodeNativeProjectHead,
@@ -210,6 +211,62 @@ function makeHarness(
 }
 
 describe('native Joy Code session migration adapter', () => {
+  it('exposes a project-scoped CAS transport for ordinary index and event-page writes', async () => {
+    const calls: Array<{ channel: string; payload: unknown }> = [];
+    const transport = createDesktopJoyCodeProjectSessionNativeTransport({
+      async invoke(channel, payload) {
+        calls.push({ channel, payload });
+        return { schemaVersion: 1, status: 'committed' };
+      },
+    });
+    const request = {
+      schemaVersion: 1 as const,
+      projectId: 'project-a',
+      expectedProjectRevision: 'head-r1',
+      expectedIndexRevision: null,
+      indexRevision: 'index-r1',
+      operationId: 'session-create-1',
+      record: {
+        schemaVersion: 3 as const,
+        projectId: 'project-a',
+        revision: 0,
+        activeSessionId: 'session-a',
+        sessions: [
+          {
+            id: 'session-a',
+            createdAt: '2026-11-24T10:00:00.000Z',
+            updatedAt: '2026-11-24T10:00:00.000Z',
+            conversation: {
+              version: 1 as const,
+              id: 'session-a',
+              status: 'draft' as const,
+              messages: [],
+              updatedAt: '2026-11-24T10:00:00.000Z',
+            },
+          },
+        ],
+        events: [],
+      },
+    };
+    await transport.readProject({
+      schemaVersion: 1,
+      projectId: 'project-a',
+      expectedProjectRevision: 'head-r1',
+    });
+    await transport.commitProject(request);
+    expect(calls).toEqual([
+      {
+        channel: 'desktop.joy-code.project.read',
+        payload: {
+          schemaVersion: 1,
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+        },
+      },
+      { channel: 'desktop.joy-code.project.commit', payload: request },
+    ]);
+  });
+
   it('uses the real versioned Desktop session channels', async () => {
     const calls: unknown[][] = [];
     const transport = createDesktopJoyCodeSessionNativeTransport({

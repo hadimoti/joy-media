@@ -142,6 +142,25 @@ describe('IPC dispatch', () => {
         operationDigest: 'operation-v1',
       });
       const head = d.localDatabase.projectHeads.readHead(projectId)!;
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: 'desktop.joy-code.project.read',
+          payload: {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: head.revision,
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'missing',
+          projectId,
+          projectRevision: head.revision,
+        },
+      });
       const record = {
         schemaVersion: 3,
         projectId,
@@ -239,6 +258,119 @@ describe('IPC dispatch', () => {
         },
       });
 
+      const projectReadChannel = 'desktop.joy-code.project.read' as const;
+      const projectCommitChannel = 'desktop.joy-code.project.commit' as const;
+      const projectReadRequest = {
+        schemaVersion: 1,
+        projectId,
+        expectedProjectRevision: head.revision,
+      };
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: projectReadChannel,
+          payload: projectReadRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId,
+          projectRevision: head.revision,
+          indexRevision: null,
+          record,
+        },
+      });
+      const projectCommitRequest = {
+        ...projectReadRequest,
+        expectedIndexRevision: null,
+        indexRevision: 'index-revision-1',
+        operationId: 'session-index-adopt-1',
+        record: {
+          ...record,
+          revision: 1,
+          events: [
+            {
+              schemaVersion: 1,
+              id: 'event-1',
+              projectId,
+              sessionId,
+              sequence: 1,
+              revision: 1,
+              at: '2026-11-24T10:01:00.000Z',
+              kind: 'session.created',
+              summaryCode: 'session-lifecycle',
+            },
+          ],
+        },
+      };
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: projectCommitChannel,
+          payload: projectCommitRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'committed',
+          projectRevision: head.revision,
+          indexRevision: 'index-revision-1',
+        },
+      });
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: projectCommitChannel,
+          payload: {
+            ...projectCommitRequest,
+            operationId: 'second-window-stale-index',
+            indexRevision: 'index-revision-2',
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'stale',
+          currentIndexRevision: 'index-revision-1',
+        },
+      });
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: projectReadChannel,
+          payload: projectReadRequest,
+        }),
+      ).toEqual({
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: 'ready',
+          projectId,
+          projectRevision: head.revision,
+          indexRevision: 'index-revision-1',
+          record: projectCommitRequest.record,
+        },
+      });
+      expect(
+        await dispatchIpcRequest(handlers, {
+          origin: 'joy-media-app://renderer',
+          channel: projectCommitChannel,
+          payload: {
+            ...projectCommitRequest,
+            operationId: 'cross-project-session-index',
+            indexRevision: 'index-revision-2',
+            record: { ...projectCommitRequest.record, projectId: 'other-project' },
+          },
+        }),
+      ).toEqual({
+        ok: true,
+        data: { schemaVersion: 1, status: 'invalid-record', code: 'PROJECT_MISMATCH' },
+      });
+
       expect(
         await dispatchIpcRequest(handlers, {
           origin: 'joy-media-app://renderer',
@@ -288,6 +420,27 @@ describe('IPC dispatch', () => {
             projectRevision: head.revision,
             sessionRevision: 'session-revision-1',
             record,
+          },
+        });
+        const reopenedIndex = await dispatchIpcRequest(
+          createIpcHandlers({ ...d, localDatabase: reopened }),
+          {
+            origin: 'joy-media-app://renderer',
+            channel: 'desktop.joy-code.project.read',
+            payload: {
+              schemaVersion: 1,
+              projectId,
+              expectedProjectRevision: head.revision,
+            },
+          },
+        );
+        expect(reopenedIndex).toMatchObject({
+          ok: true,
+          data: {
+            status: 'ready',
+            projectRevision: head.revision,
+            indexRevision: 'index-revision-1',
+            record: projectCommitRequest.record,
           },
         });
       } finally {

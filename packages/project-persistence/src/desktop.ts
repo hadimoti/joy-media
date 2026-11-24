@@ -34,6 +34,9 @@ export {
 export type {
   JoyCodeSessionCommitRequest,
   JoyCodeSessionCommitResult,
+  JoyCodeSessionProjectCommitRequest,
+  JoyCodeSessionProjectReadResult,
+  JoyCodeSessionProjectRecord,
   JoyCodeSessionRecord,
   JoyCodeSessionScopedReadResult,
 } from './joy-code-session-store.js';

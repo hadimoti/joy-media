@@ -29,6 +29,8 @@ export const IPC_CHANNELS = [
   'desktop.agent-slots.save',
   'desktop.joy-code.session.read',
   'desktop.joy-code.session.commit',
+  'desktop.joy-code.project.read',
+  'desktop.joy-code.project.commit',
   'desktop.window-minimize',
   'desktop.window-maximize',
   'desktop.window-fullscreen',
@@ -92,7 +94,10 @@ export function isAllowedIpcRequest(
 
 export function isJoyCodeSessionChannel(channel: string): boolean {
   return (
-    channel === 'desktop.joy-code.session.read' || channel === 'desktop.joy-code.session.commit'
+    channel === 'desktop.joy-code.session.read' ||
+    channel === 'desktop.joy-code.session.commit' ||
+    channel === 'desktop.joy-code.project.read' ||
+    channel === 'desktop.joy-code.project.commit'
   );
 }
 

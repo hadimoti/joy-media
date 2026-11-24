@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import { createJoyCodeSessionNativeHandlers } from './joy-code-session-handler.js';
 import { validateJoyCodeProjectSessionRecord } from './joy-code-session-validation.js';
@@ -157,6 +161,149 @@ describe('Joy Code shared session validation', () => {
 });
 
 describe('Joy Code native session handlers', () => {
+  it('keeps a project session index durable and CAS-protected across two writers', () => {
+    const directory = fs.mkdtempSync(path.join(tmpdir(), 'joy-session-index-'));
+    const filePath = path.join(directory, 'profile.sqlite3');
+    const database = new DatabaseSync(filePath);
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const secondDatabase = new DatabaseSync(filePath);
+    const secondWriter = new SqliteJoyCodeSessionStore(secondDatabase);
+    const payload = JSON.stringify(record());
+    try {
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'missing',
+      });
+      expect(store.readProjectInProjectScope('project-a', 'stale-head')).toEqual({
+        status: 'stale-project',
+        currentProjectRevision: 'head-r1',
+      });
+      expect(
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'create-session-index',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        }),
+      ).toEqual({ status: 'committed', revision: 'index-r1' });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'ready',
+        projectRevision: 'head-r1',
+        record: {
+          schemaVersion: 1,
+          projectId: 'project-a',
+          revision: 'index-r1',
+          payload,
+        },
+      });
+      expect(
+        secondWriter.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'second-writer',
+          expectedRevision: null,
+          revision: 'index-r2',
+          payload,
+        }),
+      ).toEqual({ status: 'stale', actualRevision: 'index-r1' });
+    } finally {
+      store.close();
+      secondWriter.close();
+      database.close();
+      secondDatabase.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('adopts the highest valid legacy session contract as the project index source', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const legacy = record();
+    legacy.revision = 4;
+    legacy.sessions.push({
+      id: 'session-b',
+      createdAt: '2026-11-24T10:00:00.000Z',
+      updatedAt: '2026-11-24T10:00:00.000Z',
+      conversation: {
+        version: 1,
+        id: 'session-b',
+        status: 'draft',
+        messages: [],
+        updatedAt: '2026-11-24T10:00:00.000Z',
+      },
+    });
+    const payload = JSON.stringify(legacy);
+    const older = { ...legacy, revision: 2 };
+    const olderPayload = JSON.stringify(older);
+    try {
+      store.commit({
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        operationId: 'migration-session-a',
+        expectedRevision: null,
+        revision: 'session-r1',
+        payload,
+        expectedProjectRevision: 'head-r1',
+      });
+      store.commit({
+        projectId: 'project-a',
+        sessionId: 'session-b',
+        operationId: 'migration-session-b',
+        expectedRevision: null,
+        revision: 'session-r2',
+        payload: olderPayload,
+        expectedProjectRevision: 'head-r1',
+      });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'ready',
+        projectRevision: 'head-r1',
+        record: { schemaVersion: 1, projectId: 'project-a', revision: null, payload },
+      });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('marks a damaged durable project index as corrupt without returning its payload', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    try {
+      store.commitProject({
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'write-index',
+        expectedRevision: null,
+        revision: 'index-r1',
+        payload: JSON.stringify(record()),
+      });
+      database
+        .prepare(
+          'UPDATE joy_code_session_project_records SET payload_sha256 = ? WHERE project_id = ?',
+        )
+        .run('broken', 'project-a');
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'corrupt',
+      });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
   it('reads, CAS commits, and idempotently replays one versioned scoped record', () => {
     const store = new SqliteJoyCodeSessionStore(':memory:');
     const handlers = createJoyCodeSessionNativeHandlers(store);
