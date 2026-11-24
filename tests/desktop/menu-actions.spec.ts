@@ -10,14 +10,26 @@ const FILE_MENU = [
   'Export Editable Project…',
   'Export',
 ];
-const EDIT_MENU = ['Undo', 'Redo', 'Delete', 'Command Palette…', 'Asset Library Folder…'];
+const EDIT_MENU = [
+  'Undo',
+  'Redo',
+  'Cut',
+  'Copy',
+  'Paste',
+  'Delete',
+  'Toggle Snapping',
+  'Command Palette…',
+  'Asset Library Folder…',
+];
 // Speed… opens the Inspector's Speed tab. Detach audio is not listed: no such command exists yet.
 const CLIP_MENU = ['Split at Playhead', 'Duplicate Clip', 'Delete', 'Speed…'];
 const JOY_CODE_MENU = [
   'Open Joy Code',
   'Built-in JOY Agent Engine',
+  'Show target',
+  'Follow target',
   'Execution Mode…',
-  'Pause / Stop',
+  'Stop active run',
   'Joy Code Settings…',
 ];
 const ACCOUNT_OR_UPDATE_LABELS = [/account/i, /sign in/i, /sign out/i, /update/i, /subscription/i];
@@ -45,7 +57,7 @@ test('the File menu keeps its project and export entries', async ({ page }) => {
   expect(await menuItemLabels(page, 'File')).toEqual(FILE_MENU);
 });
 
-test('the Edit menu has Delete as its own item, and no Cut', async ({ page }) => {
+test('the Edit menu exposes clipboard, history and snapping actions', async ({ page }) => {
   expect(await menuActionLabels(page, 'Edit')).toEqual(EDIT_MENU);
 });
 
@@ -70,10 +82,24 @@ test('the command palette lists every menu action', async ({ page }) => {
   await page.keyboard.press('Escape');
 });
 
-test('the Joy Code menu lists the built-in engine and its settings, with no provider sign-in', async ({
-  page,
-}) => {
-  expect(await menuItemLabels(page, 'Joy Code')).toEqual(JOY_CODE_MENU);
+test('the Joy Code menu shows idle activity, scoped controls and settings', async ({ page }) => {
+  expect(await menuActionLabels(page, 'Joy Code')).toEqual([
+    'Open Joy Code',
+    'Idle · JOY workspace',
+    'Show target',
+    'Follow target',
+    'Execution Mode…',
+    'Stop active run',
+    'Joy Code Settings…',
+  ]);
+  await page
+    .getByRole('navigation', { name: 'Application menu' })
+    .getByRole('button', { name: 'Joy Code', exact: true })
+    .click();
+  const follow = page.getByRole('menuitemcheckbox', { name: 'Follow target' });
+  await expect(follow).not.toBeChecked();
+  await expect(follow).toBeDisabled();
+  await expect(page.getByRole('menuitem', { name: 'Stop active run' })).toBeDisabled();
 });
 
 test('no application menu has an account, sign-in or update entry', async ({ page }) => {
