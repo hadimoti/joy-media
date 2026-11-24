@@ -23,6 +23,7 @@ import {
 import { isSafeJoyAgentRunOpaqueId } from './joy-agent/run-events.js';
 import {
   getCatalogProject,
+  PROJECT_CATALOG_KEY,
   TIMELINE_LOG_KEY,
   upsertCatalogProject,
   type ProjectCatalogEntry,
@@ -75,6 +76,53 @@ export interface ImportProjectPackageOptions {
   readonly allocateNewId?: boolean;
   /** Persists verified originals into the application's private asset cache. */
   readonly assetWriter?: (asset: ImportedProjectAsset) => Promise<void>;
+  /** Finalizes any host-private media transaction after the browser project writes succeed. */
+  readonly afterCommit?: () => Promise<void>;
+}
+
+const ABSENT_STORAGE_VALUE = Symbol('absent-storage-value');
+type RollbackValue = unknown | typeof ABSENT_STORAGE_VALUE;
+
+function isRecordValue(value: RollbackValue): value is Record<string, unknown> {
+  return (
+    value !== ABSENT_STORAGE_VALUE &&
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value)
+  );
+}
+
+function sameJsonValue(left: RollbackValue, right: RollbackValue): boolean {
+  if (left === ABSENT_STORAGE_VALUE || right === ABSENT_STORAGE_VALUE) return left === right;
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+function rollbackJsonDelta(
+  original: RollbackValue,
+  staged: RollbackValue,
+  current: RollbackValue,
+): RollbackValue {
+  if (sameJsonValue(original, staged)) return current;
+  if (sameJsonValue(current, staged)) return original;
+  if (
+    isRecordValue(current) &&
+    (original === ABSENT_STORAGE_VALUE || isRecordValue(original)) &&
+    (staged === ABSENT_STORAGE_VALUE || isRecordValue(staged))
+  ) {
+    const before = original === ABSENT_STORAGE_VALUE ? {} : original;
+    const after = staged === ABSENT_STORAGE_VALUE ? {} : staged;
+    const result: Record<string, unknown> = { ...current };
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const previous = Object.hasOwn(before, key) ? before[key] : ABSENT_STORAGE_VALUE;
+      const written = Object.hasOwn(after, key) ? after[key] : ABSENT_STORAGE_VALUE;
+      const latest = Object.hasOwn(current, key) ? current[key] : ABSENT_STORAGE_VALUE;
+      const restored = rollbackJsonDelta(previous, written, latest);
+      if (restored === ABSENT_STORAGE_VALUE) delete result[key];
+      else result[key] = restored;
+    }
+    return result;
+  }
+  return current;
 }
 
 export interface ImportProjectPackageResult {
@@ -290,6 +338,19 @@ export async function importProjectPackage(
   );
   upsertCatalogProject(stagedStorage, entry);
   stagedStorage.commit();
+  try {
+    await options.afterCommit?.();
+  } catch (error) {
+    try {
+      stagedStorage.rollback();
+    } catch (rollbackError) {
+      const detail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+      throw new Error(
+        `Project import finalization failed and browser storage rollback failed: ${detail}`,
+      );
+    }
+    throw error;
+  }
   return {
     entry,
     missingAssetIds,
@@ -406,6 +467,44 @@ class StagedBrowserKeyValueStore implements BrowserKeyValueStore {
           `Project import storage commit failed (${detail}); rollback also failed for ${rollbackFailures.join(', ')}. Restore those original storage keys before retrying.`,
         );
       throw new Error(`Project import storage commit failed and was rolled back: ${detail}`);
+    }
+  }
+
+  rollback(): void {
+    const keys = [...this.#stagedValues.keys()].reverse();
+    for (const key of keys) {
+      const original = this.#originalValues.get(key) ?? null;
+      const staged = this.#stagedValues.get(key) ?? null;
+      const current = this.storage.getItem(key);
+      if (current === staged) {
+        this.#writeOriginal(key, original);
+        continue;
+      }
+      // Project stores are JSON maps keyed by project ID. Remove only this
+      // import's delta so a concurrent successful import survives rollback.
+      const parse = (value: string | null): RollbackValue => {
+        if (value === null) return ABSENT_STORAGE_VALUE;
+        try {
+          return JSON.parse(value) as unknown;
+        } catch {
+          return ABSENT_STORAGE_VALUE;
+        }
+      };
+      const currentValue = parse(current);
+      const restored = rollbackJsonDelta(parse(original), parse(staged), currentValue);
+      if (!isRecordValue(restored)) continue;
+      if (
+        key === PROJECT_CATALOG_KEY &&
+        original === null &&
+        isRecordValue(currentValue) &&
+        !Object.hasOwn(restored, 'version') &&
+        Object.hasOwn(currentValue, 'version')
+      ) {
+        // A concurrent import reused the new catalog. Its surviving project
+        // entries still need the catalog's required version.
+        restored.version = currentValue.version;
+      }
+      this.#writeOriginal(key, JSON.stringify(restored));
     }
   }
 

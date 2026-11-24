@@ -185,7 +185,7 @@ describe('chunked original uploads', () => {
     });
   });
 
-  it('removes a newly finished original when cancellation wins before the caller commits', async () => {
+  it('retains a finished checksum blob when cancellation removes its staged registration', async () => {
     const { directory, writer } = setup();
     await writer.appendOriginalChunk('asset-1', 0, BYTES);
     expect(await writer.finishOriginalUpload('asset-1')).toEqual({ ok: true });
@@ -193,7 +193,7 @@ describe('chunked original uploads', () => {
 
     await writer.abortOriginalUpload('asset-1');
 
-    expect(existsSync(join(directory, `${SHA256}.bin`))).toBe(false);
+    expect(existsSync(join(directory, `${SHA256}.bin`))).toBe(true);
   });
 
   it('keeps a finished original after the caller commits it', async () => {

@@ -5,7 +5,9 @@ import {
   type ElectronApplication,
   type Page,
 } from '@playwright/test';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
@@ -368,12 +370,19 @@ function runPackagedMachineCli(
         ...packagedUserHome(profile),
         SystemRoot: systemRoot,
         WINDIR: process.env.WINDIR,
+        ...packagedUserHome(profile),
         PATH:
           systemRoot === undefined
             ? ''
             : [join(systemRoot, 'System32'), systemRoot].join(delimiter),
         JOY_MEDIA_HOME: profile,
         JOY_MEDIA_EDGE_URL: 'off',
+        ...(packageRoot === undefined
+          ? {
+              JOY_MEDIA_TEST_RENDER_APP: unpackedPackage,
+              JOY_MEDIA_TEST_RENDER_ELECTRON: electronExecutable,
+            }
+          : {}),
         TEMP: join(profile, 'temp'),
         TMP: join(profile, 'temp'),
       },
@@ -1304,6 +1313,97 @@ test.describe('desktop.file-project-package', () => {
       expect(restoredMedia?.asset?.id).toEqual(expect.any(String));
       expect(restoredMedia?.asset?.id).not.toBe(embedded?.asset?.id);
       expect(JSON.stringify(restored.documents?.timeline)).toContain(restoredMedia?.asset?.id);
+      const importedProjectId = await activeCatalogId(freshPage);
+
+      // Native headless rendering uses the SQLite local_assets binding and checksum-addressed
+      // original. The import must keep this project-private instead of publishing to the library.
+      await app.close();
+      app = undefined;
+      const importedAssetId = restoredMedia?.asset?.id;
+      const importedHash =
+        restoredMedia?.dataBase64 === undefined
+          ? undefined
+          : createHash('sha256')
+              .update(Buffer.from(restoredMedia.dataBase64, 'base64'))
+              .digest('hex');
+      expect(importedAssetId).toEqual(expect.any(String));
+      expect(importedHash).toEqual(expect.any(String));
+      const nativeDatabase = new DatabaseSync(join(freshProfile, 'joy-media.sqlite3'), {
+        readOnly: true,
+      });
+      try {
+        const nativeAsset = nativeDatabase
+          .prepare(
+            'SELECT kind, sha256, bytes, stored_path, internal FROM local_assets WHERE asset_id = ?',
+          )
+          .get(importedAssetId) as
+          | {
+              kind: string;
+              sha256: string;
+              bytes: number;
+              stored_path: string | null;
+              internal: number;
+            }
+          | undefined;
+        expect(nativeAsset).toMatchObject({
+          kind: 'video',
+          sha256: importedHash,
+          bytes: Buffer.from(restoredMedia!.dataBase64!, 'base64').byteLength,
+          stored_path: join(freshProfile, 'media', 'originals', `${importedHash}.bin`),
+          internal: 1,
+        });
+        expect(readFileSync(nativeAsset!.stored_path!)).toEqual(
+          Buffer.from(restoredMedia!.dataBase64!, 'base64'),
+        );
+      } finally {
+        nativeDatabase.close();
+      }
+      expect(existsSync(join(freshProfile, 'joy-media-assets', 'catalog.json'))).toBe(false);
+
+      const framePath = join(freshProfile, 'downloads', `${projectTitle}-native.png`);
+      let frame: { kind?: string; sha256?: string; width?: number; height?: number };
+      try {
+        frame = runPackagedMachineCli(freshProfile, [
+          'monitor',
+          'frame',
+          '--project',
+          importedProjectId,
+          '--start',
+          '0.4',
+          '--output',
+          framePath,
+        ]) as typeof frame;
+      } catch (error) {
+        if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string')
+          throw new Error(`Native project frame failed: ${error.stdout.trim()}`, { cause: error });
+        throw error;
+      }
+      expect(frame).toMatchObject({ kind: 'sampled-frame', sha256: expect.any(String) });
+      expect(frame.width).toBeGreaterThan(0);
+      expect(frame.height).toBeGreaterThan(0);
+      const encodedFrame = readFileSync(framePath).toString('base64');
+      app = await launchPackagedEditor(freshProfile);
+      const framePage = await app.firstWindow();
+      await framePage.waitForLoadState('domcontentloaded');
+      const decodedFrame = await framePage.evaluate(async (base64) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${base64}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext('2d');
+        if (context === null) throw new Error('PNG canvas could not be created');
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        const colors = new Set<string>();
+        for (let index = 0; index < pixels.length; index += 4 * 64) {
+          colors.add(`${pixels[index]},${pixels[index + 1]},${pixels[index + 2]}`);
+        }
+        return { width: canvas.width, height: canvas.height, colorCount: colors.size };
+      }, encodedFrame);
+      expect(decodedFrame).toMatchObject({ width: frame.width, height: frame.height });
+      expect(decodedFrame.colorCount).toBeGreaterThan(1);
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(sourceProfile, { recursive: true, force: true });

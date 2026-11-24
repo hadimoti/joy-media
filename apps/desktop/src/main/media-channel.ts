@@ -53,6 +53,7 @@ import {
   MAX_LOCAL_ORIGINAL_BYTES,
   MAX_ORIGINAL_CHUNK_BYTES,
   type LocalOriginalWriter,
+  type StoreOriginalResult,
 } from './local-originals.js';
 
 /**
@@ -84,6 +85,11 @@ export const MEDIA_CHANNELS = [
   'desktop.media.asset.import-dropped',
   'desktop.media.asset.cancel-dropped-import',
   'desktop.media.asset.revoke-dropped',
+  'desktop.media.project.import.asset.begin',
+  'desktop.media.project.import.asset.chunk',
+  'desktop.media.project.import.asset.finish',
+  'desktop.media.project.import.commit',
+  'desktop.media.project.import.abort',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
@@ -111,6 +117,9 @@ export const MEDIA_CHANNELS = [
 ] as const;
 
 export type MediaChannel = (typeof MEDIA_CHANNELS)[number];
+export type MediaChannelHandlers = Readonly<
+  Record<MediaChannel, (payload: unknown) => MediaResult | Promise<MediaResult>>
+> & { discardProjectImports(): Promise<void> };
 
 export interface ProjectDocumentPort {
   get(projectId: string, revisionId?: string): StoredProjectDocument | undefined;
@@ -156,6 +165,7 @@ export interface ProjectHeadPort {
 export interface LocalAssetPort {
   register(asset: LocalAssetRegistration): LocalAssetRegistrationResult;
   get(assetId: string): LocalAsset | undefined;
+  remove?(assetId: string): boolean;
 }
 
 export interface MediaChannelDeps {
@@ -735,14 +745,34 @@ function asAssetRequest(payload: unknown): { assetId: string } | undefined {
   return assetId === undefined ? undefined : { assetId };
 }
 
-export function createMediaChannelHandlers(
-  deps: MediaChannelDeps,
-): Readonly<Record<MediaChannel, (payload: unknown) => MediaResult | Promise<MediaResult>>> {
+export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannelHandlers {
   const readDerivative = deps.readDerivative ?? ((path: string) => readFile(path));
   const statDerivative =
     deps.statDerivative ?? (async (path: string) => ({ size: (await statFile(path)).size }));
   const readDerivativeRange = deps.readDerivativeRange ?? readDerivativeFileRange;
   const derivativeTransfers = new Map<string, DerivativeTransfer>();
+  const projectImportAssets = new Map<string, Map<string, { finished: boolean }>>();
+  const projectImportQueues = new Map<string, Promise<void>>();
+  const closedProjectImports = new Map<string, 'aborted' | 'committed'>();
+  const queueProjectImport = <T>(importId: string, step: () => Promise<T>): Promise<T> => {
+    const previous = projectImportQueues.get(importId) ?? Promise.resolve();
+    const current = previous.then(step);
+    const settled = current.then(
+      () => undefined,
+      () => undefined,
+    );
+    projectImportQueues.set(importId, settled);
+    void settled.then(() => {
+      if (projectImportQueues.get(importId) === settled) projectImportQueues.delete(importId);
+    });
+    return current;
+  };
+  const closeProjectImport = (importId: string, state: 'aborted' | 'committed'): void => {
+    closedProjectImports.delete(importId);
+    closedProjectImports.set(importId, state);
+    while (closedProjectImports.size > 512)
+      closedProjectImports.delete(closedProjectImports.keys().next().value!);
+  };
   const voiceConsent = deps.voiceConsent ?? createVoiceConsentManager();
   const sessionVoiceBindings = new Map<
     string,
@@ -1155,6 +1185,147 @@ export function createMediaChannelHandlers(
     return { ok: true, data: { id: registration.id } };
   };
 
+  // Portable project originals are private to the imported project. This path deliberately
+  // bypasses AssetLibraryPort: the shared library is a separate user action and checksum index.
+  const beginProjectImportAsset = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid project import asset' };
+    const importId = asProjectHeadOpaque(payload['importId'], 128);
+    const registration = asAssetRegistration({ ...payload, internal: true });
+    if (importId === undefined || registration === undefined || registration.bytes < 1)
+      return { ok: false, error: 'Invalid project import asset' };
+    return queueProjectImport(importId, async () => {
+      if (closedProjectImports.has(importId))
+        return { ok: false, error: 'Project import is already closed' };
+      let assets = projectImportAssets.get(importId);
+      if (assets === undefined) {
+        if (projectImportAssets.size >= 8)
+          return { ok: false, error: 'Too many project imports are active' };
+        assets = new Map();
+        projectImportAssets.set(importId, assets);
+      }
+      if (assets.has(registration.id) || deps.assets.get(registration.id) !== undefined)
+        return { ok: false, error: 'Project import asset ID is already in use' };
+      try {
+        if (deps.assets.register(registration).kind === 'conflict') {
+          if (assets.size === 0) projectImportAssets.delete(importId);
+          return { ok: false, error: 'Project import asset could not be registered' };
+        }
+      } catch {
+        if (assets.size === 0) projectImportAssets.delete(importId);
+        return { ok: false, error: 'Project import asset could not be registered' };
+      }
+      // Reserve ownership before the first await so abort/shutdown can always find this row.
+      const stagedAsset = { finished: false };
+      assets.set(registration.id, stagedAsset);
+      let started: StoreOriginalResult;
+      try {
+        started = await deps.originals.beginOriginalUpload(registration.id, registration.bytes);
+      } catch {
+        assets.delete(registration.id);
+        deps.assets.remove?.(registration.id);
+        if (assets.size === 0) projectImportAssets.delete(importId);
+        return { ok: false, error: 'Project import media could not be staged' };
+      }
+      if (!started.ok) {
+        assets.delete(registration.id);
+        deps.assets.remove?.(registration.id);
+        if (assets.size === 0) projectImportAssets.delete(importId);
+        return { ok: false, error: started.error };
+      }
+      return { ok: true, data: { assetId: registration.id } };
+    });
+  };
+
+  const appendProjectImportAsset = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid project import asset' };
+    const importId = asProjectHeadOpaque(payload['importId'], 128);
+    const chunk = asOriginalChunk(payload);
+    if (importId === undefined || chunk === undefined)
+      return { ok: false, error: 'Invalid project import asset' };
+    return queueProjectImport(importId, async () => {
+      const asset = projectImportAssets.get(importId)?.get(chunk.assetId);
+      if (asset === undefined || asset.finished)
+        return { ok: false, error: 'Project import asset is not active' };
+      const result = await deps.originals.appendOriginalChunk(
+        chunk.assetId,
+        chunk.offset,
+        chunk.bytes,
+      );
+      return result.ok
+        ? { ok: true, data: { assetId: chunk.assetId } }
+        : { ok: false, error: result.error };
+    });
+  };
+
+  const finishProjectImportAsset = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid project import asset' };
+    const importId = asProjectHeadOpaque(payload['importId'], 128);
+    const request = asAssetRequest(payload);
+    if (importId === undefined || request === undefined)
+      return { ok: false, error: 'Invalid project import asset' };
+    return queueProjectImport(importId, async () => {
+      const asset = projectImportAssets.get(importId)?.get(request.assetId);
+      if (asset === undefined || asset.finished)
+        return { ok: false, error: 'Project import asset is not active' };
+      const result = await deps.originals.finishOriginalUpload(request.assetId, request.assetId);
+      if (!result.ok) return { ok: false, error: result.error };
+      asset.finished = true;
+      return { ok: true, data: { assetId: request.assetId } };
+    });
+  };
+
+  const finishProjectImport = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid project import' };
+    const importId = asProjectHeadOpaque(payload['importId'], 128);
+    if (importId === undefined) return { ok: false, error: 'Invalid project import' };
+    return queueProjectImport(importId, async () => {
+      if (closedProjectImports.has(importId))
+        return { ok: false, error: 'Project import is already closed' };
+      const assets = projectImportAssets.get(importId);
+      if (assets === undefined) {
+        closeProjectImport(importId, 'committed');
+        return { ok: true, data: { committed: true } };
+      }
+      if ([...assets.values()].some((asset) => !asset.finished))
+        return { ok: false, error: 'Project import has unfinished media' };
+      for (const assetId of assets.keys()) deps.originals.commitOriginalUpload(assetId);
+      projectImportAssets.delete(importId);
+      closeProjectImport(importId, 'committed');
+      return { ok: true, data: { committed: true } };
+    });
+  };
+
+  const abortProjectImport = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid project import' };
+    const importId = asProjectHeadOpaque(payload['importId'], 128);
+    if (importId === undefined) return { ok: false, error: 'Invalid project import' };
+    return queueProjectImport(importId, async () => {
+      if (closedProjectImports.has(importId)) return { ok: true, data: { aborted: true } };
+      const assets = projectImportAssets.get(importId);
+      if (assets === undefined) {
+        closeProjectImport(importId, 'aborted');
+        return { ok: true, data: { aborted: true } };
+      }
+      let cleanupFailed = false;
+      for (const assetId of assets.keys()) {
+        try {
+          await deps.originals.abortOriginalUpload(assetId);
+        } catch {
+          cleanupFailed = true;
+        }
+        try {
+          deps.assets.remove?.(assetId);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+      if (cleanupFailed) return { ok: false, error: 'Project import media cleanup is incomplete' };
+      projectImportAssets.delete(importId);
+      closeProjectImport(importId, 'aborted');
+      return { ok: true, data: { aborted: true } };
+    });
+  };
+
   const storeOriginal = async (payload: unknown): Promise<MediaResult> => {
     const upload = asOriginalUpload(payload);
     if (upload === undefined) return { ok: false, error: 'Invalid media request' };
@@ -1481,7 +1652,7 @@ export function createMediaChannelHandlers(
     }
   };
 
-  return {
+  const handlers: Record<MediaChannel, (payload: unknown) => MediaResult | Promise<MediaResult>> = {
     'desktop.asset-library.remove-entry': removeLibraryEntry,
     'desktop.media.asset.remove-internal': removeInternalAsset,
     'desktop.media.speech.transcribe': transcribeSpeech,
@@ -1495,6 +1666,11 @@ export function createMediaChannelHandlers(
     'desktop.media.asset.import-dropped': importDroppedMedia,
     'desktop.media.asset.cancel-dropped-import': cancelDroppedMediaImport,
     'desktop.media.asset.revoke-dropped': revokeDroppedMediaTickets,
+    'desktop.media.project.import.asset.begin': beginProjectImportAsset,
+    'desktop.media.project.import.asset.chunk': appendProjectImportAsset,
+    'desktop.media.project.import.asset.finish': finishProjectImportAsset,
+    'desktop.media.project.import.commit': finishProjectImport,
+    'desktop.media.project.import.abort': abortProjectImport,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,
@@ -1716,4 +1892,9 @@ export function createMediaChannelHandlers(
       };
     },
   };
+  return Object.assign(handlers, {
+    async discardProjectImports() {
+      for (const importId of projectImportAssets.keys()) await abortProjectImport({ importId });
+    },
+  });
 }

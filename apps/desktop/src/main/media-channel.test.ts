@@ -8,6 +8,7 @@ import { ProviderUnavailableError, createVoiceConsentManager } from '@joy-media/
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { join } from 'node:path';
+import { resolveNativeProjectOriginal } from '@joy-media/project-persistence/desktop';
 import { IPC_CHANNELS as MAIN_IPC_CHANNELS } from '../ipc.js';
 import { createAssetLibrary } from '../store/asset-library.js';
 import { LocalDatabase } from '../store/local-database.js';
@@ -141,7 +142,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(37);
+    expect(MEDIA_CHANNELS).toHaveLength(42);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -151,6 +152,9 @@ describe('desktop.media channels', () => {
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.upload-original-finish');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.upload-original-abort');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.revoke-dropped');
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.import.asset.begin');
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.import.commit');
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.import.abort');
     expect(MEDIA_CHANNELS).toContain('desktop.media.derivative.transfer.begin');
     expect(MEDIA_CHANNELS).toContain('desktop.media.derivative.transfer.chunk');
     expect(MEDIA_CHANNELS).toContain('desktop.media.derivative.transfer.finish');
@@ -163,6 +167,248 @@ describe('desktop.media channels', () => {
     expect(MAIN_IPC_CHANNELS).toEqual(
       expect.arrayContaining(['desktop.media.speech.run', 'desktop.media.speech.status']),
     );
+  });
+
+  it('serializes a project import begin already in flight with a concurrent abort', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-project-import-begin-abort-'));
+    tempDirs.push(root);
+    const db = new LocalDatabase({ filePath: join(root, 'desktop.sqlite'), now: () => 'T0' });
+    const originals = createLocalOriginalWriter({
+      directory: join(root, 'media', 'originals'),
+      assets: db.localAssets,
+    });
+    let signalBegin!: () => void;
+    let releaseBegin!: () => void;
+    const beginReached = new Promise<void>((resolve) => (signalBegin = resolve));
+    const beginGate = new Promise<void>((resolve) => (releaseBegin = resolve));
+    const gatedOriginals = {
+      ...originals,
+      beginOriginalUpload: async (uploadId: string, expectedBytes: number) => {
+        signalBegin();
+        await beginGate;
+        return originals.beginOriginalUpload(uploadId, expectedBytes);
+      },
+    };
+    let ids = 0;
+    const orchestrator = createJobOrchestrator({
+      store: db.jobDispatch,
+      now: () => 'T0',
+      newId: () => `job-${++ids}`,
+      newLeaseToken: () => 'lease-token',
+    });
+    const handlers = createMediaChannelHandlers({
+      orchestrator,
+      jobStore: db.jobDispatch,
+      projectDocuments: db.projectDocuments,
+      projectHeads: db.projectHeads,
+      assets: db.localAssets,
+      originals: gatedOriginals,
+    });
+    const bytes = new TextEncoder().encode('pending media');
+    const importId = 'begin-abort-batch';
+    const assetId = 'asset-begin-abort';
+    const begin = handlers['desktop.media.project.import.asset.begin']({
+      importId,
+      id: assetId,
+      kind: 'video',
+      displayName: 'pending.mp4',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.byteLength,
+      descriptor: { mimeType: 'video/mp4' },
+    });
+    await beginReached;
+    const abort = handlers['desktop.media.project.import.abort']({ importId });
+    releaseBegin();
+    await expect(begin).resolves.toMatchObject({ ok: true });
+    await expect(abort).resolves.toMatchObject({ ok: true, data: { aborted: true } });
+    expect(db.localAssets.get(assetId)).toBeUndefined();
+    await expect(
+      handlers['desktop.media.project.import.asset.chunk']({
+        importId,
+        assetId,
+        offset: 0,
+        bytes,
+      }),
+    ).resolves.toMatchObject({ ok: false, error: 'Project import asset is not active' });
+    expect(await handlers['desktop.media.project.import.commit']({ importId })).toMatchObject({
+      ok: false,
+      error: 'Project import is already closed',
+    });
+    db.close();
+  });
+
+  it('stores imported package media privately for the native project reader and rolls back failed batches', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-project-import-native-'));
+    tempDirs.push(root);
+    const databasePath = join(root, 'desktop.sqlite');
+    const db = new LocalDatabase({ filePath: databasePath, now: () => 'T0' });
+    const originalDirectory = join(root, 'media', 'originals');
+    const originals = createLocalOriginalWriter({
+      directory: originalDirectory,
+      assets: db.localAssets,
+    });
+    const library = {
+      addAsset: vi.fn(async () => ({ ok: true as const })),
+      removeEntry: vi.fn(async () => ({ removed: false })),
+      removeInternalAsset: vi.fn(async () => ({ removed: false })),
+      removeInternalEntries: vi.fn(async () => undefined),
+    };
+    let ids = 0;
+    const orchestrator = createJobOrchestrator({
+      store: db.jobDispatch,
+      now: () => 'T0',
+      newId: () => `job-${++ids}`,
+      newLeaseToken: () => 'lease-token',
+    });
+    const handlers = createMediaChannelHandlers({
+      orchestrator,
+      jobStore: db.jobDispatch,
+      projectDocuments: db.projectDocuments,
+      projectHeads: db.projectHeads,
+      assets: db.localAssets,
+      originals,
+      library,
+    });
+    const original = new TextEncoder().encode('project-private-media');
+    const sha256 = createHash('sha256').update(original).digest('hex');
+    const importId = 'import-batch-1';
+    const assetId = 'asset-import-1';
+    expect(
+      await handlers['desktop.media.project.import.asset.begin']({
+        importId,
+        id: assetId,
+        kind: 'video',
+        displayName: 'synthetic.mp4',
+        sha256,
+        bytes: original.byteLength,
+        descriptor: { mimeType: 'video/mp4' },
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await handlers['desktop.media.project.import.asset.chunk']({
+        importId,
+        assetId,
+        offset: 0,
+        bytes: original.subarray(0, 7),
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await handlers['desktop.media.project.import.asset.chunk']({
+        importId,
+        assetId,
+        offset: 7,
+        bytes: original.subarray(7),
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await handlers['desktop.media.project.import.asset.finish']({ importId, assetId }),
+    ).toMatchObject({ ok: true });
+    expect(db.localAssets.get(assetId)).toMatchObject({ id: assetId, internal: true, sha256 });
+    expect(
+      resolveNativeProjectOriginal(databasePath, {
+        id: assetId,
+        kind: 'video',
+        displayName: 'synthetic.mp4',
+        sha256,
+        bytes: original.byteLength,
+      }),
+    ).toMatchObject({
+      status: 'ready',
+      sha256,
+      bytes: original.byteLength,
+    });
+    expect(library.addAsset).not.toHaveBeenCalled();
+
+    const dedupImportId = 'import-batch-2';
+    const dedupAssetId = 'asset-import-2';
+    await handlers['desktop.media.project.import.asset.begin']({
+      importId: dedupImportId,
+      id: dedupAssetId,
+      kind: 'video',
+      displayName: 'copy.mp4',
+      sha256,
+      bytes: original.byteLength,
+    });
+    await handlers['desktop.media.project.import.asset.chunk']({
+      importId: dedupImportId,
+      assetId: dedupAssetId,
+      offset: 0,
+      bytes: original,
+    });
+    await handlers['desktop.media.project.import.asset.finish']({
+      importId: dedupImportId,
+      assetId: dedupAssetId,
+    });
+    expect(
+      await handlers['desktop.media.project.import.commit']({ importId: dedupImportId }),
+    ).toMatchObject({
+      ok: true,
+    });
+    await handlers['desktop.media.project.import.abort']({ importId });
+    expect(db.localAssets.get(assetId)).toBeUndefined();
+    expect(db.localAssets.get(dedupAssetId)).toMatchObject({
+      internal: true,
+      sha256,
+      storedPath: join(originalDirectory, `${sha256}.bin`),
+    });
+    expect(
+      resolveNativeProjectOriginal(databasePath, {
+        id: dedupAssetId,
+        kind: 'video',
+        displayName: 'copy.mp4',
+        sha256,
+        bytes: original.byteLength,
+      }),
+    ).toMatchObject({ status: 'ready', sha256, bytes: original.byteLength });
+    expect(readFileSync(join(originalDirectory, `${sha256}.bin`))).toEqual(Buffer.from(original));
+
+    const failedImportId = 'import-batch-3';
+    const failedAssetId = 'asset-import-3';
+    await handlers['desktop.media.project.import.asset.begin']({
+      importId: failedImportId,
+      id: failedAssetId,
+      kind: 'video',
+      displayName: 'bad.mp4',
+      sha256,
+      bytes: original.byteLength,
+    });
+    await handlers['desktop.media.project.import.asset.chunk']({
+      importId: failedImportId,
+      assetId: failedAssetId,
+      offset: 0,
+      bytes: new TextEncoder().encode('wrong bytes'),
+    });
+    expect(
+      await handlers['desktop.media.project.import.asset.finish']({
+        importId: failedImportId,
+        assetId: failedAssetId,
+      }),
+    ).toMatchObject({ ok: false });
+    await handlers['desktop.media.project.import.abort']({ importId: failedImportId });
+    expect(db.localAssets.get(failedAssetId)).toBeUndefined();
+    expect(readFileSync(join(originalDirectory, `${sha256}.bin`))).toEqual(Buffer.from(original));
+    expect(library.addAsset).not.toHaveBeenCalled();
+
+    const quittingImportId = 'import-batch-4';
+    const quittingAssetId = 'asset-import-4';
+    await handlers['desktop.media.project.import.asset.begin']({
+      importId: quittingImportId,
+      id: quittingAssetId,
+      kind: 'video',
+      displayName: 'unfinished.mp4',
+      sha256,
+      bytes: original.byteLength,
+    });
+    await handlers['desktop.media.project.import.asset.chunk']({
+      importId: quittingImportId,
+      assetId: quittingAssetId,
+      offset: 0,
+      bytes: original.subarray(0, 3),
+    });
+    await handlers.discardProjectImports();
+    expect(db.localAssets.get(quittingAssetId)).toBeUndefined();
+    expect(readFileSync(join(originalDirectory, `${sha256}.bin`))).toEqual(Buffer.from(original));
+    db.close();
   });
 
   it('reports speech model readiness from the local worker presence', () => {

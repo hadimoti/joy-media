@@ -28,9 +28,9 @@ export interface LocalOriginalWriter {
   ): Promise<StoreOriginalResult>;
   /** Checks a finished upload against its registration and commits it under its checksum. */
   finishOriginalUpload(uploadId: string, assetId?: string): Promise<StoreOriginalResult>;
-  /** Marks a finished upload as retained after its caller commits the surrounding operation. */
+  /** Marks a finished upload as accepted by its caller; the checksum blob is already retained. */
   commitOriginalUpload(uploadId: string): void;
-  /** Drops an unfinished upload, or rolls back a just-finished upload not yet committed by its caller. */
+  /** Drops unfinished bytes without deleting a finished checksum blob another asset may share. */
   abortOriginalUpload(uploadId: string): Promise<void>;
   /** Drops every unfinished chunked upload and its temporary file. Called when the app quits. */
   abortAllOriginalUploads(): Promise<void>;
@@ -61,7 +61,6 @@ export function createLocalOriginalWriter(options: {
   readonly assets: SqliteLocalAssetStore;
 }): LocalOriginalWriter {
   const uploads = new Map<string, PartialUpload>();
-  const finishedUploads = new Map<string, { readonly path: string; readonly created: boolean }>();
   // The last step queued for each asset, so pieces, finish and abort for one asset never interleave.
   const queues = new Map<string, Promise<unknown>>();
 
@@ -141,9 +140,6 @@ export function createLocalOriginalWriter(options: {
           return { ok: false, error: 'Original size is invalid' };
         }
         await discardUpload(uploadId);
-        const finished = finishedUploads.get(uploadId);
-        finishedUploads.delete(uploadId);
-        if (finished?.created) await unlink(finished.path).catch(() => undefined);
         return (await startUpload(uploadId, expectedBytes))
           ? { ok: true }
           : { ok: false, error: STORE_FAILED };
@@ -235,35 +231,25 @@ export function createLocalOriginalWriter(options: {
           return { ok: false, error: 'Original does not match its registered checksum' };
         }
         const target = join(options.directory, `${sha256}.bin`);
-        let createdTarget = false;
         try {
           // The name is the checksum of the content, so a file already there holds these bytes.
           if (await exists(target)) await unlink(upload.path);
-          else {
-            await rename(upload.path, target);
-            createdTarget = true;
-          }
+          else await rename(upload.path, target);
         } catch {
           await unlink(upload.path).catch(() => undefined);
           return { ok: false, error: STORE_FAILED };
         }
         options.assets.markStored(assetId, target);
-        finishedUploads.set(uploadId, { path: target, created: createdTarget });
         return { ok: true };
       });
     },
 
-    commitOriginalUpload(assetId) {
-      finishedUploads.delete(assetId);
+    commitOriginalUpload() {
+      // Final checksum-named files are immutable shared blobs; ownership lives in local_assets.
     },
 
     abortOriginalUpload(assetId) {
-      return inOrder<void>(assetId, async () => {
-        await discardUpload(assetId);
-        const finished = finishedUploads.get(assetId);
-        finishedUploads.delete(assetId);
-        if (finished?.created) await unlink(finished.path).catch(() => undefined);
-      });
+      return inOrder<void>(assetId, async () => discardUpload(assetId));
     },
 
     async abortAllOriginalUploads() {

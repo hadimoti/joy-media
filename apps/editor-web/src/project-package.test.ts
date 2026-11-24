@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { EditorSession } from './editor-session.js';
+import {
+  EditorSession,
+  TIMELINE_PROJECT_LOG_KEY,
+  VISUAL_OBJECT_PROJECT_LOG_KEY,
+} from './editor-session.js';
 import { createJoyAgentRunController } from './joy-agent/run-controller.js';
 import { createBlankProjectDocuments } from './project-factory.js';
 import {
   getCatalogProject,
+  PROJECT_CATALOG_KEY,
   upsertCatalogProject,
   type ProjectCatalogEntry,
 } from './project-catalog.js';
@@ -119,6 +124,82 @@ describe('portable project packages', () => {
     ).rejects.toThrow('private cache quota exceeded');
     expect(getCatalogProject(storage, 'failed-import')).toBeUndefined();
   });
+
+  it.each(['seeded', 'fresh'])(
+    'rolls back a failed private native batch in %s storage',
+    async (target) => {
+      const source = memoryStorage();
+      const entry = createEntry(source);
+      const storage = target === 'seeded' ? source : memoryStorage();
+      const pkg = await createProjectPackage(entry, source, {
+        assetBlobLoader: async () => new Blob(['a'], { type: 'image/png' }),
+      });
+      const before = [
+        TIMELINE_PROJECT_LOG_KEY,
+        VISUAL_OBJECT_PROJECT_LOG_KEY,
+        PROJECT_CATALOG_KEY,
+      ].map((key) => [key, storage.getItem(key)] as const);
+      await expect(
+        importProjectPackage(storage, pkg, {
+          createId: () => 'native-commit-failure',
+          assetWriter: async () => undefined,
+          afterCommit: async () => {
+            throw new Error('native commit refused');
+          },
+        }),
+      ).rejects.toThrow('native commit refused');
+      expect(getCatalogProject(storage, 'native-commit-failure')).toBeUndefined();
+      for (const [key, value] of before) expect(storage.getItem(key)).toBe(value);
+    },
+  );
+
+  it.each(['seeded', 'fresh'])(
+    'preserves a concurrent import during native finalization in %s storage',
+    async (target) => {
+      const source = memoryStorage();
+      const entry = createEntry(source);
+      const storage = target === 'seeded' ? source : memoryStorage();
+      const pkg = await createProjectPackage(entry, source, {
+        assetBlobLoader: async () => new Blob(['a'], { type: 'image/png' }),
+      });
+      let markReached!: () => void;
+      let releaseFailure!: () => void;
+      const reached = new Promise<void>((resolve) => (markReached = resolve));
+      const hold = new Promise<void>((resolve) => (releaseFailure = resolve));
+      const failed = importProjectPackage(storage, pkg, {
+        createId: () => 'overlap-failed',
+        assetWriter: async () => undefined,
+        afterCommit: async () => {
+          markReached();
+          await hold;
+          throw new Error('native finalize failed');
+        },
+      });
+      await reached;
+      const successful = await importProjectPackage(storage, pkg, {
+        createId: () => 'overlap-successful',
+        assetWriter: async () => undefined,
+        afterCommit: async () => undefined,
+      });
+      const beforeRollback = await createProjectPackage(successful.entry, storage);
+      releaseFailure();
+      await expect(failed).rejects.toThrow('native finalize failed');
+
+      expect(getCatalogProject(storage, 'overlap-failed')).toBeUndefined();
+      const saved = getCatalogProject(storage, 'overlap-successful');
+      expect(saved).toMatchObject({
+        id: 'overlap-successful',
+      });
+      expect((await createProjectPackage(saved!, storage)).documents).toEqual(
+        beforeRollback.documents,
+      );
+      for (const key of [TIMELINE_PROJECT_LOG_KEY, VISUAL_OBJECT_PROJECT_LOG_KEY]) {
+        const value = storage.getItem(key);
+        expect(value).not.toContain('overlap-failed');
+        expect(value).toContain('overlap-successful');
+      }
+    },
+  );
 
   it('validates replacement metadata before removing the existing project', async () => {
     const storage = memoryStorage();

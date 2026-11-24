@@ -1206,6 +1206,8 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
 
   const importProjectFromFile = useCallback(
     async (file: File) => {
+      let nativeImportIdForAbort: string | undefined;
+      const attemptedImportedAssetIds = new Set<string>();
       try {
         const pkg = parseProjectPackage(JSON.parse(await file.text()));
         const bridge = window.joyDesktop;
@@ -1218,9 +1220,22 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             allocateNewId = status.kind !== 'missing';
           }
         }
+        const nativeMediaChannels = [
+          'desktop.media.project.import.asset.begin',
+          'desktop.media.project.import.asset.chunk',
+          'desktop.media.project.import.asset.finish',
+          'desktop.media.project.import.commit',
+          'desktop.media.project.import.abort',
+        ] as const;
+        const nativeMediaImport =
+          bridge !== undefined &&
+          nativeMediaChannels.every((channel) => bridge.channels?.includes(channel) === true);
+        const nativeImportId = nativeMediaImport ? crypto.randomUUID() : undefined;
+        nativeImportIdForAbort = nativeImportId;
         const imported = await importProjectPackage(storage, pkg, {
           allocateNewId,
           assetWriter: async ({ assetId, blob, record }) => {
+            attemptedImportedAssetIds.add(assetId);
             if (record.sha256 === undefined || record.bytes === undefined)
               throw new Error(
                 `Imported asset “${record.displayName}” is missing integrity metadata.`,
@@ -1235,7 +1250,45 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
               },
               blob,
             );
+            if (bridge === undefined || nativeImportId === undefined) return;
+            const invoke = bridge.invoke.bind(bridge);
+            await invoke('desktop.media.project.import.asset.begin', {
+              importId: nativeImportId,
+              id: assetId,
+              kind: record.kind,
+              displayName: record.displayName,
+              sha256: record.sha256,
+              bytes: record.bytes,
+              descriptor: record.descriptor,
+            });
+            const chunkBytes = 8 * 1024 * 1024;
+            let offset = 0;
+            while (offset < blob.size) {
+              const piece = new Uint8Array(
+                await blob.slice(offset, Math.min(blob.size, offset + chunkBytes)).arrayBuffer(),
+              );
+              await invoke('desktop.media.project.import.asset.chunk', {
+                importId: nativeImportId,
+                assetId,
+                offset,
+                bytes: piece,
+              });
+              offset += piece.byteLength;
+            }
+            await invoke('desktop.media.project.import.asset.finish', {
+              importId: nativeImportId,
+              assetId,
+            });
           },
+          ...(nativeImportId === undefined
+            ? {}
+            : {
+                afterCommit: async () => {
+                  await bridge!.invoke('desktop.media.project.import.commit', {
+                    importId: nativeImportId,
+                  });
+                },
+              }),
         });
         const missing = imported.missingAssetIds.length;
         setProjectPackageNotice(
@@ -1246,6 +1299,27 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         openProject(imported.entry);
         window.setTimeout(() => setProjectPackageNotice(undefined), 0);
       } catch (error) {
+        const bridge = window.joyDesktop;
+        if (
+          bridge?.channels?.includes('desktop.media.project.import.abort') === true &&
+          nativeImportIdForAbort !== undefined
+        ) {
+          await bridge
+            .invoke('desktop.media.project.import.abort', { importId: nativeImportIdForAbort })
+            .catch(() => undefined);
+        }
+        if (attemptedImportedAssetIds.size > 0) {
+          try {
+            const cache = await originalAssetCachePromise;
+            await Promise.all(
+              [...attemptedImportedAssetIds].map((assetId) =>
+                cache.remove(assetId).catch(() => undefined),
+              ),
+            );
+          } catch {
+            // Preserve the original import error; cache cleanup is best effort.
+          }
+        }
         setProjectPackageNotice(
           error instanceof Error
             ? `Project import failed: ${error.message}`

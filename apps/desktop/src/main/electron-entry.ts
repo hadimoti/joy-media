@@ -335,6 +335,29 @@ if (renderArgument !== undefined) {
     clearInterval(storageFlushInterval);
     storageFlush.flushNow();
   });
+  const mediaChannel = createMediaChannelHandlers({
+    orchestrator: jobOrchestrator,
+    jobStore: localDatabase.jobDispatch,
+    projectDocuments: localDatabase.projectDocuments,
+    projectHeads: localDatabase.projectHeads,
+    assets: localDatabase.localAssets,
+    originals,
+    library: assetLibrary,
+    droppedMediaImports,
+    whisper: {
+      getEndpoint: () => {
+        const profile = localDatabase
+          .listProviderProfiles()
+          .find(
+            (candidate) =>
+              candidate.provider === 'custom' || candidate.provider === 'openai-compatible',
+          );
+        return profile === undefined
+          ? undefined
+          : { endpoint: profile.baseUrl, modelId: profile.modelId };
+      },
+    },
+  });
   const ipcHandlers = createIpcHandlers({
     agentRequests,
     fileRegistry,
@@ -342,29 +365,7 @@ if (renderArgument !== undefined) {
     localDatabase,
     generationJobs,
     flushStorageData: storageFlush.markDirty,
-    mediaChannel: createMediaChannelHandlers({
-      orchestrator: jobOrchestrator,
-      jobStore: localDatabase.jobDispatch,
-      projectDocuments: localDatabase.projectDocuments,
-      projectHeads: localDatabase.projectHeads,
-      assets: localDatabase.localAssets,
-      originals,
-      library: assetLibrary,
-      droppedMediaImports,
-      whisper: {
-        getEndpoint: () => {
-          const profile = localDatabase
-            .listProviderProfiles()
-            .find(
-              (candidate) =>
-                candidate.provider === 'custom' || candidate.provider === 'openai-compatible',
-            );
-          return profile === undefined
-            ? undefined
-            : { endpoint: profile.baseUrl, modelId: profile.modelId };
-        },
-      },
-    }),
+    mediaChannel,
     probeMedia: async (path) => {
       const probe = await checksumFile(path);
       return { ...probe, kind: classifyMediaKind(path) };
@@ -445,7 +446,8 @@ if (renderArgument !== undefined) {
       isApprovedProjectHeadChannel(request?.channel ?? '') ||
       (!isDev &&
         typeof request?.channel === 'string' &&
-        request.channel.startsWith('desktop.media.project.head.'));
+        (request.channel.startsWith('desktop.media.project.head.') ||
+          request.channel.startsWith('desktop.media.project.import.')));
     if (senderOrigin === undefined || !isAllowedEditorOrigin(senderOrigin, packagedScopedChannel)) {
       console.error(`[joy-desktop] refused IPC from ${senderOrigin ?? 'an unreadable frame'}`);
       return { ok: false, error: 'Blocked IPC request' };
@@ -485,7 +487,10 @@ if (renderArgument !== undefined) {
       await localJobApiStart?.catch(() => undefined);
       await workerSupervisor.stopAndWait();
     },
-    discardUploads: () => originals.abortAllOriginalUploads(),
+    discardUploads: async () => {
+      await mediaChannel.discardProjectImports();
+      await originals.abortAllOriginalUploads();
+    },
     flushStorage: () => storageFlush.flushNow(),
     flush: async () => {
       await localJobApi?.close().catch(() => undefined);
