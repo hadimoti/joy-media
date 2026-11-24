@@ -245,6 +245,29 @@ const [imageVerification] = run(['verify', 'export', imageOutput]);
 assert.equal(imageVerification.result.sha256, imageRender.result.sha256);
 assert.equal(imageVerification.result.verification.decodedVideoFrames, 30);
 
+const sampleFile = join(evidenceRoot, 'Program frame at 0.4s.png');
+const sampling = ['monitor', 'frame', '--start', '0.4', '--output', sampleFile, ...scope];
+const [sampleStale] = run([...sampling, '--expected-revision', revision], { exit: 1 });
+assert.equal(sampleStale.error.code, 'STALE_REVISION');
+assert.equal(sampleStale.error.currentRevision, imageApplied.result.receipt.resultingRevision);
+assert.equal(existsSync(sampleFile), false);
+const [sample] = run([
+  ...sampling,
+  '--expected-revision',
+  imageApplied.result.receipt.resultingRevision,
+  '--timeout-ms',
+  '25000',
+]);
+assert.equal(sample.result.revision, imageApplied.result.receipt.resultingRevision);
+assert.equal(sample.result.timeUs, 400_000);
+assert.equal(sample.result.width, 640);
+assert.equal(sample.result.height, 360);
+const snapshot = readFileSync(sampleFile);
+assert.equal(createHash('sha256').update(snapshot).digest('hex'), sample.result.sha256);
+const [sampleExists] = run(sampling, { exit: 1 });
+assert.equal(sampleExists.error.code, 'OUTPUT_EXISTS');
+assert.deepEqual(readFileSync(sampleFile), snapshot);
+
 const [titleCapability] = run(['capabilities', 'show', 'text.setStyle']);
 assert.match(titleCapability.result.entry.preparedCli.prepare, /--font-size/u);
 const [responseSchema] = run(['schema']);
@@ -370,13 +393,16 @@ writeFileSync(
       completedJob: finishedJob.result,
       stillImage: imageVerification.result,
       styledTitle: styleVerify.result,
+      sampledFrame: sample.result,
       truncated: failure.at(-1).error,
     },
     null,
     2,
   ) + '\n',
 );
-console.log('Packaged CLI machine contract, PNG placement, and standalone media decode passed.');
+console.log(
+  'Packaged CLI machine contract, PNG placement, frame sampling, and standalone media decode passed.',
+);
 
 function makeColourImage() {
   const size = 64;

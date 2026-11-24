@@ -317,6 +317,104 @@ test.describe('packaged Desktop JOY Code native approval', () => {
     }
   });
 
+  test('keeps the current session after another native writer advances the session index', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-native-session-conflict-'));
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createProject(page, `JoySessionConflict${Date.now()}`);
+      await openJoyCode(page);
+      const picker = page.getByRole('combobox', { name: 'Project session' });
+      await expect(picker).toBeVisible();
+      type ScopedIndex = {
+        status: string;
+        indexRevision?: string;
+        projectId?: string;
+        projectRevision?: string;
+        record?: {
+          activeSessionId: string;
+          revision: number;
+          sessions: { id: string; title?: string }[];
+        };
+      };
+      const readIndex = () =>
+        page.evaluate(async () => {
+          const active = JSON.parse(
+            localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+          ) as { projectId?: string } | null;
+          if (active?.projectId === undefined) return undefined;
+          const head = (await window.joyDesktop!.invoke('desktop.media.project.head.get', {
+            version: 1,
+            projectId: active.projectId,
+          })) as NativeHead;
+          if (head.revision === undefined) return undefined;
+          return window.joyDesktop!.invoke('desktop.joy-code.project.read', {
+            schemaVersion: 1,
+            projectId: active.projectId,
+            expectedProjectRevision: head.revision,
+          }) as Promise<ScopedIndex>;
+        });
+      await expect
+        .poll(async () => (await readIndex())?.indexRevision)
+        .toMatch(/^joy-code-index-/u);
+      const before = (await readIndex())!;
+      const currentSession = await picker.inputValue();
+      expect(before.record?.activeSessionId).toBe(currentSession);
+      const changedByPeer = await page.evaluate(
+        async ({ projectId, projectRevision, indexRevision, record }) =>
+          window.joyDesktop!.invoke('desktop.joy-code.project.commit', {
+            schemaVersion: 1,
+            projectId,
+            expectedProjectRevision: projectRevision,
+            expectedIndexRevision: indexRevision,
+            indexRevision: 'revision-peer-fixture',
+            operationId: 'commit-peer-fixture',
+            record: {
+              ...record!,
+              revision: record!.revision + 1,
+              sessions: record!.sessions.map((session) => ({
+                ...session,
+                title: 'Peer native title',
+              })),
+            },
+          }),
+        before,
+      );
+      expect(changedByPeer).toMatchObject({
+        status: 'committed',
+        indexRevision: 'revision-peer-fixture',
+      });
+
+      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      await expect(page.getByText(/Native session save conflicted or failed/u)).toBeVisible();
+      await expect(picker).toHaveValue(currentSession);
+      await expect(picker.getByRole('option')).toHaveCount(1);
+      const after = await readIndex();
+      expect(after).toMatchObject({
+        indexRevision: 'revision-peer-fixture',
+        record: {
+          activeSessionId: currentSession,
+          sessions: [{ id: currentSession, title: 'Peer native title' }],
+        },
+      });
+      const browserAfter = await page.evaluate(() => {
+        const key = Object.keys(localStorage).find((item) =>
+          item.startsWith('joy-media.joy-code-session-index.v1:'),
+        );
+        return key === undefined ? null : JSON.parse(localStorage.getItem(key) ?? 'null');
+      });
+      expect(browserAfter).toMatchObject({
+        activeSessionId: currentSession,
+        sessions: [{ id: currentSession }],
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('reports a local provider server error without changing the saved project', async () => {
     test.setTimeout(180_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-native-provider-fault-'));
