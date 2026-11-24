@@ -173,6 +173,7 @@ describe('AgentPanel project sessions', () => {
       browserProjectId: projectId,
       catalogProjectId: projectId,
       async readProject() {
+        await new Promise((resolve) => window.setTimeout(resolve, 325));
         return {
           schemaVersion: 1,
           status: 'ready',
@@ -188,7 +189,7 @@ describe('AgentPanel project sessions', () => {
         return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
       },
     }));
-    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
+    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 400)));
     expect(sessionSelect().value).toBe(sessionId);
     expect(messageBox().value).toBe('recover this draft');
     expect(adopted).toMatchObject({ activeSessionId: sessionId });

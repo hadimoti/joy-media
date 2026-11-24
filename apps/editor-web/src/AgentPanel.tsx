@@ -2231,7 +2231,10 @@ export function AgentPanel({
   useEffect(() => {
     const timer = window.setTimeout(() => {
       try {
-        const next = updateJoyCodeSessionDraft(sessionContractRef.current, draft);
+        const current = sessionContractRef.current;
+        const active = current.sessions.find((entry) => entry.id === current.activeSessionId);
+        if ((active?.draft ?? '') === draft) return;
+        const next = updateJoyCodeSessionDraft(current, draft);
         sessionContractRef.current = next;
         setSessionContract(next);
         persistLocalSessionContract(next);
