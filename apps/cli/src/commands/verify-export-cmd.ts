@@ -12,6 +12,7 @@ import {
   stat,
   writeFile,
 } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { basename, extname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { CliFlags } from '../cli.js';
@@ -70,7 +71,7 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
     const inputPath = await realpath(requestedPath).catch(() => undefined);
     if (inputPath === undefined)
       throw new VerifyExportError('input_missing', 'The MP4 file could not be opened.');
-    const before = await digestInput(inputPath, signal);
+    const before = await digestInput(inputPath, signal, true);
     const runtime = resolveRuntime();
     const directory = await mkdtemp(join(tmpdir(), VERIFY_DIR_PREFIX));
     try {
@@ -128,7 +129,11 @@ export async function handleVerifyExportCommand(args: string[], flags: CliFlags)
   }
 }
 
-async function digestInput(path: string, signal?: AbortSignal): Promise<InputDigest> {
+async function digestInput(
+  path: string,
+  signal?: AbortSignal,
+  checkBoxExtents = false,
+): Promise<InputDigest> {
   let file;
   try {
     const details = await lstat(path);
@@ -142,6 +147,7 @@ async function digestInput(path: string, signal?: AbortSignal): Promise<InputDig
         'The input does not have an MP4 ftyp signature.',
       );
     const before = await file.stat();
+    if (checkBoxExtents) await verifyMp4Boxes(file, before.size, signal);
     const hash = createHash('sha256');
     let bytes = 0;
     for await (const chunk of file.createReadStream({
@@ -175,6 +181,44 @@ async function digestInput(path: string, signal?: AbortSignal): Promise<InputDig
   } finally {
     await file?.close().catch(() => undefined);
   }
+}
+
+/** Validate declared top-level extents before a tolerant demuxer can drop a truncated sample. */
+async function verifyMp4Boxes(
+  file: FileHandle,
+  fileSize: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const header = Buffer.alloc(16);
+  const limit = BigInt(fileSize);
+  let offset = 0n;
+  let media = false;
+  let movie = false;
+  const invalid = () =>
+    new VerifyExportError('decode_failed', 'The MP4 container has incomplete media or metadata.');
+  while (offset < limit) {
+    signal?.throwIfAborted();
+    const position = Number(offset);
+    if ((await file.read(header, 0, 8, position)).bytesRead !== 8) throw invalid();
+    const type = header.toString('ascii', 4, 8);
+    const size = header.readUInt32BE(0);
+    let headerSize = 8;
+    let boxSize = BigInt(size);
+    if (size === 1) {
+      if ((await file.read(header, 8, 8, position + 8)).bytesRead !== 8) throw invalid();
+      boxSize = header.readBigUInt64BE(8);
+      headerSize = 16;
+    } else if (size === 0) {
+      // An EOF-sized media box is checked against its declared sample spans during decode.
+      boxSize = limit - offset;
+    }
+    if (type === 'uuid') headerSize += 16;
+    if (boxSize < BigInt(headerSize) || offset + boxSize > limit) throw invalid();
+    if (type === 'mdat' && boxSize > BigInt(headerSize)) media = true;
+    if (type === 'moov' && boxSize > BigInt(headerSize)) movie = true;
+    offset += boxSize;
+  }
+  if (!media || !movie) throw invalid();
 }
 
 function sameInput(left: InputDigest, right: InputDigest): boolean {

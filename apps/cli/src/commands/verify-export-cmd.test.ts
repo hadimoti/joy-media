@@ -71,6 +71,16 @@ describe('verify export command', () => {
     120_000,
   );
 
+  it('rejects an MP4 with intact headers and a truncated declared media or metadata box', async () => {
+    temporaryDirectory = mkdtempSync(join(tmpdir(), 'joy-verify-tail-cut-'));
+    const valid = readFileSync(resolve('packages/test-fixtures/media/video.mp4'));
+    const tailCut = join(temporaryDirectory, 'tail cut.mp4');
+    writeFileSync(tailCut, valid.subarray(0, valid.length - 37));
+    const result = await invoke(['verify', 'export', tailCut, '--json']);
+    expect(result.code).toBe(1);
+    expect(result.value).toMatchObject({ version: 1, kind: 'error', code: 'decode_failed' });
+  });
+
   it.skipIf(!canRunOffscreenVerifier)(
     'rejects an MP4 with a valid signature but truncated media data',
     async () => {

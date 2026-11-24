@@ -339,6 +339,7 @@ export async function verifyExistingMp4(
         trackDuration <= 0
       )
         throw new Error('An MP4 video track has invalid codec, dimensions, or timing.');
+      await verifyReadablePackets(track, signal);
       const decodedFrames = await decodeVideoTrack(track, signal);
       if (decodedFrames === 0) throw new Error('An MP4 video track decoded no frames.');
       decodedVideoFrames += decodedFrames;
@@ -362,6 +363,7 @@ export async function verifyExistingMp4(
       ]);
       if (codec === null || sampleRate <= 0 || channels <= 0)
         throw new Error('An MP4 audio track has invalid codec or format.');
+      await verifyReadablePackets(track, signal);
       const decodedFrames = await decodeAudioTrack(track, signal);
       if (decodedFrames === 0) throw new Error('An MP4 audio track decoded no samples.');
       decodedAudioFrames += decodedFrames;
@@ -384,6 +386,21 @@ export async function verifyExistingMp4(
     };
   } finally {
     input.dispose();
+  }
+}
+
+async function verifyReadablePackets(
+  track: InputVideoTrack | InputAudioTrack,
+  signal: AbortSignal,
+) {
+  // Media boxes may validly extend to EOF. The demuxer's metadata path can count
+  // declared samples whose bytes are absent, so check a real packet pass too.
+  const declared = await track.computePacketStats();
+  signal.throwIfAborted();
+  const actual = await track.computePacketStats(Infinity, { metadataOnly: false });
+  signal.throwIfAborted();
+  if (declared.packetCount === 0 || declared.packetCount !== actual.packetCount) {
+    throw new Error('An MP4 track is missing declared packet data.');
   }
 }
 
