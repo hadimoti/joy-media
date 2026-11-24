@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { parseSrt } from '@joy-media/captions-core';
@@ -124,6 +124,437 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     expect(
       readdirSync(dirname(srtFile)).filter((entry) => entry.startsWith('.joy-caption-')),
     ).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
+it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrelated project data', async () => {
+  const projectId = 'caption-import-project';
+  const database = sandbox.path('import.sqlite3');
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId,
+    title: 'Import fixture',
+    width: 640,
+    height: 360,
+    fps: 30,
+    now: '2026-11-24T10:00:00.000Z',
+  });
+  const existingCaptionDocument = parseSrt('1\n00:00:00,000 --> 00:00:01,000\nExisting caption\n', {
+    documentId: 'existing-caption-document',
+  }).document;
+  const root = visual.compositions[visual.rootCompositionId]!;
+  const visualWithExistingCaption = {
+    ...visual,
+    captionDocuments: { [existingCaptionDocument.id]: existingCaptionDocument },
+    compositions: {
+      ...visual.compositions,
+      [root.id]: {
+        ...root,
+        tracks: root.tracks.map((track) =>
+          track.kind === 'caption'
+            ? {
+                ...track,
+                clips: [
+                  {
+                    kind: 'caption' as const,
+                    id: 'existing-caption-clip',
+                    startUs: 20_000_000,
+                    durationUs: 1_000_000,
+                    captionDocumentId: existingCaptionDocument.id,
+                  },
+                ],
+              }
+            : track,
+        ),
+      },
+    },
+  };
+  const store = new SqliteProjectHeadStore(database);
+  try {
+    const before = store.commit({
+      projectId,
+      expectedRevision: null,
+      requestKey: 'seed-caption-import',
+      policyDigest: 'fixture',
+      operationDigest: 'fixture',
+      bundle: {
+        timeline,
+        visual: visualWithExistingCaption,
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const source = sandbox.path('from-file.srt');
+    const srt = '\uFEFF1\r\n00:00:00,100 --> 00:00:01,250\r\nسلام دنیا\r\n';
+    writeFileSync(source, srt, 'utf8');
+    const result = await sandbox.run([
+      'caption',
+      'import',
+      source,
+      '--project',
+      projectId,
+      '--start',
+      '2',
+      '--expected-revision',
+      before.resultingRevision,
+      '--idempotency-key',
+      'import-1',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(result.code, result.all).toBe(0);
+    expect(result.json()).toMatchObject({
+      result: {
+        kind: 'caption-imported',
+        projectId,
+        baseRevision: before.resultingRevision,
+        cueCount: 1,
+        durationUs: 1_250_000,
+      },
+    });
+    const saved = store.readHead(projectId)!;
+    const savedRoot = saved.bundle.visual.compositions[saved.bundle.visual.rootCompositionId]!;
+    const captionTrack = savedRoot.tracks.find((track) => track.kind === 'caption')!;
+    expect(captionTrack.clips).toHaveLength(2);
+    const imported = captionTrack.clips.find((clip) => clip.id !== 'existing-caption-clip')!;
+    expect(imported).toMatchObject({ kind: 'caption', startUs: 2_000_000, durationUs: 1_250_000 });
+    expect(
+      saved.bundle.visual.captionDocuments[
+        imported.kind === 'caption' ? imported.captionDocumentId : ''
+      ]?.segments[0],
+    ).toMatchObject({
+      startUs: 100_000,
+      endUs: 1_250_000,
+    });
+    expect(saved.bundle.timeline).toEqual(timeline);
+    expect(saved.bundle.lookInstances).toEqual(emptyLookInstancesDocument(projectId));
+    expect(saved.bundle.visual.title).toBe('Import fixture');
+    expect(saved.bundle.visual.captionDocuments[existingCaptionDocument.id]).toEqual(
+      existingCaptionDocument,
+    );
+    expect(captionTrack.clips.find((clip) => clip.id === 'existing-caption-clip')).toMatchObject({
+      startUs: 20_000_000,
+      durationUs: 1_000_000,
+    });
+    const importedDocument =
+      saved.bundle.visual.captionDocuments[
+        imported.kind === 'caption' ? imported.captionDocumentId : ''
+      ]!;
+    expect(
+      importedDocument.segments[0]!.wordIds.map((id) => importedDocument.words[id]!.text),
+    ).toEqual(['سلام', 'دنیا']);
+
+    const laterEdit = store.commit({
+      projectId,
+      expectedRevision: saved.revision,
+      requestKey: 'unrelated-later-edit',
+      policyDigest: 'fixture',
+      operationDigest: 'fixture-later',
+      bundle: { ...saved.bundle, visual: { ...saved.bundle.visual, title: 'Later title' } },
+    });
+
+    const replay = await sandbox.run([
+      'caption',
+      'import',
+      source,
+      '--project',
+      projectId,
+      '--start',
+      '2',
+      '--expected-revision',
+      before.resultingRevision,
+      '--idempotency-key',
+      'import-1',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(replay.code, replay.all).toBe(0);
+    expect(replay.json()).toMatchObject({
+      result: {
+        kind: 'caption-imported',
+        replayed: true,
+        resultingRevision: saved.revision,
+      },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const stale = await sandbox.run([
+      'caption',
+      'import',
+      source,
+      '--project',
+      projectId,
+      '--start',
+      '8',
+      '--expected-revision',
+      before.resultingRevision,
+      '--idempotency-key',
+      'stale-import',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(stale.code).toBe(1);
+    expect(stale.json()).toMatchObject({ error: { code: 'STALE_REVISION' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const wrongFormatSource = sandbox.path('wrong-format.vtt');
+    writeFileSync(
+      wrongFormatSource,
+      '1\n00:00:00,100 --> 00:00:01,250\nSRT under VTT extension\n',
+      'utf8',
+    );
+    const wrongFormat = await sandbox.run([
+      'caption',
+      'import',
+      wrongFormatSource,
+      '--project',
+      projectId,
+      '--start',
+      '8',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'wrong-format',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(wrongFormat.code).toBe(1);
+    expect(wrongFormat.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_INVALID' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const denied = await sandbox.run([
+      'caption',
+      'import',
+      sandbox.path('does-not-exist.srt'),
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'denied',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(denied.json()).toMatchObject({ error: { code: 'APPROVAL_REQUIRED' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const changedSource = sandbox.path('changed.srt');
+    writeFileSync(changedSource, '1\n00:00:00,100 --> 00:00:01,250\nمتن دیگر\n', 'utf8');
+    const conflict = await sandbox.run([
+      'caption',
+      'import',
+      changedSource,
+      '--project',
+      projectId,
+      '--start',
+      '2',
+      '--expected-revision',
+      before.resultingRevision,
+      '--idempotency-key',
+      'import-1',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(conflict.code).toBe(1);
+    expect(conflict.json()).toMatchObject({ error: { code: 'PROJECT_HEAD_REQUEST_CONFLICT' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const overlappingSource = sandbox.path('overlap.srt');
+    writeFileSync(overlappingSource, '1\n00:00:00,100 --> 00:00:01,250\nOverlapping\n', 'utf8');
+    const overlap = await sandbox.run([
+      'caption',
+      'import',
+      overlappingSource,
+      '--project',
+      projectId,
+      '--start',
+      '2',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'import-2',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(overlap.code).toBe(1);
+    expect(overlap.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_OVERLAP' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const malformedSource = sandbox.path('malformed.srt');
+    writeFileSync(malformedSource, 'not a cue\n', 'utf8');
+    const malformed = await sandbox.run([
+      'caption',
+      'import',
+      malformedSource,
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'malformed',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(malformed.code).toBe(1);
+    expect(malformed.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_INVALID' } });
+
+    const longSource = sandbox.path('too-long.srt');
+    writeFileSync(longSource, '1\n00:00:00,000 --> 03:00:00,001\nToo long\n', 'utf8');
+    const tooLong = await sandbox.run([
+      'caption',
+      'import',
+      longSource,
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'too-long',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(tooLong.code).toBe(1);
+    expect(tooLong.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_DURATION_LIMIT' } });
+
+    const oversizedSource = sandbox.path('oversized.srt');
+    writeFileSync(oversizedSource, Buffer.alloc(8 * 1024 * 1024 + 1, 0x61));
+    const oversized = await sandbox.run([
+      'caption',
+      'import',
+      oversizedSource,
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'oversized',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(oversized.code).toBe(1);
+    expect(oversized.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_FILE_INVALID' } });
+    expect(store.readHead(projectId)?.revision).toBe(laterEdit.resultingRevision);
+
+    const vttSource = sandbox.path('second.vtt');
+    writeFileSync(vttSource, '\uFEFFWEBVTT\n\n00:00:00.000 --> 00:00:00.500\nSecond cue\n', 'utf8');
+    const vttImport = await sandbox.run([
+      'caption',
+      'import',
+      vttSource,
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      laterEdit.resultingRevision,
+      '--idempotency-key',
+      'import-vtt',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(vttImport.code, vttImport.all).toBe(0);
+    expect(vttImport.json()).toMatchObject({
+      result: { kind: 'caption-imported', cueCount: 1, durationUs: 500_000 },
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('refuses caption import when the saved root has ambiguous caption-track topology', async () => {
+  const projectId = 'caption-import-ambiguous';
+  const database = sandbox.path('ambiguous.sqlite3');
+  const source = sandbox.path('ambiguous.srt');
+  writeFileSync(source, '1\n00:00:00,000 --> 00:00:00,500\nCue\n', 'utf8');
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId,
+    title: 'Ambiguous fixture',
+    width: 640,
+    height: 360,
+    fps: 30,
+    now: '2026-11-24T10:00:00.000Z',
+  });
+  const root = visual.compositions[visual.rootCompositionId]!;
+  const ambiguousVisual = {
+    ...visual,
+    compositions: {
+      ...visual.compositions,
+      [root.id]: {
+        ...root,
+        tracks: [
+          ...root.tracks,
+          {
+            ...root.tracks.find((track) => track.kind === 'caption')!,
+            id: 'caption-track-2',
+            order: 1,
+          },
+        ],
+      },
+    },
+  };
+  const store = new SqliteProjectHeadStore(database);
+  try {
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: null,
+      requestKey: 'seed-ambiguous',
+      policyDigest: 'fixture',
+      operationDigest: 'fixture',
+      bundle: {
+        timeline,
+        visual: ambiguousVisual,
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const result = await sandbox.run([
+      'caption',
+      'import',
+      source,
+      '--project',
+      projectId,
+      '--start',
+      '0',
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--idempotency-key',
+      'ambiguous-import',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_TOPOLOGY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
   } finally {
     store.close();
   }

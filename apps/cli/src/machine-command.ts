@@ -28,7 +28,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
-  caption: ['export'],
+  caption: ['export', 'import'],
   monitor: ['frame'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
@@ -159,6 +159,14 @@ const SPECIFIC_FAILURES = new Set([
   'CAPTION_DOCUMENT_EMPTY',
   'CAPTION_EXPORT_FAILED',
   'CAPTION_EXPORT_LIMIT',
+  'CAPTION_IMPORT_EMPTY',
+  'CAPTION_IMPORT_FILE_INVALID',
+  'CAPTION_IMPORT_ENCODING',
+  'CAPTION_IMPORT_INVALID',
+  'CAPTION_IMPORT_DURATION_LIMIT',
+  'CAPTION_IMPORT_TOPOLOGY_UNSUPPORTED',
+  'CAPTION_IMPORT_OVERLAP',
+  'CAPTION_IMPORT_ID_COLLISION',
   'COMPOSITION_MISSING',
   'FRAME_INVALID',
   'FRAME_TIME_INVALID',
@@ -356,7 +364,8 @@ export async function runMachineCommand(
     ) {
       throw failure('unsupported');
     }
-    const commitRoute = command === 'edit apply' || command === 'edit undo';
+    const commitRoute =
+      command === 'edit apply' || command === 'edit undo' || command === 'caption import';
     const timelineRead = command === 'timeline query' || command === 'track list';
     const pagedRead =
       timelineRead ||
@@ -380,6 +389,7 @@ export async function runMachineCommand(
         !timelineRead &&
         !assetRevision &&
         command !== 'caption export' &&
+        command !== 'caption import' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
         command !== 'job start') ||

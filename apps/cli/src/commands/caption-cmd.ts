@@ -2,11 +2,15 @@ import { createHash } from 'node:crypto';
 import { linkSync, rmSync } from 'node:fs';
 import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
-import { formatSrt, formatWebVtt } from '@joy-media/captions-core';
+import { parseSrt, parseWebVtt, formatSrt, formatWebVtt } from '@joy-media/captions-core';
 import {
+  InvalidProjectHeadInputError,
+  ProjectHeadRequestConflictError,
+  SqliteProjectHeadStore,
   readSavedProjectHead,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
+import { readBoundedEditPlanFile } from './edit-cmd.js';
 import type { CliFlags } from '../cli.js';
 import { logSuccess } from '../utils/logger.js';
 import {
@@ -19,10 +23,13 @@ import {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
+const MAX_IMPORT_DURATION_US = 3 * 60 * 60 * 1_000_000;
+const IMPORT_POLICY = 'joy-caption-file-import-v1';
 
 /** Exports the selected saved caption document using the Desktop formatters. */
 export async function handleCaptionCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
+    if (args[0] === 'import') return await importCaptionFile(args.slice(1), flags);
     const { project, clip, output: requestedOutput } = flags;
     const extension = extname(requestedOutput ?? '').toLowerCase();
     if (
@@ -133,5 +140,207 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       return 1;
     }
     return reportFailure(error, flags.json, 'caption export');
+  }
+}
+
+async function importCaptionFile(args: string[], flags: CliFlags): Promise<number> {
+  const source = args[0];
+  const projectId = flags.project;
+  const extension = extname(source ?? '').toLowerCase();
+  const start = flags.start;
+  const requestKey = flags.idempotencyKey;
+  const expectedRevision = flags.expectedRevision;
+  if (
+    args.length !== 1 ||
+    source === undefined ||
+    projectId === undefined ||
+    !ID.test(projectId) ||
+    (extension !== '.srt' && extension !== '.vtt') ||
+    start === undefined ||
+    !Number.isFinite(start) ||
+    start < 0 ||
+    start > 86_400 ||
+    expectedRevision === undefined ||
+    expectedRevision.length === 0 ||
+    requestKey === undefined ||
+    !ID.test(requestKey) ||
+    flags.clip !== undefined ||
+    flags.output !== undefined ||
+    flags.replace ||
+    !flags.apply
+  ) {
+    throw usageFailure(
+      'Use caption import <file.srt|file.vtt> --project <id> --start <sec> --expected-revision <rev> --idempotency-key <key> --apply.',
+    );
+  }
+
+  // The explicit approval and request identity are checked before file or database access.
+  let sourceBytes: Uint8Array;
+  try {
+    sourceBytes = readBoundedEditPlanFile(source, MAX_EXPORT_BYTES);
+  } catch {
+    throw new CommandFailure(
+      'CAPTION_IMPORT_FILE_INVALID',
+      'Choose a regular UTF-8 SRT or WebVTT file no larger than 8 MiB.',
+    );
+  }
+  if (sourceBytes.byteLength === 0)
+    throw new CommandFailure('CAPTION_IMPORT_EMPTY', 'The caption file is empty.');
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(sourceBytes).replace(/^\uFEFF/u, '');
+  } catch {
+    throw new CommandFailure('CAPTION_IMPORT_ENCODING', 'Use a valid UTF-8 caption file.');
+  }
+  const hasWebVttHeader = /^WEBVTT(?:[ \t].*)?(?:\r?\n|$)/u.test(text);
+  if ((extension === '.vtt') !== hasWebVttHeader)
+    throw new CommandFailure(
+      'CAPTION_IMPORT_INVALID',
+      'The caption content does not match its file format.',
+    );
+  const inputDigest = createHash('sha256').update(sourceBytes).digest('hex');
+  const startUs = Math.round(start * 1_000_000);
+  const documentId = `caption-${createHash('sha256').update(requestKey).digest('hex').slice(0, 32)}`;
+  const parsed =
+    extension === '.srt' ? parseSrt(text, { documentId }) : parseWebVtt(text, { documentId });
+  if (parsed.diagnostics.length > 0 || parsed.document.segments.length === 0)
+    throw new CommandFailure(
+      'CAPTION_IMPORT_INVALID',
+      'The caption file contains invalid or empty cues.',
+    );
+  const durationUs = Math.max(...parsed.document.segments.map((segment) => segment.endUs));
+  if (
+    durationUs <= 0 ||
+    durationUs > MAX_IMPORT_DURATION_US ||
+    startUs + durationUs > Number.MAX_SAFE_INTEGER
+  )
+    throw new CommandFailure(
+      'CAPTION_IMPORT_DURATION_LIMIT',
+      'Caption duration exceeds the supported three-hour limit.',
+    );
+
+  const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+  const head = readSavedProjectHead(database, projectId);
+  if (head === undefined)
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+  const policyDigest = createHash('sha256').update(IMPORT_POLICY).digest('hex');
+  const operationDigest = createHash('sha256')
+    .update(
+      JSON.stringify({ version: 1, projectId, startUs, format: extension.slice(1), inputDigest }),
+    )
+    .digest('hex');
+  const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
+  let store: SqliteProjectHeadStore | undefined;
+  try {
+    store = new SqliteProjectHeadStore(database);
+    const previous = store.readOperationReceipt(identity);
+    if (previous !== undefined) {
+      if (flags.json)
+        emitJson({
+          version: 1,
+          kind: 'caption-imported',
+          projectId,
+          baseRevision: previous.baseRevision,
+          resultingRevision: previous.resultingRevision,
+          cueCount: parsed.document.segments.length,
+          durationUs,
+          replayed: true,
+        });
+      else logSuccess(`Caption import already saved at revision ${previous.resultingRevision}.`);
+      return 0;
+    }
+    if (head.revision !== expectedRevision) throw new StaleProjectHeadError(head.revision);
+
+    const visual = head.bundle.visual;
+    const root = visual.compositions[visual.rootCompositionId];
+    const captionTracks = root?.tracks.filter((track) => track.kind === 'caption') ?? [];
+    if (root === undefined || captionTracks.length !== 1 || captionTracks[0]!.locked)
+      throw new CommandFailure(
+        'CAPTION_IMPORT_TOPOLOGY_UNSUPPORTED',
+        'Import requires one unlocked root caption track.',
+      );
+    const track = captionTracks[0]!;
+    const endUs = startUs + durationUs;
+    if (
+      track.clips.some(
+        (clip) =>
+          clip.kind === 'caption' &&
+          startUs < clip.startUs + clip.durationUs &&
+          clip.startUs < endUs,
+      )
+    )
+      throw new CommandFailure(
+        'CAPTION_IMPORT_OVERLAP',
+        'The import would overlap an existing caption clip.',
+      );
+    if (visual.captionDocuments[documentId] !== undefined)
+      throw new CommandFailure(
+        'CAPTION_IMPORT_ID_COLLISION',
+        'This import key is already used by different caption data.',
+      );
+
+    const clipId = `caption-clip-${createHash('sha256').update(requestKey).digest('hex').slice(0, 32)}`;
+    const bundle = {
+      ...head.bundle,
+      visual: {
+        ...visual,
+        captionDocuments: { ...visual.captionDocuments, [documentId]: parsed.document },
+        compositions: {
+          ...visual.compositions,
+          [root.id]: {
+            ...root,
+            tracks: root.tracks.map((candidate) =>
+              candidate.id === track.id
+                ? {
+                    ...candidate,
+                    clips: [
+                      ...candidate.clips,
+                      {
+                        kind: 'caption' as const,
+                        id: clipId,
+                        startUs,
+                        durationUs,
+                        captionDocumentId: documentId,
+                      },
+                    ],
+                  }
+                : candidate,
+            ),
+          },
+        },
+      },
+    };
+    const receipt = store.commitWithUndo({ ...identity, bundle });
+    if (flags.json)
+      emitJson({
+        version: 1,
+        kind: 'caption-imported',
+        projectId,
+        baseRevision: receipt.baseRevision,
+        resultingRevision: receipt.resultingRevision,
+        clipId,
+        documentId,
+        cueCount: parsed.document.segments.length,
+        durationUs,
+        replayed: false,
+      });
+    else
+      logSuccess(
+        `Imported ${parsed.document.segments.length} caption cues at revision ${receipt.resultingRevision}.`,
+      );
+    return 0;
+  } catch (error) {
+    if (error instanceof StaleProjectHeadError && flags.json) {
+      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+      return 1;
+    }
+    if (
+      error instanceof ProjectHeadRequestConflictError ||
+      error instanceof InvalidProjectHeadInputError
+    )
+      throw new CommandFailure(error.code, error.message);
+    throw error;
+  } finally {
+    store?.close();
   }
 }

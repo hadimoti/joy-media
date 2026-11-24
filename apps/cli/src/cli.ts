@@ -405,9 +405,18 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   caption: {
-    summary: 'Export saved subtitle cues as SRT or WebVTT',
-    usage: 'joy-media caption export --project <id> --clip <id> --output <file.srt|file.vtt>',
-    subcommands: [['export', 'Write clip-relative caption text and timing']],
+    summary: 'Import or export saved subtitle cues as SRT or WebVTT',
+    usage: 'joy-media caption <import|export> [options]',
+    subcommands: [
+      [
+        'export --project <id> --clip <id> --output <file.srt|file.vtt>',
+        'Write clip-relative caption text and timing',
+      ],
+      [
+        'import <file.srt|file.vtt> --project <id> --start <sec> --expected-revision <rev> --idempotency-key <key> --apply',
+        'Import captions through saved-head CAS',
+      ],
+    ],
   },
   catalog: {
     summary: 'Discover bundled fonts, caption templates, motion presets, and Looks',
