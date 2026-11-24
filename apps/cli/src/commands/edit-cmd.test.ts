@@ -1089,52 +1089,64 @@ describe('native edit command', () => {
     });
   });
 
-  it('refuses clip removal with audio effects or clip-owned objects without writing', async () => {
+  it.each(['audio effect', 'owned object', 'effect layer'])(
+    'refuses clip removal with a dependent %s without writing',
+    async (dependency) => {
+      const initial = store.readHead(projectId)!;
+      const targetClipId = 'remove-target';
+      const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+      const visual = {
+        ...renamed.visual,
+        compositions: {
+          ...renamed.visual.compositions,
+          root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
+        },
+        audio: {
+          clips: { 'remove-target': { gain: 1, pan: 0, mute: false, solo: false } },
+          buses: [],
+          effects:
+            dependency === 'audio effect'
+              ? [{ id: 'movie-eq', targetId: targetClipId, effect: { kind: 'eq' } }]
+              : [],
+        },
+        pluginData: {
+          ...renamed.visual.pluginData,
+          ...(dependency === 'owned object'
+            ? { 'joy.clipObjects': { [targetClipId]: 'title' } }
+            : {}),
+          ...(dependency === 'effect layer'
+            ? { 'joy.effectLayerTargets': { title: targetClipId } }
+            : {}),
+        },
+      };
+      const seeded = store.commit({
+        projectId,
+        requestKey: 'seed-removal-dependency',
+        expectedRevision: baseRevision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-removal-dependency',
+        bundle: { ...renamed, visual },
+      });
+      baseRevision = seeded.resultingRevision;
+      const before = store.readHead(projectId)!;
+      expect(
+        await invoke([
+          'prepare',
+          'timeline.removeClip',
+          '--clip',
+          targetClipId,
+          '--track',
+          'movie-track',
+        ]),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED' } });
+      expect(store.readHead(projectId)).toEqual(before);
+    },
+  );
+  it.each(['legacy', 'deck'])('refuses removal when the %s track is locked', async (authority) => {
     const initial = store.readHead(projectId)!;
     const targetClipId = 'remove-target';
     const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
-    const visual = {
-      ...renamed.visual,
-      compositions: {
-        ...renamed.visual.compositions,
-        root: { ...renamed.visual.compositions.root!, width: 1920, height: 1080 },
-      },
-      audio: {
-        clips: { 'remove-target': { gain: 1, pan: 0, mute: false, solo: false } },
-        buses: [],
-        effects: [{ id: 'movie-eq', targetId: targetClipId, effect: { kind: 'eq' } }],
-      },
-      pluginData: {
-        ...renamed.visual.pluginData,
-        ['joy.clipObjects']: { 'remove-target': 'title' },
-      },
-    };
-    const seeded = store.commit({
-      projectId,
-      requestKey: 'seed-removal-dependency',
-      expectedRevision: baseRevision,
-      policyDigest: 'fixture',
-      operationDigest: 'seed-removal-dependency',
-      bundle: { ...renamed, visual },
-    });
-    baseRevision = seeded.resultingRevision;
-    const before = store.readHead(projectId)!;
-    expect(
-      await invoke([
-        'prepare',
-        'timeline.removeClip',
-        '--clip',
-        targetClipId,
-        '--track',
-        'movie-track',
-      ]),
-    ).toMatchObject({ code: 2, value: { code: 'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED' } });
-    expect(store.readHead(projectId)).toEqual(before);
-  });
-  it('refuses removal from a locked scoped track without writing', async () => {
-    const initial = store.readHead(projectId)!;
-    const targetClipId = 'remove-target';
-    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const legacyLocked = authority === 'legacy';
     const timeline = {
       ...renamed.timeline,
       compositions: {
@@ -1142,7 +1154,7 @@ describe('native edit command', () => {
         root: {
           ...renamed.timeline.compositions.root!,
           tracks: renamed.timeline.compositions.root!.tracks.map((track) =>
-            track.id === 'movie-track' ? { ...track, locked: true } : track,
+            track.id === 'movie-track' ? { ...track, locked: legacyLocked } : track,
           ),
         },
       },
@@ -1154,10 +1166,28 @@ describe('native edit command', () => {
         root: {
           ...renamed.visual.compositions.root!,
           tracks: renamed.visual.compositions.root!.tracks.map((track) =>
-            track.id === 'movie-track' ? { ...track, locked: true } : track,
+            track.id === 'movie-track' ? { ...track, locked: legacyLocked } : track,
           ),
         },
       },
+      ...(legacyLocked
+        ? {}
+        : {
+            timelineTrackDeck: {
+              schemaVersion: 1 as const,
+              rows: [
+                {
+                  compositionId: 'root',
+                  trackId: 'movie-track',
+                  family: 'visual' as const,
+                  name: 'Locked lane',
+                  order: 0,
+                  enabled: true,
+                  locked: true,
+                },
+              ],
+            },
+          }),
     };
     const seeded = store.commit({
       projectId,
@@ -1248,7 +1278,7 @@ describe('native edit command', () => {
     });
     baseRevision = seeded.resultingRevision;
     const before = store.readHead(projectId)!;
-    const preview = await invoke([
+    const rippleArgs = [
       'prepare',
       'timeline.removeClip',
       '--clip',
@@ -1256,7 +1286,8 @@ describe('native edit command', () => {
       '--track',
       'movie-track',
       '--ripple',
-    ]);
+    ];
+    const preview = await invoke(rippleArgs);
     expect(preview.code).toBe(0);
     expect(preview.value.operation).toMatchObject({ kind: 'timeline.removeClip', ripple: true });
     expect(store.readHead(projectId)).toEqual(before);
@@ -1293,6 +1324,31 @@ describe('native edit command', () => {
       ...before,
       revision: undone.value.receipt.resultingRevision,
     });
+
+    const attached = store.commit({
+      projectId,
+      requestKey: 'seed-ripple-with-linked-controller',
+      expectedRevision: undone.value.receipt.resultingRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-ripple-with-linked-controller',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            ['joy.clipObjects']: { [laterClip.id]: 'title' },
+          },
+        },
+      },
+    });
+    baseRevision = attached.resultingRevision;
+    const beforeDenied = store.readHead(projectId);
+    expect(await invoke(rippleArgs)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(store.readHead(projectId)).toEqual(beforeDenied);
   });
 
   it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {

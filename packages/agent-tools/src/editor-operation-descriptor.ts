@@ -189,6 +189,10 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     args: '--clip <clip-id> --track <track-id> --at <seconds>',
     coverage: 'An ordinary saved media clip with no conflicting linked changes.',
   },
+  'timeline.removeClip': {
+    args: '--clip <clip-id> --track <track-id> [--ripple]',
+    coverage: 'Remove a scoped ordinary asset clip, optionally closing its gap on that track.',
+  },
   'timeline.trimClip': {
     args: '--clip <clip-id> --start <seconds> --end <seconds>',
     coverage: 'Ordinary timeline clips with absolute start and end times.',

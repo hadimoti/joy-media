@@ -774,7 +774,10 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
       'The saved timeline and render project do not share the requested composition, track, and clip.',
       2,
     );
-  if (timelineTrack.locked === true || visualTrack.locked === true)
+  const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
+  );
+  if (timelineTrack.locked === true || visualTrack.locked === true || deckRow?.locked === true)
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
@@ -871,6 +874,9 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   const hasAudioEffect = (visual.audio?.effects ?? []).some(
     (effect) => effect.targetId === operation.clipId,
   );
+  const hasEffectLayer = Object.values(
+    stringRecord(visual.pluginData['joy.effectLayerTargets']),
+  ).includes(operation.clipId);
   const hasAttachedObject = Object.hasOwn(clipObjects, operation.clipId);
   const hasAuxiliaryBinding = normalized.items.some(
     (binding) =>
@@ -887,13 +893,14 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     hasAnimation ||
     hasTransition ||
     hasAudioEffect ||
+    hasEffectLayer ||
     hasAttachedObject ||
     hasAuxiliaryBinding ||
     (sharedClipId && hasSharedMetadata)
   )
     throw new CommandFailure(
       'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
-      'The clip has animation, transition, audio-effect, or shared-object references the CLI cannot remove safely.',
+      'The clip has animation, transition, effect, or shared-object references the CLI cannot remove safely.',
       2,
     );
 
@@ -906,6 +913,12 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
     downstream.map((clip) => [clip.id, clip.startUs - source.durationUs]),
   );
   for (const clip of downstream) {
+    if (Object.hasOwn(clipObjects, clip.id))
+      throw new CommandFailure(
+        'EDIT_REMOVE_DEPENDENCY_UNSUPPORTED',
+        'A ripple target has an attached object the CLI cannot move safely.',
+        2,
+      );
     const visualClip = visualTrack.clips.find((candidate) => candidate.id === clip.id);
     const bindings = normalized.items.filter(
       (binding) =>

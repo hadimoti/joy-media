@@ -61,6 +61,7 @@ describe('JOY editor operation discovery descriptor', () => {
       'text.setContent',
       'timeline.insertExistingAsset',
       'timeline.moveClip',
+      'timeline.removeClip',
       'timeline.splitClip',
       'timeline.trimClip',
     ]);
