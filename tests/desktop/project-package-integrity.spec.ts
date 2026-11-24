@@ -38,7 +38,7 @@ interface PortableMediaEntry {
 
 interface PortablePackage {
   readonly format?: string;
-  readonly source?: { readonly title?: string };
+  readonly source?: { readonly id?: string; readonly title?: string };
   readonly media?: readonly PortableMediaEntry[];
   readonly documents?: {
     readonly timeline?: unknown;
@@ -280,6 +280,150 @@ function commitHeadInSeparateProcess(
 }
 
 test.describe('desktop.file-project-package', () => {
+  test('plays library-only audio from the equalizer card and stops it when switching previews', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-library-audio-'));
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, 'LibraryAudioFixture');
+      await openPanel(page, 'Assets');
+      const upload = async (name: string, original: string, mimeType: string) => {
+        await page.getByRole('button', { name: 'Import media' }).first().click();
+        const dialog = page.getByRole('dialog', { name: 'Import media' });
+        await dialog.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
+          name,
+          mimeType,
+          buffer: readFileSync(join(fixtureDirectory, original)),
+        });
+        await expect(dialog.getByText(name, { exact: true })).toBeVisible();
+        await dialog.getByRole('button', { name: 'Confirm import' }).click();
+        await expect(dialog).toBeHidden();
+        const card = page.locator('.asset-card', { hasText: name });
+        await expect(card).toBeVisible();
+        const assetId = await card.getAttribute('data-asset-id');
+        if (assetId === null || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(assetId))
+          throw new Error('Invalid audio fixture asset ID');
+        await page.evaluate(async (id) => {
+          try {
+            const root = await navigator.storage.getDirectory();
+            const originals = await root.getDirectoryHandle('joy-media-assets');
+            await originals.removeEntry(`${id}.bin`);
+          } catch (error) {
+            if (!(error instanceof DOMException) || error.name !== 'NotFoundError') throw error;
+          }
+        }, assetId);
+        return card;
+      };
+      const wav = await upload('Audition-WAV.wav', 'audio.wav', 'audio/wav');
+      const mp3 = await upload('Audition-MP3.mp3', 'audio.mp3', 'audio/mpeg');
+      await expect(wav.locator('.asset-audio-bars span')).toHaveCount(7);
+      await expect(mp3.locator('.asset-audio-bars span')).toHaveCount(7);
+
+      await wav.getByRole('button', { name: 'Preview Audition-WAV.wav' }).click();
+      const audio = page.locator('.asset-preview audio');
+      await expect(audio).toHaveAttribute('src', /^joy-asset:\/\/library\/audio\//u);
+      await expect
+        .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+        .toBeGreaterThan(0.05);
+      await expect(wav.locator('.asset-audio-bars')).toHaveClass(/is-playing/u);
+
+      await mp3.getByRole('button', { name: 'Preview Audition-MP3.mp3' }).click();
+      await expect(page.getByRole('region', { name: 'Preview: Audition-MP3.mp3' })).toBeVisible();
+      await expect(audio).toHaveCount(1);
+      await expect(audio).toHaveAttribute('src', /^joy-asset:\/\/library\/audio\//u);
+      await expect
+        .poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime))
+        .toBeGreaterThan(0.05);
+      await expect(wav.locator('.asset-audio-bars')).not.toHaveClass(/is-playing/u);
+      await expect(page.locator('.timeline-clip[aria-label^="Audition-"]')).toHaveCount(0);
+      await mp3.getByRole('button', { name: 'Stop preview of Audition-MP3.mp3' }).click();
+      await expect(audio).toHaveCount(0);
+      await mp3.getByRole('button', { name: 'Add Audition-MP3.mp3 to timeline' }).click();
+      await expect(page.locator('.timeline-clip[aria-label^="Audition-MP3,"]')).toHaveCount(1);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('opens a native project revision for recovery before the legacy workspace mounts', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-native-open-'));
+    const projectTitle = 'NativeOpenFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, projectTitle);
+      const originalPath = await exportEditableProject(app, page, profile, projectTitle);
+      const original = readPackage(originalPath);
+      const projectId = original.source?.id;
+      if (projectId === undefined) throw new Error('Fixture project has no catalog ID');
+      const visual = original.documents?.visual as Record<string, unknown>;
+      const readLegacyLogs = () =>
+        page.evaluate(() => [
+          localStorage.getItem('joy-media.timeline-project-log.v1'),
+          localStorage.getItem('joy-media.visual-object-project-log.v1'),
+        ]);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const legacyLogs = await readLegacyLogs();
+      const nativeBundle = {
+        ...original.documents,
+        visual: { ...visual, title: 'Native Winner' },
+      };
+      const saved = commitHeadInSeparateProcess(profile, {
+        projectId,
+        expectedRevision: null,
+        requestKey: 'fixture-native-open',
+        policyDigest: 'fixture-policy-v1',
+        operationDigest: 'fixture-native-write-v1',
+        bundle: nativeBundle,
+      });
+
+      await page
+        .getByRole('button', { name: new RegExp(projectTitle) })
+        .first()
+        .click();
+      await expect(page.getByRole('heading', { name: 'Native Winner', exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toHaveCount(0);
+      const download = waitForPackagedDownload(app, 'Native-Winner-recovery.joyproject.json');
+      await page.getByRole('button', { name: 'Download editable recovery package' }).click();
+      await download;
+      const recovered = readPackage(
+        join(profile, 'downloads', 'Native-Winner-recovery.joyproject.json'),
+      );
+      expect(recovered.source).toMatchObject({ id: projectId, title: 'Native Winner' });
+      expect(recovered.documents).toEqual(nativeBundle);
+      expect(await readLegacyLogs()).toEqual(legacyLogs);
+
+      await page.getByRole('button', { name: 'Projects Library', exact: true }).click();
+      commitHeadInSeparateProcess(profile, {
+        projectId,
+        expectedRevision: saved.resultingRevision,
+        requestKey: 'fixture-unbound-native-open',
+        policyDigest: 'fixture-policy-v1',
+        operationDigest: 'fixture-native-write-v1',
+        bundle: { ...nativeBundle, visual: { ...nativeBundle.visual, id: 'unbound-visual' } },
+      });
+      await page
+        .getByRole('button', { name: new RegExp(projectTitle) })
+        .first()
+        .click();
+      await expect(
+        page.getByRole('status').filter({ hasText: 'Could not verify the saved revision.' }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Download editable recovery package' }),
+      ).toHaveCount(0);
+      expect(await readLegacyLogs()).toEqual(legacyLogs);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('preserves the active edit and reacquires write access after repeated reloads', async () => {
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-reload-'));
     const projectTitle = 'ReloadFixture';
@@ -384,7 +528,7 @@ test.describe('desktop.file-project-package', () => {
     test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-dual-lens-'));
     const projectTitle = 'Legacy-Bundle-Fixture';
-    const sourceId = 'legacy-bundle-fixture';
+    const sourceId = 'legacy bundle fixture';
     const timestamp = '2026-11-24T00:00:00.000Z';
     const graph = {
       schemaVersion: 1,

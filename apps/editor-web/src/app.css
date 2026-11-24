@@ -11519,6 +11519,26 @@ label {
   background: var(--joy-bg-app);
   color: #e4e4e6;
 }
+.desktop-project-open {
+  width: min(calc(100% - 3rem), 38rem);
+  margin: clamp(2rem, 12vh, 8rem) auto;
+  padding: clamp(1rem, 4vw, 2rem);
+  border: 1px solid var(--joy-border);
+  border-radius: 0.75rem;
+  background: var(--joy-bg-panel);
+}
+.desktop-project-open h1 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.desktop-project-open p {
+  color: var(--joy-text-secondary);
+}
+.desktop-project-open-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
 .project-library-header {
   position: sticky;
   top: 0;

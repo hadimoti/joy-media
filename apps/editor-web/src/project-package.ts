@@ -35,6 +35,7 @@ import {
   type EmittedProjectPackageV1,
   type PortableMediaEntry,
   type PortableProjectPackageV1,
+  type ProjectDocumentBundle,
 } from '@joy-media/project-persistence';
 
 export {
@@ -87,7 +88,15 @@ export async function createProjectPackage(
   storage: BrowserKeyValueStore,
   options: CreateProjectPackageOptions = {},
 ): Promise<EmittedProjectPackageV1> {
-  const documents = readProjectBundle(storage, entry);
+  return createProjectPackageFromBundle(entry, readProjectBundle(storage, entry), options);
+}
+
+/** Package a complete snapshot that is already bound to a catalog entry. */
+export async function createProjectPackageFromBundle(
+  entry: ProjectCatalogEntry,
+  documents: ProjectDocumentBundle,
+  options: CreateProjectPackageOptions = {},
+): Promise<EmittedProjectPackageV1> {
   const maxEmbeddedBytes = options.maxEmbeddedBytes ?? DEFAULT_MAX_EMBEDDED_BYTES;
   let embeddedBytes = 0;
   const media: PortableMediaEntry[] = [];

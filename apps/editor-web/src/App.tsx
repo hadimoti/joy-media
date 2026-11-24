@@ -458,6 +458,8 @@ import {
   toggleFullscreenDesktopWindow,
   closeDesktopWindow,
 } from './desktop-client.js';
+import { DesktopProjectOpenGate } from './desktop-project-open.js';
+import type { ProjectHeadClient, ProjectHeadReadResult } from './project-head-client.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import { createJoyAgentContextSnapshot } from './joy-agent/context-snapshot.js';
@@ -937,6 +939,21 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   // is started and disposed with the mount, and StrictMode's remount creates a fresh one.
   const storageFlushRef = useRef<StorageFlushNotifier | undefined>(undefined);
   const storage = useMemo(() => guardBrowserStorage(writer, storageFlushRef), [writer]);
+  const readDesktopProjectHead = useMemo(() => {
+    const bridge = window.joyDesktop;
+    if (!bridge?.channels?.includes('desktop.media.project.head.get')) return undefined;
+    let client: ProjectHeadClient | undefined;
+    return async (id: string): Promise<ProjectHeadReadResult> => {
+      const native = await import('./project-head-client.js');
+      // A legacy catalog ID outside the native domain cannot name a native head.
+      if (!native.isProjectHeadProjectId(id)) return { kind: 'missing', projectId: id };
+      client ??= new native.ProjectHeadClient({
+        transport: native.createDesktopProjectHeadTransport(bridge),
+        store: new native.IndexedDbPendingProjectHeadStore(),
+      });
+      return client.get(id);
+    };
+  }, []);
   useEffect(() => {
     const flush = createStorageFlushNotifier(window.joyDesktop);
     storageFlushRef.current = flush;
@@ -1085,7 +1102,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     );
   }
 
-  return (
+  const workspace = (
     <EditorWorkspace
       key={activeProjectId}
       projectId={activeProjectId}
@@ -1095,6 +1112,21 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onImportProjectFile={importProjectFromFile}
       projectPackageNotice={projectPackageNotice}
     />
+  );
+  const entry = getCatalogProject(storage, activeProjectId);
+  if (readDesktopProjectHead === undefined || entry === undefined) return workspace;
+  return (
+    <DesktopProjectOpenGate
+      key={activeProjectId}
+      entry={entry}
+      readHead={readDesktopProjectHead}
+      storage={storage}
+      writer={writer}
+      assetBlobLoader={async (assetId) => (await originalAssetCachePromise).get(assetId)}
+      onBack={backToLibrary}
+    >
+      {workspace}
+    </DesktopProjectOpenGate>
   );
 }
 
