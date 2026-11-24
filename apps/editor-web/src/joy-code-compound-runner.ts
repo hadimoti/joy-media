@@ -4,6 +4,7 @@ import { canonicalJson } from '@joy-media/workflow-engine';
 import { assertModelApplyPolicy } from './agent-policy-settings.js';
 import { ExecutionReceiptConflictError } from './agent-idempotency-store.js';
 import type { ExecutionReceipt } from './execution-receipt.js';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   assertTimelineMoveProjectReadback,
   assertTimelineTrimProjectReadback,
@@ -19,7 +20,42 @@ import type {
   ApprovedPreparedChange,
   PreparedChangeApprovalHandle,
   PreparedChangeAuthority,
+  PreparedChangeView,
 } from './joy-agent/prepared-change-store.js';
+import { digestJoyAgentPolicy } from './joy-agent/prepared-change-store.js';
+
+export interface JoyCodeCompoundStagedChange {
+  /** Prepared/source project identity, not the catalog key used by native storage. */
+  readonly sourceProjectId: string;
+  readonly requestKey: string;
+  /** Current Browser EditorSession revision approved by the user. */
+  readonly browserBaseRevision: string;
+  /** Opaque native-head compare-and-swap base supplied by the host. */
+  readonly nativeBaseRevision: string;
+  readonly operationDigest: string;
+  readonly policyDigest: string;
+  readonly bundle: ProjectDocumentBundle;
+}
+
+export type JoyCodeCompoundStageResult =
+  | { readonly kind: 'staged'; readonly change: JoyCodeCompoundStagedChange }
+  | { readonly kind: 'replayed'; readonly revisionId: string; readonly receipt: ExecutionReceipt };
+
+interface ResolvedApprovedPlan {
+  readonly kind: 'ready';
+  readonly view: PreparedChangeView;
+  readonly draft: ApprovedPreparedChange['draft'];
+  readonly document: ApprovedPreparedChange['draft']['document'] | undefined;
+  readonly lookInstances: ApprovedPreparedChange['draft']['lookInstances'] | undefined;
+  readonly timelineBefore: EditorSession['timelineProject'];
+  readonly documentBefore: EditorSession['visualProject'];
+  readonly expectedTimeline: ReturnType<typeof applyTransaction>['project'] | undefined;
+  readonly bundle: ProjectDocumentBundle;
+}
+
+type PlanResolution =
+  | { readonly kind: 'replayed'; readonly revisionId: string; readonly receipt: ExecutionReceipt }
+  | ResolvedApprovedPlan;
 
 export type JoyCodeCompoundApplyResult =
   | {
@@ -36,78 +72,55 @@ export type JoyCodeCompoundApplyResult =
     };
 
 export class JoyCodeCompoundRunner {
+  stage(
+    session: EditorSession,
+    preparedChanges: PreparedChangeStore,
+    approval: PreparedChangeApprovalHandle,
+    authority: PreparedChangeAuthority,
+    nativeBaseRevision: string,
+  ): JoyCodeCompoundStageResult {
+    assertOpaqueNativeRevision(nativeBaseRevision);
+    const resolution = this.#resolveApprovedPlan(session, preparedChanges, approval, authority);
+    if (resolution.kind === 'replayed') return resolution;
+    return {
+      kind: 'staged',
+      change: Object.freeze({
+        sourceProjectId: resolution.view.projectId,
+        requestKey: resolution.view.executionId,
+        browserBaseRevision: resolution.view.baseRevision,
+        nativeBaseRevision,
+        operationDigest: resolution.view.operationDigest,
+        policyDigest: digestJoyAgentPolicy(authority.policy),
+        bundle: resolution.bundle,
+      }),
+    };
+  }
+
   apply(
     session: EditorSession,
     preparedChanges: PreparedChangeStore,
     approval: PreparedChangeApprovalHandle,
     authority: PreparedChangeAuthority,
   ): JoyCodeCompoundApplyResult {
-    // The store is the only place that can turn an opaque approval handle
-    // back into a compiler payload. React state, a preview clone, and the
-    // model's proposal are deliberately not executable authority.
-    const view = preparedChanges.getApprovedView(approval, authority);
-    if (authority.sessionIdentity !== session)
-      throw new Error(
-        'JOY_CODE_PREPARED_CHANGE_STALE_SESSION: authority belongs to a different editor session',
-      );
-    if (view.hostRunId !== authority.hostRunId)
-      throw new Error(
-        'JOY_CODE_PREPARED_CHANGE_STALE_RUN: authority belongs to a different host run',
-      );
-    if (view.projectId !== authority.projectId || view.projectId !== session.timelineProject.id)
-      throw new Error(
-        `JOY_CODE_PREPARED_CHANGE_STALE_SESSION: expected ${view.projectId}, got ${session.timelineProject.id}`,
-      );
-
-    const conflict = session.agentIdempotency.getExecutionReceiptConflict(view.executionId);
-    if (conflict !== undefined)
-      throw new Error(
-        `JOY_CODE_EXECUTION_CONFLICT: execution ${view.executionId} has ${conflict.length} durable receipt candidates`,
-      );
-    const existing = session.agentIdempotency.getExecutionReceipt(view.executionId);
-    if (existing !== undefined) {
-      if (
-        existing.operationDigest !== view.operationDigest ||
-        existing.projectId !== view.projectId ||
-        existing.baseRevision !== view.baseRevision
-      )
-        throw new Error(
-          `JOY_CODE_EXECUTION_CONFLICT: execution ${view.executionId} is bound to different durable authority`,
-        );
-      // A receipt is already a completed, durable result. Replaying it is a
-      // read-only answer, so it remains valid even after the edit advanced the
-      // live revision (or after an undo). A new write below is still strictly
-      // revision-bound.
+    const resolution = this.#resolveApprovedPlan(session, preparedChanges, approval, authority);
+    if (resolution.kind === 'replayed')
       return {
         applied: false,
         replayed: true,
-        revisionId: existing.resultRevision,
-        receipt: existing,
+        revisionId: resolution.revisionId,
+        receipt: resolution.receipt,
       };
-    }
-    assertModelApplyPolicy(authority.policy);
-    const prepared = preparedChanges.resolveApproved(approval, authority);
-    assertPreparedPayload(prepared);
-    if (prepared.view.bindingDigest !== view.bindingDigest)
-      throw new Error('JOY_CODE_PREPARED_CHANGE_CORRUPT: approval resolved a different change set');
-    const { draft } = prepared;
-    if (session.projectRevisionId !== view.baseRevision)
-      throw new Error(
-        `JOY_CODE_STALE_REVISION: expected ${view.baseRevision}, got ${session.projectRevisionId}`,
-      );
-    const document = draft.documentChanged ? draft.document : undefined;
-    // The Look Instances write (R2 / GAP 1b) rides the same compound. It is
-    // bound into `operationDigest` and `bindingDigest`, so an approval covers it
-    // exactly as it covers the keyframes.
-    const lookInstances = draft.lookInstances;
-    // Calculate expected state before the one-way commit. Re-applying a
-    // transaction after commit could double-apply split/remove/insert actions.
-    const timelineBefore = session.timelineProject;
-    const documentBefore = session.visualProject;
-    const expectedTimeline =
-      draft.timeline === undefined
-        ? undefined
-        : applyTransaction(timelineBefore, draft.timeline).project;
+    const {
+      view,
+      draft,
+      document,
+      lookInstances,
+      timelineBefore,
+      documentBefore,
+      expectedTimeline,
+    } = resolution;
+    // The store is the only place that can turn an opaque approval handle
+    // back to a compiler payload. The resolver is read-only and shared by stage/apply.
     let receipt: ExecutionReceipt;
     try {
       receipt = session.commitAgentCompound(
@@ -181,6 +194,122 @@ export class JoyCodeCompoundRunner {
       receipt,
     };
   }
+
+  #resolveApprovedPlan(
+    session: EditorSession,
+    preparedChanges: PreparedChangeStore,
+    approval: PreparedChangeApprovalHandle,
+    authority: PreparedChangeAuthority,
+  ): PlanResolution {
+    // The store is the only place that can turn an opaque approval handle
+    // back into a compiler payload. React state, a preview clone, and the
+    // model's proposal are deliberately not executable authority.
+    const view = preparedChanges.getApprovedView(approval, authority);
+    if (authority.sessionIdentity !== session)
+      throw new Error(
+        'JOY_CODE_PREPARED_CHANGE_STALE_SESSION: authority belongs to a different editor session',
+      );
+    if (view.hostRunId !== authority.hostRunId)
+      throw new Error(
+        'JOY_CODE_PREPARED_CHANGE_STALE_RUN: authority belongs to a different host run',
+      );
+    if (view.projectId !== authority.projectId || view.projectId !== session.timelineProject.id)
+      throw new Error(
+        `JOY_CODE_PREPARED_CHANGE_STALE_SESSION: expected ${view.projectId}, got ${session.timelineProject.id}`,
+      );
+
+    const conflict = session.agentIdempotency.getExecutionReceiptConflict(view.executionId);
+    if (conflict !== undefined)
+      throw new Error(
+        `JOY_CODE_EXECUTION_CONFLICT: execution ${view.executionId} has ${conflict.length} durable receipt candidates`,
+      );
+    const existing = session.agentIdempotency.getExecutionReceipt(view.executionId);
+    if (existing !== undefined) {
+      if (
+        existing.operationDigest !== view.operationDigest ||
+        existing.projectId !== view.projectId ||
+        existing.baseRevision !== view.baseRevision
+      )
+        throw new Error(
+          `JOY_CODE_EXECUTION_CONFLICT: execution ${view.executionId} is bound to different durable authority`,
+        );
+      return { kind: 'replayed', revisionId: existing.resultRevision, receipt: existing };
+    }
+
+    assertModelApplyPolicy(authority.policy);
+    const prepared = preparedChanges.resolveApproved(approval, authority);
+    assertPreparedPayload(prepared);
+    if (prepared.view.bindingDigest !== view.bindingDigest)
+      throw new Error('JOY_CODE_PREPARED_CHANGE_CORRUPT: approval resolved a different change set');
+    const { draft } = prepared;
+    if (session.projectRevisionId !== view.baseRevision)
+      throw new Error(
+        `JOY_CODE_STALE_REVISION: expected ${view.baseRevision}, got ${session.projectRevisionId}`,
+      );
+    if (
+      session.recoveryWarnings.length > 0 ||
+      session.graphDocumentState === 'corrupt' ||
+      session.graphDocumentState === 'unreadable' ||
+      session.artifactDocumentState === 'corrupt' ||
+      session.artifactDocumentState === 'unreadable'
+    )
+      throw new Error(
+        'JOY_CODE_PROJECT_BUNDLE_INCOMPLETE: repair project recovery warnings before staging',
+      );
+
+    const document = draft.documentChanged ? draft.document : undefined;
+    const lookInstances = draft.lookInstances;
+    const timelineBefore = session.timelineProject;
+    const documentBefore = session.visualProject;
+    const expectedTimeline =
+      draft.timeline === undefined
+        ? undefined
+        : applyTransaction(timelineBefore, draft.timeline).project;
+    const bundle = deepFreeze(
+      JSON.parse(
+        canonicalJson({
+          timeline: expectedTimeline ?? timelineBefore,
+          visual: document ?? documentBefore,
+          ...(session.graphDocumentState === 'loaded' ? { graph: session.workflowGraph } : {}),
+          ...(session.artifactDocumentState === 'loaded' ? { artifacts: session.artifacts } : {}),
+          lookInstances: lookInstances ?? session.lookInstances,
+        }),
+      ) as ProjectDocumentBundle,
+    );
+    return {
+      kind: 'ready',
+      view,
+      draft,
+      document,
+      lookInstances,
+      timelineBefore,
+      documentBefore,
+      expectedTimeline,
+      bundle,
+    };
+  }
+}
+
+function assertOpaqueNativeRevision(value: string): void {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 256)
+    throw new RangeError('nativeBaseRevision must be a nonempty bounded opaque revision');
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff))
+        throw new RangeError('nativeBaseRevision must be well-formed Unicode');
+      index += 1;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      throw new RangeError('nativeBaseRevision must be well-formed Unicode');
+    }
+  }
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return Object.freeze(value);
 }
 
 function assertCommittedPreparedPayload(

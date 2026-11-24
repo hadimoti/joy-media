@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { EditorSession } from './editor-session.js';
+import { DUAL_LENS_FLAG_KEY } from '@joy-media/project-schema';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   compileJoyCodeCompoundDraft,
@@ -17,9 +19,10 @@ import {
   type PreparedChangeAuthority,
 } from './joy-agent/prepared-change-store.js';
 
-function storage() {
-  const values = new Map<string, string>();
+function storage(seed: Readonly<Record<string, string>> = {}) {
+  const values = new Map<string, string>(Object.entries(seed));
   return {
+    values,
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
     removeItem: (key: string) => values.delete(key),
@@ -91,6 +94,129 @@ function attemptMutation(callback: () => void): void {
 }
 
 describe('Joy Code compound runner', () => {
+  it('stages the exact approved full bundle without Browser writes and keeps Browser/native bases distinct', () => {
+    const durable = storage({ [DUAL_LENS_FLAG_KEY]: 'on' });
+    const session = new EditorSession(
+      durable,
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const draft = compileDraft(session, 'runner-stage-full-bundle', 'Staged title');
+    const authority = authorityFor(session);
+    const prepared = prepareApproved(draft, authority);
+    const beforeWrites = new Map(durable.values);
+    const beforeRevision = session.projectRevisionId;
+    const beforeHistory = session.historyEntries.length;
+    const runner = new JoyCodeCompoundRunner();
+
+    const staged = runner.stage(
+      session,
+      prepared.store,
+      prepared.approval,
+      authority,
+      'native-head-revision-opaque',
+    );
+
+    expect(staged.kind).toBe('staged');
+    if (staged.kind !== 'staged') return;
+    expect(staged.change).toMatchObject({
+      sourceProjectId: session.timelineProject.id,
+      requestKey: prepared.view.executionId,
+      browserBaseRevision: draft.baseRevision,
+      nativeBaseRevision: 'native-head-revision-opaque',
+      operationDigest: draft.operationDigest,
+      bundle: {
+        visual: {
+          visualObjects: expect.objectContaining({
+            'text-clean-title-runner-stage-full-bundle-0': expect.any(Object),
+          }),
+        },
+        graph: expect.any(Object),
+        artifacts: expect.any(Object),
+        lookInstances: { id: session.timelineProject.id },
+      },
+    });
+    expect(session.projectRevisionId).toBe(beforeRevision);
+    expect(session.historyEntries).toHaveLength(beforeHistory);
+    expect(new Map(durable.values)).toEqual(beforeWrites);
+
+    const applied = runner.apply(session, prepared.store, prepared.approval, authority);
+    expect(applied.applied).toBe(true);
+    const committedBundle: ProjectDocumentBundle = {
+      timeline: session.timelineProject,
+      visual: session.visualProject,
+      ...(session.graphDocumentState === 'loaded' ? { graph: session.workflowGraph } : {}),
+      ...(session.artifactDocumentState === 'loaded' ? { artifacts: session.artifacts } : {}),
+      lookInstances: session.lookInstances,
+    };
+    expect(staged.change.bundle).toEqual(committedBundle);
+    expect(
+      runner.stage(
+        session,
+        prepared.store,
+        prepared.approval,
+        authorityFor(session),
+        'native-head-newer',
+      ),
+    ).toMatchObject({ kind: 'replayed', revisionId: applied.revisionId });
+  });
+
+  it('rejects invalid native base and preserves existing approval scope checks while staging', () => {
+    const session = new EditorSession(
+      storage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const draft = compileDraft(session, 'runner-stage-scope', 'Scope checked title');
+    const authority = authorityFor(session);
+    const prepared = prepareApproved(draft, authority);
+    const runner = new JoyCodeCompoundRunner();
+
+    expect(() => runner.stage(session, prepared.store, prepared.approval, authority, '')).toThrow(
+      /nativeBaseRevision/,
+    );
+    expect(() =>
+      runner.stage(
+        session,
+        prepared.store,
+        prepared.approval,
+        {
+          ...authority,
+          hostRunId: 'different-run',
+        },
+        'native-r1',
+      ),
+    ).toThrow(/STALE_RUN|STALE_SESSION/);
+    expect(() =>
+      runner.stage(
+        session,
+        prepared.store,
+        prepared.approval,
+        {
+          ...authority,
+          policy: { ...DEFAULT_AGENT_POLICY, maxCostPerRunUsd: 11 },
+        },
+        'native-r1',
+      ),
+    ).toThrow(/POLICY_CHANGED/);
+    expect(() =>
+      runner.stage(
+        session,
+        prepared.store,
+        prepared.approval,
+        {
+          ...authority,
+          sessionIdentity: {},
+        },
+        'native-r1',
+      ),
+    ).toThrow(/STALE_SESSION/);
+    session.renameProjectTitle('Concurrent Browser edit');
+    expect(() =>
+      runner.stage(session, prepared.store, prepared.approval, authority, 'native-r1'),
+    ).toThrow(/STALE_REVISION/);
+  });
+
   it('requires opaque approval, dispatches once, and one undo restores both buses', () => {
     const session = new EditorSession(
       storage(),
