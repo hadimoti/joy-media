@@ -1676,6 +1676,94 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('opens a prepared CLI MP4 placement without changing the revision needed for Undo', async () => {
+    test.skip(
+      installedExecutable === undefined,
+      'H.264 import needs the packaged Windows renderer.',
+    );
+    test.setTimeout(90_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-mp4-open-'));
+    mkdirSync(join(profile, 'temp'));
+    let app: ElectronApplication | undefined;
+    try {
+      const { projectId } = runPackagedMachineCli(profile, [
+        'project',
+        'create',
+        'Cross-host MP4 fixture',
+        '--native',
+      ]) as { projectId: string };
+      const scope = ['--project', projectId];
+      const { assetId, revision } = runPackagedMachineCli(
+        profile,
+        ['assets', 'import', join(fixtureDirectory, 'video.mp4'), ...scope],
+        60_000,
+      ) as { assetId: string; revision: string };
+      const plan = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        assetId,
+        '--track',
+        'track-0',
+        '--start',
+        '0.2',
+        '--duration',
+        '1.2',
+        '--expected-revision',
+        revision,
+        ...scope,
+      ]);
+      const planPath = join(profile, 'MP4 placement.json');
+      writeFileSync(planPath, JSON.stringify(plan));
+      const applied = runPackagedMachineCli(profile, [
+        'edit',
+        'apply',
+        planPath,
+        '--apply',
+        '--expected-revision',
+        revision,
+        ...scope,
+      ]) as { receipt: { resultingRevision: string } };
+      const placed = runPackagedMachineCli(profile, ['timeline', 'query', ...scope]) as {
+        items: { id: string; elementKind: string }[];
+      };
+      expect(placed.items).toEqual([expect.objectContaining({ elementKind: 'video' })]);
+      const clipId = placed.items[0]!.id;
+
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await page.getByRole('button', { name: 'Open saved project', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Open saved project' });
+      await dialog.getByRole('textbox').fill(projectId);
+      await dialog.getByRole('button', { name: 'Open', exact: true }).click();
+      await expect(page.locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toBeVisible();
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      const reopened = runPackagedMachineCli(profile, ['project', 'open', projectId]);
+      expect(reopened).toMatchObject({ revision: applied.receipt.resultingRevision });
+      runPackagedMachineCli(profile, [
+        'edit',
+        'undo',
+        planPath,
+        '--apply',
+        '--expected-revision',
+        applied.receipt.resultingRevision,
+        ...scope,
+      ]);
+      expect(runPackagedMachineCli(profile, ['timeline', 'query', ...scope])).toMatchObject({
+        items: [],
+      });
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
   test('duplicates a Desktop project through the bundled CLI and opens the saved copy', async () => {
     test.setTimeout(120_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-duplicate-'));

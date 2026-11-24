@@ -1602,8 +1602,13 @@ function EditorWorkspace({
     | undefined
   >(undefined);
   const exportPresetLoadReconciledRef = useRef<string | undefined>(undefined);
+  const allowLegacyAudio = initialSession === undefined;
   const [audioState, setAudioStateRaw] = useState<AudioState>(() =>
-    loadAudioState(storage, projectId),
+    initialSession === undefined
+      ? loadAudioState(storage, projectId)
+      : loadAudioStateFromProject(storage, projectId, initialSession.visualProject, {
+          allowLegacy: false,
+        }),
   );
   const [audioHydrated, setAudioHydrated] = useState(false);
   const processesMenu = usePopup(POPUP_IDS.recentProcesses);
@@ -2085,6 +2090,13 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  const readProjectAudio = useCallback(
+    () =>
+      loadAudioStateFromProject(storage, projectId, session.visualProject, {
+        allowLegacy: allowLegacyAudio,
+      }),
+    [allowLegacyAudio, projectId, session, storage],
+  );
   const requestNativeSave = nativeSave?.requestSave;
   useEffect(() => {
     requestNativeSave?.();
@@ -2372,14 +2384,14 @@ function EditorWorkspace({
   useEffect(() => {
     if (audioMigrationRef.current) return;
     audioMigrationRef.current = true;
-    const canonical = loadAudioStateFromProject(storage, projectId, session.visualProject);
-    if (session.visualProject.audio === undefined) {
+    const canonical = readProjectAudio();
+    if (allowLegacyAudio && session.visualProject.audio === undefined) {
       session.synchronizeVisualProject(withProjectAudio(session.visualProject, canonical));
-      setAudioStateRaw(canonical);
       setRevision((revision) => revision + 1);
-    } else setAudioStateRaw(canonical);
+    }
+    setAudioStateRaw(canonical);
     setAudioHydrated(true);
-  }, [projectId, session, storage]);
+  }, [allowLegacyAudio, readProjectAudio, session]);
   const controlPlaneOwnerKey = 'local';
   const controlPlaneProject = useMemo(
     () =>
@@ -4233,7 +4245,10 @@ function EditorWorkspace({
     const next = ensureClipAudio(audioState, timelineClipIds);
     if (next === audioState) return;
     try {
-      session.synchronizeVisualProject(withProjectAudio(session.visualProject, next));
+      // For an adopted head, mixer rows are derived until an editor action saves audio.
+      // Persisting defaults on open invalidates exact apply and Undo receipts.
+      if (allowLegacyAudio)
+        session.synchronizeVisualProject(withProjectAudio(session.visualProject, next));
       setAudioStateRaw(next);
     } catch (error) {
       showToast(
@@ -4241,7 +4256,7 @@ function EditorWorkspace({
         'error',
       );
     }
-  }, [audioHydrated, audioState, session, showToast, timelineClipIds]);
+  }, [allowLegacyAudio, audioHydrated, audioState, session, showToast, timelineClipIds]);
 
   const transcribe = useCallback(
     async (documentId: string, language: 'fa-IR' | 'en-US') => {
@@ -4454,26 +4469,26 @@ function EditorWorkspace({
   const undo = useCallback(() => {
     session.undo();
     reconcileSelection();
-    setAudioStateRaw(loadAudioStateFromProject(storage, projectId, session.visualProject));
+    setAudioStateRaw(readProjectAudio());
     reconcileWorkerResultOperations();
     setRevision((revision) => revision + 1);
-  }, [projectId, reconcileSelection, reconcileWorkerResultOperations, session, storage]);
+  }, [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session]);
   const redo = useCallback(() => {
     session.redo();
     reconcileSelection();
-    setAudioStateRaw(loadAudioStateFromProject(storage, projectId, session.visualProject));
+    setAudioStateRaw(readProjectAudio());
     reconcileWorkerResultOperations();
     setRevision((revision) => revision + 1);
-  }, [projectId, reconcileSelection, reconcileWorkerResultOperations, session, storage]);
+  }, [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session]);
   const jumpToHistory = useCallback(
     (sequence: number) => {
       session.jumpToHistory(sequence);
       reconcileSelection();
-      setAudioStateRaw(loadAudioStateFromProject(storage, projectId, session.visualProject));
+      setAudioStateRaw(readProjectAudio());
       reconcileWorkerResultOperations();
       setRevision((revision) => revision + 1);
     },
-    [projectId, reconcileSelection, reconcileWorkerResultOperations, session, storage],
+    [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session],
   );
   const activatePanel = useCallback((panelId: string) => {
     const route = featureActivationRoute(panelId);
@@ -8267,9 +8282,7 @@ function EditorWorkspace({
             revision: session.projectRevisionId,
             onChanged: () => {
               resyncTimelineMedia();
-              setAudioStateRaw(
-                loadAudioStateFromProject(storage, projectId, session.visualProject),
-              );
+              setAudioStateRaw(readProjectAudio());
               setRevision((current) => current + 1);
               setMissingMediaTick((current) => current + 1);
             },

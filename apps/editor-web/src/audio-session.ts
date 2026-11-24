@@ -47,6 +47,7 @@ export function loadAudioStateFromProject(
   storage: BrowserKeyValueStore,
   projectId: string,
   project: Pick<JoyProjectV1, 'audio'>,
+  { allowLegacy = true }: { readonly allowLegacy?: boolean } = {},
 ): AudioState {
   const audio = project.audio;
   if (audio !== undefined && typeof audio === 'object') {
@@ -60,7 +61,7 @@ export function loadAudioStateFromProject(
       })),
     };
   }
-  return loadAudioStateFrom(storage, projectId);
+  return allowLegacy ? loadAudioStateFrom(storage, projectId) : EMPTY_AUDIO_STATE;
 }
 
 export function saveAudioStateTo(

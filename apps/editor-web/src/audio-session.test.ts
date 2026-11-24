@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { loadAudioState, removeClipAudio, saveAudioStateTo } from './audio-session.js';
+import {
+  EMPTY_AUDIO_STATE,
+  loadAudioState,
+  loadAudioStateFromProject,
+  removeClipAudio,
+  saveAudioStateTo,
+} from './audio-session.js';
 
 describe('audio session persistence', () => {
   it('uses the caller-provided storage capability for legacy audio state', () => {
@@ -23,6 +29,13 @@ describe('audio session persistence', () => {
     saveAudioStateTo(storage, 'project_a', state);
 
     expect(loadAudioState(storage, 'project_a')).toEqual(state);
+    expect(loadAudioStateFromProject(storage, 'project_a', {})).toEqual(state);
+    expect(loadAudioStateFromProject(storage, 'project_a', {}, { allowLegacy: false })).toBe(
+      EMPTY_AUDIO_STATE,
+    );
+    expect(
+      loadAudioStateFromProject(storage, 'project_a', { audio: state }, { allowLegacy: false }),
+    ).toEqual(state);
   });
 });
 
