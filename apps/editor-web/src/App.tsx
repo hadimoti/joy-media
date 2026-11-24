@@ -439,6 +439,7 @@ import {
   loadAudioStateFromProject,
   withProjectAudio,
 } from './audio-session.js';
+import { AUDIO_LANE_MAX_VOICE_BYTES, AudioLaneMonitor } from './audio-lane-monitor.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import {
@@ -1916,6 +1917,8 @@ function EditorWorkspace({
   const partnerDecoderRef = useRef<HtmlMediaDecoder | null>(null);
   const partnerCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
+  const audioLaneMonitorRef = useRef<AudioLaneMonitor | null>(null);
+  if (audioLaneMonitorRef.current === null) audioLaneMonitorRef.current = new AudioLaneMonitor();
   const previewAudioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const replacementAudioSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
   const previewGainNodeRef = useRef<GainNode | null>(null);
@@ -1965,6 +1968,7 @@ function EditorWorkspace({
     }
   }, []);
   const disposePreviewAudioGraph = useCallback(() => {
+    audioLaneMonitorRef.current?.dispose();
     previewAudioSourceRef.current?.disconnect();
     replacementAudioSourceRef.current?.disconnect();
     previewGainNodeRef.current?.disconnect();
@@ -2668,6 +2672,68 @@ function EditorWorkspace({
     },
     [mediaResolver],
   );
+  useEffect(() => {
+    ensurePreviewAudioGraph();
+    const context = audioContextRef.current;
+    const monitor = audioLaneMonitorRef.current;
+    if (context === null || monitor === null) return;
+    monitor.sync({
+      projectId,
+      timeline: session.timelineProject,
+      audio: previewAudioState,
+      playheadUs: state.playheadUs,
+      playing: state.playing,
+      seekRevision: audioMonitorSeekRevisionRef.current,
+      context,
+      ...(previewMeterAnalyserRef.current === null
+        ? {}
+        : { analyser: previewMeterAnalyserRef.current }),
+      decode: async (clip, assetId, sampleRate) => {
+        const maximumStereoBytes =
+          (clip.durationUs / 1_000_000) * sampleRate * 2 * Float32Array.BYTES_PER_ELEMENT;
+        if (maximumStereoBytes > AUDIO_LANE_MAX_VOICE_BYTES) return undefined;
+        const blob = await loadProjectAssetBlob(assetId);
+        if (blob === undefined) return undefined;
+        const [{ decodeExportAudioWindow }, { prepareExportAudioChannels }] = await Promise.all([
+          import('./export-audio-window.js'),
+          import('./export-audio.js'),
+        ]);
+        const timing = {
+          sourceInUs: clip.sourceInUs,
+          durationUs: clip.durationUs,
+          ...(clip.playbackRate === undefined ? {} : { playbackRate: clip.playbackRate }),
+          ...(clip.reversed === undefined ? {} : { reversed: clip.reversed }),
+        };
+        const window = await decodeExportAudioWindow({
+          blob,
+          clip: timing,
+          outputSampleRate: sampleRate,
+          label: assetId,
+          signal: new AbortController().signal,
+        });
+        if (window === undefined) return undefined;
+        return {
+          channels: prepareExportAudioChannels(
+            window.channels,
+            window.sampleRate,
+            sampleRate,
+            timing,
+            window.firstSample,
+          ),
+          sampleRate,
+        };
+      },
+    });
+  }, [
+    ensurePreviewAudioGraph,
+    loadProjectAssetBlob,
+    mediaReadyRevision,
+    previewAudioState,
+    projectId,
+    session.timelineProject,
+    state.playheadUs,
+    state.playing,
+  ]);
   const resolveAudioAssetUrl = useCallback(
     async (assetId: string): Promise<string> => {
       const source = await mediaResolver.resolve(assetId);
@@ -2744,6 +2810,7 @@ function EditorWorkspace({
   );
   const stateRef = useRef(state);
   stateRef.current = state;
+  const audioMonitorSeekRevisionRef = useRef(0);
   const lastMediaTimeUsRef = useRef<number | undefined>(undefined);
   const lastDiagnosticsObservedUsRef = useRef<number | undefined>(undefined);
   const freezeWallStartRef = useRef<{ wallMs: number; playheadUs: number } | undefined>(undefined);
@@ -3094,6 +3161,7 @@ function EditorWorkspace({
 
   const seek = useCallback(
     (timeUs: number) => {
+      audioMonitorSeekRevisionRef.current += 1;
       const operation = playbackOperationRef.current;
       const epoch = operation.begin(operation.intendsToPlay);
       scheduler.current.seek(timeUs);

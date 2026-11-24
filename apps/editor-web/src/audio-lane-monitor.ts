@@ -1,0 +1,363 @@
+import type { AudioState } from '@joy-media/commands';
+import type { SpikeProject, VideoClip } from '@joy-media/project-schema';
+import { timelineTrackFamily } from './timeline-track-family.js';
+
+export interface AudioLaneDecodedClip {
+  readonly channels: readonly Float32Array[];
+  readonly sampleRate: number;
+}
+
+export interface AudioLaneMonitorInput {
+  readonly projectId: string;
+  readonly timeline: SpikeProject;
+  readonly audio: AudioState;
+  readonly playheadUs: number;
+  readonly playing: boolean;
+  readonly seekRevision?: number;
+  readonly context: AudioContext;
+  readonly analyser?: AnalyserNode;
+  readonly decode: (
+    clip: VideoClip,
+    assetId: string,
+    sampleRate: number,
+  ) => Promise<AudioLaneDecodedClip | undefined>;
+}
+
+export const AUDIO_LANE_MAX_VOICE_BYTES = 48 * 1024 * 1024;
+
+interface ActiveVoice {
+  readonly key: string;
+  readonly endUs: number;
+  readonly source: AudioBufferSourceNode;
+  readonly gain: GainNode;
+  readonly pan: StereoPannerNode;
+}
+
+interface CachedVoice {
+  readonly buffer: AudioBuffer;
+  readonly bytes: number;
+}
+
+const MAX_BUFFER_CACHE_BYTES = AUDIO_LANE_MAX_VOICE_BYTES;
+const MAX_ACTIVE_VOICES = 4;
+const MAX_CONCURRENT_DECODES = 2;
+const MAX_FAILED_KEYS = 128;
+const SEEK_DISCONTINUITY_TOLERANCE_US = 250_000;
+
+function voiceKey(projectId: string, clip: VideoClip, assetId: string): string {
+  return [
+    projectId,
+    clip.id,
+    assetId,
+    clip.startUs,
+    clip.sourceInUs,
+    clip.durationUs,
+    clip.playbackRate ?? 1,
+    clip.reversed === true,
+  ].join('\0');
+}
+
+function isSupportedClip(clip: VideoClip): boolean {
+  return clip.timeRemap === undefined && (clip.playbackRate ?? 1) !== 0;
+}
+
+/** A playback-clocked WebAudio lane for independently placed audio clips. */
+export class AudioLaneMonitor {
+  readonly #active = new Map<string, ActiveVoice>();
+  readonly #pending = new Map<string, string>();
+  readonly #cache = new Map<string, CachedVoice>();
+  readonly #failed = new Set<string>();
+  #cacheBytes = 0;
+  #input: AudioLaneMonitorInput | undefined;
+  #lastTick:
+    | {
+        readonly playheadUs: number;
+        readonly contextTime: number;
+        readonly playing: boolean;
+        readonly seekRevision: number;
+      }
+    | undefined;
+  #epoch = 0;
+
+  sync(input: AudioLaneMonitorInput): void {
+    if (
+      this.#input !== undefined &&
+      (this.#input.projectId !== input.projectId || this.#input.context !== input.context)
+    ) {
+      this.#stopAll();
+      this.#cache.clear();
+      this.#failed.clear();
+      this.#cacheBytes = 0;
+      this.#epoch += 1;
+      this.#lastTick = undefined;
+    }
+    this.#input = input;
+    const now = input.context.currentTime;
+    const discontinuity =
+      input.playing &&
+      this.#lastTick?.playing === true &&
+      (this.#lastTick.seekRevision !== (input.seekRevision ?? 0) ||
+        Math.abs(
+          input.playheadUs -
+            (this.#lastTick.playheadUs + (now - this.#lastTick.contextTime) * 1_000_000),
+        ) > SEEK_DISCONTINUITY_TOLERANCE_US);
+    if (!input.playing || discontinuity) {
+      this.#stopAll();
+      this.#epoch += 1;
+    }
+    this.#lastTick = {
+      playheadUs: input.playheadUs,
+      contextTime: now,
+      playing: input.playing,
+      seekRevision: input.seekRevision ?? 0,
+    };
+    if (!input.playing) return;
+
+    const composition = input.timeline.compositions[input.timeline.rootCompositionId];
+    if (composition === undefined) return;
+    const activeIds = new Set<string>();
+    const hasSolo = Object.values(input.audio.clips).some((config) => config.solo);
+    const master = input.audio.buses.find((bus) => bus.id === 'master') ?? input.audio.buses[0];
+
+    for (const track of composition.tracks) {
+      if (timelineTrackFamily(track) !== 'audio' || track.enabled === false) continue;
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video' || !isSupportedClip(clip)) continue;
+        if (input.playheadUs < clip.startUs || input.playheadUs >= clip.startUs + clip.durationUs)
+          continue;
+        activeIds.add(clip.id);
+        const config = input.audio.clips[clip.id] ?? {
+          gain: 1,
+          pan: 0,
+          mute: false,
+          solo: false,
+        };
+        const assetId = config.sourceAssetId ?? clip.assetId;
+        const key = voiceKey(input.projectId, clip, assetId);
+        let active = this.#active.get(clip.id);
+        if (active !== undefined && active.key !== key) {
+          this.#stop(clip.id, active);
+          active = undefined;
+        }
+        if (active !== undefined) {
+          this.#setMix(active, config, track.muted === true, hasSolo, master);
+          continue;
+        }
+        if (
+          track.muted === true ||
+          config.mute ||
+          (hasSolo && !config.solo) ||
+          master?.mute === true ||
+          this.#active.size >= MAX_ACTIVE_VOICES ||
+          this.#pending.size >= MAX_CONCURRENT_DECODES
+        )
+          continue;
+        const pendingToken = `${this.#epoch}\0${key}`;
+        if (this.#failed.has(key) || this.#pending.get(clip.id) === pendingToken) continue;
+        if (this.#pending.get(clip.id) !== pendingToken) {
+          this.#pending.set(clip.id, pendingToken);
+          const epoch = this.#epoch;
+          void this.#prepareAndStart(clip, key, assetId, epoch);
+        }
+      }
+    }
+    for (const [clipId, active] of this.#active) {
+      if (!activeIds.has(clipId) || input.playheadUs >= active.endUs) this.#stop(clipId, active);
+    }
+  }
+
+  dispose(): void {
+    this.#stopAll();
+    this.#cache.clear();
+    this.#failed.clear();
+    this.#cacheBytes = 0;
+    this.#input = undefined;
+    this.#lastTick = undefined;
+    this.#epoch += 1;
+  }
+
+  async #prepareAndStart(
+    clip: VideoClip,
+    key: string,
+    assetId: string,
+    epoch: number,
+  ): Promise<void> {
+    const initial = this.#input;
+    if (initial === undefined) return;
+    const pendingToken = `${epoch}\0${key}`;
+    let unownedVoice: ActiveVoice | undefined;
+    try {
+      let cached = this.#cache.get(key);
+      if (cached === undefined) {
+        const decoded = await initial.decode(clip, assetId, initial.context.sampleRate);
+        if (decoded === undefined) {
+          this.#markFailed(key);
+          return;
+        }
+        const bytes = decoded.channels.reduce((sum, channel) => sum + channel.byteLength, 0);
+        if (bytes > MAX_BUFFER_CACHE_BYTES) {
+          this.#markFailed(key);
+          return;
+        }
+        const decodeContext = this.#input;
+        if (
+          decodeContext === undefined ||
+          decodeContext.projectId !== initial.projectId ||
+          decodeContext.context !== initial.context ||
+          epoch !== this.#epoch
+        )
+          return;
+        const buffer = decodeContext.context.createBuffer(
+          decoded.channels.length,
+          decoded.channels[0]?.length ?? 0,
+          decoded.sampleRate,
+        );
+        decoded.channels.forEach((channel, index) =>
+          buffer.copyToChannel(new Float32Array(channel), index),
+        );
+        cached = { buffer, bytes };
+        this.#cacheVoice(key, cached);
+      }
+      const current = this.#input;
+      if (
+        current === undefined ||
+        current.projectId !== initial.projectId ||
+        current.context !== initial.context ||
+        epoch !== this.#epoch ||
+        !current.playing
+      )
+        return;
+      const composition = current.timeline.compositions[current.timeline.rootCompositionId];
+      const currentTrack = composition?.tracks.find((candidate) =>
+        candidate.clips.some((candidateClip) => candidateClip.id === clip.id),
+      );
+      const currentClip = currentTrack?.clips.find((candidateClip) => candidateClip.id === clip.id);
+      if (
+        currentTrack === undefined ||
+        timelineTrackFamily(currentTrack) !== 'audio' ||
+        currentTrack.enabled === false ||
+        currentClip?.kind !== 'video' ||
+        !isSupportedClip(currentClip) ||
+        voiceKey(
+          current.projectId,
+          currentClip,
+          current.audio.clips[clip.id]?.sourceAssetId ?? currentClip.assetId,
+        ) !== key ||
+        current.playheadUs < currentClip.startUs ||
+        current.playheadUs >= currentClip.startUs + currentClip.durationUs
+      )
+        return;
+      const audioConfig = current.audio.clips[clip.id] ?? {
+        gain: 1,
+        pan: 0,
+        mute: false,
+        solo: false,
+      };
+      const currentHasSolo = Object.values(current.audio.clips).some((entry) => entry.solo);
+      const currentMaster =
+        current.audio.buses.find((bus) => bus.id === 'master') ?? current.audio.buses[0];
+      if (this.#active.size >= MAX_ACTIVE_VOICES) return;
+      const source = current.context.createBufferSource();
+      source.buffer = cached.buffer;
+      const gain = current.context.createGain();
+      const pan = current.context.createStereoPanner();
+      source.connect(gain).connect(pan).connect(current.context.destination);
+      if (current.analyser !== undefined) pan.connect(current.analyser);
+      this.#setMix(
+        (unownedVoice = {
+          key,
+          endUs: currentClip.startUs + currentClip.durationUs,
+          source,
+          gain,
+          pan,
+        }),
+        audioConfig,
+        currentTrack?.muted === true,
+        currentHasSolo,
+        currentMaster,
+      );
+      const offsetUs = current.playheadUs - currentClip.startUs;
+      source.start(current.context.currentTime + 0.01, offsetUs / 1_000_000);
+      const active = unownedVoice;
+      if (active === undefined) return;
+      this.#active.set(clip.id, active);
+      unownedVoice = undefined;
+      source.onended = () => {
+        if (this.#active.get(clip.id) === active) this.#stop(clip.id, active);
+      };
+    } catch {
+      // A non-decodable or unsupported source stays silent; monitor failures must not stop video.
+      this.#markFailed(key);
+      if (unownedVoice !== undefined) this.#disconnect(unownedVoice);
+    } finally {
+      if (this.#pending.get(clip.id) === pendingToken) this.#pending.delete(clip.id);
+      if (epoch === this.#epoch) {
+        const latest = this.#input;
+        if (
+          latest !== undefined &&
+          latest.playing &&
+          latest.playheadUs > clip.startUs &&
+          latest.playheadUs < clip.startUs + clip.durationUs &&
+          !this.#active.has(clip.id)
+        )
+          this.sync(latest);
+      }
+    }
+  }
+
+  #markFailed(key: string): void {
+    this.#failed.delete(key);
+    this.#failed.add(key);
+    while (this.#failed.size > MAX_FAILED_KEYS) {
+      const oldest = this.#failed.values().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.#failed.delete(oldest);
+    }
+  }
+
+  #setMix(
+    active: ActiveVoice,
+    config: AudioState['clips'][string],
+    trackMuted: boolean,
+    hasSolo: boolean,
+    master: AudioState['buses'][number] | undefined,
+  ): void {
+    const audible = !trackMuted && !config.mute && (!hasSolo || config.solo) && !master?.mute;
+    active.gain.gain.value = audible ? config.gain * (master?.gain ?? 1) : 0;
+    active.pan.pan.value = Math.max(-1, Math.min(1, config.pan + (master?.pan ?? 0)));
+  }
+
+  #cacheVoice(key: string, voice: CachedVoice): void {
+    if (voice.bytes > MAX_BUFFER_CACHE_BYTES) return;
+    while (this.#cacheBytes + voice.bytes > MAX_BUFFER_CACHE_BYTES) {
+      const oldestKey = this.#cache.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const oldest = this.#cache.get(oldestKey);
+      this.#cache.delete(oldestKey);
+      this.#cacheBytes -= oldest?.bytes ?? 0;
+    }
+    this.#cache.set(key, voice);
+    this.#cacheBytes += voice.bytes;
+  }
+
+  #stop(clipId: string, active: ActiveVoice): void {
+    this.#active.delete(clipId);
+    this.#disconnect(active);
+  }
+
+  #disconnect(active: ActiveVoice): void {
+    try {
+      active.source.stop();
+    } catch {
+      // The source may have naturally ended between the clock update and stop.
+    }
+    active.source.disconnect();
+    active.gain.disconnect();
+    active.pan.disconnect();
+  }
+
+  #stopAll(): void {
+    for (const [clipId, active] of this.#active) this.#stop(clipId, active);
+    this.#pending.clear();
+  }
+}

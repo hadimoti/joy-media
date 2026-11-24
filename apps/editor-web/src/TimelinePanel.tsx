@@ -2676,6 +2676,7 @@ export function TimelinePanel({
       },
       clip.kind !== 'video' ||
         timelineElementKindForClip(clip, elementKinds) !== 'video' ||
+        isCompoundView ||
         panelContext === undefined
         ? undefined
         : () => {
