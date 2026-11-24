@@ -128,10 +128,11 @@ export class ProjectHeadClient {
     readonly policyDigest: string;
     readonly operationDigest: string;
   }): Promise<ProjectHeadSaveResult> {
+    const projectId = input.projectId;
     let serializedRequest: string;
     try {
       if (
-        !isProjectHeadProjectId(input.projectId) ||
+        !isProjectHeadProjectId(projectId) ||
         (input.expectedRevision !== null && !isOpaqueString(input.expectedRevision, 256)) ||
         !isOpaqueString(input.policyDigest, 256) ||
         !isOpaqueString(input.operationDigest, 256)
@@ -148,21 +149,21 @@ export class ProjectHeadClient {
       };
       if (!isOpaqueString(request.requestKey, 256)) return Promise.resolve({ kind: 'local-error' });
       serializedRequest = JSON.stringify(request);
-      if (new TextEncoder().encode(serializedRequest).byteLength > MAX_PROJECT_HEAD_JSON_BYTES) {
+      if (!isStoredRequest(serializedRequest, projectId)) {
         return Promise.resolve({ kind: 'local-error' });
       }
     } catch {
       return Promise.resolve({ kind: 'local-error' });
     }
-    return this.#serialize(input.projectId, async () => {
+    return this.#serialize(projectId, async () => {
       try {
-        if (!(await this.options.store.stage(input.projectId, serializedRequest))) {
+        if (!(await this.options.store.stage(projectId, serializedRequest))) {
           return { kind: 'pending', reason: 'unresolved-request' };
         }
       } catch {
         return { kind: 'local-error' };
       }
-      return this.#send(input.projectId, serializedRequest);
+      return this.#send(projectId, serializedRequest);
     });
   }
 
@@ -256,10 +257,10 @@ export class IndexedDbPendingProjectHeadStore implements PendingProjectHeadStore
   async read(projectId: string): Promise<string | undefined> {
     const db = await this.#open();
     const tx = db.transaction('pending', 'readonly');
-    const completion = transactionDone(tx);
-    const result = (await requestResult(tx.objectStore('pending').get(projectId))) as
-      { readonly projectId: string; readonly serializedRequest: string } | undefined;
-    await completion;
+    const result = (await settleRequestAndTransaction(
+      requestResult(tx.objectStore('pending').get(projectId)),
+      transactionDone(tx),
+    )) as { readonly projectId: string; readonly serializedRequest: string } | undefined;
     if (result === undefined) return undefined;
     if (result.projectId !== projectId || typeof result.serializedRequest !== 'string') {
       throw new Error('IndexedDB pending request is malformed');
@@ -271,17 +272,10 @@ export class IndexedDbPendingProjectHeadStore implements PendingProjectHeadStore
     const db = await this.#open();
     const tx = db.transaction('pending', 'readwrite');
     const request = tx.objectStore('pending').add({ projectId, serializedRequest });
-    const completion = transactionDone(tx);
     try {
-      await requestResult(request);
-      await completion;
+      await settleRequestAndTransaction(requestResult(request), transactionDone(tx));
       return true;
     } catch (error) {
-      try {
-        tx.abort();
-      } catch {
-        /* the transaction may already be inactive */
-      }
       if (isConstraintError(error)) return false;
       throw error;
     }
@@ -292,19 +286,21 @@ export class IndexedDbPendingProjectHeadStore implements PendingProjectHeadStore
     const tx = db.transaction('pending', 'readwrite');
     const store = tx.objectStore('pending');
     const request = store.get(projectId);
-    const completion = transactionDone(tx);
-    const matches = await new Promise<boolean>((resolve, reject) => {
+    const decision = new Promise<boolean>((resolve, reject) => {
       request.onsuccess = () => {
-        const current = request.result as
-          { readonly projectId: string; readonly serializedRequest: string } | undefined;
-        const exactMatch = current?.serializedRequest === expectedSerializedRequest;
-        if (exactMatch) store.delete(projectId);
-        resolve(exactMatch);
+        try {
+          const current = request.result as
+            { readonly projectId: string; readonly serializedRequest: string } | undefined;
+          const exactMatch = current?.serializedRequest === expectedSerializedRequest;
+          if (exactMatch) store.delete(projectId);
+          resolve(exactMatch);
+        } catch (error) {
+          reject(error);
+        }
       };
       request.onerror = () => reject(request.error ?? new Error('IndexedDB read failed'));
     });
-    await completion;
-    return matches;
+    return settleRequestAndTransaction(decision, transactionDone(tx));
   }
 
   async close(): Promise<void> {
@@ -348,6 +344,7 @@ function validateWriteResponse(
 
 function isStoredRequest(value: string, projectId: string): boolean {
   try {
+    if (new TextEncoder().encode(value).byteLength > MAX_PROJECT_HEAD_JSON_BYTES) return false;
     const request = JSON.parse(value) as unknown;
     return (
       isRecord(request) &&
@@ -463,6 +460,16 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
   });
+}
+
+async function settleRequestAndTransaction<T>(
+  request: Promise<T>,
+  transaction: Promise<void>,
+): Promise<T> {
+  const [requestOutcome, transactionOutcome] = await Promise.allSettled([request, transaction]);
+  if (requestOutcome.status === 'rejected') throw requestOutcome.reason;
+  if (transactionOutcome.status === 'rejected') throw transactionOutcome.reason;
+  return requestOutcome.value;
 }
 
 function transactionDone(transaction: IDBTransaction): Promise<void> {

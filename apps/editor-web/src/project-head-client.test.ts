@@ -162,6 +162,113 @@ describe('ProjectHeadClient', () => {
     expect(order).toEqual(['First', 'Second']);
   });
 
+  it('keeps the original project scope when a queued caller mutates its input', async () => {
+    const store = memoryStore();
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) => {
+        if (request.bundle.visual.title === 'First') {
+          return saved(request as unknown as Record<string, unknown>, 'head-1');
+        }
+        throw new Error('lost acknowledgement');
+      }),
+      createRequestKey: (() => {
+        let id = 0;
+        return () => `queued-${++id}`;
+      })(),
+    });
+    const first = client.save({
+      projectId: 'catalog-queue',
+      expectedRevision: null,
+      bundle: bundle('First'),
+      policyDigest: 'p',
+      operationDigest: 'o',
+    });
+    const mutableInput = {
+      projectId: 'catalog-queue',
+      expectedRevision: 'head-1',
+      bundle: bundle('Second'),
+      policyDigest: 'p',
+      operationDigest: 'o',
+    };
+    const second = client.save(mutableInput);
+    mutableInput.projectId = 'catalog-other';
+    await expect(first).resolves.toMatchObject({ kind: 'saved' });
+    await expect(second).resolves.toMatchObject({ kind: 'pending', reason: 'transport' });
+    expect(store.values.has('catalog-queue')).toBe(true);
+    expect(store.values.has('catalog-other')).toBe(false);
+    expect(JSON.parse(store.values.get('catalog-queue')!).projectId).toBe('catalog-queue');
+  });
+
+  it('rejects invalid or oversized normalized requests before occupying the durable slot', async () => {
+    let staged = 0;
+    let sent = 0;
+    const innerStore = memoryStore();
+    const store: PendingProjectHeadStore = {
+      read: innerStore.read,
+      async stage(projectId, bytes) {
+        staged += 1;
+        return innerStore.stage(projectId, bytes);
+      },
+      remove: innerStore.remove,
+    };
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        sent += 1;
+        return {};
+      }),
+      createRequestKey: () => 'request-validation',
+    });
+    const invalid = {
+      ...bundle('Invalid'),
+      timeline: { ...emptySpikeProject(), schemaVersion: 999 },
+    } as unknown as ProjectDocumentBundle;
+    await expect(
+      client.save({
+        projectId: 'catalog-invalid',
+        expectedRevision: null,
+        bundle: invalid,
+        policyDigest: 'p',
+        operationDigest: 'o',
+      }),
+    ).resolves.toEqual({ kind: 'local-error' });
+    expect(innerStore.values.has('catalog-invalid')).toBe(false);
+
+    const oversized = {
+      ...bundle('x'.repeat(33 * 1024 * 1024)),
+    } as ProjectDocumentBundle;
+    await expect(
+      client.save({
+        projectId: 'catalog-large',
+        expectedRevision: null,
+        bundle: oversized,
+        policyDigest: 'p',
+        operationDigest: 'o',
+      }),
+    ).resolves.toEqual({ kind: 'local-error' });
+    expect(staged).toBe(0);
+    expect(sent).toBe(0);
+
+    innerStore.values.set(
+      'catalog-resume',
+      JSON.stringify({
+        version: 1,
+        projectId: 'catalog-resume',
+        requestKey: 'large-pending',
+        expectedRevision: null,
+        policyDigest: 'p',
+        operationDigest: 'o',
+        bundle: oversized,
+      }),
+    );
+    await expect(client.resumePending('catalog-resume')).resolves.toEqual({
+      kind: 'pending',
+      reason: 'invalid-response',
+    });
+    expect(sent).toBe(0);
+  });
+
   it('does not call the host when durable staging fails', async () => {
     let sends = 0;
     const store: PendingProjectHeadStore = {
