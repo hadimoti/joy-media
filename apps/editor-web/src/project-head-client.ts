@@ -58,7 +58,14 @@ export type ProjectHeadSaveResult =
       readonly reason: 'transport' | 'invalid-response' | 'unresolved-request' | 'local-error';
     }
   | { readonly kind: 'local-error' }
-  | { readonly kind: 'nothing-pending' };
+  | { readonly kind: 'nothing-pending' }
+  | { readonly kind: 'cancelled' };
+
+export interface ProjectHeadDetailedOutcome {
+  /** Present only when a valid normalized request was constructed or recovered. */
+  readonly request?: ProjectHeadWriteRequest;
+  readonly result: ProjectHeadSaveResult;
+}
 
 export interface ProjectHeadClientOptions {
   readonly transport: ProjectHeadTransport;
@@ -108,7 +115,7 @@ export class ProjectHeadClient {
     if (
       response.kind !== 'found' ||
       !isOpaqueString(response.revision, 256) ||
-      !isProjectDocumentBundle(response.bundle)
+      !isProjectHeadBundle(response.bundle)
     ) {
       return { kind: 'error', reason: 'invalid-response' };
     }
@@ -128,6 +135,19 @@ export class ProjectHeadClient {
     readonly policyDigest: string;
     readonly operationDigest: string;
   }): Promise<ProjectHeadSaveResult> {
+    return this.saveDetailed(input).then((outcome) => outcome.result);
+  }
+
+  saveDetailed(
+    input: {
+      readonly projectId: string;
+      readonly expectedRevision: string | null;
+      readonly bundle: ProjectDocumentBundle;
+      readonly policyDigest: string;
+      readonly operationDigest: string;
+    },
+    shouldDispatch: () => boolean = () => true,
+  ): Promise<ProjectHeadDetailedOutcome> {
     const projectId = input.projectId;
     let serializedRequest: string;
     try {
@@ -137,51 +157,82 @@ export class ProjectHeadClient {
         !isOpaqueString(input.policyDigest, 256) ||
         !isOpaqueString(input.operationDigest, 256)
       )
-        return Promise.resolve({ kind: 'local-error' });
+        return Promise.resolve({ result: { kind: 'local-error' } });
       const request: ProjectHeadWriteRequest = {
         version: 1,
-        projectId: input.projectId,
+        projectId,
         requestKey: this.#createRequestKey(),
         expectedRevision: input.expectedRevision,
         policyDigest: input.policyDigest,
         operationDigest: input.operationDigest,
         bundle: input.bundle,
       };
-      if (!isOpaqueString(request.requestKey, 256)) return Promise.resolve({ kind: 'local-error' });
+      if (!isOpaqueString(request.requestKey, 256)) {
+        return Promise.resolve({ result: { kind: 'local-error' } });
+      }
       serializedRequest = JSON.stringify(request);
       if (!isStoredRequest(serializedRequest, projectId)) {
-        return Promise.resolve({ kind: 'local-error' });
+        return Promise.resolve({ result: { kind: 'local-error' } });
       }
     } catch {
-      return Promise.resolve({ kind: 'local-error' });
+      return Promise.resolve({ result: { kind: 'local-error' } });
     }
+    const frozenRequest = JSON.parse(serializedRequest) as ProjectHeadWriteRequest;
     return this.#serialize(projectId, async () => {
       try {
         if (!(await this.options.store.stage(projectId, serializedRequest))) {
-          return { kind: 'pending', reason: 'unresolved-request' };
+          return {
+            request: frozenRequest,
+            result: { kind: 'pending', reason: 'unresolved-request' },
+          };
         }
       } catch {
-        return { kind: 'local-error' };
+        return { request: frozenRequest, result: { kind: 'local-error' } };
       }
-      return this.#send(projectId, serializedRequest);
+      if (!this.#canContinue(shouldDispatch)) {
+        return { request: frozenRequest, result: { kind: 'cancelled' } };
+      }
+      return {
+        request: frozenRequest,
+        result: await this.#send(projectId, serializedRequest),
+      };
     });
   }
 
   /** Resends the durable bytes exactly; it never reads/rebases against a newer head. */
   resumePending(projectId: string): Promise<ProjectHeadSaveResult> {
-    if (!isProjectHeadProjectId(projectId)) return Promise.resolve({ kind: 'local-error' });
+    return this.resumePendingWithRequest(projectId).then((outcome) => outcome.result);
+  }
+
+  resumePendingWithRequest(
+    projectId: string,
+    shouldDispatch: () => boolean = () => true,
+  ): Promise<ProjectHeadDetailedOutcome> {
+    if (!isProjectHeadProjectId(projectId)) {
+      return Promise.resolve({ result: { kind: 'local-error' } });
+    }
     return this.#serialize(projectId, async () => {
       let bytes: string | undefined;
       try {
         bytes = await this.options.store.read(projectId);
       } catch {
-        return { kind: 'local-error' };
+        return { result: { kind: 'local-error' } };
       }
-      if (bytes === undefined) return { kind: 'nothing-pending' };
+      if (bytes === undefined) return { result: { kind: 'nothing-pending' } };
       if (!isStoredRequest(bytes, projectId))
-        return { kind: 'pending', reason: 'invalid-response' };
-      return this.#send(projectId, bytes);
+        return { result: { kind: 'pending', reason: 'invalid-response' } };
+      const request = JSON.parse(bytes) as ProjectHeadWriteRequest;
+      if (!this.#canContinue(shouldDispatch)) return { request, result: { kind: 'cancelled' } };
+      return { request, result: await this.#send(projectId, bytes) };
     });
+  }
+
+  #canContinue(check: () => boolean): boolean {
+    try {
+      return check();
+    } catch {
+      return false;
+    }
   }
 
   #send(projectId: string, serializedRequest: string): Promise<ProjectHeadSaveResult> {
@@ -354,14 +405,14 @@ function isStoredRequest(value: string, projectId: string): boolean {
       isRevision(request.expectedRevision) &&
       isOpaqueString(request.policyDigest, 256) &&
       isOpaqueString(request.operationDigest, 256) &&
-      isProjectDocumentBundle(request.bundle)
+      isProjectHeadBundle(request.bundle)
     );
   } catch {
     return false;
   }
 }
 
-function isProjectDocumentBundle(value: unknown): value is ProjectDocumentBundle {
+export function isProjectHeadBundle(value: unknown): value is ProjectDocumentBundle {
   try {
     if (!isRecord(value)) return false;
     const timeline = value.timeline;

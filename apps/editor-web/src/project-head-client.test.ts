@@ -116,6 +116,71 @@ describe('ProjectHeadClient', () => {
     ).resolves.toMatchObject({ kind: 'saved', receipt: { resultingRevision: 'head-3' } });
   });
 
+  it('returns frozen request metadata alongside the receipt for saves and pending replay', async () => {
+    const store = memoryStore();
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        throw new Error('lost ack');
+      }),
+      createRequestKey: () => 'metadata-request',
+    });
+    const first = await client.saveDetailed({
+      projectId: 'catalog-metadata',
+      expectedRevision: null,
+      bundle: bundle('Frozen'),
+      policyDigest: 'p',
+      operationDigest: 'o',
+    });
+    expect(first.request).toMatchObject({
+      projectId: 'catalog-metadata',
+      requestKey: 'metadata-request',
+      expectedRevision: null,
+      bundle: { visual: { title: 'Frozen' } },
+    });
+    expect(first.result.kind).toBe('pending');
+
+    const restarted = new ProjectHeadClient({
+      store,
+      transport: transport(async (request) =>
+        saved(request as unknown as Record<string, unknown>, 'head-1'),
+      ),
+    });
+    const replay = await restarted.resumePendingWithRequest('catalog-metadata');
+    expect(replay.request).toEqual(first.request);
+    expect(replay.result).toMatchObject({
+      kind: 'saved',
+      receipt: { resultingRevision: 'head-1' },
+    });
+  });
+
+  it('checks writer validity at the actual dispatch boundary after durable staging', async () => {
+    const store = memoryStore();
+    let sent = 0;
+    const client = new ProjectHeadClient({
+      store,
+      transport: transport(async () => {
+        sent += 1;
+        return {};
+      }),
+      createRequestKey: () => 'writer-gated',
+    });
+    const outcome = await client.saveDetailed(
+      {
+        projectId: 'catalog-gated',
+        expectedRevision: null,
+        bundle: bundle('Frozen'),
+        policyDigest: 'p',
+        operationDigest: 'o',
+      },
+      () => false,
+    );
+    expect(outcome.result).toEqual({ kind: 'cancelled' });
+    expect(outcome.request?.projectId).toBe('catalog-gated');
+    expect(store.values.has('catalog-gated')).toBe(true);
+    expect(sent).toBe(0);
+  });
+
   it('queues writes per project in call order and freezes each bundle before awaiting', async () => {
     const store = memoryStore();
     const order: string[] = [];
