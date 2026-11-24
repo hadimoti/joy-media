@@ -1,5 +1,13 @@
 /** Desktop-only filesystem persistence entry point. */
 
+export {
+  acquireAssetCatalogLock,
+  createAssetCatalogLockToken,
+  ASSET_CATALOG_LOCK_POLL_MS,
+  ASSET_CATALOG_LOCK_WAIT_MS,
+  ASSET_CATALOG_STALE_LOCK_MS,
+} from './asset-catalog-lock.js';
+export type { AcquireAssetCatalogLockOptions } from './asset-catalog-lock.js';
 export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
 export {

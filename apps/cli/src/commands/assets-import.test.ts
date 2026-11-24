@@ -521,4 +521,44 @@ describe('assets import', () => {
       saved.close();
     }
   });
+
+  it('reclaims a stale lock whose versioned owner process is confirmed dead', async () => {
+    const fixture = createProfile();
+    const sourcePath = join(fixture.profile, 'Theme.wav');
+    const bytes = pcmWav();
+    writeFileSync(sourcePath, bytes);
+    mkdirSync(fixture.libraryPath, { recursive: true });
+    const lockPath = join(fixture.libraryPath, 'catalog.json.lock');
+    const deadPid = 987_654_321;
+    writeFileSync(
+      lockPath,
+      `joy-media-catalog-lock-v1:${deadPid}:4e1d2ea0-83f6-48d9-94b1-b80f68cdb422`,
+    );
+    const staleTime = new Date(Date.now() - 61_000);
+    await utimes(lockPath, staleTime, staleTime);
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === deadPid && signal === 0)
+        throw Object.assign(new Error('no such process'), { code: 'ESRCH' });
+      return true;
+    });
+    const output = captureOutput();
+
+    expect(
+      await runCli([
+        'assets',
+        'import',
+        sourcePath,
+        '--project',
+        fixture.projectId,
+        '--sqlite-path',
+        fixture.databasePath,
+        '--json',
+      ]),
+    ).toBe(0);
+    expect(killSpy).toHaveBeenCalledWith(deadPid, 0);
+    expect(parseLastJson(output)).toMatchObject({ kind: 'asset-imported' });
+    expect(existsSync(lockPath)).toBe(false);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    expect(readFileSync(join(fixture.libraryPath, 'audio', `joylib-${sha256}`))).toEqual(bytes);
+  });
 });

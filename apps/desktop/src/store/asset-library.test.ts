@@ -8,6 +8,7 @@ import {
   readdir,
   rm,
   stat,
+  unlink,
   utimes,
   writeFile,
 } from 'node:fs/promises';
@@ -676,6 +677,41 @@ describe('createAssetLibrary', () => {
     expect(await library.addAsset(asset.id)).toEqual({ ok: true });
     expect(await exists(lockPath)).toBe(false);
     expect(await stat(path.join(directory, 'catalog.json'))).toBeDefined();
+  });
+
+  it('waits for a stale-aged live owner and merges its completed catalog update', async () => {
+    const root = await temporaryDirectory();
+    const directory = path.join(root, 'library');
+    const asset = await writeOriginal(root, registration());
+    await mkdir(directory, { recursive: true });
+    const lockPath = path.join(directory, 'catalog.json.lock');
+    const catalogPath = path.join(directory, 'catalog.json');
+    const ownerToken =
+      `joy-media-catalog-lock-v1:${process.pid}:` + '4e1d2ea0-83f6-48d9-94b1-b80f68cdb422';
+    await writeFile(lockPath, ownerToken);
+    const staleTime = new Date(Date.now() - 61_000);
+    await utimes(lockPath, staleTime, staleTime);
+    const library = createAssetLibrary({
+      directory: () => directory,
+      registrations: { get: () => asset },
+      lockWaitMs: 1_000,
+    });
+
+    const addResult = library.addAsset(asset.id);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 30));
+    expect(await readFile(lockPath, 'utf8')).toBe(ownerToken);
+
+    const ownerEntry = { id: 'owner-completed-write', kind: 'audio' };
+    await writeFile(catalogPath, JSON.stringify({ version: 1, assets: [ownerEntry] }));
+    await unlink(lockPath);
+    expect(await addResult).toEqual({ ok: true });
+    const catalog = JSON.parse(await readFile(catalogPath, 'utf8')) as {
+      readonly assets: readonly { readonly id: string }[];
+    };
+    expect(catalog.assets.map((entry) => entry.id)).toEqual([
+      ownerEntry.id,
+      `joylib-${asset.sha256}`,
+    ]);
   });
 
   it('preserves a different owner token if the lock changes during the add', async () => {

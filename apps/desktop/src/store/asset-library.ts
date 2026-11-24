@@ -3,6 +3,11 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import {
+  ASSET_CATALOG_LOCK_WAIT_MS,
+  acquireAssetCatalogLock,
+  createAssetCatalogLockToken,
+} from '@joy-media/project-persistence/desktop';
 import type { LocalAsset } from './local-assets.js';
 
 export interface AssetLibraryPort {
@@ -50,8 +55,6 @@ interface LibraryEntry {
 const BUSY_MESSAGE = 'The asset library is busy. Try the import again.';
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const LIBRARY_ENTRY_ID_PATTERN = /^joylib-[a-f0-9]{64}$/;
-const STALE_LOCK_MS = 60_000;
-const LOCK_POLL_MS = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -89,7 +92,7 @@ async function updateCatalogAssets(
   const catalogPath = path.join(directory, 'catalog.json');
   const backupPath = `${catalogPath}.joy-media-backup`;
   const lockPath = `${catalogPath}.lock`;
-  const ownerToken = randomUUID();
+  const ownerToken = createAssetCatalogLockToken();
   let locked = false;
   let temporaryPath: string | undefined;
   let catalogWritten = false;
@@ -195,57 +198,17 @@ async function acquireLock(
   onAcquired: () => void,
   writeOwnerToken: (handle: FileHandle, token: string) => Promise<void>,
 ): Promise<boolean> {
-  const startedAt = Date.now();
-  while (true) {
-    let handle;
-    try {
-      handle = await open(lockPath, 'wx');
-    } catch (error) {
-      if (!isAlreadyExists(error)) throw error;
-      try {
-        const lockContent = await readFile(lockPath);
-        const lockStat = await stat(lockPath);
-        if (Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-          const currentContent = await readFile(lockPath);
-          const currentStat = await stat(lockPath);
-          if (currentStat.mtimeMs === lockStat.mtimeMs && currentContent.equals(lockContent)) {
-            // Rechecking narrows the race; atomic stale-lock reclamation is out of scope.
-            await unlink(lockPath);
-          }
-          continue;
-        }
-      } catch (statError) {
-        if (
-          typeof statError === 'object' &&
-          statError !== null &&
-          'code' in statError &&
-          statError.code === 'ENOENT'
-        ) {
-          continue;
-        }
-        throw statError;
-      }
-      if (Date.now() - startedAt >= lockWaitMs) return false;
-      await new Promise((resolve) =>
-        setTimeout(
-          resolve,
-          Math.min(LOCK_POLL_MS, Math.max(1, lockWaitMs - (Date.now() - startedAt))),
-        ),
-      );
-      continue;
-    }
-    onAcquired();
-    try {
-      await writeOwnerToken(handle, ownerToken);
-    } finally {
-      await handle.close();
-    }
-    return true;
-  }
+  return acquireAssetCatalogLock({
+    lockPath,
+    lockWaitMs,
+    ownerToken,
+    onAcquired,
+    writeOwnerToken,
+  });
 }
 
 export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPort {
-  const lockWaitMs = options.lockWaitMs ?? 10_000;
+  const lockWaitMs = options.lockWaitMs ?? ASSET_CATALOG_LOCK_WAIT_MS;
   return {
     async addAsset(assetId) {
       let locked = false;
@@ -280,7 +243,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
         const catalogPath = path.join(directory, 'catalog.json');
         const backupPath = `${catalogPath}.joy-media-backup`;
         lockPath = `${catalogPath}.lock`;
-        ownerToken = randomUUID();
+        ownerToken = createAssetCatalogLockToken();
         await mkdir(directory, { recursive: true });
         await mkdir(path.dirname(target), { recursive: true });
         // The media is staged before the lock so a slow copy cannot hold it, but a
@@ -479,7 +442,7 @@ export function createAssetLibrary(options: AssetLibraryOptions): AssetLibraryPo
       const directory = options.directory();
       const catalogPath = path.join(directory, 'catalog.json');
       const lockPath = `${catalogPath}.lock`;
-      const ownerToken = randomUUID();
+      const ownerToken = createAssetCatalogLockToken();
       let locked = false;
       let temporaryPath: string | undefined;
       let removed = false;

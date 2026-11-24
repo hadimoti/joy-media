@@ -16,6 +16,9 @@ import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
+  ASSET_CATALOG_LOCK_WAIT_MS,
+  acquireAssetCatalogLock,
+  createAssetCatalogLockToken,
   readSavedProjectHead,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
@@ -35,9 +38,6 @@ import {
 const MAX_IMPORT_BYTES = 5 * 1024 * 1024 * 1024;
 const MAX_WAVE_HEADER_BYTES = 1024 * 1024;
 const STREAM_CHUNK_BYTES = 1024 * 1024;
-const DESKTOP_CATALOG_LOCK_WAIT_MS = 10_000;
-const DESKTOP_CATALOG_LOCK_POLL_MS = 100;
-const DESKTOP_CATALOG_STALE_LOCK_MS = 60_000;
 const IMPORT_POLICY = 'joy-media-cli-native-asset-import-v1';
 
 interface PcmWaveDescriptor {
@@ -71,51 +71,6 @@ interface AssetCatalogEntry {
 
 function isErrno(error: unknown, code: string): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
-}
-
-async function acquireDesktopCatalogLock(
-  lockPath: string,
-  ownerToken: string,
-  onAcquired: () => void,
-): Promise<boolean> {
-  const startedAt = Date.now();
-  while (true) {
-    try {
-      const handle = await open(lockPath, 'wx');
-      onAcquired();
-      try {
-        await handle.writeFile(ownerToken);
-      } finally {
-        await handle.close();
-      }
-      return true;
-    } catch (error) {
-      if (!isErrno(error, 'EEXIST')) throw error;
-      try {
-        const lockContent = await readFile(lockPath);
-        const lockStat = await stat(lockPath);
-        if (Date.now() - lockStat.mtimeMs > DESKTOP_CATALOG_STALE_LOCK_MS) {
-          const currentContent = await readFile(lockPath);
-          const currentStat = await stat(lockPath);
-          if (
-            currentStat.mtimeMs === lockStat.mtimeMs &&
-            currentContent.equals(lockContent)
-          ) {
-            // Match Desktop's conservative recheck before reclaiming an aged lock.
-            await unlink(lockPath);
-          }
-          continue;
-        }
-      } catch (statError) {
-        if (isErrno(statError, 'ENOENT')) continue;
-        throw statError;
-      }
-      if (Date.now() - startedAt >= DESKTOP_CATALOG_LOCK_WAIT_MS) return false;
-      await new Promise((resolvePromise) =>
-        setTimeout(resolvePromise, DESKTOP_CATALOG_LOCK_POLL_MS),
-      );
-    }
-  }
 }
 
 function failure(code: string, message: string): CommandFailure {
@@ -507,13 +462,19 @@ async function addToDesktopAssetLibrary(
   await mkdir(libraryDirectory, { recursive: true });
   const catalogPath = join(libraryDirectory, 'catalog.json');
   const lockPath = `${catalogPath}.lock`;
-  const ownerToken = randomUUID();
+  const ownerToken = createAssetCatalogLockToken();
   let lockAcquired = false;
   let temporaryPath: string | undefined;
   let assetTemporaryPath: string | undefined;
   try {
-    const acquired = await acquireDesktopCatalogLock(lockPath, ownerToken, () => {
-      lockAcquired = true;
+    const acquired = await acquireAssetCatalogLock({
+      lockPath,
+      lockWaitMs: ASSET_CATALOG_LOCK_WAIT_MS,
+      ownerToken,
+      onAcquired: () => {
+        lockAcquired = true;
+      },
+      writeOwnerToken: (handle, token) => handle.writeFile(token),
     });
     if (!acquired)
       throw failure('ASSET_LIBRARY_BUSY', 'The Desktop asset library is busy; retry the import.');
