@@ -250,6 +250,17 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       const sessionPicker = () => page.getByLabel('Project session');
       const composer = () => page.getByLabel('Message Joy Code');
       await expect.poll(async () => (await readStore())?.status).toBe('ready');
+      const newSession = page.getByRole('button', { name: 'New session', exact: true });
+      await expect
+        .poll(async () => {
+          const [picker, button] = await Promise.all([
+            sessionPicker().boundingBox(),
+            newSession.boundingBox(),
+          ]);
+          if (picker === null || button === null) return Number.POSITIVE_INFINITY;
+          return Math.abs(picker.y + picker.height / 2 - (button.y + button.height / 2));
+        })
+        .toBeLessThanOrEqual(1);
       const firstSession = await sessionPicker().inputValue();
       await composer().fill('First session draft.');
       await expect
@@ -259,7 +270,7 @@ test.describe('packaged Desktop JOY Code native approval', () => {
         )
         .toBe('First session draft.');
 
-      await page.getByRole('button', { name: 'New session', exact: true }).click();
+      await newSession.click();
       await expect(sessionPicker()).not.toHaveValue(firstSession);
       const secondSession = await sessionPicker().inputValue();
       const sessions = page.getByRole('group', { name: 'Joy Code sessions' });
