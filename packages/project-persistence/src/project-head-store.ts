@@ -369,6 +369,14 @@ export class SqliteProjectHeadStore {
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
         deleteJoyCodeSessionProjectRowsInTransaction(this.db, projectId);
+        const renderJobs = this.db
+          .prepare(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'local_render_jobs'",
+          )
+          .get();
+        if (renderJobs !== undefined) {
+          this.db.prepare('DELETE FROM local_render_jobs WHERE project_id = ?').run(projectId);
+        }
         this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
       }
       this.db.exec('COMMIT');

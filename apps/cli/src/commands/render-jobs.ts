@@ -31,6 +31,7 @@ interface JobRow {
   readonly preset: string;
   readonly output: string;
   readonly state: State;
+  readonly publication_claimed?: number;
   readonly created_at: number;
   readonly updated_at: number;
   readonly result_json: string | null;
@@ -38,20 +39,33 @@ interface JobRow {
 }
 
 function ensureJobsTable(db: DatabaseSync): void {
-  db.exec(`CREATE TABLE IF NOT EXISTS local_render_jobs (
-    id TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    request_key TEXT NOT NULL,
-    revision TEXT NOT NULL,
-    preset TEXT NOT NULL,
-    output TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('queued','running','cancelling','succeeded','failed','cancelled')),
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL,
-    result_json TEXT,
-    error_code TEXT,
-    UNIQUE(project_id, request_key)
-  )`);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`CREATE TABLE IF NOT EXISTS local_render_jobs (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      request_key TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      preset TEXT NOT NULL,
+      output TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('queued','running','cancelling','succeeded','failed','cancelled')),
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      result_json TEXT,
+      error_code TEXT,
+      publication_claimed INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(project_id, request_key)
+    )`);
+    const columns = db.prepare('PRAGMA table_info(local_render_jobs)').all();
+    if (!columns.some((column) => column['name'] === 'publication_claimed'))
+      db.exec(
+        'ALTER TABLE local_render_jobs ADD COLUMN publication_claimed INTEGER NOT NULL DEFAULT 0',
+      );
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 function hasJobsTable(db: DatabaseSync): boolean {
@@ -78,7 +92,11 @@ function snapshot(row: JobRow) {
     jobId: row.id,
     projectId: row.project_id,
     baseRevision: row.revision,
-    state: interrupted ? ('interrupted' as const) : row.state,
+    state: interrupted
+      ? ('interrupted' as const)
+      : row.state === 'running' && row.publication_claimed === 1
+        ? ('publishing' as const)
+        : row.state,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
     output: row.output,
@@ -163,12 +181,17 @@ export async function handleRenderJobCommand(args: string[], flags: CliFlags): P
       return 0;
     }
     const job = requireExistingJob(db, projectId, id!);
-    if (action === '_run') return await runWorker(db, database, job, flags);
+    if (action === '_run') {
+      ensureJobsTable(db);
+      return await runWorker(db, database, job, flags);
+    }
     if (action === 'cancel') {
+      ensureJobsTable(db);
       db.prepare(
         `
         UPDATE local_render_jobs SET state = CASE state WHEN 'queued' THEN 'cancelled' ELSE 'cancelling' END,
           updated_at = ? WHERE id = ? AND project_id = ? AND state IN ('queued','running')
+          AND publication_claimed = 0
       `,
       ).run(Date.now(), job.id, job.project_id);
     }
@@ -178,7 +201,7 @@ export async function handleRenderJobCommand(args: string[], flags: CliFlags): P
         flags.machine?.signal.throwIfAborted();
         const current = requireExistingJob(db, projectId, job.id);
         const display = snapshot(current);
-        if (!['queued', 'running', 'cancelling'].includes(display.state)) {
+        if (!['queued', 'running', 'cancelling', 'publishing'].includes(display.state)) {
           emitJob(current, flags.json);
           return 0;
         }
@@ -251,15 +274,14 @@ async function enqueueRender(
     db.prepare(
       `
       INSERT INTO local_render_jobs(id, project_id, request_key, revision, preset, output, state, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?) ON CONFLICT(project_id, request_key) DO NOTHING
+      SELECT ?, ?, ?, ?, ?, ?, 'queued', ?, ?
+      WHERE EXISTS (SELECT 1 FROM project_heads WHERE project_id = ?)
+      ON CONFLICT(project_id, request_key) DO NOTHING
     `,
-    ).run(id, projectId, key, head.revision, preset, output, now, now);
+    ).run(id, projectId, key, head.revision, preset, output, now, now, projectId);
     row = selectByKey();
     if (row === undefined)
-      throw new CommandFailure(
-        'JOB_START_FAILED',
-        'The queued local render could not be read back.',
-      );
+      throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
   }
   if (
     row.output !== output ||
@@ -332,6 +354,25 @@ async function runWorker(
       controller.abort();
     }
   };
+  const claimPublication = () => {
+    try {
+      const claim = db
+        .prepare(
+          `
+        UPDATE local_render_jobs SET publication_claimed = 1, updated_at = ?
+        WHERE id = ? AND project_id = ? AND state = 'running' AND publication_claimed = 0
+          AND EXISTS (SELECT 1 FROM project_heads WHERE project_id = ?)
+      `,
+        )
+        .run(Date.now(), job.id, job.project_id, job.project_id);
+      if (claim.changes === 1) return true;
+      requestedCancel = readJob(db, job.project_id, job.id)?.state === 'cancelling';
+      controlFailure = !requestedCancel;
+    } catch {
+      controlFailure = true;
+    }
+    return false;
+  };
   const timer = setInterval(check, HEARTBEAT_MS);
   let result: unknown;
   let code = 1;
@@ -353,7 +394,7 @@ async function runWorker(
           preset: job.preset,
           expectedRevision: job.revision,
           idempotencyKey: 'job-' + job.id,
-          machine: { signal: controller.signal },
+          machine: { signal: controller.signal, claimPublication },
           json: true,
           replace: false,
           allowMissing: false,
@@ -380,7 +421,11 @@ async function runWorker(
       : 'ENCODE_FAILED';
   db.prepare(
     `
-    UPDATE local_render_jobs SET state = ?, result_json = ?, error_code = ?, updated_at = ?
+    UPDATE local_render_jobs SET
+      state = CASE WHEN state = 'cancelling' THEN 'cancelled' ELSE ? END,
+      result_json = ?,
+      error_code = CASE WHEN state = 'cancelling' THEN NULL ELSE ? END,
+      updated_at = ?
     WHERE id = ? AND state IN ('running', 'cancelling')
   `,
   ).run(

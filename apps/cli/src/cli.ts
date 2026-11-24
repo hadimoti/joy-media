@@ -45,7 +45,11 @@ import { handleRenderEncodeCommand } from './commands/render-encode.js';
 import { handleStudioCommand } from './commands/studio.js';
 
 export interface CliFlags {
-  machine?: { readonly editPlan?: unknown; readonly signal: AbortSignal };
+  machine?: {
+    readonly editPlan?: unknown;
+    readonly signal: AbortSignal;
+    readonly claimPublication?: () => boolean;
+  };
   expectedRevision?: string | undefined;
   dryRun?: boolean | undefined;
   replace?: boolean | undefined;

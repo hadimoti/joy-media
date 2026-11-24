@@ -90,6 +90,15 @@ export async function handleRenderEncodeCommand(args: string[], flags: CliFlags)
 async function encodeCommand(args: string[], flags: CliFlags) {
   const signal = flags.machine?.signal;
   signal?.throwIfAborted();
+  const claimPublication = () => {
+    signal?.throwIfAborted();
+    if (flags.machine?.claimPublication?.() === false)
+      throw new RenderEncodeError(
+        'cancelled',
+        'The render ended before publication was authorized.',
+        130,
+      );
+  };
   const projectId = flags.project;
   const userOutput = flags.output;
   const preset = (flags.preset ?? 'mp4').toLowerCase();
@@ -150,6 +159,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
           'This render key already names a different request.',
         );
       const intactStaging = await isStagingDirectory(prior.stagingDirectory, parentPath);
+      let restore: string | undefined;
       if (!(await artifactMatches(output, prior.result))) {
         const staged = join(prior.stagingDirectory, 'encoded.mp4');
         if (!intactStaging || !(await artifactMatches(staged, prior.result))) {
@@ -164,9 +174,10 @@ async function encodeCommand(args: string[], flags: CliFlags) {
                 'The existing output does not match this render key.',
               );
         }
-        signal?.throwIfAborted();
-        await publish(staged, output, prior.originalDestination);
+        restore = staged;
       }
+      claimPublication();
+      if (restore !== undefined) await publish(restore, output, prior.originalDestination);
       if (intactStaging)
         await rm(prior.stagingDirectory, { recursive: true, force: true }).catch(() => undefined);
       return { ...prior.result, output, mediaProduced: true as const };
@@ -227,7 +238,7 @@ async function encodeCommand(args: string[], flags: CliFlags) {
         'The encoded bytes did not match the verified result.',
       );
     }
-    signal?.throwIfAborted();
+    claimPublication();
     if (receiptPath !== undefined) {
       await mkdir(receiptDirectory, { recursive: true });
       const candidate = await mkdtemp(join(receiptDirectory, '.receipt-'));
