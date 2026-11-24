@@ -3,14 +3,18 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { crc32, deflateSync } from 'node:zlib';
 
 const [packageRoot, evidenceRoot, samplePath] = process.argv.slice(2).map((arg) => resolve(arg));
 assert.ok(packageRoot && evidenceRoot && samplePath, 'Supply package, evidence, and synthetic MP4');
 mkdirSync(evidenceRoot);
 const profile = join(evidenceRoot, 'machine profile');
 const temp = join(evidenceRoot, 'temp');
-mkdirSync(profile);
-mkdirSync(temp);
+const home = join(evidenceRoot, 'home');
+const appdata = join(home, 'appdata');
+const localAppdata = join(home, 'localappdata');
+for (const directory of [profile, temp, appdata, localAppdata])
+  mkdirSync(directory, { recursive: true });
 const database = ['--sqlite-path', join(profile, 'joy-media.sqlite3')];
 const executable = join(packageRoot, 'joy-media.exe');
 const bundledConsoleHost = join(packageRoot, 'bin', 'joy-cli-node.exe');
@@ -20,6 +24,10 @@ const env = {
   ...process.env,
   ELECTRON_RUN_AS_NODE: '1',
   JOY_MEDIA_HOME: profile,
+  HOME: home,
+  USERPROFILE: home,
+  APPDATA: appdata,
+  LOCALAPPDATA: localAppdata,
   JOY_MEDIA_USER_DATA_DIR: profile,
   JOY_MEDIA_EDGE_URL: 'off',
   TEMP: temp,
@@ -184,6 +192,58 @@ const [reopened] = run(['project', 'open', projectId, ...database]);
 assert.equal(reopened.result.revision, undone.result.receipt.resultingRevision);
 assert.equal(reopened.result.counts.visualObjects, 0);
 
+// A synthetic still occupies frames 6–29. The first six frames should remain black.
+const png = join(evidenceRoot, 'Synthetic colour image.png');
+const pngBytes = makeColourImage();
+writeFileSync(png, pngBytes);
+const [picture] = run(['assets', 'import', png, ...scope]);
+assert.equal(picture.result.mediaKind, 'image');
+assert.deepEqual(picture.result.descriptor, { mimeType: 'image/png', width: 64, height: 64 });
+const imagePlacement = [
+  'edit',
+  'prepare',
+  'timeline.insertExistingAsset',
+  '--asset',
+  picture.result.assetId,
+  '--start',
+  '0.2',
+  '--duration',
+  '0.8',
+  '--expected-revision',
+  picture.result.revision,
+  ...scope,
+];
+const [trackFailure] = run([...imagePlacement, '--track', 'track-1'], { exit: 2 });
+assert.equal(trackFailure.error.code, 'EDIT_MEDIA_TRACK_MISMATCH');
+const [imagePlan] = run([...imagePlacement, '--track', 'track-0']);
+const [imageApplied] = run(
+  [
+    'edit',
+    'apply',
+    '--input=-',
+    '--expected-revision',
+    picture.result.revision,
+    '--apply',
+    ...scope,
+  ],
+  { input: JSON.stringify(imagePlan.result) },
+);
+const imageOutput = join(evidenceRoot, 'Verified colour image.mp4');
+const [imageRender] = run([
+  'render',
+  'encode',
+  '--expected-revision',
+  imageApplied.result.receipt.resultingRevision,
+  '--output',
+  imageOutput,
+  ...scope,
+]);
+assert.equal(imageRender.result.mediaProduced, true);
+assert.equal(imageRender.result.verification.decodedFrames, 30);
+const [imageVerification] = run(['verify', 'export', imageOutput]);
+assert.equal(imageVerification.result.sha256, imageRender.result.sha256);
+assert.equal(imageVerification.result.verification.decodedVideoFrames, 30);
+
 const sourceBytes = readFileSync(samplePath);
 const sha256 = createHash('sha256').update(sourceBytes).digest('hex');
 const verification = run(['verify', 'export', samplePath], { format: 'ndjson' });
@@ -221,10 +281,42 @@ writeFileSync(
       undone: undone.result.receipt.resultingRevision,
       decoded: verified,
       completedJob: finishedJob.result,
+      stillImage: imageVerification.result,
       truncated: failure.at(-1).error,
     },
     null,
     2,
   ) + '\n',
 );
-console.log('Packaged CLI machine contract and standalone video/audio decode passed.');
+console.log('Packaged CLI machine contract, PNG placement, and standalone media decode passed.');
+
+function makeColourImage() {
+  const size = 64;
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const stride = size * 3 + 1;
+  const rows = Buffer.alloc(size * stride);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      rows.set(x < size / 2 ? [240, 60, 35] : [18, 216, 82], y * stride + 1 + x * 3);
+    }
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(rows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function pngChunk(type, payload) {
+  const buffer = Buffer.alloc(12 + payload.length);
+  buffer.writeUInt32BE(payload.length);
+  buffer.write(type, 4);
+  payload.copy(buffer, 8);
+  buffer.writeUInt32BE(crc32(buffer.subarray(4, -4)), buffer.length - 4);
+  return buffer;
+}

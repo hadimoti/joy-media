@@ -269,6 +269,32 @@ test.describe('packaged Desktop JOY Code native approval', () => {
         .poll(async () => (await readStore())?.record?.activeSessionId)
         .toBe(secondSession);
 
+      const support = page.getByRole('button', { name: 'Support info' });
+      await support.press('Enter');
+      const reportDialog = page.getByRole('dialog', { name: 'Joy Code support info' });
+      const preview = reportDialog.getByLabel('Redacted support report');
+      const serialized = await preview.textContent();
+      expect(JSON.parse(serialized!)).toMatchObject({
+        schemaVersion: 1,
+        scope: { sessionId: secondSession },
+        session: { draftPresent: true },
+      });
+      for (const privateText of [
+        'First session draft.',
+        'Second session draft.',
+        'Review delivery',
+        firstProject,
+        profile,
+      ])
+        expect(serialized).not.toContain(privateText);
+      await reportDialog.getByRole('button', { name: 'Export JSON' }).click();
+      const file = join(profile, 'downloads', 'joy-code-session-support.json');
+      await expect.poll(() => existsSync(file)).toBe(true);
+      await expect.poll(() => readFileSync(file, 'utf8')).toBe(serialized);
+      await reportDialog.press('Escape');
+      await expect(reportDialog).toHaveCount(0);
+      await expect(support).toBeFocused();
+
       await page
         .getByRole('navigation', { name: 'Application menu' })
         .getByRole('button', { name: 'File', exact: true })
