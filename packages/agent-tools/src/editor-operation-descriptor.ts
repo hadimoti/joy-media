@@ -164,6 +164,14 @@ function collectMicrosecondFields(schema: JsonSchema, prefix = ''): Record<strin
 const PREPARED_CLI: Readonly<
   Record<string, { readonly args: string; readonly coverage?: string }>
 > = {
+  'caption.setSegmentText': {
+    args: '--clip <caption-clip-id> <segment-id> <text>',
+    coverage: 'A text override on a segment in the saved caption clip.',
+  },
+  'caption.setSegmentTiming': {
+    args: '--clip <caption-clip-id> <segment-id> --start <seconds> --end <seconds>',
+    coverage: 'Clip-relative cue timing within a saved caption clip.',
+  },
   'text.setContent': { args: '<object-id> <text>' },
   'text.insertTemplate': {
     args: 'clean-title <text> --start <seconds> --duration <seconds> --preset center',
@@ -179,7 +187,7 @@ const PREPARED_CLI: Readonly<
   },
   'timeline.insertExistingAsset': {
     args: '--asset <asset-id> --track <track-id> --start <seconds> --duration <seconds>',
-    coverage: 'A registered audio asset on an existing audio lane.',
+    coverage: 'A registered audio asset on an audio lane or a still image on a visual lane.',
   },
 };
 
@@ -279,6 +287,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         id: 'assets.import-pcm-wav',
         example: 'joy-media assets import <file.wav> --project <catalog-id> --json',
         use: 'Import local PCM WAV bytes.',
+      },
+      {
+        id: 'assets.import-png',
+        example: 'joy-media assets import <file.png> --project <catalog-id> --format json',
+        use: 'Import a bounded static non-interlaced 8-bit RGB or RGBA image.',
       },
       {
         id: 'render.encode-mp4',

@@ -1,7 +1,11 @@
 /* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
 import { handleAssetsCommand } from './commands/assets-cmd.js';
-import { handleOperationsCommand } from './commands/operations-cmd.js';
+import {
+  handleCapabilityCommand,
+  handleMachineSchemaCommand,
+  handleOperationsCommand,
+} from './commands/operations-cmd.js';
 import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
@@ -378,6 +382,18 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--json', 'Machine-readable output'],
     ],
   },
+  capabilities: {
+    summary: 'Discover verified editor operations and local CLI routes',
+    usage: 'joy-media capabilities [list|show <capability-id>] [--format json]',
+    subcommands: [
+      ['list', 'List registered operations and local delivery routes'],
+      ['show <capability-id>', 'Show exact scope and arguments for one capability'],
+    ],
+  },
+  schema: {
+    summary: 'Show the versioned JSON and NDJSON response schema',
+    usage: 'joy-media schema [--format json]',
+  },
   operations: {
     summary: 'Read the registered editor operation descriptor',
     usage: 'joy-media operations [--json]',
@@ -447,6 +463,8 @@ export function printHelp(): void {
   );
   console.log(
     `    ${c('operations', 'cyan')} [--json]                          Read editor operation availability`,
+    `    ${c('capabilities', 'cyan')} list | show <id>                Discover command scope and availability`,
+    `    ${c('schema', 'cyan')} [--format json]                        Print the machine response schema`,
   );
   console.log(
     `    ${c('edit', 'cyan')} [prepare|apply|undo]                 Revision-checked local edit`,
@@ -778,6 +796,10 @@ async function dispatchParsed(
         return await handleAssetsCommand(subArgs, flags);
       case 'operations':
         return await handleOperationsCommand(subArgs, flags);
+      case 'capabilities':
+        return handleCapabilityCommand(subArgs, flags);
+      case 'schema':
+        return handleMachineSchemaCommand(subArgs, flags);
       case 'edit':
         return handleEditCommand(subArgs, flags);
       case 'studio':

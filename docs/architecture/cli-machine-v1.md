@@ -14,7 +14,11 @@ can be coalesced when the consumer is slow. The terminal record contains the
 result or a safe error, matching the JSON response. Consumers may ignore new
 fields. A first interrupt during terminal output preserves the settled
 result and lets its record drain. A second interrupt forces process exit.
-See the [v1 response schema](cli-machine-v1.schema.json).
+Read the [v1 response schema](../../apps/cli/src/cli-machine-v1.schema.json) in
+the repository or run `joy-media schema --format json` and use `result`.
+Use `capabilities list --format json` to discover registered operations and
+local delivery routes. Use `capabilities show <capability-id> --format json`
+for its scope and exact argument schema where one is registered.
 
 | Exit status | Meaning                                                         |
 | ----------- | --------------------------------------------------------------- |
@@ -102,3 +106,7 @@ continues after the initiating command exits. Use the same project and
 A wait reports the saved terminal state separately from the status of the
 wait command itself. Interrupted jobs report `OUTCOME_UNKNOWN` after a stale
 heartbeat. A repeated start with the same key returns the tracked job.
+Cancellation before publication can move the job to `cancelling` or
+`cancelled`. Once the verified bytes reach the publication claim, cancellation
+returns `publishing` or the settled result. Permanent project deletion can
+retry after an active publication settles.

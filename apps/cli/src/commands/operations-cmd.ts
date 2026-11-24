@@ -2,6 +2,8 @@
 import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
 import type { CliFlags } from '../cli.js';
 import { emitStructuredCliValue } from '../utils/logger.js';
+import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';
+import machineResponseSchema from '../cli-machine-v1.schema.json' with { type: 'json' };
 
 /** Read-only machine and human entry point for the versioned operation descriptor. */
 export async function handleOperationsCommand(args: string[], flags: CliFlags): Promise<number> {
@@ -33,5 +35,64 @@ export async function handleOperationsCommand(args: string[], flags: CliFlags): 
   for (const surface of descriptor.readOnlyCli) {
     console.log(`  ${surface.id}: ${surface.example}`);
   }
+  return 0;
+}
+
+export function handleCapabilityCommand(args: string[], flags: CliFlags): number {
+  try {
+    const descriptor = createJoyEditorOperationDescriptor();
+    if (args.length === 0 || (args.length === 1 && args[0] === 'list')) {
+      const operations = descriptor.operations.map(
+        ({ id, description, domain, availability, preparedCli }) => ({
+          id,
+          description,
+          domain,
+          availability,
+          ...(preparedCli === undefined ? {} : { preparedCli }),
+        }),
+      );
+      if (flags.json) {
+        emitJson({
+          schemaVersion: 1,
+          kind: 'capability-inventory',
+          operations,
+          readOnlyCli: descriptor.readOnlyCli,
+          deliveryCli: descriptor.deliveryCli,
+        });
+      } else {
+        for (const { id, description, availability } of operations) {
+          console.log(`${id} [${availability.deterministicCli}] ${description}`);
+        }
+        for (const route of [...descriptor.readOnlyCli, ...descriptor.deliveryCli])
+          console.log(`${route.id}  ${route.example}`);
+      }
+      return 0;
+    }
+    const [action, id] = args;
+    if (action !== 'show' || args.length !== 2 || !/^[a-z][a-zA-Z0-9.-]{0,127}$/u.test(id ?? ''))
+      throw usageFailure('Use capabilities list or capabilities show <capability-id>.');
+    const operation = descriptor.operations.find((entry) => entry.id === id);
+    const read = descriptor.readOnlyCli.find((entry) => entry.id === id);
+    const delivery = descriptor.deliveryCli.find((entry) => entry.id === id);
+    if (operation === undefined && read === undefined && delivery === undefined)
+      throw new CommandFailure('CAPABILITY_NOT_FOUND', 'The requested capability is not listed.');
+    const entry = operation ?? read ?? delivery;
+    if (flags.json) emitJson({ schemaVersion: 1, kind: 'capability', entry });
+    else console.log(JSON.stringify(entry, null, 2));
+    return 0;
+  } catch (error) {
+    return reportFailure(error, flags.json, 'capabilities');
+  }
+}
+
+export function handleMachineSchemaCommand(args: string[], flags: CliFlags): number {
+  if (args.length !== 0)
+    return reportFailure(
+      usageFailure('Use schema to print the machine response schema.'),
+      flags.json,
+      'schema',
+    );
+  if (flags.json) emitJson(machineResponseSchema);
+  else console.log(JSON.stringify(machineResponseSchema, null, 2));
   return 0;
 }

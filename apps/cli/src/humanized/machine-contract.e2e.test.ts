@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createSandbox, type Sandbox } from './harness.js';
+import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
 
 type Head = { projectId: string; revision: string };
@@ -43,6 +43,53 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
     return document.result;
   }
+
+  it('discovers supported capability scopes and the exact schema without creating a profile', async () => {
+    const before = readdirSync(sandbox.home).sort();
+    const inventory = await sandbox.run(['capabilities', 'list', '--format=json']);
+    expect(inventory.code, inventory.all).toBe(0);
+    expect(inventory.stderr).toBe('');
+    expect(inventory.json()).toMatchObject({
+      command: 'capabilities list',
+      result: {
+        schemaVersion: 1,
+        kind: 'capability-inventory',
+        operations: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'caption.setSegmentTiming',
+            availability: expect.objectContaining({ deterministicCli: 'prepared-native' }),
+          }),
+        ]),
+        deliveryCli: expect.arrayContaining([expect.objectContaining({ id: 'assets.import-png' })]),
+      },
+    });
+    const detail = await sandbox.run([
+      'capabilities',
+      'show',
+      'timeline.insertExistingAsset',
+      '--non-interactive',
+    ]);
+    expect(detail.code, detail.all).toBe(0);
+    expect(detail.json()).toMatchObject({
+      command: 'capabilities show',
+      result: {
+        entry: {
+          id: 'timeline.insertExistingAsset',
+          preparedCli: { coverage: expect.stringContaining('still image') },
+        },
+      },
+    });
+    const missing = await sandbox.run(['capabilities', 'show', 'asset.unknown', '--format=json']);
+    expect(missing.code).toBe(1);
+    expect(missing.json()).toMatchObject({ error: { code: 'CAPABILITY_NOT_FOUND' } });
+    const schema = await sandbox.run(['schema', '--format=json'], { entry: 'bundle' });
+    const expected = JSON.parse(
+      readFileSync(join(REPO_ROOT, 'apps/cli/src/cli-machine-v1.schema.json'), 'utf8'),
+    );
+    expect(schema.code, schema.all).toBe(0);
+    expect(schema.json()).toMatchObject({ command: 'schema', result: expected });
+    expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
 
   it('reviews, applies and undoes a BOM-enabled proposal without a model or implicit write', async () => {
     const { projectId, revision } = await makeProject();
