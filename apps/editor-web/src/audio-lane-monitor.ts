@@ -20,6 +20,7 @@ export interface AudioLaneMonitorInput {
     clip: VideoClip,
     assetId: string,
     sampleRate: number,
+    signal: AbortSignal,
   ) => Promise<AudioLaneDecodedClip | undefined>;
 }
 
@@ -31,6 +32,12 @@ interface ActiveVoice {
   readonly source: AudioBufferSourceNode;
   readonly gain: GainNode;
   readonly pan: StereoPannerNode;
+}
+
+interface PendingDecode {
+  readonly key: string;
+  readonly epoch: number;
+  readonly controller: AbortController;
 }
 
 interface CachedVoice {
@@ -64,7 +71,7 @@ function isSupportedClip(clip: VideoClip): boolean {
 /** A playback-clocked WebAudio lane for independently placed audio clips. */
 export class AudioLaneMonitor {
   readonly #active = new Map<string, ActiveVoice>();
-  readonly #pending = new Map<string, string>();
+  readonly #pending = new Map<string, PendingDecode>();
   readonly #cache = new Map<string, CachedVoice>();
   readonly #failed = new Set<string>();
   #cacheBytes = 0;
@@ -152,14 +159,14 @@ export class AudioLaneMonitor {
           this.#pending.size >= MAX_CONCURRENT_DECODES
         )
           continue;
-        const pendingToken = `${this.#epoch}\0${key}`;
-        if (this.#failed.has(key) || this.#pending.get(clip.id) === pendingToken) continue;
-        if (this.#pending.get(clip.id) !== pendingToken) {
-          this.#pending.set(clip.id, pendingToken);
-          const epoch = this.#epoch;
-          void this.#prepareAndStart(clip, key, assetId, epoch);
-        }
+        if (this.#failed.has(key) || this.#pending.has(clip.id)) continue;
+        const pending = { key, epoch: this.#epoch, controller: new AbortController() };
+        this.#pending.set(clip.id, pending);
+        void this.#prepareAndStart(clip, assetId, pending);
       }
+    }
+    for (const [clipId, pending] of this.#pending) {
+      if (!activeIds.has(clipId)) pending.controller.abort();
     }
     for (const [clipId, active] of this.#active) {
       if (!activeIds.has(clipId) || input.playheadUs >= active.endUs) this.#stop(clipId, active);
@@ -176,20 +183,17 @@ export class AudioLaneMonitor {
     this.#epoch += 1;
   }
 
-  async #prepareAndStart(
-    clip: VideoClip,
-    key: string,
-    assetId: string,
-    epoch: number,
-  ): Promise<void> {
+  async #prepareAndStart(clip: VideoClip, assetId: string, pending: PendingDecode): Promise<void> {
     const initial = this.#input;
     if (initial === undefined) return;
-    const pendingToken = `${epoch}\0${key}`;
+    const { key, epoch, controller } = pending;
+    const { signal } = controller;
     let unownedVoice: ActiveVoice | undefined;
     try {
       let cached = this.#cache.get(key);
       if (cached === undefined) {
-        const decoded = await initial.decode(clip, assetId, initial.context.sampleRate);
+        const decoded = await initial.decode(clip, assetId, initial.context.sampleRate, signal);
+        if (signal.aborted) return;
         if (decoded === undefined) {
           this.#markFailed(key);
           return;
@@ -287,21 +291,15 @@ export class AudioLaneMonitor {
       };
     } catch {
       // A non-decodable or unsupported source stays silent; monitor failures must not stop video.
-      this.#markFailed(key);
+      if (!signal.aborted) this.#markFailed(key);
       if (unownedVoice !== undefined) this.#disconnect(unownedVoice);
     } finally {
-      if (this.#pending.get(clip.id) === pendingToken) this.#pending.delete(clip.id);
-      if (epoch === this.#epoch) {
+      // An aborted decoder can still be unwinding. It owns its slot until settlement.
+      this.#pending.delete(clip.id);
+      queueMicrotask(() => {
         const latest = this.#input;
-        if (
-          latest !== undefined &&
-          latest.playing &&
-          latest.playheadUs > clip.startUs &&
-          latest.playheadUs < clip.startUs + clip.durationUs &&
-          !this.#active.has(clip.id)
-        )
-          this.sync(latest);
-      }
+        if (latest?.playing === true) this.sync(latest);
+      });
     }
   }
 
@@ -358,6 +356,6 @@ export class AudioLaneMonitor {
 
   #stopAll(): void {
     for (const [clipId, active] of this.#active) this.#stop(clipId, active);
-    this.#pending.clear();
+    for (const pending of this.#pending.values()) pending.controller.abort();
   }
 }

@@ -2693,14 +2693,12 @@ function EditorWorkspace({
    * images) recover instead of appearing as blank layers after a reload.
    */
   const loadProjectAssetBlob = useCallback(
-    async (assetId: string): Promise<Blob | undefined> => {
+    async (assetId: string, signal?: AbortSignal): Promise<Blob | undefined> => {
       try {
+        signal?.throwIfAborted();
         const source = await mediaResolver.resolve(assetId);
-        if (source.source === 'reference') {
-          const response = await fetch(source.url);
-          return response.ok ? response.blob() : undefined;
-        }
-        const response = await fetch(source.url);
+        signal?.throwIfAborted();
+        const response = await fetch(source.url, signal === undefined ? undefined : { signal });
         return response.ok ? response.blob() : undefined;
       } catch {
         return undefined;
@@ -2724,11 +2722,11 @@ function EditorWorkspace({
       ...(previewMeterAnalyserRef.current === null
         ? {}
         : { analyser: previewMeterAnalyserRef.current }),
-      decode: async (clip, assetId, sampleRate) => {
+      decode: async (clip, assetId, sampleRate, signal) => {
         const maximumStereoBytes =
           (clip.durationUs / 1_000_000) * sampleRate * 2 * Float32Array.BYTES_PER_ELEMENT;
         if (maximumStereoBytes > AUDIO_LANE_MAX_VOICE_BYTES) return undefined;
-        const blob = await loadProjectAssetBlob(assetId);
+        const blob = await loadProjectAssetBlob(assetId, signal);
         if (blob === undefined) return undefined;
         const [{ decodeExportAudioWindow }, { prepareExportAudioChannels }] = await Promise.all([
           import('./export-audio-window.js'),
@@ -2745,9 +2743,9 @@ function EditorWorkspace({
           clip: timing,
           outputSampleRate: sampleRate,
           label: assetId,
-          signal: new AbortController().signal,
+          signal,
         });
-        if (window === undefined) return undefined;
+        if (window === undefined || signal.aborted) return undefined;
         return {
           channels: prepareExportAudioChannels(
             window.channels,

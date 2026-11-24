@@ -104,7 +104,7 @@ describe('AudioLaneMonitor', () => {
     const monitor = new AudioLaneMonitor();
     monitor.sync(input);
     await vi.waitFor(() => expect(nodes).toHaveLength(1));
-    expect(decode).toHaveBeenCalledWith(clip, 'voice.wav', 48_000);
+    expect(decode).toHaveBeenCalledWith(clip, 'voice.wav', 48_000, expect.any(AbortSignal));
     expect(nodes[0]!.buffer.copyToChannel).toHaveBeenCalledTimes(2);
     expect(nodes[0]!.source.buffer).toBe(nodes[0]!.buffer);
     expect(nodes[0]!.pan.connect).toHaveBeenCalledWith(input.context.destination);
@@ -154,6 +154,55 @@ describe('AudioLaneMonitor', () => {
     expect(nodes[0]!.gain.gain.value).toBeCloseTo(0.2);
     expect(nodes[0]!.pan.pan.value).toBeCloseTo(0.7);
     expect(decode).toHaveBeenCalledOnce();
+    monitor.dispose();
+  });
+
+  it('keeps active decode slots until cancelled work settles across rapid seeks', async () => {
+    const { input, nodes, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const successor = { ...clip, id: 'voice-same-time', assetId: 'second.wav' };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track) =>
+            track.id === 'A1' ? { ...track, clips: [clip, successor] } : track,
+          ),
+        },
+      },
+    };
+    const pending: {
+      signal: AbortSignal;
+      settle: (value: { channels: Float32Array[]; sampleRate: number }) => void;
+    }[] = [];
+    const decode: AudioLaneMonitorInput['decode'] = async (_clip, _assetId, _rate, signal) =>
+      new Promise((settle) => pending.push({ signal, settle }));
+    const monitor = new AudioLaneMonitor();
+    const active = {
+      ...input,
+      timeline,
+      decode,
+      audio: { ...input.audio, clips: {} },
+    };
+    monitor.sync(active);
+    expect(pending).toHaveLength(2);
+    for (let revision = 1; revision <= 18; revision += 1) {
+      monitor.sync({ ...active, seekRevision: revision, playheadUs: 1_600_000 });
+    }
+    expect(pending).toHaveLength(2);
+    expect(pending.every((entry) => entry.signal.aborted)).toBe(true);
+    const decoded = { channels: [new Float32Array([0.25, -0.25])], sampleRate: 2 };
+    pending[0]!.settle(decoded);
+    pending[1]!.settle(decoded);
+    await vi.waitFor(() => expect(pending).toHaveLength(4));
+    expect(nodes).toHaveLength(0);
+    expect(pending.slice(2).every((entry) => !entry.signal.aborted)).toBe(true);
+    pending[2]!.settle(decoded);
+    pending[3]!.settle(decoded);
+    await vi.waitFor(() => expect(nodes).toHaveLength(2));
+    expect(nodes[0]!.source.start).toHaveBeenCalledWith(10.01, 0.6);
     monitor.dispose();
   });
 
