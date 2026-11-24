@@ -389,6 +389,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       [
+        'prepare caption.setSegmentText --clip <clip-id> <segment-id> <text>',
+        'Prepare a caption cue text edit',
+      ],
+      [
+        'prepare caption.setSegmentTiming --clip <clip-id> <segment-id> --start <seconds> --end <seconds>',
+        'Prepare a caption cue timing edit',
+      ],
+      [
         'prepare timeline.setTrackLocked <track-id> <bool>',
         'Prepare a durable timeline lock change',
       ],

@@ -11,6 +11,24 @@ const projectId = 'studio-fixture';
 
 function studioBundle(): ProjectDocumentBundle {
   const visual = createDefaultProject('Studio fixture');
+  const captionDocument = {
+    id: 'fa-doc',
+    language: 'fa-IR',
+    direction: 'rtl' as const,
+    speakers: [],
+    words: {
+      w1: { id: 'w1', text: 'سلام', startUs: 0, endUs: 500_000 },
+      w2: { id: 'w2', text: 'دنیا', startUs: 500_000, endUs: 1_000_000 },
+    },
+    segments: [{ id: 'fa-segment', startUs: 0, endUs: 1_000_000, wordIds: ['w1', 'w2'] }],
+  };
+  const captionClip = {
+    id: 'caption-clip',
+    kind: 'caption' as const,
+    captionDocumentId: captionDocument.id,
+    startUs: 0,
+    durationUs: 10_000_000,
+  };
   const movieClip = {
     id: 'movie',
     kind: 'video' as const,
@@ -28,6 +46,15 @@ function studioBundle(): ProjectDocumentBundle {
     playbackRate: 1.5,
   };
   const visualRoot = visual.compositions[visual.rootCompositionId]!;
+  const visualCaptionTrack = {
+    id: 'caption-track',
+    kind: 'caption' as const,
+    name: 'Captions',
+    order: 2,
+    enabled: true,
+    locked: false,
+    clips: [captionClip],
+  };
   const visualMovieTrack = {
     id: 'movie-track',
     kind: 'video' as const,
@@ -47,7 +74,7 @@ function studioBundle(): ProjectDocumentBundle {
     ...visual.compositions,
     [visual.rootCompositionId]: {
       ...visualRoot,
-      tracks: [...visualRoot.tracks, visualMovieTrack],
+      tracks: [...visualRoot.tracks, visualMovieTrack, visualCaptionTrack],
     },
     other: {
       ...visualRoot,
@@ -114,6 +141,7 @@ function studioBundle(): ProjectDocumentBundle {
     visual: {
       ...visual,
       id: projectId,
+      captionDocuments: { [captionDocument.id]: captionDocument },
       compositions: visualCompositions,
       universalTimeline: {
         schemaVersion: 1,
@@ -259,6 +287,98 @@ describe('native edit command', () => {
     });
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
     expect(store.readHead(projectId)?.revision).toBe(later.resultingRevision);
+  });
+
+  it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {
+    const text = 'می‌خواهم بروم';
+    const preview = await invoke([
+      'prepare',
+      'caption.setSegmentText',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      text,
+    ]);
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision,
+      operation: {
+        kind: 'caption.setSegmentText',
+        captionClipId: 'caption-clip',
+        captionDocumentId: 'fa-doc',
+        segmentId: 'fa-segment',
+        text,
+      },
+    });
+    expect(
+      store.readHead(projectId)?.bundle.visual.captionDocuments?.['fa-doc']?.segments[0],
+    ).not.toHaveProperty('textOverride');
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.visual.captionDocuments?.['fa-doc']?.segments[0],
+    ).toMatchObject({ textOverride: text });
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.visual.captionDocuments?.['fa-doc']?.segments[0],
+    ).not.toHaveProperty('textOverride');
+
+    const later = store.readHead(projectId)!;
+    store.commit({
+      projectId,
+      requestKey: 'later-caption-head',
+      expectedRevision: later.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'later-caption-head',
+      bundle: { ...later.bundle, visual: { ...later.bundle.visual, title: 'Later title' } },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+  });
+
+  it('retimes a caption segment through captions-core and refuses wrong or invalid scope', async () => {
+    const prepared = await invoke([
+      'prepare',
+      'caption.setSegmentTiming',
+      '--clip',
+      'caption-clip',
+      'fa-segment',
+      '--start',
+      '0.25',
+      '--end',
+      '1.25',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.visual.captionDocuments?.['fa-doc']?.segments[0],
+    ).toMatchObject({ startUs: 250_000, endUs: 1_250_000 });
+    expect(
+      await invoke([
+        'prepare',
+        'caption.setSegmentText',
+        '--clip',
+        'movie',
+        'fa-segment',
+        'wrong clip',
+      ]),
+    ).toMatchObject({ code: 2 });
+    expect(
+      await invoke([
+        'prepare',
+        'caption.setSegmentTiming',
+        '--clip',
+        'caption-clip',
+        'fa-segment',
+        '--start',
+        '2',
+        '--end',
+        '1',
+      ]),
+    ).toMatchObject({ code: 2 });
   });
 
   it('rejects changed plan bytes and a stale project without changing the winner', async () => {

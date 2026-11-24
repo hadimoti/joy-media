@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyTransaction } from '@joy-media/commands';
 import { compileTextContentEdit } from '@joy-media/agent-tools';
+import { applyCaptionProjectCommand } from '@joy-media/captions-core';
 import type { SpikeCommand } from '@joy-media/commands';
 import type { ClipV1 } from '@joy-media/project-schema';
 import {
@@ -87,6 +88,23 @@ interface ReorderTracksOperation {
   readonly trackIds: readonly string[];
 }
 
+interface CaptionTextOperation {
+  readonly kind: 'caption.setSegmentText';
+  readonly captionClipId: string;
+  readonly captionDocumentId: string;
+  readonly segmentId: string;
+  readonly text: string;
+}
+
+interface CaptionTimingOperation {
+  readonly kind: 'caption.setSegmentTiming';
+  readonly captionClipId: string;
+  readonly captionDocumentId: string;
+  readonly segmentId: string;
+  readonly startUs: number;
+  readonly endUs: number;
+}
+
 type EditOperation =
   | TextContentOperation
   | TextInsertTemplateOperation
@@ -94,7 +112,9 @@ type EditOperation =
   | TimelineMoveOperation
   | TimelineInsertAssetOperation
   | TrackFlagOperation
-  | ReorderTracksOperation;
+  | ReorderTracksOperation
+  | CaptionTextOperation
+  | CaptionTimingOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -227,6 +247,66 @@ function readHead(database: string, projectId: string): ProjectHead {
 }
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+  if (
+    operation.kind === 'caption.setSegmentText' ||
+    operation.kind === 'caption.setSegmentTiming'
+  ) {
+    const clip = findCaptionClip(head, operation.captionClipId);
+    if (clip === undefined || clip.captionDocumentId !== operation.captionDocumentId) {
+      throw new CommandFailure(
+        'EDIT_CAPTION_SCOPE_MISMATCH',
+        'The saved caption clip no longer targets the reviewed document.',
+        2,
+      );
+    }
+    const document = head.bundle.visual.captionDocuments[operation.captionDocumentId];
+    const segment = document?.segments.find((candidate) => candidate.id === operation.segmentId);
+    if (document === undefined || segment === undefined) {
+      throw new CommandFailure(
+        'EDIT_CAPTION_TARGET_MISSING',
+        'The saved caption document or segment is unavailable.',
+        2,
+      );
+    }
+    if (operation.kind === 'caption.setSegmentTiming' && operation.endUs > clip.durationUs) {
+      throw new CommandFailure(
+        'EDIT_CAPTION_RANGE_INVALID',
+        'Caption timing must fit within its caption clip.',
+        2,
+      );
+    }
+    try {
+      const result = applyCaptionProjectCommand(
+        head.bundle.visual,
+        operation.kind === 'caption.setSegmentText'
+          ? {
+              type: 'caption.setSegmentText',
+              payload: {
+                documentId: operation.captionDocumentId,
+                segmentId: operation.segmentId,
+                textOverride: operation.text,
+              },
+            }
+          : {
+              type: 'caption.setSegmentTiming',
+              payload: {
+                documentId: operation.captionDocumentId,
+                segmentId: operation.segmentId,
+                startUs: operation.startUs,
+                endUs: operation.endUs,
+              },
+            },
+      );
+      return { ...head.bundle, visual: result.project };
+    } catch (error) {
+      throw new CommandFailure(
+        'EDIT_CAPTION_COMMAND_REJECTED',
+        error instanceof Error ? error.message : 'Caption edit was rejected.',
+        2,
+      );
+    }
+  }
+
   if (operation.kind === 'text.setContent') {
     const result = compileTextContentEdit(head.bundle.visual, operation);
     if (!result.ok) throw new CommandFailure(result.error.code, result.error.message, 2);
@@ -1056,6 +1136,61 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'caption.setSegmentText') {
+    const captionClip = findCaptionClip(head, flags.clip);
+    const segmentId = args[2];
+    const text = args[3];
+    if (
+      args.length === 4 &&
+      captionClip !== undefined &&
+      isSafeIdentifier(segmentId) &&
+      typeof text === 'string' &&
+      text.trim().length > 0 &&
+      text.length <= 500 &&
+      head.bundle.visual.captionDocuments[captionClip.captionDocumentId]?.segments.some(
+        (segment) => segment.id === segmentId,
+      )
+    )
+      return {
+        kind,
+        captionClipId: captionClip.id,
+        captionDocumentId: captionClip.captionDocumentId,
+        segmentId,
+        text,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare caption.setSegmentText --clip <caption-clip-id> <segment-id> <text> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'caption.setSegmentTiming') {
+    const captionClip = findCaptionClip(head, flags.clip);
+    const segmentId = args[2];
+    const startUs = secondsToMicroseconds(flags.start);
+    const endUs = secondsToMicroseconds(flags.end);
+    if (
+      args.length === 3 &&
+      captionClip !== undefined &&
+      isSafeIdentifier(segmentId) &&
+      startUs !== undefined &&
+      endUs !== undefined &&
+      startUs < endUs &&
+      endUs <= captionClip.durationUs &&
+      head.bundle.visual.captionDocuments[captionClip.captionDocumentId]?.segments.some(
+        (segment) => segment.id === segmentId,
+      )
+    )
+      return {
+        kind,
+        captionClipId: captionClip.id,
+        captionDocumentId: captionClip.captionDocumentId,
+        segmentId,
+        startUs,
+        endUs,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare caption.setSegmentTiming --clip <caption-clip-id> <segment-id> --start <seconds> --end <seconds> --project <catalog-id>.',
+    );
+  }
   if (kind === 'text.setContent') {
     const operation = textContentOperation(kind, args[2], args[3]);
     if (args.length === 4 && operation !== undefined) return operation;
@@ -1199,6 +1334,43 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'caption.setSegmentText' &&
+    isSafeIdentifier(value.captionClipId) &&
+    isSafeIdentifier(value.captionDocumentId) &&
+    isSafeIdentifier(value.segmentId) &&
+    typeof value.text === 'string' &&
+    value.text.trim().length > 0 &&
+    value.text.length <= 500
+  )
+    return {
+      kind: value.kind,
+      captionClipId: value.captionClipId,
+      captionDocumentId: value.captionDocumentId,
+      segmentId: value.segmentId,
+      text: value.text,
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'caption.setSegmentTiming' &&
+    isSafeIdentifier(value.captionClipId) &&
+    isSafeIdentifier(value.captionDocumentId) &&
+    isSafeIdentifier(value.segmentId) &&
+    isNonNegativeInteger(value.startUs) &&
+    isPositiveInteger(value.endUs) &&
+    value.startUs < value.endUs
+  )
+    return {
+      kind: value.kind,
+      captionClipId: value.captionClipId,
+      captionDocumentId: value.captionDocumentId,
+      segmentId: value.segmentId,
+      startUs: value.startUs,
+      endUs: value.endUs,
+    };
+
   if (Object.keys(value).length === 3 && value.kind === 'text.setContent')
     return textContentOperation(value.kind, value.objectId, value.content);
 
@@ -1340,6 +1512,16 @@ function findTimelineClip(
       track.clips.some((clip) => clip.id === clipId)
         ? [{ compositionId: composition.id, trackId: track.id, clipId }]
         : [],
+    ),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function findCaptionClip(head: ProjectHead, clipId: string | undefined) {
+  if (!isSafeIdentifier(clipId)) return undefined;
+  const matches = Object.values(head.bundle.visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.flatMap((clip) => (clip.kind === 'caption' && clip.id === clipId ? [clip] : [])),
     ),
   );
   return matches.length === 1 ? matches[0] : undefined;
