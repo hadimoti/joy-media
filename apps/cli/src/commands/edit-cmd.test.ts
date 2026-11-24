@@ -6141,4 +6141,50 @@ describe('native edit command', () => {
       effects: [],
     });
   });
+
+  it('places a scoped MP4 video on its visual track with exact replay and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const prepare = ['prepare', 'timeline.insertExistingAsset', '--asset', 'movie-source'];
+    expect(
+      await invoke([...prepare, '--track', 'audio-track', '--start', '0', '--duration', '1']),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MEDIA_TRACK_MISMATCH' } });
+    expect(
+      await invoke([...prepare, '--track', 'movie-track', '--start', '0', '--duration', '11']),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_RANGE_INVALID' } });
+    const reviewed = await invoke([
+      ...prepare,
+      '--track',
+      'movie-track',
+      '--start',
+      '0.2',
+      '--duration',
+      '0.8',
+    ]);
+    expect(reviewed.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(reviewed.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const clipId = reviewed.value.operation.clipId;
+    const placed = store.readHead(projectId)!;
+    expect(placed.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: clipId,
+        trackId: 'movie-track',
+        elementKind: 'video',
+        source: { kind: 'asset', id: 'movie-source' },
+        startUs: 200000,
+        durationUs: 800000,
+      }),
+    );
+    expect(placed.bundle.timeline.compositions.root?.tracks[0]?.clips).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'movie' }),
+        expect.objectContaining({ id: clipId }),
+      ]),
+    );
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
 });

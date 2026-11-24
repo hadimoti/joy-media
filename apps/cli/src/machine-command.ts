@@ -143,7 +143,26 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     code: 'ASSET_MEDIA_UNSUPPORTED',
     message: 'This source format is outside the supported import modes.',
     retryable: false,
-    remediation: 'Use PCM WAV or a static non-interlaced 8-bit RGB or RGBA PNG.',
+    remediation:
+      'Use PCM WAV, a static non-interlaced 8-bit RGB or RGBA PNG, or H.264 MP4 with the packaged Windows runtime.',
+  },
+  asset_media_changed: {
+    code: 'ASSET_MEDIA_CHANGED',
+    message: 'The selected media changed during import.',
+    retryable: true,
+    remediation: 'Wait for the source to finish changing and retry the import.',
+  },
+  asset_video_probe_unavailable: {
+    code: 'ASSET_VIDEO_PROBE_UNAVAILABLE',
+    message: 'The bundled Windows MP4 decoder is unavailable.',
+    retryable: false,
+    remediation: 'Run the CLI from the JOY Media Windows package to import H.264 MP4.',
+  },
+  asset_video_probe_failed: {
+    code: 'ASSET_VIDEO_PROBE_FAILED',
+    message: 'The bundled MP4 decoder could not finish validation.',
+    retryable: true,
+    remediation: 'Check the local runtime, then retry with a bounded H.264 MP4.',
   },
   decode_failed: {
     code: 'DECODE_FAILED',

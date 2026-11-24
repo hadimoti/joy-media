@@ -213,7 +213,7 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   },
   'timeline.insertExistingAsset': {
     args: '--asset <asset-id> --track <track-id> --start <seconds> --duration <seconds>',
-    coverage: 'A registered audio asset on an audio lane or a still image on a visual lane.',
+    coverage: 'Registered audio on an audio lane, or a still image or MP4 video on a visual lane.',
   },
 };
 
@@ -401,6 +401,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         id: 'assets.import-png',
         example: 'joy-media assets import <file.png> --project <catalog-id> --format json',
         use: 'Import a bounded static non-interlaced 8-bit RGB or RGBA image.',
+      },
+      {
+        id: 'assets.import-h264-mp4',
+        example: 'joy-media assets import <file.mp4> --project <catalog-id> --format json',
+        use: 'Fully decode and import bounded local H.264 MP4 with the packaged Windows runtime.',
       },
       {
         id: 'caption.export-subtitles',

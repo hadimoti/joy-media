@@ -926,10 +926,17 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   }
 
   const asset = head.bundle.visual.assets[operation.assetId];
-  if (asset === undefined || (asset.kind !== 'audio' && asset.kind !== 'image'))
+  if (
+    asset === undefined ||
+    (asset.kind !== 'audio' && asset.kind !== 'image' && asset.kind !== 'video') ||
+    (asset.kind === 'video' &&
+      (asset.descriptor?.mimeType !== 'video/mp4' ||
+        !Number.isSafeInteger(asset.descriptor.durationUs) ||
+        (asset.descriptor.durationUs ?? 0) <= 0))
+  )
     throw new CommandFailure(
       'EDIT_ASSET_UNAVAILABLE',
-      'The selected project asset is neither registered audio nor a supported still image.',
+      'Choose registered audio, a supported still image, or MP4 video with a known source duration.',
       2,
     );
   const family = asset.kind === 'audio' ? 'audio' : 'visual';
@@ -944,7 +951,9 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
       'EDIT_MEDIA_TRACK_MISMATCH',
       asset.kind === 'audio'
         ? 'Audio requires an audio timeline track.'
-        : 'A still image requires a visual timeline track.',
+        : asset.kind === 'image'
+          ? 'A still image requires a visual timeline track.'
+          : 'Video requires a visual timeline track.',
       2,
     );
   assertTimelineTrackEditable(head, operation.compositionId, operation.targetTrackId);
@@ -3488,7 +3497,7 @@ function updateVisualClipTiming(
 function addMediaPlacement(
   visual: ProjectHead['bundle']['visual'],
   operation: TimelineInsertAssetOperation,
-  mediaKind: 'audio' | 'image',
+  mediaKind: 'audio' | 'image' | 'video',
   targetTrack: Track,
 ) {
   const family = mediaKind === 'audio' ? 'audio' : 'visual';

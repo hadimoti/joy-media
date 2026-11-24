@@ -622,10 +622,11 @@ describe('joy-media studio', () => {
       io.output.columns = columns;
       expect(io.output.columns).toBe(columns);
       expect(await handleStudioCommand([], flags(database), io)).toBe(0);
-      expect(io.text()).toMatch(/import — import PCM WAV or static PNG/u);
-      expect(io.text()).toMatch(/place — review an imported image\/audio\s+placement/u);
-      expect(io.text()).toMatch(/timeline — inspect saved\s+items/u);
-      expect(io.text()).toMatch(/tracks — inspect native track\s+rows and statuses/u);
+      const help = io.text().replace(/\s+/gu, ' ');
+      expect(help).toContain('import — import PCM WAV, static PNG, or H.264 MP4');
+      expect(help).toContain('place — review an imported media placement');
+      expect(help).toContain('timeline — inspect saved items');
+      expect(help).toContain('tracks — inspect native track rows and statuses');
       const borderLines = io
         .text()
         .split(/\r?\n/u)

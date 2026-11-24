@@ -18,6 +18,12 @@ import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
+const MEDIA_LABELS = { audio: 'Audio', image: 'Image', video: 'Video' } as const;
+const IMPORT_LABELS = {
+  audio: 'PCM WAV audio',
+  image: 'static PNG image',
+  video: 'H.264 MP4 video',
+};
 const ACTIONS = [
   'title',
   'import',
@@ -201,7 +207,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -467,7 +473,9 @@ export async function handleStudioCommand(
           say('Finish the reviewed plan with apply or discard before importing another asset.');
           continue;
         }
-        const source = (await ask('Local PCM WAV or static PNG path (quotes optional): '))?.trim();
+        const source = (
+          await ask('Local PCM WAV, static PNG, or H.264 MP4 path (quotes optional): ')
+        )?.trim();
         if (!source) {
           say('Import cancelled.');
           continue;
@@ -492,7 +500,9 @@ export async function handleStudioCommand(
           !isRecord(receipt) ||
           receipt.kind !== 'asset-imported' ||
           receipt.projectId !== projectId ||
-          (receipt.mediaKind !== 'audio' && receipt.mediaKind !== 'image') ||
+          (receipt.mediaKind !== 'audio' &&
+            receipt.mediaKind !== 'image' &&
+            receipt.mediaKind !== 'video') ||
           typeof receipt.assetId !== 'string' ||
           typeof receipt.revision !== 'string'
         ) {
@@ -510,7 +520,7 @@ export async function handleStudioCommand(
         }
         head = refreshed;
         if (!importedAssetIds.includes(receipt.assetId)) importedAssetIds.push(receipt.assetId);
-        const mediaLabel = receipt.mediaKind === 'audio' ? 'PCM WAV audio' : 'static PNG image';
+        const mediaLabel = IMPORT_LABELS[receipt.mediaKind];
         say(`Imported ${mediaLabel} ${String(receipt.displayName ?? '')} as ${receipt.assetId}.`);
         say(`Saved revision: ${head.revision}. Type place to review a timeline placement.`);
         continue;
@@ -528,17 +538,18 @@ export async function handleStudioCommand(
         head = placementHead;
         const assets = importedAssetIds
           .map((id) => placementHead.bundle.visual.assets[id])
-          .filter((asset) => asset?.kind === 'audio' || asset?.kind === 'image');
+          .filter(
+            (asset): asset is NonNullable<typeof asset> & { kind: keyof typeof MEDIA_LABELS } =>
+              asset?.kind === 'audio' || asset?.kind === 'image' || asset?.kind === 'video',
+          );
         if (assets.length === 0) {
-          say('Import a PCM WAV or static PNG first with import.');
+          say('Import a PCM WAV, static PNG, or H.264 MP4 first with import.');
           continue;
         }
         if (assets.length > 1) {
           say('Imported assets');
           assets.forEach((asset, index) =>
-            say(
-              `${index + 1}. ${asset!.kind === 'audio' ? 'Audio' : 'Image'}: ${asset!.displayName} (${asset!.id})`,
-            ),
+            say(`${index + 1}. ${MEDIA_LABELS[asset!.kind]}: ${asset!.displayName} (${asset!.id})`),
           );
         }
         const assetChoice =
@@ -570,7 +581,7 @@ export async function handleStudioCommand(
           continue;
         }
         say(
-          `${selectedAsset.kind === 'audio' ? 'Audio' : 'Image'} asset: ${selectedAsset.displayName} (${selectedAsset.id}).`,
+          `${MEDIA_LABELS[selectedAsset.kind]} asset: ${selectedAsset.displayName} (${selectedAsset.id}).`,
         );
         matchingTracks.forEach((track, index) => say(`${index + 1}. ${track.name} (${track.id})`));
         const trackChoice = (
@@ -584,7 +595,7 @@ export async function handleStudioCommand(
           ? matchingTracks[Number(trackChoice) - 1]
           : matchingTracks.find((candidate) => candidate.id === trackChoice);
         if (!track) {
-          say('No audio track selected; project unchanged.');
+          say(`No ${family} track selected; project unchanged.`);
           continue;
         }
         const start = (await ask('Start time in seconds [0]: '))?.trim() || '0';
