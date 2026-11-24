@@ -1162,9 +1162,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     timelineComposition === undefined ||
     visualComposition === undefined ||
     timelineTrack === undefined ||
-    visualTrack === undefined ||
-    source === undefined ||
-    visualSource === undefined
+    source === undefined
   )
     throw new CommandFailure(
       'EDIT_SPLIT_SCOPE_MISMATCH',
@@ -1174,18 +1172,24 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
   const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
   );
-  if (timelineTrack.locked === true || visualTrack.locked === true || deckRow?.locked === true)
+  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
       2,
     );
   const timelineFamily = timelineTrack.family ?? 'visual';
-  const visualFamily = visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual');
+  const visualFamily =
+    visualTrack === undefined
+      ? deckRow?.family
+      : (visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual'));
   if (
-    timelineFamily !== visualFamily ||
-    timelineTrack.enabled !== visualTrack.enabled ||
-    timelineTrack.order !== visualTrack.order ||
+    (visualFamily !== undefined && timelineFamily !== visualFamily) ||
+    (visualTrack !== undefined && timelineTrack.enabled !== visualTrack.enabled) ||
+    (visualTrack !== undefined && timelineTrack.order !== visualTrack.order) ||
+    (deckRow !== undefined && deckRow.family !== timelineFamily) ||
+    (deckRow !== undefined && deckRow.enabled !== timelineTrack.enabled) ||
+    (deckRow !== undefined && deckRow.order !== timelineTrack.order) ||
     timelineComposition.width !== visualComposition.width ||
     timelineComposition.height !== visualComposition.height ||
     timelineComposition.durationUs !== visualComposition.durationUs
@@ -1195,7 +1199,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       'The saved timeline and render project disagree about the target track or composition.',
       2,
     );
-  if (source.kind !== 'video' || visualSource.kind !== 'video')
+  if (source.kind !== 'video' || (visualSource !== undefined && visualSource.kind !== 'video'))
     throw new CommandFailure(
       'EDIT_SPLIT_UNSUPPORTED',
       'Only ordinary asset clips can be split by this CLI operation.',
@@ -1203,7 +1207,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     );
   if (
     source.timeRemap !== undefined ||
-    Reflect.get(visualSource as object, 'timeRemap') !== undefined
+    (visualSource !== undefined && Reflect.get(visualSource as object, 'timeRemap') !== undefined)
   )
     throw new CommandFailure(
       'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
@@ -1211,12 +1215,13 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       2,
     );
   if (
-    source.assetId !== visualSource.assetId ||
-    source.startUs !== visualSource.startUs ||
-    source.durationUs !== visualSource.durationUs ||
-    source.sourceInUs !== visualSource.sourceInUs ||
-    (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
-    (source.reversed === true) !== (visualSource.reversed === true)
+    visualSource !== undefined &&
+    (source.assetId !== visualSource.assetId ||
+      source.startUs !== visualSource.startUs ||
+      source.durationUs !== visualSource.durationUs ||
+      source.sourceInUs !== visualSource.sourceInUs ||
+      (source.playbackRate ?? 1) !== (visualSource.playbackRate ?? 1) ||
+      (source.reversed === true) !== (visualSource.reversed === true))
   )
     throw new CommandFailure(
       'EDIT_SPLIT_SCOPE_MISMATCH',
@@ -1247,6 +1252,15 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
   const visual = head.bundle.visual;
   const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
   const elementKinds = stringRecord(visual.pluginData['joy.timelineElementKinds']);
+  const boundObjectId = clipObjects[operation.clipId];
+  const generatedControllerId = `media-controller-${operation.clipId}`;
+  const isGeneratedController = boundObjectId === generatedControllerId;
+  const splitBoundObjectId =
+    boundObjectId === undefined
+      ? undefined
+      : isGeneratedController
+        ? `media-controller-${operation.newClipId}`
+        : `split-object-${operation.newClipId}`;
   if (
     Object.values(head.bundle.timeline.compositions).some((composition) =>
       composition.tracks.some((track) =>
@@ -1261,7 +1275,8 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     Object.hasOwn(visual.audio?.clips ?? {}, operation.newClipId) ||
     Object.hasOwn(visual.clipColorGrades ?? {}, operation.newClipId) ||
     Object.hasOwn(clipObjects, operation.newClipId) ||
-    Object.hasOwn(elementKinds, operation.newClipId)
+    Object.hasOwn(elementKinds, operation.newClipId) ||
+    (splitBoundObjectId !== undefined && Object.hasOwn(visual.visualObjects, splitBoundObjectId))
   )
     throw new CommandFailure(
       'EDIT_SPLIT_ID_COLLISION',
@@ -1300,12 +1315,32 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       (transition.leftClipId === operation.clipId || transition.rightClipId === operation.clipId),
   );
   const hasTargetedAudioEffect = (visual.audio?.effects ?? []).some(
-    (effect) => effect.targetId === operation.clipId,
+    (effect) => effect.targetId === operation.clipId || effect.targetId === boundObjectId,
   );
-  if (hasClipAnimation || hasClipTransition || hasTargetedAudioEffect)
+  const lookEntities = new Set([
+    operation.clipId,
+    ...(boundObjectId === undefined ? [] : [boundObjectId]),
+  ]);
+  const hasLookReference = Object.values(head.bundle.lookInstances.instances).some(
+    (look) =>
+      Object.values(look.entityBindings).some((id) => lookEntities.has(id)) ||
+      look.createdEntityIds.some((id) => lookEntities.has(id)),
+  );
+  const effectLayerTargets = stringRecord(visual.pluginData['joy.effectLayerTargets']);
+  const hasEffectLayer =
+    Object.hasOwn(effectLayerTargets, operation.clipId) ||
+    (boundObjectId !== undefined && Object.hasOwn(effectLayerTargets, boundObjectId)) ||
+    Object.values(effectLayerTargets).some((id) => lookEntities.has(id));
+  if (
+    hasClipAnimation ||
+    hasClipTransition ||
+    hasTargetedAudioEffect ||
+    hasLookReference ||
+    hasEffectLayer
+  )
     throw new CommandFailure(
       'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
-      'This clip has animation, transition, or audio-effect dependencies that the CLI cannot remap safely.',
+      'This clip has animation, transition, audio-effect, effect-layer, or Look dependencies that the CLI cannot remap safely.',
       2,
     );
 
@@ -1322,7 +1357,6 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       'The deterministic split clip ID already exists in the render project.',
       2,
     );
-  const boundObjectId = clipObjects[operation.clipId];
   const boundObjectItemId =
     boundObjectId === undefined ? undefined : `${operation.clipId}:object:${boundObjectId}`;
   const sourceItems = normalized.items.filter(
@@ -1336,16 +1370,85 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
           (item.source.kind === 'object' || item.source.kind === 'controller') &&
           item.source.id === boundObjectId)),
   );
-  const sourceClipItems = sourceItems.filter(
-    (item) =>
-      item.id === operation.clipId &&
-      item.compositionId === operation.compositionId &&
-      item.trackId === operation.trackId,
-  );
-  if (sourceClipItems.length !== 1)
+  const sourceClipItems = normalized.items.filter((item) => item.id === operation.clipId);
+  const sourceItem = sourceClipItems[0];
+  if (
+    sourceClipItems.length !== 1 ||
+    sourceItem?.compositionId !== operation.compositionId ||
+    sourceItem.trackId !== operation.trackId ||
+    sourceItem.startUs !== source.startUs ||
+    sourceItem.durationUs !== source.durationUs ||
+    sourceItem.elementKind !== (timelineFamily === 'audio' ? 'audio' : 'video') ||
+    sourceItem.source.kind !== 'asset' ||
+    sourceItem.source.id !== source.assetId ||
+    sourceItem.sourceInUs !== source.sourceInUs
+  )
     throw new CommandFailure(
       'EDIT_SPLIT_SCOPE_MISMATCH',
       'The source clip does not have one exact render-project timeline binding.',
+      2,
+    );
+  const boundObject = boundObjectId === undefined ? undefined : visual.visualObjects[boundObjectId];
+  const boundObjectKeys = boundObject === undefined ? [] : Object.keys(boundObject);
+  const boundTransformKeys = boundObject === undefined ? [] : Object.keys(boundObject.transform);
+  const isSafeGeneratedController =
+    !isGeneratedController ||
+    (boundObject?.assetId === source.assetId &&
+      boundObject.kind === (asset.kind === 'image' ? 'image' : 'null') &&
+      boundObjectKeys.every((key) => ['id', 'kind', 'assetId', 'transform'].includes(key)) &&
+      boundTransformKeys.every((key) =>
+        [
+          'x',
+          'y',
+          'scaleX',
+          'scaleY',
+          'rotationDeg',
+          'opacity',
+          'crop',
+          'anchorX',
+          'anchorY',
+        ].includes(key),
+      ));
+  const canCloneBoundObject =
+    boundObjectId === undefined ||
+    (boundObject !== undefined &&
+      boundObject.id === boundObjectId &&
+      isSafeGeneratedController &&
+      boundObject.parentId === undefined &&
+      boundObject.animations === undefined &&
+      boundObject.expressions === undefined &&
+      boundObject.spatialPath === undefined &&
+      boundObject.motionBlur === undefined &&
+      (boundObject.effects === undefined || boundObject.effects.length === 0));
+  const hasBoundObjectChildren =
+    boundObjectId !== undefined &&
+    (Object.values(visual.visualObjects).some(
+      (object) => object.id !== boundObjectId && object.parentId === boundObjectId,
+    ) ||
+      Object.values(visual.compositions).some(
+        (composition) => composition.activeCameraId === boundObjectId,
+      ));
+  const hasObjectAnimation = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) =>
+      (animation.binding.ownerId === operation.clipId &&
+        propertyAnimationOwners.has(animation.binding.ownerKind)) ||
+      (boundObjectId !== undefined && animation.binding.ownerId === boundObjectId),
+  );
+  const candidateBoundItems =
+    boundObjectItemId === undefined
+      ? []
+      : normalized.items.filter((item) => item.id === boundObjectItemId);
+  if (
+    candidateBoundItems.length > 1 ||
+    (candidateBoundItems.length === 1 &&
+      !sourceItems.some((item) => item.id === boundObjectItemId)) ||
+    !canCloneBoundObject ||
+    hasBoundObjectChildren ||
+    hasObjectAnimation
+  )
+    throw new CommandFailure(
+      'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED',
+      'The clip or its bound object has linked Look, animation, effect-layer, or object dependencies that cannot be split independently.',
       2,
     );
   const sourceItemIds = new Set(sourceItems.map((item) => item.id));
@@ -1383,6 +1486,9 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     startUs: clip.startUs,
     durationUs: clip.durationUs,
     ...(item.id === operation.clipId ? { sourceInUs: clip.sourceInUs } : {}),
+    ...(item.id === boundObjectItemId && id !== item.id && splitBoundObjectId !== undefined
+      ? { source: { ...item.source, id: splitBoundObjectId } }
+      : {}),
   });
   let items = normalized.items.flatMap((item) => {
     if (!sourceItemIds.has(item.id)) return [item];
@@ -1413,7 +1519,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     [operation.compositionId]: {
       ...visualComposition,
       tracks: visualComposition.tracks.map((track) =>
-        track.id !== operation.trackId
+        track.id !== operation.trackId || visualSource === undefined
           ? track
           : {
               ...track,
@@ -1449,7 +1555,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       : {
           ['joy.clipObjects']: {
             ...clipObjects,
-            [operation.newClipId]: clipObjects[operation.clipId]!,
+            [operation.newClipId]: splitBoundObjectId!,
           },
         }),
     ...(elementKinds[operation.clipId] === undefined
@@ -1461,6 +1567,13 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
           },
         }),
   };
+  const visualObjects =
+    boundObject === undefined || splitBoundObjectId === undefined
+      ? visual.visualObjects
+      : {
+          ...visual.visualObjects,
+          [splitBoundObjectId]: { ...boundObject, id: splitBoundObjectId },
+        };
   const audio =
     visual.audio === undefined
       ? undefined
@@ -1489,6 +1602,7 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     visual: {
       ...visual,
       compositions: visualCompositions,
+      visualObjects,
       pluginData,
       ...(audio === undefined ? {} : { audio }),
       ...(clipColorGrades === undefined ? {} : { clipColorGrades }),

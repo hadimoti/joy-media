@@ -520,7 +520,9 @@ describe('native edit command', () => {
     writeFileSync(planFile, JSON.stringify(prepared.value));
     expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
 
-    const items = store.readHead(projectId)!.bundle.visual.universalTimeline!.items;
+    const after = store.readHead(projectId)!.bundle.visual;
+    const items = after.universalTimeline!.items;
+    const splitObjectId = `split-object-${prepared.value.operation.newClipId}`;
     expect(items).toContainEqual(
       expect.objectContaining({
         id: boundObject.id,
@@ -532,11 +534,19 @@ describe('native edit command', () => {
     expect(items).toContainEqual(
       expect.objectContaining({
         id: `${prepared.value.operation.newClipId}:object:title`,
-        source: boundObject.source,
+        source: { kind: 'object', id: splitObjectId },
         startUs: 3_000_000,
         durationUs: 2_000_000,
       }),
     );
+    expect(after.pluginData['joy.clipObjects']).toMatchObject({
+      movie: 'title',
+      [prepared.value.operation.newClipId]: splitObjectId,
+    });
+    expect(after.visualObjects[splitObjectId]).toEqual({
+      ...after.visualObjects.title,
+      id: splitObjectId,
+    });
   });
 
   it('keeps existing same-track compositing order and inserts the split half after its source', async () => {
@@ -857,6 +867,385 @@ describe('native edit command', () => {
       ...before,
       revision: undone.value.receipt.resultingRevision,
     });
+  });
+
+  it('splits a Desktop placed asset without a creative clip twin and creates independent controllers', async () => {
+    const initial = store.readHead(projectId)!;
+    const targetClipId = 'desktop-footage';
+    const renamed = bundleWithRenamedRootMovieClip(initial.bundle, targetClipId);
+    const timelineRoot = renamed.timeline.compositions.root!;
+    const visualRoot = renamed.visual.compositions.root!;
+    const controllerId = `media-controller-${targetClipId}`;
+    const controller = {
+      id: controllerId,
+      kind: 'null' as const,
+      assetId: 'movie-source',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    };
+    const visual = {
+      ...renamed.visual,
+      compositions: {
+        ...renamed.visual.compositions,
+        root: {
+          ...visualRoot,
+          tracks: visualRoot.tracks.filter((track) => track.id !== 'movie-track'),
+        },
+      },
+      visualObjects: { ...renamed.visual.visualObjects, [controllerId]: controller },
+      pluginData: {
+        ...renamed.visual.pluginData,
+        'joy.clipObjects': { [targetClipId]: controllerId },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-desktop-split',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-split',
+      bundle: {
+        ...renamed,
+        timeline: {
+          ...renamed.timeline,
+          compositions: { ...renamed.timeline.compositions, root: timelineRoot },
+        },
+        visual,
+      },
+    });
+    baseRevision = seeded.resultingRevision;
+    const seededBefore = store.readHead(projectId)!;
+    expect(
+      seededBefore.bundle.visual.compositions.root?.tracks.some(
+        (track) => track.id === 'movie-track',
+      ),
+    ).toBe(false);
+    expect(seededBefore.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: targetClipId,
+        trackId: 'movie-track',
+        source: { kind: 'asset', id: 'movie-source' },
+      }),
+    );
+
+    const lockedSeed = store.commit({
+      projectId,
+      requestKey: 'seed-desktop-split-deck-lock',
+      expectedRevision: seededBefore.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-split-deck-lock',
+      bundle: {
+        ...seededBefore.bundle,
+        visual: {
+          ...seededBefore.bundle.visual,
+          timelineTrackDeck: {
+            schemaVersion: 1 as const,
+            rows: [
+              {
+                compositionId: 'root',
+                trackId: 'movie-track',
+                family: 'visual' as const,
+                name: 'Movie',
+                order: 0,
+                enabled: true,
+                locked: true,
+              },
+            ],
+          },
+        },
+      },
+    });
+    const lockedBefore = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        targetClipId,
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(lockedBefore);
+    const unlockedSeed = store.commit({
+      projectId,
+      requestKey: 'seed-desktop-split-deck-unlocked',
+      expectedRevision: lockedSeed.resultingRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-split-deck-unlocked',
+      bundle: seededBefore.bundle,
+    });
+    baseRevision = unlockedSeed.resultingRevision;
+    const before = store.readHead(projectId)!;
+
+    const prepare = () =>
+      invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        targetClipId,
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]);
+    const preview = await prepare();
+    expect(preview.code).toBe(0);
+    expect(preview.value).toMatchObject({
+      kind: 'prepared-edit',
+      baseRevision,
+      operation: {
+        kind: 'timeline.splitClip',
+        compositionId: 'root',
+        trackId: 'movie-track',
+        clipId: targetClipId,
+        atUs: 3_000_000,
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const winner = store.commit({
+      projectId,
+      requestKey: 'desktop-split-race-winner',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'desktop-split-race-winner',
+      bundle: before.bundle,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    const current = store.readHead(projectId)!;
+    expect(current).toEqual({ ...before, revision: winner.resultingRevision });
+
+    const approved = await prepare();
+    expect(approved.code).toBe(0);
+    const secondClipId = approved.value.operation.newClipId;
+    expect(store.readHead(projectId)).toEqual(current);
+    writeFileSync(planFile, JSON.stringify(approved.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(
+      after.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.clips,
+    ).toEqual([
+      expect.objectContaining({
+        id: targetClipId,
+        startUs: 2_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 1_000_000,
+      }),
+      expect.objectContaining({
+        id: secondClipId,
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 3_000_000,
+        playbackRate: 2,
+      }),
+    ]);
+    expect(
+      after.bundle.visual.compositions.root?.tracks.some((track) => track.id === 'movie-track'),
+    ).toBe(false);
+    expect(after.bundle.visual.universalTimeline?.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: targetClipId,
+          startUs: 2_000_000,
+          durationUs: 1_000_000,
+          sourceInUs: 1_000_000,
+          withinTrackOrder: 0,
+        }),
+        expect.objectContaining({
+          id: secondClipId,
+          startUs: 3_000_000,
+          durationUs: 2_000_000,
+          sourceInUs: 3_000_000,
+          withinTrackOrder: 1,
+        }),
+      ]),
+    );
+    const secondControllerId = `media-controller-${secondClipId}`;
+    expect(after.bundle.visual.pluginData['joy.clipObjects']).toEqual({
+      [targetClipId]: controllerId,
+      [secondClipId]: secondControllerId,
+    });
+    expect(after.bundle.visual.visualObjects[controllerId]).toEqual(controller);
+    expect(after.bundle.visual.visualObjects[secondControllerId]).toEqual({
+      ...controller,
+      id: secondControllerId,
+    });
+    expect(secondControllerId).not.toBe(controllerId);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...current,
+      revision: undone.value.receipt.resultingRevision,
+    });
+  });
+
+  it.each(['saved Look', 'incoming effect layer'])(
+    'refuses a split with a linked %s without writing',
+    async (dependency) => {
+      const initial = store.readHead(projectId)!;
+      const visual = {
+        ...initial.bundle.visual,
+        compositions: {
+          ...initial.bundle.visual.compositions,
+          root: { ...initial.bundle.visual.compositions.root!, width: 1920, height: 1080 },
+        },
+        ...(dependency === 'incoming effect layer'
+          ? {
+              pluginData: {
+                ...initial.bundle.visual.pluginData,
+                'joy.effectLayerTargets': { overlay: 'movie' },
+              },
+            }
+          : {}),
+      };
+      const lookInstances =
+        dependency === 'saved Look'
+          ? {
+              ...initial.bundle.lookInstances,
+              instances: {
+                'split-look': {
+                  id: 'split-look',
+                  definitionId: 'editorial-clean',
+                  definitionVersion: 1,
+                  compositionId: 'root',
+                  entityBindings: { image: 'movie' },
+                  controlValues: {},
+                  overriddenBindingIds: [],
+                  createdEntityIds: [],
+                },
+              },
+            }
+          : initial.bundle.lookInstances;
+      store.commit({
+        projectId,
+        requestKey: `seed-split-${dependency.replaceAll(' ', '-')}`,
+        expectedRevision: baseRevision,
+        policyDigest: 'fixture',
+        operationDigest: `seed-split-${dependency.replaceAll(' ', '-')}`,
+        bundle: { ...initial.bundle, visual, lookInstances },
+      });
+      baseRevision = store.readHead(projectId)!.revision;
+      const before = store.readHead(projectId)!;
+      expect(
+        await invoke([
+          'prepare',
+          'timeline.splitClip',
+          '--clip',
+          'movie',
+          '--track',
+          'movie-track',
+          '--at',
+          '3',
+        ]),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+      expect(store.readHead(projectId)).toEqual(before);
+    },
+  );
+
+  it('refuses a split with an adjacent clip transition without writing', async () => {
+    const initial = store.readHead(projectId)!;
+    const timelineRoot = initial.bundle.timeline.compositions.root!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const source = timelineRoot.tracks.find((track) => track.id === 'movie-track')!.clips[0]!;
+    if (source.kind !== 'video') throw new Error('Expected asset clip fixture.');
+    const nextClip = {
+      ...source,
+      id: 'transition-peer',
+      startUs: 5_000_000,
+      durationUs: 1_000_000,
+    };
+    const timeline = {
+      ...initial.bundle.timeline,
+      compositions: {
+        ...initial.bundle.timeline.compositions,
+        root: {
+          ...timelineRoot,
+          tracks: timelineRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, clips: [...track.clips, nextClip] } : track,
+          ),
+        },
+      },
+    };
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: {
+          ...visualRoot,
+          width: 1920,
+          height: 1080,
+          tracks: visualRoot.tracks.map((track) =>
+            track.id === 'movie-track' ? { ...track, clips: [...track.clips, nextClip] } : track,
+          ),
+        },
+      },
+      transitions: [
+        {
+          id: 'movie-transition',
+          trackId: 'movie-track',
+          leftClipId: 'movie',
+          rightClipId: nextClip.id,
+          type: 'crossfade',
+          durationUs: 500_000,
+        },
+      ],
+      universalTimeline: {
+        ...initial.bundle.visual.universalTimeline!,
+        items: [
+          ...initial.bundle.visual.universalTimeline!.items,
+          {
+            id: nextClip.id,
+            compositionId: 'root',
+            trackId: 'movie-track',
+            elementKind: 'video' as const,
+            startUs: nextClip.startUs,
+            durationUs: nextClip.durationUs,
+            source: { kind: 'asset' as const, id: nextClip.assetId },
+            sourceInUs: nextClip.sourceInUs,
+            withinTrackOrder: 1,
+          },
+        ],
+      },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-split-transition',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-transition',
+      bundle: { ...initial.bundle, timeline, visual },
+    });
+    baseRevision = store.readHead(projectId)!.revision;
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
+    expect(store.readHead(projectId)).toEqual(before);
   });
 
   it('refuses a custom time-remap split without writing', async () => {
