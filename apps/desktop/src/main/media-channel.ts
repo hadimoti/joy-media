@@ -29,12 +29,15 @@ import {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadRequestConflictError,
+  ProjectHeadRequestRetiredError,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import type {
   ProjectHead,
   ProjectHeadCommitRequest,
   ProjectHeadReceipt,
+  ProjectHeadRequestLookup,
+  ProjectHeadRetirementResult,
   ProjectHeadStatus,
 } from '@joy-media/project-persistence/desktop';
 import type {
@@ -84,6 +87,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.head.inspect',
   'desktop.media.project.head.put',
   'desktop.media.project.head.commit-approved',
+  'desktop.media.project.head.retire-approved',
   'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
   'desktop.media.render.enqueue',
@@ -113,7 +117,8 @@ export interface ProjectHeadPort {
   inspectHead(projectId: string): ProjectHeadStatus;
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
   commitWithUndo?(request: ProjectHeadCommitRequest): ProjectHeadReceipt;
-  readReceiptForRequest?(request: ProjectHeadCommitRequest): ProjectHeadReceipt | undefined;
+  retireApproved?(request: ProjectHeadCommitRequest): ProjectHeadRetirementResult;
+  readReceiptForRequest?(request: ProjectHeadCommitRequest): ProjectHeadRequestLookup;
   purgeHead(projectId: string, expectedRevision: string | null): void;
 }
 
@@ -1233,10 +1238,32 @@ export function createMediaChannelHandlers(
       if (error instanceof ProjectHeadRequestConflictError) {
         return { ok: true, data: { version: 1, kind: 'request-conflict' } };
       }
+      if (error instanceof ProjectHeadRequestRetiredError) {
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      }
       if (error instanceof InvalidProjectHeadInputError) {
         return { ok: false, error: 'Invalid project head request' };
       }
       return { ok: false, error: 'Project head could not be saved' };
+    }
+  };
+
+  const retireApprovedProjectHead = (payload: unknown): MediaResult => {
+    const request = asProjectHeadApprovedWrite(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
+    if (deps.projectHeads?.retireApproved === undefined) return notAvailable();
+    const { version: _version, ...commitRequest } = request;
+    try {
+      const result = deps.projectHeads.retireApproved(commitRequest);
+      return result.kind === 'retired'
+        ? { ok: true, data: { version: 1, kind: 'retired' } }
+        : { ok: true, data: { version: 1, kind: 'saved', receipt: result.receipt } };
+    } catch (error) {
+      if (error instanceof ProjectHeadRequestConflictError)
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      if (error instanceof InvalidProjectHeadInputError)
+        return { ok: false, error: 'Invalid approved project head request' };
+      return { ok: false, error: 'Approved project head could not be retired' };
     }
   };
 
@@ -1258,6 +1285,9 @@ export function createMediaChannelHandlers(
       if (error instanceof ProjectHeadRequestConflictError) {
         return { ok: true, data: { version: 1, kind: 'request-conflict' } };
       }
+      if (error instanceof ProjectHeadRequestRetiredError) {
+        return { ok: true, data: { version: 1, kind: 'request-conflict' } };
+      }
       if (error instanceof InvalidProjectHeadInputError) {
         return { ok: false, error: 'Invalid approved project head request' };
       }
@@ -1272,10 +1302,10 @@ export function createMediaChannelHandlers(
     if (deps.projectHeads?.readReceiptForRequest === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
     try {
-      const receipt = deps.projectHeads.readReceiptForRequest(commitRequest);
-      return receipt === undefined
-        ? { ok: true, data: { version: 1, kind: 'missing' } }
-        : { ok: true, data: { version: 1, kind: 'found', receipt } };
+      const result = deps.projectHeads.readReceiptForRequest(commitRequest);
+      if (result.kind === 'found')
+        return { ok: true, data: { version: 1, kind: 'found', receipt: result.receipt } };
+      return { ok: true, data: { version: 1, kind: result.kind } };
     } catch (error) {
       if (error instanceof ProjectHeadRequestConflictError)
         return { ok: true, data: { version: 1, kind: 'request-conflict' } };
@@ -1331,6 +1361,7 @@ export function createMediaChannelHandlers(
     'desktop.media.project.head.inspect': inspectProjectHead,
     'desktop.media.project.head.put': putProjectHead,
     'desktop.media.project.head.commit-approved': commitApprovedProjectHead,
+    'desktop.media.project.head.retire-approved': retireApprovedProjectHead,
     'desktop.media.project.head.receipt': readApprovedProjectHeadReceipt,
     'desktop.media.project.head.purge': purgeProjectHead,
     'desktop.media.preview.frame': notAvailable,

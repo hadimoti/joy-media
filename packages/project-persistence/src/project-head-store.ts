@@ -59,6 +59,14 @@ export class ProjectHeadRequestConflictError extends Error {
   }
 }
 
+export class ProjectHeadRequestRetiredError extends Error {
+  readonly code = 'PROJECT_HEAD_REQUEST_RETIRED';
+  constructor() {
+    super('The approved project head request was retired.');
+    this.name = 'ProjectHeadRequestRetiredError';
+  }
+}
+
 export class StaleProjectHeadError extends Error {
   readonly code = 'PROJECT_HEAD_STALE';
   constructor(readonly currentRevision: string | null) {
@@ -76,6 +84,22 @@ interface ReceiptRow {
   readonly operation_digest_hash: string;
   readonly resulting_revision: string;
 }
+
+interface RetiredRequestRow {
+  readonly project_id: string;
+  readonly request_key_digest: string;
+  readonly base_revision: string;
+  readonly input_digest: string;
+  readonly policy_digest_hash: string;
+  readonly operation_digest_hash: string;
+}
+
+export type ProjectHeadRequestLookup =
+  | { readonly kind: 'found'; readonly receipt: ProjectHeadReceipt }
+  | { readonly kind: 'missing' | 'retired' };
+
+export type ProjectHeadRetirementResult =
+  { readonly kind: 'retired' } | { readonly kind: 'saved'; readonly receipt: ProjectHeadReceipt };
 
 interface HeadRow {
   readonly project_id: string;
@@ -111,6 +135,15 @@ export class SqliteProjectHeadStore {
       resulting_revision TEXT NOT NULL,
       PRIMARY KEY (project_id, request_key_digest)
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_retired_requests (
+      project_id TEXT NOT NULL,
+      request_key_digest TEXT NOT NULL,
+      base_revision TEXT NOT NULL,
+      input_digest TEXT NOT NULL,
+      policy_digest_hash TEXT NOT NULL,
+      operation_digest_hash TEXT NOT NULL,
+      PRIMARY KEY (project_id, request_key_digest)
+    )`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_head_tombstones (
       project_id TEXT PRIMARY KEY NOT NULL
     )`);
@@ -136,6 +169,11 @@ export class SqliteProjectHeadStore {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
+      const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+      if (retired !== undefined) {
+        assertRetiredRequestMatches(retired, request, inputDigest);
+        throw new ProjectHeadRequestRetiredError();
+      }
       const previous = this.db
         .prepare(
           `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
@@ -223,6 +261,59 @@ export class SqliteProjectHeadStore {
     }
   }
 
+  /** Make an unresolved approved request terminal without storing its content. */
+  retireApproved(request: ProjectHeadCommitRequest): ProjectHeadRetirementResult {
+    if (request.expectedRevision === null) {
+      throw new InvalidProjectHeadInputError(
+        'A non-null base revision is required for retirement.',
+      );
+    }
+    const { inputDigest } = validateRequest(request);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
+      const previous = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                  operation_digest_hash, resulting_revision
+           FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+      if (previous !== undefined) {
+        assertReceiptMatches(previous, request, inputDigest);
+        this.db.exec('COMMIT');
+        return { kind: 'saved', receipt: receiptFromRow(previous) };
+      }
+
+      const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+      if (retired !== undefined) {
+        assertRetiredRequestMatches(retired, request, inputDigest);
+        this.db.exec('COMMIT');
+        return { kind: 'retired' };
+      }
+      this.db
+        .prepare(
+          `INSERT INTO project_head_retired_requests
+             (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+              operation_digest_hash)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          request.projectId,
+          hash(request.requestKey),
+          request.expectedRevision,
+          inputDigest,
+          hash(request.policyDigest),
+          hash(request.operationDigest),
+        );
+      this.db.exec('COMMIT');
+      return { kind: 'retired' };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   readHead(projectId: string): ProjectHead | undefined {
     validateProjectId(projectId);
     return readProjectHeadRow(this.db, projectId);
@@ -273,6 +364,9 @@ export class SqliteProjectHeadStore {
           .prepare('INSERT INTO project_head_tombstones (project_id) VALUES (?)')
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_receipts WHERE project_id = ?').run(projectId);
+        this.db
+          .prepare('DELETE FROM project_head_retired_requests WHERE project_id = ?')
+          .run(projectId);
         this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
         deleteJoyCodeSessionProjectRowsInTransaction(this.db, projectId);
         this.db.prepare('DELETE FROM project_heads WHERE project_id = ?').run(projectId);
@@ -298,24 +392,34 @@ export class SqliteProjectHeadStore {
   }
 
   /** Read-only confirmation of one frozen request, including the normalized bundle digest. */
-  readReceiptForRequest(request: ProjectHeadCommitRequest): ProjectHeadReceipt | undefined {
+  readReceiptForRequest(request: ProjectHeadCommitRequest): ProjectHeadRequestLookup {
     const { inputDigest } = validateRequest(request);
-    const row = this.db
-      .prepare(
-        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
-                operation_digest_hash, resulting_revision
-         FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
-      )
-      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
-    if (row === undefined) return undefined;
-    if (
-      row.base_revision !== request.expectedRevision ||
-      row.input_digest !== inputDigest ||
-      row.policy_digest_hash !== hash(request.policyDigest) ||
-      row.operation_digest_hash !== hash(request.operationDigest)
-    )
-      throw new ProjectHeadRequestConflictError();
-    return receiptFromRow(row);
+    this.db.exec('BEGIN');
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                  operation_digest_hash, resulting_revision
+           FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+      if (row !== undefined) {
+        assertReceiptMatches(row, request, inputDigest);
+        this.db.exec('COMMIT');
+        return { kind: 'found', receipt: receiptFromRow(row) };
+      }
+      const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+      if (retired === undefined) {
+        this.db.exec('COMMIT');
+        return { kind: 'missing' };
+      }
+      assertRetiredRequestMatches(retired, request, inputDigest);
+      this.db.exec('COMMIT');
+      return { kind: 'retired' };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   /** Reconcile a trusted deterministic operation even when its starting head has advanced. */
@@ -323,6 +427,11 @@ export class SqliteProjectHeadStore {
     request: Omit<ProjectHeadCommitRequest, 'bundle'>,
   ): ProjectHeadReceipt | undefined {
     validateRequestIdentity(request);
+    const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+    if (retired !== undefined) {
+      assertRetiredIdentityMatches(retired, request);
+      throw new ProjectHeadRequestRetiredError();
+    }
     const row = this.db
       .prepare(
         `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
@@ -350,6 +459,16 @@ export class SqliteProjectHeadStore {
         .prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?')
         .get(projectId) !== undefined
     );
+  }
+
+  #readRetiredRequest(projectId: string, requestKey: string): RetiredRequestRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                operation_digest_hash
+         FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?`,
+      )
+      .get(projectId, hash(requestKey)) as unknown as RetiredRequestRow | undefined;
   }
 }
 
@@ -547,6 +666,41 @@ function receiptFromRow(row: ReceiptRow): ProjectHeadReceipt {
     baseRevision: row.base_revision,
     resultingRevision: row.resulting_revision,
   };
+}
+
+function assertReceiptMatches(
+  row: ReceiptRow,
+  request: ProjectHeadCommitRequest,
+  inputDigest: string,
+): void {
+  if (
+    row.base_revision !== request.expectedRevision ||
+    row.input_digest !== inputDigest ||
+    row.policy_digest_hash !== hash(request.policyDigest) ||
+    row.operation_digest_hash !== hash(request.operationDigest)
+  )
+    throw new ProjectHeadRequestConflictError();
+}
+
+function assertRetiredRequestMatches(
+  row: RetiredRequestRow,
+  request: ProjectHeadCommitRequest,
+  inputDigest: string,
+): void {
+  assertRetiredIdentityMatches(row, request);
+  if (row.input_digest !== inputDigest) throw new ProjectHeadRequestConflictError();
+}
+
+function assertRetiredIdentityMatches(
+  row: RetiredRequestRow,
+  request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+): void {
+  if (
+    row.base_revision !== request.expectedRevision ||
+    row.policy_digest_hash !== hash(request.policyDigest) ||
+    row.operation_digest_hash !== hash(request.operationDigest)
+  )
+    throw new ProjectHeadRequestConflictError();
 }
 
 function hash(value: string): string {

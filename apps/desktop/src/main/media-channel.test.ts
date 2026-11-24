@@ -141,7 +141,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(34);
+    expect(MEDIA_CHANNELS).toHaveLength(35);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
@@ -1513,6 +1513,91 @@ describe('desktop.media channels', () => {
       },
     });
     expect(reopened.db.projectHeads.readHead(projectId)?.bundle).toEqual(laterBundle);
+    reopened.db.close();
+  });
+
+  it('retires an unresolved approved request and reports a prior commit instead of retiring it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-media-approved-retirement-'));
+    tempDirs.push(directory);
+    const filePath = join(directory, 'profile.sqlite3');
+    const first = setup(undefined, undefined, {}, filePath);
+    const handlers = first.handlers as Record<string, (payload: unknown) => unknown>;
+    const projectId = 'approved-retirement-project';
+    const initialBundle = {
+      timeline: { ...emptySpikeProject(), id: 'timeline-retirement' },
+      visual: { ...createLegacyAnimationFixture(), id: 'visual-retirement' },
+      lookInstances: { id: 'looks-retirement', schemaVersion: 1, instances: {} },
+    } satisfies ProjectDocumentBundle;
+    const initial = handlers['desktop.media.project.head.put']!({
+      version: 1,
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'policy',
+      operationDigest: 'seed-op',
+      bundle: initialBundle,
+    }) as { readonly data: { readonly receipt: { readonly resultingRevision: string } } };
+    const pending = {
+      version: 1 as const,
+      projectId,
+      requestKey: 'pending-approval',
+      expectedRevision: initial.data.receipt.resultingRevision,
+      policyDigest: 'policy',
+      operationDigest: 'approved-op',
+      bundle: { ...initialBundle, visual: { ...initialBundle.visual, title: 'Approved' } },
+    };
+
+    expect(handlers['desktop.media.project.head.retire-approved']!(pending)).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'retired' },
+    });
+    expect(handlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'retired' },
+    });
+    expect(handlers['desktop.media.project.head.commit-approved']!(pending)).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'request-conflict' },
+    });
+    expect(
+      handlers['desktop.media.project.head.receipt']!({ ...pending, operationDigest: 'changed' }),
+    ).toEqual({ ok: true, data: { version: 1, kind: 'request-conflict' } });
+    expect(
+      handlers['desktop.media.project.head.retire-approved']!({
+        ...pending,
+        expectedRevision: null,
+      }),
+    ).toMatchObject({ ok: false });
+
+    const committed = {
+      ...pending,
+      requestKey: 'already-committed',
+      operationDigest: 'committed-op',
+    };
+    expect(handlers['desktop.media.project.head.commit-approved']!(committed)).toMatchObject({
+      ok: true,
+      data: { kind: 'saved' },
+    });
+    expect(handlers['desktop.media.project.head.retire-approved']!(committed)).toMatchObject({
+      ok: true,
+      data: { version: 1, kind: 'saved' },
+    });
+    first.db.close();
+
+    const reopened = setup(undefined, undefined, {}, filePath);
+    const reopenedHandlers = reopened.handlers as Record<string, (payload: unknown) => unknown>;
+    expect(reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'retired' },
+    });
+    reopened.db.projectHeads.purgeHead(
+      projectId,
+      reopened.db.projectHeads.readHead(projectId)!.revision,
+    );
+    expect(reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+      ok: true,
+      data: { version: 1, kind: 'missing' },
+    });
     reopened.db.close();
   });
 

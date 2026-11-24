@@ -14,6 +14,7 @@ import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
+  ProjectHeadRequestRetiredError,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from './project-head-store.js';
@@ -259,6 +260,145 @@ describe('SqliteProjectHeadStore', () => {
       }),
     ).toThrow(ProjectHeadRequestConflictError);
     store.close();
+  });
+
+  it('atomically retires an unresolved approved request across connections and prevents replay', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-head-retire-')), 'head.sqlite3');
+    const first = new SqliteProjectHeadStore(filePath);
+    const second = new SqliteProjectHeadStore(filePath);
+    const seed = first.commit(request('catalog-retire', bundle(), 'seed', null));
+    const approved = request(
+      'catalog-retire',
+      bundle('Approved'),
+      'approved-key',
+      seed.resultingRevision,
+    );
+    try {
+      expect(first.retireApproved(approved)).toEqual({ kind: 'retired' });
+      expect(second.readReceiptForRequest(approved)).toEqual({ kind: 'retired' });
+      expect(second.retireApproved(approved)).toEqual({ kind: 'retired' });
+      expect(() => second.commitWithUndo(approved)).toThrow(ProjectHeadRequestRetiredError);
+      expect(() => second.commit(approved)).toThrow(ProjectHeadRequestRetiredError);
+      expect(() =>
+        second.readReceiptForRequest({ ...approved, bundle: bundle('Changed') }),
+      ).toThrow(ProjectHeadRequestConflictError);
+      expect(() => second.retireApproved({ ...approved, operationDigest: 'different' })).toThrow(
+        ProjectHeadRequestConflictError,
+      );
+      expect(second.readHead('catalog-retire')?.revision).toBe(seed.resultingRevision);
+      expect(() =>
+        second.readOperationReceipt({
+          projectId: approved.projectId,
+          requestKey: approved.requestKey,
+          expectedRevision: approved.expectedRevision,
+          policyDigest: approved.policyDigest,
+          operationDigest: approved.operationDigest,
+        }),
+      ).toThrow(ProjectHeadRequestRetiredError);
+      const audit = new DatabaseSync(filePath, { readOnly: true });
+      try {
+        const marker = audit
+          .prepare(
+            `SELECT project_id, request_key_digest, base_revision, input_digest,
+                    policy_digest_hash, operation_digest_hash
+             FROM project_head_retired_requests WHERE project_id = ?`,
+          )
+          .get('catalog-retire') as Record<string, string>;
+        expect(Object.keys(marker).sort()).toEqual(
+          [
+            'project_id',
+            'request_key_digest',
+            'base_revision',
+            'input_digest',
+            'policy_digest_hash',
+            'operation_digest_hash',
+          ].sort(),
+        );
+        for (const digest of [
+          marker['request_key_digest'],
+          marker['input_digest'],
+          marker['policy_digest_hash'],
+          marker['operation_digest_hash'],
+        ]) {
+          expect(digest).toMatch(/^[a-f0-9]{64}$/);
+        }
+        expect(JSON.stringify(marker)).not.toContain('Approved');
+      } finally {
+        audit.close();
+      }
+    } finally {
+      first.close();
+      second.close();
+    }
+  });
+
+  it('returns an existing exact receipt during retirement and purges retired markers by project', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-head-retire-purge-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const second = new SqliteProjectHeadStore(filePath);
+    const seed = first.commit(request('catalog-retire', bundle(), 'seed', null));
+    const committedRequest = request(
+      'catalog-retire',
+      bundle('Committed'),
+      'committed-key',
+      seed.resultingRevision,
+    );
+    const saved = first.commit(committedRequest);
+    const unresolved = request(
+      'catalog-retire',
+      bundle('Unresolved'),
+      'retire-key',
+      saved.resultingRevision,
+    );
+    const otherSeed = first.commit(request('catalog-other', bundle(), 'other-seed', null));
+    const other = request(
+      'catalog-other',
+      bundle('Other retired'),
+      'retire-key',
+      otherSeed.resultingRevision,
+    );
+    try {
+      expect(second.retireApproved(committedRequest)).toEqual({
+        kind: 'saved',
+        receipt: saved,
+      });
+      expect(second.retireApproved(unresolved)).toEqual({ kind: 'retired' });
+      expect(second.retireApproved(other)).toEqual({ kind: 'retired' });
+      first.purgeHead('catalog-retire', saved.resultingRevision);
+      expect(second.readReceiptForRequest(unresolved)).toEqual({ kind: 'missing' });
+      expect(second.readReceiptForRequest(other)).toEqual({ kind: 'retired' });
+      expect(() => second.commit(unresolved)).toThrow(StaleProjectHeadError);
+    } finally {
+      first.close();
+      second.close();
+    }
+  });
+
+  it('retirement returns the already committed receipt for an exact request', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-head-commit-first-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const second = new SqliteProjectHeadStore(filePath);
+    try {
+      const initial = first.commit(request('catalog-commit-first', bundle(), 'initial', null));
+      const approved = request(
+        'catalog-commit-first',
+        bundle('Approved'),
+        'approved-key',
+        initial.resultingRevision,
+      );
+      const receipt = first.commitWithUndo(approved);
+      expect(second.retireApproved(approved)).toEqual({ kind: 'saved', receipt });
+      expect(second.readReceiptForRequest(approved)).toEqual({ kind: 'found', receipt });
+    } finally {
+      first.close();
+      second.close();
+    }
   });
 
   it('serializes competing stores and reports the winning head to a stale writer', () => {

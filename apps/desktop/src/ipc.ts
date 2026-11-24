@@ -57,6 +57,7 @@ export const IPC_CHANNELS = [
   'desktop.media.project.head.inspect',
   'desktop.media.project.head.put',
   'desktop.media.project.head.commit-approved',
+  'desktop.media.project.head.retire-approved',
   'desktop.media.project.head.receipt',
   'desktop.media.project.head.purge',
   'desktop.media.render.enqueue',
@@ -98,6 +99,7 @@ export function isJoyCodeSessionChannel(channel: string): boolean {
 export function isApprovedProjectHeadChannel(channel: string): boolean {
   return (
     channel === 'desktop.media.project.head.commit-approved' ||
+    channel === 'desktop.media.project.head.retire-approved' ||
     channel === 'desktop.media.project.head.receipt'
   );
 }

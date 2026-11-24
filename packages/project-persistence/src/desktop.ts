@@ -6,6 +6,7 @@ export {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectHeadRequestConflictError,
+  ProjectHeadRequestRetiredError,
   readSavedProjectHead,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
@@ -15,6 +16,8 @@ export type {
   ProjectHeadCommitRequest,
   ProjectHeadReceipt,
   ProjectHeadStatus,
+  ProjectHeadRequestLookup,
+  ProjectHeadRetirementResult,
 } from './project-head-store.js';
 export {
   deleteJoyCodeSessionProjectRowsInTransaction,
