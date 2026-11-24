@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,10 +15,12 @@ import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
 import {
   InvalidProjectHeadInputError,
   ProjectHeadPublicationInProgressError,
+  ProjectHeadTrashedError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
+  ProjectLifecycleUnsupportedError,
 } from './project-head-store.js';
 
 function bundle(title = 'Initial'): ProjectDocumentBundle {
@@ -111,6 +114,290 @@ function request(
 }
 
 describe('SqliteProjectHeadStore', () => {
+  it('trashes and restores atomically, blocks old SQL writers, and preserves exact replay', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-')), 'head.sqlite3');
+    const first = new SqliteProjectHeadStore(filePath);
+    const reopened = new SqliteProjectHeadStore(filePath);
+    const projectId = 'lifecycle-native';
+    const seeded = first.commit(request(projectId, bundle(), 'seed', null));
+    const trashRequest = {
+      projectId,
+      requestKey: 'trash-review-1',
+      expectedRevision: seeded.resultingRevision,
+      expectedGeneration: 0,
+      policyDigest: 'native-project-lifecycle-v1',
+      operationDigest: JSON.stringify({ operation: 'project.trash', projectId }),
+      action: 'trash' as const,
+    };
+    try {
+      const trashed = first.transitionProjectLifecycle(trashRequest);
+      expect(trashed).toMatchObject({ action: 'trash', state: 'trashed', replayed: false });
+      expect(reopened.transitionProjectLifecycle(trashRequest)).toMatchObject({
+        action: 'trash',
+        state: 'trashed',
+        replayed: true,
+      });
+      expect(reopened.projectLifecycle(projectId)).toMatchObject({
+        state: 'trashed',
+        generation: 1,
+        headRevision: seeded.resultingRevision,
+      });
+      const olderWriter = new DatabaseSync(filePath);
+      try {
+        expect(() =>
+          olderWriter
+            .prepare('UPDATE project_heads SET revision = ? WHERE project_id = ?')
+            .run('revision-old-writer', projectId),
+        ).toThrow(/PROJECT_TRASHED/u);
+      } finally {
+        olderWriter.close();
+      }
+      expect(reopened.readHead(projectId)).toMatchObject({
+        revision: seeded.resultingRevision,
+        bundle: bundle(),
+      });
+      expect(() =>
+        reopened.commit(
+          request(
+            projectId,
+            { ...bundle(), visual: { ...bundle().visual, title: 'Old writer' } },
+            'older-writer-edit',
+            seeded.resultingRevision,
+          ),
+        ),
+      ).toThrow(ProjectHeadTrashedError);
+
+      const restoreRequest = {
+        ...trashRequest,
+        requestKey: 'restore-review-1',
+        expectedGeneration: 1,
+        action: 'restore' as const,
+        operationDigest: JSON.stringify({ operation: 'project.restore', projectId }),
+      };
+      const restored = reopened.transitionProjectLifecycle(restoreRequest);
+      expect(restored).toMatchObject({ action: 'restore', state: 'active', replayed: false });
+      expect(first.transitionProjectLifecycle(trashRequest)).toMatchObject({
+        action: 'trash',
+        state: 'trashed',
+        replayed: true,
+      });
+      expect(first.projectLifecycle(projectId)).toMatchObject({ state: 'active', generation: 2 });
+      expect(first.readHead(projectId)?.bundle).toEqual(bundle());
+      expect(() =>
+        first.transitionProjectLifecycle({
+          ...trashRequest,
+          requestKey: 'restore-review-1',
+          operationDigest: 'different-lifecycle-operation',
+        }),
+      ).toThrow(ProjectHeadRequestConflictError);
+    } finally {
+      first.close();
+      reopened.close();
+    }
+  });
+
+  it('compares the expected head and preserves the trashed marker across an older-writer revision', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-cas-')),
+      'head.sqlite3',
+    );
+    const store = new SqliteProjectHeadStore(filePath);
+    const projectId = 'lifecycle-concurrent';
+    const seeded = store.commit(request(projectId, bundle(), 'seed', null));
+    const transition = {
+      projectId,
+      requestKey: 'trash-cas',
+      expectedRevision: seeded.resultingRevision,
+      expectedGeneration: 0,
+      policyDigest: 'native-project-lifecycle-v1',
+      operationDigest: 'project-trash-v1',
+      action: 'trash' as const,
+    };
+    try {
+      store.transitionProjectLifecycle(transition);
+      expect(() =>
+        store.transitionProjectLifecycle({
+          ...transition,
+          requestKey: 'stale',
+          expectedRevision: 'stale',
+        }),
+      ).toThrow(StaleProjectHeadError);
+      expect(store.projectLifecycle(projectId)).toMatchObject({ state: 'trashed' });
+      expect(() =>
+        store.commit(request(projectId, bundle('blocked'), 'blocked', seeded.resultingRevision)),
+      ).toThrow(ProjectHeadTrashedError);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('rolls back lifecycle metadata when the same-transaction receipt insert fails', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-rollback-')),
+      'head.sqlite3',
+    );
+    const store = new SqliteProjectHeadStore(filePath);
+    const seeded = store.commit(request('lifecycle-rollback', bundle(), 'seed', null));
+    const fault = new DatabaseSync(filePath);
+    fault.exec(`CREATE TRIGGER fail_lifecycle_receipt BEFORE INSERT ON project_head_receipts
+      WHEN NEW.request_key_digest = '${createHash('sha256').update('trash-rollback').digest('hex')}'
+      BEGIN SELECT RAISE(ABORT, 'injected lifecycle receipt fault'); END`);
+    try {
+      expect(() =>
+        store.transitionProjectLifecycle({
+          action: 'trash',
+          projectId: 'lifecycle-rollback',
+          requestKey: 'trash-rollback',
+          expectedRevision: seeded.resultingRevision,
+          expectedGeneration: 0,
+          policyDigest: 'policy',
+          operationDigest: 'operation',
+        }),
+      ).toThrow('injected lifecycle receipt fault');
+      expect(store.projectLifecycle('lifecycle-rollback')).toMatchObject({
+        kind: 'found',
+        state: 'active',
+        generation: 0,
+      });
+      expect(
+        store.readOperationReceipt({
+          projectId: 'lifecycle-rollback',
+          requestKey: 'trash-rollback',
+          expectedRevision: seeded.resultingRevision,
+          policyDigest: 'policy',
+          operationDigest: 'operation',
+        }),
+      ).toBeUndefined();
+    } finally {
+      fault.close();
+      store.close();
+    }
+  });
+
+  it('preserves a newer saved head when trash was approved against an older revision', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-peer-')),
+      'head.sqlite3',
+    );
+    const first = new SqliteProjectHeadStore(filePath);
+    const peer = new SqliteProjectHeadStore(filePath);
+    const seeded = first.commit(request('lifecycle-peer', bundle(), 'seed', null));
+    const updatedBundle = { ...bundle('Peer edit'), timeline: { ...bundle().timeline } };
+    const updated = peer.commit(
+      request('lifecycle-peer', updatedBundle, 'peer-edit', seeded.resultingRevision),
+    );
+    const staleTrash = {
+      action: 'trash' as const,
+      projectId: 'lifecycle-peer',
+      requestKey: 'stale-trash',
+      expectedRevision: seeded.resultingRevision,
+      expectedGeneration: 0,
+      policyDigest: 'policy',
+      operationDigest: 'trash',
+    };
+    try {
+      expect(() => first.transitionProjectLifecycle(staleTrash)).toThrow(
+        new StaleProjectHeadError(updated.resultingRevision),
+      );
+      expect(first.projectLifecycle('lifecycle-peer')).toMatchObject({ state: 'active' });
+      expect(first.readHead('lifecycle-peer')?.bundle).toEqual(updatedBundle);
+      const approved = first.transitionProjectLifecycle({
+        ...staleTrash,
+        requestKey: 'current-trash',
+        expectedRevision: updated.resultingRevision,
+        expectedGeneration: 0,
+      });
+      expect(approved.state).toBe('trashed');
+      const restored = first.transitionProjectLifecycle({
+        ...staleTrash,
+        action: 'restore',
+        requestKey: 'current-restore',
+        expectedRevision: updated.resultingRevision,
+        expectedGeneration: 1,
+        operationDigest: 'restore',
+      });
+      expect(restored.state).toBe('active');
+      expect(first.readHead('lifecycle-peer')?.bundle).toEqual(updatedBundle);
+    } finally {
+      first.close();
+      peer.close();
+    }
+  });
+
+  it('fails closed on a future lifecycle metadata version without changing the head', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-lifecycle-future-')),
+      'head.sqlite3',
+    );
+    const store = new SqliteProjectHeadStore(filePath);
+    const seeded = store.commit(request('lifecycle-future', bundle(), 'seed', null));
+    const fault = new DatabaseSync(filePath);
+    try {
+      store.transitionProjectLifecycle({
+        action: 'trash',
+        projectId: 'lifecycle-future',
+        requestKey: 'trash-v1',
+        expectedRevision: seeded.resultingRevision,
+        expectedGeneration: 0,
+        policyDigest: 'policy',
+        operationDigest: 'trash-v1',
+      });
+      fault
+        .prepare('UPDATE project_lifecycle_v1 SET schema_version = 2 WHERE project_id = ?')
+        .run('lifecycle-future');
+      expect(store.projectLifecycle('lifecycle-future')).toMatchObject({ state: 'unsupported' });
+      expect(() =>
+        store.transitionProjectLifecycle({
+          action: 'restore',
+          projectId: 'lifecycle-future',
+          requestKey: 'restore-v1',
+          expectedRevision: seeded.resultingRevision,
+          expectedGeneration: 1,
+          policyDigest: 'policy',
+          operationDigest: 'restore-v1',
+        }),
+      ).toThrow(ProjectLifecycleUnsupportedError);
+      expect(() =>
+        store.commit(
+          request('lifecycle-future', bundle('Must Stay'), 'edit-v1', seeded.resultingRevision),
+        ),
+      ).toThrow(ProjectLifecycleUnsupportedError);
+      expect(store.readHead('lifecycle-future')?.revision).toBe(seeded.resultingRevision);
+    } finally {
+      fault.close();
+      store.close();
+    }
+  });
+
+  it('does not reuse a request key retired by an approved project-head operation', () => {
+    const store = new SqliteProjectHeadStore(':memory:');
+    const seeded = store.commit(request('lifecycle-retired-key', bundle(), 'seed', null));
+    const retired = request(
+      'lifecycle-retired-key',
+      bundle('Unresolved edit'),
+      'shared-request-key',
+      seeded.resultingRevision,
+    );
+    try {
+      expect(store.retireApproved(retired)).toEqual({ kind: 'retired' });
+      expect(() =>
+        store.transitionProjectLifecycle({
+          action: 'trash',
+          projectId: retired.projectId,
+          requestKey: retired.requestKey,
+          expectedRevision: seeded.resultingRevision,
+          expectedGeneration: 0,
+          policyDigest: retired.policyDigest,
+          operationDigest: retired.operationDigest,
+        }),
+      ).toThrow(ProjectHeadRequestRetiredError);
+      expect(store.projectLifecycle(retired.projectId)).toMatchObject({ state: 'active' });
+      expect(store.readHead(retired.projectId)?.revision).toBe(seeded.resultingRevision);
+    } finally {
+      store.close();
+    }
+  });
+
   it('guards the source revision in the same transaction that creates a duplicate head', () => {
     const filePath = join(
       mkdtempSync(join(tmpdir(), 'joy-project-duplicate-cas-')),
@@ -301,6 +588,18 @@ describe('SqliteProjectHeadStore', () => {
       expect(reopened.readUndoHead(initial.projectId, second.resultingRevision)).toBeUndefined();
       expect(() => reopened.commit(initial)).toThrow(StaleProjectHeadError);
       expect(reopened.readHead('catalog-peer')?.revision).toBe(peer.resultingRevision);
+      const olderWriter = new DatabaseSync(filePath);
+      try {
+        expect(() =>
+          olderWriter
+            .prepare(
+              'INSERT INTO project_heads (project_id, revision, bundle_json) VALUES (?, ?, ?)',
+            )
+            .run(initial.projectId, 'revision-older-writer', JSON.stringify(bundle())),
+        ).toThrow(/PROJECT_TRASHED/u);
+      } finally {
+        olderWriter.close();
+      }
     } finally {
       reopened.close();
     }

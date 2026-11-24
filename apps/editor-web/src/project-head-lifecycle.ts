@@ -86,6 +86,7 @@ export type ProjectHeadLifecycleSaveResult =
   | { readonly kind: 'saved'; readonly revision: string }
   | { readonly kind: 'stale'; readonly currentRevision: string | null }
   | { readonly kind: 'request-conflict' }
+  | { readonly kind: 'trashed' }
   | { readonly kind: 'pending'; readonly reason: ProjectHeadSaveResult['kind'] }
   | { readonly kind: 'blocked'; readonly reason: 'not-open' | 'conflict' | 'writer-changed' }
   | { readonly kind: 'error'; readonly reason: 'invalid-bundle' | 'marker-storage' }
@@ -575,6 +576,10 @@ export class ProjectHeadLifecycle {
     }
     if (outcome.result.kind === 'request-conflict') {
       active.mode = 'conflict';
+      return outcome.result;
+    }
+    if (outcome.result.kind === 'trashed') {
+      active.mode = 'recovery';
       return outcome.result;
     }
     if (outcome.result.kind !== 'saved') {

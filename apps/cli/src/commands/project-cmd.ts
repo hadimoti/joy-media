@@ -9,7 +9,11 @@ import {
   ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
+  ProjectHeadTrashedError,
+  ProjectLifecycleConflictError,
+  ProjectLifecycleUnsupportedError,
   readSavedProjectHead,
+  readSavedProjectLifecycle,
   readSavedProjectOperationReceipt,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
@@ -68,11 +72,13 @@ const SUBCOMMANDS = [
   'open',
   'rename',
   'duplicate',
+  'trash',
+  'restore',
   'status',
 ] as const;
 
 /**
- * `joy-media project <list|create|show|export|import|open|rename|duplicate>`.
+ * `joy-media project <list|create|show|export|import|open|rename|duplicate|trash|restore>`.
  *
  * Contract: exit 0 on success, 1 when the command could not be carried out
  * (project not found, unreadable database ...), 2 when the command line is
@@ -105,6 +111,9 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runRenameNative(args, flags, json);
       case 'duplicate':
         return runDuplicateNative(args, flags, json);
+      case 'trash':
+      case 'restore':
+        return runProjectLifecycleTransition(args, flags, json, sub);
       case 'status':
         return runProjectLifecycleStatus(args, flags, json);
       default:
@@ -142,9 +151,9 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
     return 0;
   }
 
-  let head: ReturnType<typeof readSavedProjectHead>;
+  let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
   try {
-    head = readSavedProjectHead(databasePath, projectId);
+    lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
     if (error instanceof InvalidProjectHeadInputError) {
       if (hasLegacyProjectSnapshot(databasePath, projectId)) {
@@ -160,24 +169,33 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
     );
   }
 
-  if (head !== undefined) {
+  if (lifecycle.kind === 'found') {
+    const status =
+      lifecycle.state === 'active'
+        ? 'found'
+        : lifecycle.state === 'unsupported'
+          ? 'unsupported'
+          : lifecycle.state;
     const result = {
-      ...projectLifecycleStatus(projectId, 'found'),
-      revision: head.revision,
-      title: head.bundle.visual.title,
+      ...projectLifecycleStatus(projectId, status),
+      revision: lifecycle.head.revision,
+      title: lifecycle.head.bundle.visual.title,
+      lifecycleState: lifecycle.state,
+      generation: lifecycle.generation,
+      lifecycleRevision: lifecycle.lifecycleRevision,
     };
     if (json) emitJson(result);
     else {
-      logStep('Project status', 'found');
-      logStep('Saved revision', head.revision);
-      logStep('Title', head.bundle.visual.title);
+      logStep('Project status', status);
+      logStep('Saved revision', lifecycle.head.revision);
+      logStep('Lifecycle generation', String(lifecycle.generation));
+      logStep('Title', lifecycle.head.bundle.visual.title);
     }
     return 0;
   }
 
-  let status: 'missing' | 'purged' | 'legacy' = 'missing';
-  if (hasNativeProjectTombstone(databasePath, projectId)) status = 'purged';
-  else if (hasLegacyProjectSnapshot(databasePath, projectId)) status = 'legacy';
+  let status: 'missing' | 'purged' | 'legacy' = lifecycle.kind;
+  if (status === 'missing' && hasLegacyProjectSnapshot(databasePath, projectId)) status = 'legacy';
   const result = projectLifecycleStatus(projectId, status);
   if (json) emitJson(result);
   else logStep('Project status', status);
@@ -186,7 +204,7 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
 
 function projectLifecycleStatus(
   projectId: string,
-  status: 'found' | 'missing' | 'purged' | 'legacy',
+  status: 'found' | 'missing' | 'purged' | 'legacy' | 'trashed' | 'trashed-changed' | 'unsupported',
 ) {
   return {
     version: 1,
@@ -194,30 +212,135 @@ function projectLifecycleStatus(
     projectId,
     status,
     revision: null as string | null,
+    lifecycleState: status === 'found' ? 'active' : status,
+    generation: 0,
+    lifecycleRevision: null as string | null,
     capabilities: {
-      nativeTrashRestore: 'unsupported',
+      nativeTrashRestore: 'supported',
       nativePermanentPurge: 'desktop-host-only',
     },
   };
 }
 
-function hasNativeProjectTombstone(databasePath: string, projectId: string): boolean {
-  const database = new DatabaseSync(databasePath, { readOnly: true });
-  try {
-    database.exec('PRAGMA busy_timeout = 5000');
-    const table = database
-      .prepare(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_head_tombstones'",
-      )
-      .get();
-    if (table === undefined) return false;
-    return (
-      database
-        .prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ? LIMIT 1')
-        .get(projectId) !== undefined
+function runProjectLifecycleTransition(
+  args: string[],
+  flags: CliFlags,
+  json: boolean,
+  action: 'trash' | 'restore',
+): number {
+  const projectId = args[1];
+  const expectedRevision = flags.expectedRevision;
+  const expectedGeneration = flags.expectedGeneration;
+  const requestKey = flags.idempotencyKey;
+  const usage = `Usage: joy-media project ${action} <catalog-id> --expected-revision <revision> --expected-generation <n> --idempotency-key <key> --apply [--sqlite-path <path>] [--format=json].`;
+  if (
+    args.length !== 2 ||
+    projectId === undefined ||
+    expectedRevision === undefined ||
+    expectedRevision.length === 0 ||
+    expectedGeneration === undefined ||
+    !Number.isSafeInteger(expectedGeneration) ||
+    expectedGeneration < 0 ||
+    requestKey === undefined ||
+    requestKey.trim().length === 0 ||
+    requestKey.length > 256
+  )
+    throw usageFailure(usage);
+  if (!flags.apply)
+    throw new CommandFailure(
+      'APPROVAL_REQUIRED',
+      `Project ${action} requires explicit --apply approval. No project data was changed.`,
     );
+
+  const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  if (!existsSync(databasePath))
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+  // This read-only preflight keeps unknown/legacy profiles from being provisioned
+  // merely because a lifecycle action was denied. The store repeats both CAS
+  // checks under BEGIN IMMEDIATE to close races after this read.
+  let observed: ReturnType<typeof readSavedProjectLifecycle>;
+  try {
+    observed = readSavedProjectLifecycle(databasePath, projectId);
+  } catch {
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
+  }
+  if (observed.kind !== 'found')
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+  // Do not reject on the observed tokens here: an exact prior request must
+  // replay even after later edits/cycles. New requests are fenced by the
+  // transactional revision and generation checks below.
+  let store: SqliteProjectHeadStore;
+  try {
+    store = new SqliteProjectHeadStore(databasePath);
+  } catch {
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be opened.');
+  }
+  try {
+    flags.machine?.signal.throwIfAborted();
+    const policyDigest = createHash('sha256')
+      .update('joy-media-cli-native-project-lifecycle-v1', 'utf8')
+      .digest('hex');
+    const operationDigest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          version: 1,
+          operation: `project.${action}`,
+          projectId,
+          expectedRevision,
+          expectedGeneration,
+          approval: 'explicit-cli-apply',
+        }),
+        'utf8',
+      )
+      .digest('hex');
+    const receipt = store.transitionProjectLifecycle({
+      action,
+      projectId,
+      requestKey,
+      expectedRevision,
+      expectedGeneration,
+      policyDigest,
+      operationDigest,
+    });
+    const result = {
+      version: 1,
+      kind: action === 'trash' ? 'project-trashed' : 'project-restored',
+      projectId,
+      baseRevision: receipt.baseRevision,
+      resultingRevision: receipt.resultingRevision,
+      replayed: receipt.replayed,
+    };
+    if (json) emitJson(result);
+    else
+      logSuccess(
+        action === 'trash'
+          ? `Moved saved project to Trash (${projectId}).`
+          : `Restored saved project (${projectId}).`,
+      );
+    return 0;
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError)
+      throw usageFailure(
+        'The project ID, revision or request key is not valid for the native store.',
+      );
+    if (error instanceof ProjectHeadRequestConflictError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        `That idempotency key is already bound to a different project ${action} request.`,
+      );
+    if (error instanceof ProjectLifecycleConflictError)
+      throw new CommandFailure(
+        'PROJECT_LIFECYCLE_CONFLICT',
+        `The saved project is not in the state required to ${action} it.`,
+      );
+    if (error instanceof ProjectLifecycleUnsupportedError)
+      throw new CommandFailure(
+        'PROJECT_LIFECYCLE_UNSUPPORTED',
+        'The saved project lifecycle schema is newer than this CLI supports.',
+      );
+    throw error;
   } finally {
-    database.close();
+    store.close();
   }
 }
 
@@ -355,6 +478,11 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
       throw new CommandFailure(
         'PROJECT_HEAD_REQUEST_RETIRED',
         'That duplication request was retired.',
+      );
+    if (error instanceof ProjectHeadTrashedError)
+      throw new CommandFailure(
+        'PROJECT_TRASHED',
+        'Restore the source project before duplicating it.',
       );
     if (error instanceof ProjectHeadPublicationInProgressError)
       throw new CommandFailure(
@@ -535,6 +663,8 @@ function runRenameNative(args: string[], flags: CliFlags, json: boolean): number
       );
     if (error instanceof ProjectHeadRequestRetiredError)
       throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That rename request was retired.');
+    if (error instanceof ProjectHeadTrashedError)
+      throw new CommandFailure('PROJECT_TRASHED', 'Restore the saved project before editing it.');
     if (error instanceof ProjectHeadPublicationInProgressError)
       throw new CommandFailure(
         'PROJECT_HEAD_BUSY',
@@ -572,16 +702,24 @@ function runOpen(args: string[], flags: CliFlags, json: boolean): number {
     );
   }
   const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  let head;
+  let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
   try {
-    head = readSavedProjectHead(databasePath, projectId);
+    lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
     if (error instanceof InvalidProjectHeadInputError) throw usageFailure(error.message);
     throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
   }
-  if (head === undefined) {
+  if (lifecycle.kind !== 'found') {
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
   }
+  if (lifecycle.state === 'trashed' || lifecycle.state === 'trashed-changed')
+    throw new CommandFailure('PROJECT_TRASHED', 'Restore this saved project before opening it.');
+  if (lifecycle.state === 'unsupported')
+    throw new CommandFailure(
+      'PROJECT_LIFECYCLE_UNSUPPORTED',
+      'The saved project lifecycle schema is newer than this CLI supports.',
+    );
+  const head = lifecycle.head;
   const { timeline, visual, lookInstances, artifacts, graph } = head.bundle;
   const tracks = Object.values(timeline.compositions).flatMap((composition) => composition.tracks);
   const summary = {
@@ -650,8 +788,13 @@ function runListNative(flags: CliFlags, json: boolean): number {
   if (json) emitJson({ version: 1, kind: 'saved-project-list', items, nextCursor });
   else {
     printTable(
-      ['Project ID', 'Title', 'Saved revision'],
-      items.map(({ projectId, title, revision }) => [projectId, title, revision]),
+      ['Project ID', 'Title', 'Saved revision', 'Lifecycle'],
+      items.map(({ projectId, title, revision, lifecycleState }) => [
+        projectId,
+        title,
+        revision,
+        lifecycleState,
+      ]),
     );
     if (nextCursor !== null) logStep('Next page', '--cursor ' + nextCursor);
   }

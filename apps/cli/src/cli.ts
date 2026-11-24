@@ -59,6 +59,7 @@ export interface CliFlags {
     readonly claimPublication?: () => boolean;
   };
   expectedRevision?: string | undefined;
+  expectedGeneration?: number | undefined;
   dryRun?: boolean | undefined;
   replace?: boolean | undefined;
   native?: boolean | undefined;
@@ -137,6 +138,7 @@ export const CLI_OPTIONS = {
   'timeout-ms': { type: 'string', numeric: true },
   input: { type: 'string' },
   'expected-revision': { type: 'string' },
+  'expected-generation': { type: 'string', numeric: true },
   'dry-run': { type: 'boolean' },
   project: { type: 'string', short: 'p' },
   apply: { type: 'boolean' },
@@ -268,6 +270,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'duplicate <source-catalog-id> <title...>',
         'Duplicate a saved native project with revision and approval',
       ],
+      ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
+      ['restore <catalog-id>', 'Restore a trashed native project'],
       ['status <catalog-id>', 'Read native project lifecycle state and capabilities'],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
@@ -277,7 +281,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--native', 'Create or list projects for the Desktop editor'],
       ['--limit <1-200> --cursor <token>', 'Advance a page of saved Desktop projects'],
       ['--output, -o <file.json>', 'Export destination'],
-      ['--expected-revision <revision>', 'Required saved revision for rename or duplicate'],
+      ['--expected-revision <revision>', 'Required saved revision for native project changes'],
+      ['--expected-generation <n>', 'Required lifecycle generation for trash and restore'],
       ['--idempotency-key <key> --apply', 'Approve and identify one native project request'],
       [
         '--sqlite-path <path>',
@@ -288,7 +293,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     notes: [
       'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
       'Duplicate creates a new native project head and reuses the source project’s saved media references in this profile.',
-      'Native project heads do not have a reversible trash/restore marker; the native store only exposes irreversible purge to the Desktop host.',
+      'Trash and restore update versioned native lifecycle metadata without changing the saved project head or media. SQLite guards reject writes from older clients while a project is trashed.',
     ],
   },
   graph: {
@@ -594,7 +599,7 @@ export function printHelp(): void {
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
   );
   console.log(
-    `    ${c('project', 'cyan')} [list|create|show|open|rename|duplicate|status|export|import] Local projects and saved Desktop revisions`,
+    `    ${c('project', 'cyan')} [list|create|show|open|rename|duplicate|trash|restore|status|export|import] Local projects and saved Desktop revisions`,
   );
   console.log(
     `    ${c('assets', 'cyan')} [list|show|path|import]         Read and import local assets`,
@@ -701,6 +706,11 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
   const str = (key: string): string | undefined =>
     typeof v[key] === 'string' ? (v[key] as string) : undefined;
   return {
+    expectedRevision: str('expected-revision'),
+    expectedGeneration: parseIntFlag('expected-generation', v['expected-generation'], {
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+    }),
     project: str('project'),
     apply: v.apply === true,
     replace: v.replace === true,
@@ -869,6 +879,7 @@ function printHelpJson(command: string | undefined, versioned = false): void {
           '--input',
           '--dry-run',
           '--expected-revision',
+          '--expected-generation',
         ],
       },
     }),
@@ -939,6 +950,14 @@ async function dispatchParsed(
       flags.machine = machine;
       flags.expectedRevision =
         typeof values['expected-revision'] === 'string' ? values['expected-revision'] : undefined;
+      flags.expectedGeneration = parseIntFlag(
+        'expected-generation',
+        values['expected-generation'],
+        {
+          min: 0,
+          max: Number.MAX_SAFE_INTEGER,
+        },
+      );
       flags.dryRun = values['dry-run'] === true;
     }
   } catch (err) {

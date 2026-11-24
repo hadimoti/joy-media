@@ -12,6 +12,7 @@ const OPTIONS = new Set([
   '--timeout-ms',
   '--input',
   '--expected-revision',
+  '--expected-generation',
   '--dry-run',
 ]);
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
@@ -22,7 +23,19 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
-  project: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'status', 'export', 'import'],
+  project: [
+    'list',
+    'create',
+    'show',
+    'open',
+    'rename',
+    'duplicate',
+    'trash',
+    'restore',
+    'status',
+    'export',
+    'import',
+  ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
   edit: ['prepare', 'apply', 'undo'],
@@ -95,6 +108,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'Project duplication requires explicit approval.',
     retryable: false,
     remediation: 'Review the source project and pass --apply to create the duplicate.',
+  },
+  project_lifecycle_approval_required: {
+    code: 'APPROVAL_REQUIRED',
+    message: 'Project Trash and restore require explicit approval.',
+    retryable: false,
+    remediation: 'Review the target project and pass --apply for the lifecycle change.',
   },
   cancelled: {
     code: 'CANCELLED',
@@ -259,6 +278,9 @@ const SPECIFIC_FAILURES = new Set([
   'PROJECT_DUPLICATE_ID_CONFLICT',
   'PROJECT_DUPLICATE_INVALID_SOURCE',
   'PROJECT_DUPLICATE_LEGACY_UNSUPPORTED',
+  'PROJECT_TRASHED',
+  'PROJECT_LIFECYCLE_CONFLICT',
+  'PROJECT_LIFECYCLE_UNSUPPORTED',
   'PROJECT_MISSING',
   'PROJECT_NOT_FOUND',
   'ARTIFACT_CHANGED',
@@ -442,7 +464,20 @@ export async function runMachineCommand(
       command === 'caption import' ||
       command === 'caption undo' ||
       command === 'project rename' ||
-      command === 'project duplicate';
+      command === 'project duplicate' ||
+      command === 'project trash' ||
+      command === 'project restore';
+    if (
+      (values['expected-generation'] !== undefined &&
+        command !== 'project trash' &&
+        command !== 'project restore') ||
+      ((command === 'project trash' || command === 'project restore') &&
+        (typeof values['expected-generation'] !== 'string' ||
+          !/^(0|[1-9][0-9]*)$/u.test(values['expected-generation']) ||
+          !Number.isSafeInteger(Number(values['expected-generation']))))
+    ) {
+      throw failure('usage');
+    }
     const timelineRead = command === 'timeline query' || command === 'track list';
     const graphRead = command === 'graph inspect';
     const pagedRead =
@@ -471,6 +506,8 @@ export async function runMachineCommand(
         entry !== 'caption' &&
         command !== 'project rename' &&
         command !== 'project duplicate' &&
+        command !== 'project trash' &&
+        command !== 'project restore' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
         command !== 'job start') ||
@@ -484,7 +521,11 @@ export async function runMachineCommand(
     }
     if (commitRoute && values.apply !== true && values['dry-run'] !== true) {
       throw failure(
-        command === 'project duplicate' ? 'project_approval_required' : 'approval_required',
+        command === 'project duplicate'
+          ? 'project_approval_required'
+          : command === 'project trash' || command === 'project restore'
+            ? 'project_lifecycle_approval_required'
+            : 'approval_required',
         1,
       );
     }

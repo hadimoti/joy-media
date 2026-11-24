@@ -46,7 +46,9 @@ import {
 import {
   InvalidProjectHeadInputError,
   ProjectHeadRequestConflictError,
-  readSavedProjectHead,
+  ProjectHeadTrashedError,
+  ProjectLifecycleUnsupportedError,
+  readSavedProjectLifecycle,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
@@ -384,15 +386,27 @@ function requireRevision(head: ProjectHead, revision: string | undefined): void 
 }
 
 function readHead(database: string, projectId: string): ProjectHead {
-  let head: ProjectHead | undefined;
   try {
-    head = readSavedProjectHead(database, projectId);
-  } catch {
+    const lifecycle = readSavedProjectLifecycle(database, projectId);
+    if (lifecycle.kind !== 'found')
+      throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
+    if (lifecycle.state === 'unsupported')
+      throw new CommandFailure(
+        'PROJECT_LIFECYCLE_UNSUPPORTED',
+        'This project lifecycle schema is not supported by the current CLI.',
+      );
+    if (lifecycle.state !== 'active')
+      throw new CommandFailure('PROJECT_TRASHED', 'Restore this saved project before editing.');
+    return lifecycle.head;
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    if (error instanceof ProjectLifecycleUnsupportedError)
+      throw new CommandFailure(
+        'PROJECT_LIFECYCLE_UNSUPPORTED',
+        'Project lifecycle is unsupported.',
+      );
     throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
   }
-  if (head === undefined)
-    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
-  return head;
 }
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
@@ -3686,7 +3700,8 @@ function commitEdit(
     if (
       error instanceof StaleProjectHeadError ||
       error instanceof ProjectHeadRequestConflictError ||
-      error instanceof InvalidProjectHeadInputError
+      error instanceof InvalidProjectHeadInputError ||
+      error instanceof ProjectHeadTrashedError
     )
       throw new CommandFailure(error.code, error.message);
     throw new CommandFailure('PROJECT_HEAD_SAVE_FAILED', 'The saved project could not be changed.');

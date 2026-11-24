@@ -31,6 +31,7 @@ import {
   ProjectHeadPublicationInProgressError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
+  ProjectHeadTrashedError,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import type {
@@ -1242,6 +1243,8 @@ export function createMediaChannelHandlers(
       if (error instanceof ProjectHeadRequestRetiredError) {
         return { ok: true, data: { version: 1, kind: 'request-conflict' } };
       }
+      if (error instanceof ProjectHeadTrashedError)
+        return { ok: true, data: { version: 1, kind: 'trashed' } };
       if (error instanceof InvalidProjectHeadInputError) {
         return { ok: false, error: 'Invalid project head request' };
       }
@@ -1289,6 +1292,8 @@ export function createMediaChannelHandlers(
       if (error instanceof ProjectHeadRequestRetiredError) {
         return { ok: true, data: { version: 1, kind: 'request-conflict' } };
       }
+      if (error instanceof ProjectHeadTrashedError)
+        return { ok: true, data: { version: 1, kind: 'trashed' } };
       if (error instanceof InvalidProjectHeadInputError) {
         return { ok: false, error: 'Invalid approved project head request' };
       }

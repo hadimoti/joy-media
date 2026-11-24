@@ -505,6 +505,7 @@ describe('ProjectHeadClient', () => {
     for (const [reply, expectedKind] of [
       [{ version: 1, kind: 'stale', currentRevision: 'head-newer' }, 'stale'],
       [{ version: 1, kind: 'request-conflict' }, 'request-conflict'],
+      [{ version: 1, kind: 'trashed' }, 'trashed'],
       [
         {
           version: 1,

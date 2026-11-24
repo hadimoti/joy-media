@@ -57,6 +57,47 @@ export interface ProjectHead {
 export type ProjectHeadStatus =
   { readonly kind: 'found'; readonly revision: string } | { readonly kind: 'missing' | 'purged' };
 
+export interface ProjectLifecycleRequest {
+  readonly action: 'trash' | 'restore';
+  readonly projectId: string;
+  readonly requestKey: string;
+  readonly expectedRevision: string;
+  /** Lifecycle-only CAS token; ordinary content saves do not use it. */
+  readonly expectedGeneration: number;
+  readonly policyDigest: string;
+  readonly operationDigest: string;
+}
+
+export interface ProjectLifecycleReceipt {
+  readonly projectId: string;
+  readonly action: 'trash' | 'restore';
+  readonly state: 'trashed' | 'active';
+  readonly baseRevision: string;
+  readonly resultingRevision: string;
+  readonly replayed: boolean;
+}
+
+export type ProjectLifecycleState =
+  | { readonly kind: 'missing' | 'purged' }
+  | {
+      readonly kind: 'found';
+      readonly state: 'active' | 'trashed' | 'trashed-changed' | 'unsupported';
+      readonly generation: number;
+      readonly headRevision: string;
+      readonly lifecycleRevision: string | null;
+    };
+
+export type SavedProjectLifecycle =
+  | { readonly kind: 'missing' | 'purged'; readonly projectId: string }
+  | {
+      readonly kind: 'found';
+      readonly projectId: string;
+      readonly head: ProjectHead;
+      readonly state: 'active' | 'trashed' | 'trashed-changed' | 'unsupported';
+      readonly generation: number;
+      readonly lifecycleRevision: string | null;
+    };
+
 export class InvalidProjectHeadInputError extends Error {
   readonly code = 'PROJECT_HEAD_INVALID_INPUT';
   constructor(message: string) {
@@ -78,6 +119,30 @@ export class ProjectHeadRequestRetiredError extends Error {
   constructor() {
     super('The approved project head request was retired.');
     this.name = 'ProjectHeadRequestRetiredError';
+  }
+}
+
+export class ProjectHeadTrashedError extends Error {
+  readonly code = 'PROJECT_TRASHED';
+  constructor() {
+    super('The saved project is in Trash. Restore it before editing.');
+    this.name = 'ProjectHeadTrashedError';
+  }
+}
+
+export class ProjectLifecycleConflictError extends Error {
+  readonly code = 'PROJECT_LIFECYCLE_CONFLICT';
+  constructor() {
+    super('The project lifecycle state no longer matches the approved operation.');
+    this.name = 'ProjectLifecycleConflictError';
+  }
+}
+
+export class ProjectLifecycleUnsupportedError extends Error {
+  readonly code = 'PROJECT_LIFECYCLE_UNSUPPORTED';
+  constructor() {
+    super('The saved project lifecycle metadata uses an unsupported schema version.');
+    this.name = 'ProjectLifecycleUnsupportedError';
   }
 }
 
@@ -137,6 +202,14 @@ interface HeadRow {
   readonly bundle_json: string;
 }
 
+interface LifecycleRow {
+  readonly project_id: string;
+  readonly schema_version: number;
+  readonly state: string;
+  readonly generation: number;
+  readonly lifecycle_revision: string;
+}
+
 /**
  * Desktop-only atomic project head primitive. Request content identity is the
  * SHA-256 of the exact UTF-8 bytes emitted by JSON.stringify(bundle); replay
@@ -183,6 +256,37 @@ export class SqliteProjectHeadStore {
       base_revision TEXT NOT NULL,
       bundle_json TEXT NOT NULL
     )`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS project_lifecycle_v1 (
+      project_id TEXT PRIMARY KEY NOT NULL,
+      schema_version INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      generation INTEGER NOT NULL,
+      lifecycle_revision TEXT NOT NULL
+    )`);
+    // These durable triggers also fence older SQLite writers that do not know
+    // about project lifecycle metadata.
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS project_heads_block_trashed_update
+      BEFORE UPDATE ON project_heads
+      WHEN EXISTS (
+        SELECT 1 FROM project_lifecycle_v1
+        WHERE project_id = OLD.project_id AND state = 'trashed'
+      )
+      OR EXISTS (SELECT 1 FROM project_head_tombstones WHERE project_id = OLD.project_id)
+      BEGIN SELECT RAISE(ABORT, 'PROJECT_TRASHED'); END`);
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS project_heads_block_trashed_insert
+      BEFORE INSERT ON project_heads
+      WHEN EXISTS (
+        SELECT 1 FROM project_lifecycle_v1
+        WHERE project_id = NEW.project_id AND state = 'trashed'
+      )
+      OR EXISTS (SELECT 1 FROM project_head_tombstones WHERE project_id = NEW.project_id)
+      BEGIN SELECT RAISE(ABORT, 'PROJECT_TRASHED'); END`);
+    this.db.exec(`CREATE TRIGGER IF NOT EXISTS project_heads_block_unapproved_delete
+      BEFORE DELETE ON project_heads
+      WHEN NOT EXISTS (
+        SELECT 1 FROM project_head_tombstones WHERE project_id = OLD.project_id
+      )
+      BEGIN SELECT RAISE(ABORT, 'PROJECT_PURGE_REQUIRED'); END`);
   }
 
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
@@ -192,6 +296,146 @@ export class SqliteProjectHeadStore {
   /** Record an exact inverse snapshot for the latest reviewed edit in the receipt transaction. */
   commitWithUndo(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
     return this.#commit(request, true);
+  }
+
+  /** Atomically change reversible lifecycle metadata and record its replay receipt. */
+  transitionProjectLifecycle(request: ProjectLifecycleRequest): ProjectLifecycleReceipt {
+    validateProjectLifecycleRequest(request);
+    const inputDigest = hash(
+      JSON.stringify({
+        version: 1,
+        action: request.action,
+        projectId: request.projectId,
+        expectedRevision: request.expectedRevision,
+        expectedGeneration: request.expectedGeneration,
+      }),
+    );
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
+      const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
+      if (retired !== undefined) throw new ProjectHeadRequestRetiredError();
+      const prior = this.db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                  operation_digest_hash, resulting_revision
+           FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+      if (prior !== undefined) {
+        if (
+          prior.project_id !== request.projectId ||
+          prior.request_key_digest !== hash(request.requestKey) ||
+          prior.base_revision !== request.expectedRevision ||
+          prior.input_digest !== inputDigest ||
+          prior.policy_digest_hash !== hash(request.policyDigest) ||
+          prior.operation_digest_hash !== hash(request.operationDigest) ||
+          !isStoredRevision(prior.resulting_revision)
+        )
+          throw new ProjectHeadRequestConflictError();
+        this.db.exec('COMMIT');
+        return makeLifecycleReceipt(request, prior.resulting_revision, true);
+      }
+
+      const head = this.db
+        .prepare('SELECT project_id, revision FROM project_heads WHERE project_id = ?')
+        .get(request.projectId);
+      const currentRevision = (head?.['revision'] as string | undefined) ?? null;
+      if (currentRevision !== request.expectedRevision)
+        throw new StaleProjectHeadError(currentRevision);
+      const existing = this.#readProjectLifecycleRow(request.projectId);
+      if (existing !== undefined && existing.schema_version !== 1)
+        throw new ProjectLifecycleUnsupportedError();
+      const currentState = existing?.state ?? 'active';
+      if ((existing?.generation ?? 0) !== request.expectedGeneration)
+        throw new ProjectLifecycleConflictError();
+      if (currentState !== (request.action === 'trash' ? 'active' : 'trashed'))
+        throw new ProjectLifecycleConflictError();
+      const generation = (existing?.generation ?? 0) + 1;
+      if (!Number.isSafeInteger(generation)) throw new ProjectLifecycleUnsupportedError();
+
+      this.db
+        .prepare(
+          `INSERT INTO project_lifecycle_v1
+             (project_id, schema_version, state, generation, lifecycle_revision)
+           VALUES (?, 1, ?, ?, ?)
+           ON CONFLICT(project_id) DO UPDATE SET schema_version = 1, state = excluded.state,
+             generation = excluded.generation, lifecycle_revision = excluded.lifecycle_revision`,
+        )
+        .run(
+          request.projectId,
+          request.action === 'trash' ? 'trashed' : 'active',
+          generation,
+          request.expectedRevision,
+        );
+      this.db
+        .prepare(
+          `INSERT INTO project_head_receipts
+             (project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+              operation_digest_hash, resulting_revision)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          request.projectId,
+          hash(request.requestKey),
+          request.expectedRevision,
+          inputDigest,
+          hash(request.policyDigest),
+          hash(request.operationDigest),
+          request.expectedRevision,
+        );
+      this.db.exec('COMMIT');
+      return makeLifecycleReceipt(request, request.expectedRevision, false);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  projectLifecycle(projectId: string): ProjectLifecycleState {
+    validateProjectId(projectId);
+    const head = this.db
+      .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+      .get(projectId);
+    const revision = head?.['revision'];
+    if (revision === undefined)
+      return this.#isPurged(projectId) ? { kind: 'purged' } : { kind: 'missing' };
+    if (!isStoredRevision(revision)) throw new Error('Stored project head identity is invalid.');
+    const row = this.#readProjectLifecycleRow(projectId);
+    if (row === undefined)
+      return {
+        kind: 'found',
+        state: 'active',
+        generation: 0,
+        headRevision: revision,
+        lifecycleRevision: null,
+      };
+    if (
+      !Number.isSafeInteger(row.generation) ||
+      row.generation < 1 ||
+      !isStoredRevision(row.lifecycle_revision)
+    )
+      throw new Error('Stored project lifecycle identity is invalid.');
+    if (row.schema_version !== 1)
+      return {
+        kind: 'found',
+        state: 'unsupported',
+        generation: row.generation,
+        headRevision: revision,
+        lifecycleRevision: row.lifecycle_revision,
+      };
+    if (row.state !== 'active' && row.state !== 'trashed')
+      throw new Error('Stored project lifecycle state is invalid.');
+    return {
+      kind: 'found',
+      state:
+        row.state === 'trashed' && row.lifecycle_revision !== revision
+          ? 'trashed-changed'
+          : row.state,
+      generation: row.generation,
+      headRevision: revision,
+      lifecycleRevision: row.lifecycle_revision,
+    };
   }
 
   /** Atomically replay, compare the source revision, and create a first duplicate head. */
@@ -259,6 +503,10 @@ export class SqliteProjectHeadStore {
         .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
         .get(request.sourceProjectId) as unknown as HeadRow | undefined;
       const source = decodeProjectHeadRow(sourceRow, request.sourceProjectId);
+      const sourceLifecycle = this.#readProjectLifecycleRow(request.sourceProjectId);
+      if (sourceLifecycle !== undefined && sourceLifecycle.schema_version !== 1)
+        throw new ProjectLifecycleUnsupportedError();
+      if (sourceLifecycle?.state === 'trashed') throw new ProjectHeadTrashedError();
       if (source === undefined || source.revision !== request.expectedSourceRevision)
         throw new StaleProjectHeadError(source?.revision ?? null);
 
@@ -355,6 +603,10 @@ export class SqliteProjectHeadStore {
       const head = this.db
         .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
         .get(request.projectId) as unknown as HeadRow | undefined;
+      const lifecycle = this.#readProjectLifecycleRow(request.projectId);
+      if (lifecycle !== undefined && lifecycle.schema_version !== 1)
+        throw new ProjectLifecycleUnsupportedError();
+      if (lifecycle?.state === 'trashed') throw new ProjectHeadTrashedError();
       const currentRevision = head?.revision ?? null;
       if (currentRevision !== request.expectedRevision) {
         throw new StaleProjectHeadError(currentRevision);
@@ -526,6 +778,7 @@ export class SqliteProjectHeadStore {
           .prepare('DELETE FROM project_head_retired_requests WHERE project_id = ?')
           .run(projectId);
         this.db.prepare('DELETE FROM project_head_undo WHERE project_id = ?').run(projectId);
+        this.db.prepare('DELETE FROM project_lifecycle_v1 WHERE project_id = ?').run(projectId);
         deleteJoyCodeSessionProjectRowsInTransaction(this.db, projectId);
         const renderJobs = this.db
           .prepare(
@@ -654,6 +907,15 @@ export class SqliteProjectHeadStore {
     );
   }
 
+  #readProjectLifecycleRow(projectId: string): LifecycleRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT project_id, schema_version, state, generation, lifecycle_revision
+         FROM project_lifecycle_v1 WHERE project_id = ?`,
+      )
+      .get(projectId) as unknown as LifecycleRow | undefined;
+  }
+
   #readRetiredRequest(projectId: string, requestKey: string): RetiredRequestRow | undefined {
     return this.db
       .prepare(
@@ -670,13 +932,17 @@ export function readSavedProjectHead(filePath: string, projectId: string): Proje
   validateProjectId(projectId);
   if (statSync(filePath, { throwIfNoEntry: false }) === undefined) return undefined;
   const db = new DatabaseSync(filePath, { readOnly: true });
+  let transactionStarted = false;
   try {
     db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('BEGIN');
+    transactionStarted = true;
     const table = db
       .prepare("SELECT name FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
       .get();
     return table === undefined ? undefined : readProjectHeadRow(db, projectId);
   } finally {
+    if (transactionStarted) db.exec('ROLLBACK');
     db.close();
   }
 }
@@ -740,6 +1006,8 @@ export interface SavedProjectHeadSummary {
   readonly projectId: string;
   readonly title: string;
   readonly revision: string;
+  readonly lifecycleState: 'active' | 'trashed' | 'trashed-changed' | 'unsupported';
+  readonly lifecycleGeneration: number;
 }
 
 /** Keyset page of native project heads. The read never creates a database or catalog. */
@@ -759,16 +1027,24 @@ export function listSavedProjectHeads(
       .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
       .get();
     if (!table) return [];
+    const lifecycleTable = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_lifecycle_v1' AND type = 'table'")
+      .get();
     const rows = db
       .prepare(
-        `
-      SELECT project_id, revision,
-        CASE WHEN json_valid(bundle_json) THEN json_extract(bundle_json, '$.visual.title') ELSE NULL END AS title
-      FROM project_heads
-      WHERE project_id > ?
-      ORDER BY project_id
-      LIMIT ?
-    `,
+        lifecycleTable === undefined
+          ? `SELECT project_id, revision,
+                    CASE WHEN json_valid(bundle_json) THEN json_extract(bundle_json, '$.visual.title') ELSE NULL END AS title,
+                    'active' AS lifecycle_state, 0 AS lifecycle_generation
+             FROM project_heads WHERE project_id > ? ORDER BY project_id LIMIT ?`
+          : `SELECT h.project_id, h.revision,
+                    CASE WHEN json_valid(h.bundle_json) THEN json_extract(h.bundle_json, '$.visual.title') ELSE NULL END AS title,
+                    CASE WHEN l.schema_version <> 1 THEN 'unsupported'
+                         WHEN l.state = 'trashed' AND l.lifecycle_revision <> h.revision THEN 'trashed-changed'
+                         ELSE COALESCE(l.state, 'active') END AS lifecycle_state,
+                    COALESCE(l.generation, 0) AS lifecycle_generation
+             FROM project_heads h LEFT JOIN project_lifecycle_v1 l ON l.project_id = h.project_id
+             WHERE h.project_id > ? ORDER BY h.project_id LIMIT ?`,
       )
       .all(afterId ?? '', limit);
     return rows.map((row) => {
@@ -777,13 +1053,117 @@ export function listSavedProjectHeads(
       if (typeof id !== 'string' || !isStoredRevision(revision))
         throw new Error('Invalid saved project metadata.');
       const title = row['title'];
+      const lifecycleState = row['lifecycle_state'];
+      const lifecycleGeneration = row['lifecycle_generation'];
+      if (
+        lifecycleState !== 'active' &&
+        lifecycleState !== 'trashed' &&
+        lifecycleState !== 'trashed-changed' &&
+        lifecycleState !== 'unsupported'
+      )
+        throw new Error('Invalid saved project lifecycle metadata.');
+      if (typeof lifecycleGeneration !== 'number' || !Number.isSafeInteger(lifecycleGeneration))
+        throw new Error('Invalid saved project lifecycle metadata.');
       return {
         projectId: id,
         revision,
         title: typeof title === 'string' ? title.slice(0, 1024) : id,
+        lifecycleState,
+        lifecycleGeneration,
       };
     });
   } finally {
+    db.close();
+  }
+}
+
+/** Read one head and its versioned lifecycle marker without provisioning storage. */
+export function readSavedProjectLifecycle(
+  filePath: string,
+  projectId: string,
+): SavedProjectLifecycle {
+  validateProjectId(projectId);
+  if (statSync(filePath, { throwIfNoEntry: false }) === undefined)
+    return { kind: 'missing', projectId };
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  let transactionStarted = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('BEGIN');
+    transactionStarted = true;
+    const headTable = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
+      .get();
+    if (headTable === undefined) return { kind: 'missing', projectId };
+    const tombstoneTable = db
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE name = 'project_head_tombstones' AND type = 'table'",
+      )
+      .get();
+    const headRow = db
+      .prepare('SELECT project_id, revision, bundle_json FROM project_heads WHERE project_id = ?')
+      .get(projectId) as unknown as HeadRow | undefined;
+    if (headRow === undefined) {
+      const purged =
+        tombstoneTable !== undefined &&
+        db.prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?').get(projectId) !==
+          undefined;
+      return { kind: purged ? 'purged' : 'missing', projectId };
+    }
+    const head = decodeProjectHeadRow(headRow, projectId);
+    if (head === undefined) return { kind: 'missing', projectId };
+    const lifecycleTable = db
+      .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_lifecycle_v1' AND type = 'table'")
+      .get();
+    const row =
+      lifecycleTable === undefined
+        ? undefined
+        : (db
+            .prepare(
+              `SELECT project_id, schema_version, state, generation, lifecycle_revision
+               FROM project_lifecycle_v1 WHERE project_id = ?`,
+            )
+            .get(projectId) as unknown as LifecycleRow | undefined);
+    if (row === undefined)
+      return {
+        kind: 'found',
+        projectId,
+        head,
+        state: 'active',
+        generation: 0,
+        lifecycleRevision: null,
+      };
+    if (
+      row.project_id !== projectId ||
+      !Number.isSafeInteger(row.generation) ||
+      row.generation < 1 ||
+      !isStoredRevision(row.lifecycle_revision)
+    )
+      throw new Error('Stored project lifecycle identity is invalid.');
+    if (row.schema_version !== 1)
+      return {
+        kind: 'found',
+        projectId,
+        head,
+        state: 'unsupported',
+        generation: row.generation,
+        lifecycleRevision: row.lifecycle_revision,
+      };
+    if (row.state !== 'active' && row.state !== 'trashed')
+      throw new Error('Stored project lifecycle state is invalid.');
+    return {
+      kind: 'found',
+      projectId,
+      head,
+      state:
+        row.state === 'trashed' && row.lifecycle_revision !== head.revision
+          ? 'trashed-changed'
+          : row.state,
+      generation: row.generation,
+      lifecycleRevision: row.lifecycle_revision,
+    };
+  } finally {
+    if (transactionStarted) db.exec('ROLLBACK');
     db.close();
   }
 }
@@ -876,6 +1256,35 @@ function validateRequestIdentity(request: Omit<ProjectHeadCommitRequest, 'bundle
   }
   validateBoundedString(request.policyDigest, 'policyDigest', 256);
   validateBoundedString(request.operationDigest, 'operationDigest', 256);
+}
+
+function validateProjectLifecycleRequest(request: ProjectLifecycleRequest): void {
+  if (typeof request !== 'object' || request === null || typeof request.action !== 'string')
+    throw new InvalidProjectHeadInputError('Project lifecycle request must be an object.');
+  if (request.action !== 'trash' && request.action !== 'restore')
+    throw new InvalidProjectHeadInputError('Project lifecycle action is unsupported.');
+  validateProjectId(request.projectId);
+  validateBoundedString(request.requestKey, 'requestKey', 256);
+  validateBoundedString(request.expectedRevision, 'expectedRevision', 256);
+  if (!Number.isSafeInteger(request.expectedGeneration) || request.expectedGeneration < 0)
+    throw new InvalidProjectHeadInputError('Project lifecycle generation is invalid.');
+  validateBoundedString(request.policyDigest, 'policyDigest', 256);
+  validateBoundedString(request.operationDigest, 'operationDigest', 256);
+}
+
+function makeLifecycleReceipt(
+  request: ProjectLifecycleRequest,
+  resultingRevision: string,
+  replayed: boolean,
+): ProjectLifecycleReceipt {
+  return {
+    projectId: request.projectId,
+    action: request.action,
+    state: request.action === 'trash' ? 'trashed' : 'active',
+    baseRevision: request.expectedRevision,
+    resultingRevision,
+    replayed,
+  };
 }
 
 function validateBundle(value: unknown): readonly string[] {

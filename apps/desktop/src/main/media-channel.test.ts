@@ -1346,6 +1346,26 @@ describe('desktop.media channels', () => {
       ok: true,
       data: { version: 1, kind: 'stale', currentRevision: saved.data.receipt.resultingRevision },
     });
+    reopened.db.projectHeads.transitionProjectLifecycle({
+      action: 'trash',
+      projectId: maxProjectId,
+      requestKey: 'trash-from-ipc-test',
+      expectedRevision: saved.data.receipt.resultingRevision,
+      expectedGeneration: 0,
+      policyDigest: 'lifecycle-policy',
+      operationDigest: 'lifecycle-trash',
+    });
+    expect(
+      reopened.handlers['desktop.media.project.head.put']({
+        version: 1,
+        projectId: maxProjectId,
+        requestKey: 'autosave-after-trash',
+        expectedRevision: saved.data.receipt.resultingRevision,
+        policyDigest: 'policy-v1',
+        operationDigest: 'autosave',
+        bundle: { ...projectBundle, visual: { ...projectBundle.visual, title: 'Must not save' } },
+      }),
+    ).toEqual({ ok: true, data: { version: 1, kind: 'trashed' } });
     const purge = reopened.handlers['desktop.media.project.head.purge'];
     const inspect = reopened.handlers['desktop.media.project.head.inspect'];
     expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({

@@ -48,6 +48,51 @@ describe('versioned machine interface at the normal process entry point', () => 
     return document.result;
   }
 
+  it('routes native project trash through the machine approval and receipt contract', async () => {
+    const sqlitePath = sandbox.path('project-lifecycle-machine.sqlite3');
+    const { projectId, revision } = await makeProject(sqlitePath);
+    const args = [
+      'project',
+      'trash',
+      projectId,
+      '--expected-revision',
+      revision,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'trash-machine-key',
+      '--format=json',
+      '--sqlite-path',
+      sqlitePath,
+    ];
+    const denied = await sandbox.run([...args, '--request-id', 'trash.denied']);
+    expect(denied.code).toBe(1);
+    expect(denied.json()).toMatchObject({
+      command: 'project trash',
+      ok: false,
+      error: { code: 'APPROVAL_REQUIRED' },
+    });
+    const approved = await sandbox.run([...args, '--apply', '--request-id', 'trash.approved']);
+    expect(approved.code, approved.all).toBe(0);
+    expect(approved.json()).toMatchObject({
+      command: 'project trash',
+      ok: true,
+      result: {
+        kind: 'project-trashed',
+        projectId,
+        baseRevision: revision,
+        resultingRevision: revision,
+        replayed: false,
+      },
+    });
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(store.projectLifecycle(projectId)).toMatchObject({ state: 'trashed' });
+    } finally {
+      store.close();
+    }
+  });
+
   it('discovers supported capability scopes and the exact schema without creating a profile', async () => {
     const before = readdirSync(sandbox.home).sort();
     const inventory = await sandbox.run(['capabilities', 'list', '--format=json']);

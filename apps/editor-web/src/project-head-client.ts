@@ -52,6 +52,7 @@ export type ProjectHeadReadResult =
 export type ProjectHeadSaveResult =
   | { readonly kind: 'saved'; readonly receipt: ProjectHeadReceipt }
   | { readonly kind: 'stale'; readonly currentRevision: string | null }
+  | { readonly kind: 'trashed' }
   | { readonly kind: 'request-conflict' }
   | {
       readonly kind: 'pending';
@@ -433,6 +434,7 @@ export function validateProjectHeadWriteResponse(
     return { kind: 'stale', currentRevision: response.currentRevision };
   }
   if (response.kind === 'request-conflict') return { kind: 'request-conflict' };
+  if (response.kind === 'trashed') return { kind: 'trashed' };
   if (
     response.kind === 'saved' &&
     isRecord(response.receipt) &&
