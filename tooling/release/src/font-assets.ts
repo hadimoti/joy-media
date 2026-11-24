@@ -117,18 +117,27 @@ function packageRoot(root: string, packageDirectory: string): string {
 }
 
 function checkFontsourceImports(root: string, errors: string[]): void {
-  const mainPath = resolve(root, 'apps/editor-web/src/main.tsx');
-  if (!existsSync(mainPath)) {
-    errors.push('missing editor font entrypoint: apps/editor-web/src/main.tsx');
+  const source = resolve(root, 'apps/editor-web/src');
+  for (const entry of ['main.tsx', 'headless-render-entry.ts']) {
+    const entryPath = join(source, entry);
+    if (
+      !existsSync(entryPath) ||
+      !/^\s*import ['"]\.\/content-fonts-css\.js['"];?\s*$/mu.test(readFileSync(entryPath, 'utf8'))
+    )
+      errors.push(`missing bundled font entry in apps/editor-web/src/${entry}`);
+  }
+  const fontPath = join(source, 'content-fonts-css.ts');
+  if (!existsSync(fontPath)) {
+    errors.push('missing editor font imports: apps/editor-web/src/content-fonts-css.ts');
     return;
   }
-  const main = readFileSync(mainPath, 'utf8');
+  const fontCss = readFileSync(fontPath, 'utf8');
+  const imports = Array.from(
+    fontCss.matchAll(/^\s*import ['"]([^'"]+)['"];?\s*$/gmu),
+    (match) => match[1]!,
+  );
   for (const font of fontsourcePackages) {
-    if (
-      !main.includes(
-        `@fontsource${font.packageName.startsWith('@fontsource-variable') ? '-variable' : ''}`,
-      )
-    ) {
+    if (!imports.some((specifier) => specifier.startsWith(`${font.packageName}/`))) {
       errors.push(`missing Fontsource import for ${font.family}`);
     }
     const packagePath = packageRoot(root, font.packageDirectory);
@@ -164,7 +173,7 @@ function checkFontsourceImports(root: string, errors: string[]): void {
   }
 
   // Keep the imported subset CSS/assets in lockstep with the package metadata.
-  for (const match of main.matchAll(
+  for (const match of fontCss.matchAll(
     /@fontsource\/(noto-(?:sans|naskh)-arabic)\/(arabic|latin|latin-ext)-(400|700)\.css/gu,
   )) {
     const packageDirectory = `@fontsource/${match[1]}`;

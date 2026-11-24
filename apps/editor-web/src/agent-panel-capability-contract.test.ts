@@ -182,7 +182,7 @@ describe('Joy Code capability panel contract', () => {
 
     // Apply and execution failures save nothing: Dismiss only, never a replay.
     const applyBlock = block(
-      '  function applyModelDraft(',
+      '  async function applyModelDraft(',
       '  function isTerminalPreparedChangeError(',
     );
     expect(applyBlock).not.toContain('retry');
