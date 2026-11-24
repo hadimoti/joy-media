@@ -18,7 +18,7 @@ describe('versioned machine interface at the normal process entry point', () => 
     sandbox.cleanup();
   });
 
-  async function makeProject(): Promise<Head> {
+  async function makeProject(sqlitePath?: string): Promise<Head> {
     const response = await sandbox.run([
       'project',
       'create',
@@ -31,6 +31,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       '--non-interactive',
       '--request-id',
       'create.1',
+      ...(sqlitePath === undefined ? [] : ['--sqlite-path', sqlitePath]),
     ]);
     expect(response.code, response.all).toBe(0);
     expect(response.stderr).toBe('');
@@ -128,10 +129,9 @@ describe('versioned machine interface at the normal process entry point', () => 
   });
 
   it('returns the audio mix range code through the real machine process route', async () => {
-    const { projectId } = await makeProject();
-    const store = new SqliteProjectHeadStore(
-      join(sandbox.home, 'AppData', 'Roaming', '@joy-media', 'desktop', 'joy-media.sqlite3'),
-    );
+    const sqlitePath = sandbox.path('audio-mix.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
     let trackId = 'track-0';
     try {
       const head = store.readHead(projectId)!;
@@ -217,6 +217,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       '9',
       '--project',
       projectId,
+      '--sqlite-path',
+      sqlitePath,
       '--format=json',
       '--request-id',
       'audio-mix-invalid-range',
