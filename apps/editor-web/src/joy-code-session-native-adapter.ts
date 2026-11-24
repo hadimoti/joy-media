@@ -169,6 +169,7 @@ export function createJoyCodeSessionNativeMigrationAdapter(
       if (outcome === undefined)
         throw new Error('The native Joy Code migration receipt could not be verified.');
 
+      assertExactSource(options, guardedStorage, sourceKey, request.source.raw);
       let rawReadback: unknown;
       try {
         rawReadback = await options.transport.read({
@@ -180,6 +181,7 @@ export function createJoyCodeSessionNativeMigrationAdapter(
       } catch {
         throw new Error('The native Joy Code migration readback is unavailable.');
       }
+      assertExactSource(options, guardedStorage, sourceKey, request.source.raw);
       if (!isVerifiedReadback(rawReadback, commitRequest))
         throw new Error(
           'The native Joy Code migration readback does not match the committed session.',

@@ -113,6 +113,7 @@ describe('Desktop project open adoption', () => {
         localState: 'matched',
       })),
       save: vi.fn(async () => ({ kind: 'saved', revision: 'rev-3' })),
+      confirmProjectedHead: vi.fn(async () => true),
       cancel: vi.fn(),
     } as unknown as ProjectHeadLifecycle;
     let activeDraft: AdoptedNativeDraftSession | undefined;
@@ -169,6 +170,20 @@ describe('Desktop project open adoption', () => {
     if (reopened.kind === 'found') expect(reopened.draft.bundle?.visual.title).toBe('Desktop edit');
     if (reopened.kind === 'found')
       expect(reopened.draft.bundle?.graph?.nodes[0]?.id).toBe(graphNode.id);
+    expect(saveStatus.confirmedRevision).toBe('rev-3');
+    if (reopened.kind !== 'found' || reopened.draft.bundle === undefined)
+      throw new Error('missing test draft');
+    const confirmedBundle = reopened.draft.bundle;
+    await act(async () => {
+      expect(await saveStatus?.acceptProjectedHead(confirmedBundle, 'rev-approved')).toBe(true);
+    });
+    expect(saveStatus.confirmedRevision).toBe('rev-approved');
+    expect(verify.confirmProjectedHead).toHaveBeenCalledWith(
+      confirmedBundle,
+      'rev-approved',
+      expect.any(Function),
+    );
+    expect(verify.save).toHaveBeenCalledOnce();
     expect([
       storage.getItem(TIMELINE_PROJECT_LOG_KEY),
       storage.getItem(VISUAL_OBJECT_PROJECT_LOG_KEY),

@@ -612,6 +612,51 @@ export class ProjectHeadLifecycle {
     return { kind: 'saved', revision: outcome.result.receipt.resultingRevision };
   }
 
+  /** Bind an already committed native edit to its exact Browser projection. */
+  async confirmProjectedHead(
+    bundle: ProjectDocumentBundle,
+    revision: string,
+    isWriterCurrent: () => boolean,
+  ): Promise<boolean> {
+    const active = this.#active;
+    if (
+      active === undefined ||
+      (active.mode !== 'bound' && active.mode !== 'local-draft') ||
+      !isRevision(revision) ||
+      !isProjectHeadBundle(bundle) ||
+      !bundleMatchesCatalog(active.entry, bundle) ||
+      !this.#writerIsCurrent(active.generation, isWriterCurrent)
+    )
+      return false;
+    try {
+      const head = await this.options.client.get(active.entry.id);
+      if (
+        head.kind !== 'found' ||
+        head.projectId !== active.entry.id ||
+        head.revision !== revision ||
+        !bundleMatchesCatalog(active.entry, head.bundle) ||
+        canonicalJson(head.bundle) !== canonicalJson(bundle) ||
+        !this.#writerIsCurrent(active.generation, isWriterCurrent)
+      )
+        return false;
+      const digest = await this.#hashBundle(head.bundle);
+      if (!isSha256(digest) || !this.#writerIsCurrent(active.generation, isWriterCurrent))
+        return false;
+      this.#writeWitness({
+        version: 1,
+        projectId: active.entry.id,
+        revision,
+        bundleSha256: digest,
+      });
+      active.mode = 'bound';
+      active.baseRevision = revision;
+      active.confirmedSha256 = digest;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   cancel(): void {
     this.#generation += 1;
     this.#active = undefined;

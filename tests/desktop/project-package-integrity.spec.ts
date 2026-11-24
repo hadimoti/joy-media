@@ -1418,4 +1418,74 @@ test.describe('desktop.file-project-package', () => {
       rmSync(profile, { recursive: true, force: true });
     }
   });
+
+  test('opening Joy Code migrates a legacy conversation into the verified native project', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-joy-code-migration-'));
+    const title = 'JoyCodeMigrationFixture';
+    const sessionId = 'legacy-conversation-fixture';
+    const timestamp = '2026-11-24T10:00:00.000Z';
+    const message = {
+      id: 'synthetic-note',
+      role: 'user',
+      body: 'Keep this local synthetic title note.',
+      createdAt: timestamp,
+    };
+    const conversation = JSON.stringify({
+      version: 1,
+      id: sessionId,
+      status: 'draft',
+      messages: [message],
+      updatedAt: timestamp,
+    });
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, title);
+      const projectId = await activeCatalogId(page);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const legacyKey = `joy-media.joy-code-conversation.v1:${projectId}`;
+      await page.evaluate(
+        ({ legacyKey, conversation }) => localStorage.setItem(legacyKey, conversation),
+        { legacyKey, conversation },
+      );
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await openPanel(page, 'Joy Code');
+
+      const readNative = async () => {
+        const head = (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+          kind: string;
+          revision?: string;
+        };
+        if (head.kind !== 'found') return undefined;
+        return invokeDesktopChannel(page, 'desktop.joy-code.session.read', {
+          schemaVersion: 1,
+          projectId,
+          sessionId,
+          expectedProjectRevision: head.revision,
+        });
+      };
+      await expect.poll(readNative).toMatchObject({
+        status: 'ready',
+        projectId,
+        sessionId,
+        record: {
+          schemaVersion: 3,
+          projectId,
+          activeSessionId: sessionId,
+          sessions: [{ id: sessionId, conversation: { messages: [message] } }],
+        },
+      });
+      expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(conversation);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
 });

@@ -1288,15 +1288,19 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           if (result?.version !== 1 || result.projectId !== entry.id || result.kind !== 'purged') {
             throw new Error('Could not confirm deletion of the saved revision. Try again.');
           }
-          const pending = new native.IndexedDbPendingProjectHeadStore();
-          try {
-            const serialized = await pending.read(entry.id);
-            writer.assertActive();
-            if (serialized !== undefined && !(await pending.remove(entry.id, serialized))) {
-              throw new Error('Could not remove the project’s recovery data. Try again.');
+          const { APPROVED_PROJECT_HEAD_PENDING_DATABASE } =
+            await import('./native-approved-project-head-client.js');
+          for (const databaseName of [undefined, APPROVED_PROJECT_HEAD_PENDING_DATABASE]) {
+            const pending = new native.IndexedDbPendingProjectHeadStore(databaseName);
+            try {
+              const serialized = await pending.read(entry.id);
+              writer.assertActive();
+              if (serialized !== undefined && !(await pending.remove(entry.id, serialized))) {
+                throw new Error('Could not remove the project’s recovery data. Try again.');
+              }
+            } finally {
+              await pending.close().catch(() => undefined);
             }
-          } finally {
-            await pending.close().catch(() => undefined);
           }
           const { PROJECT_HEAD_BINDING_KEY_PREFIX } = await import('./project-head-lifecycle.js');
           writer.assertActive();
@@ -1988,6 +1992,54 @@ function EditorWorkspace({
   useEffect(() => {
     requestNativeSave?.();
   }, [requestNativeSave, session.projectRevisionId]);
+  const migrateNativeJoyCodeSession = useCallback(
+    async (editorProjectId: string, signal: AbortSignal) => {
+      const bridge = window.joyDesktop;
+      if (
+        !bridge?.channels?.includes('desktop.joy-code.session.read') ||
+        !bridge.channels.includes('desktop.joy-code.session.commit')
+      )
+        return;
+      const [scope, adapters, migration] = await Promise.all([
+        import('./project-head-client.js'),
+        import('./joy-code-session-native-adapter.js'),
+        import('./joy-code-session-contract.js'),
+      ]);
+      signal.throwIfAborted();
+      const adapter = adapters.createDesktopJoyCodeSessionNativeMigrationAdapter({
+        sourceStorage: storage,
+        writer,
+        bridge,
+        isCurrent: () => !signal.aborted,
+        resolveNativeHead: async (browserProjectId) => {
+          signal.throwIfAborted();
+          writer.assertActive();
+          const entry = getCatalogProject(storage, projectId);
+          if (
+            browserProjectId !== editorProjectId ||
+            entry?.timelineProjectId !== browserProjectId ||
+            entry.visualProjectId !== session.visualProject.id ||
+            session.timelineProject.id !== browserProjectId
+          ) {
+            throw new Error('The active Joy Code session does not match this project.');
+          }
+          const head = await scope.inspectDesktopProjectHead(bridge, projectId);
+          signal.throwIfAborted();
+          writer.assertActive();
+          if (head.kind !== 'found')
+            throw new Error('Could not verify the saved project revision.');
+          return {
+            browserProjectId,
+            catalogProjectId: projectId,
+            projectRevision: head.revision,
+            mappingVerified: true,
+          };
+        },
+      });
+      await migration.migrateJoyCodeSessionToAdapter(storage, editorProjectId, adapter);
+    },
+    [projectId, session, storage, writer],
+  );
   // Missing project media for the timeline, the Inspector and the monitor (T-R03). The list comes
   // from the same host as the Assets panel, so every surface agrees with the Review dialog.
   const [missingMediaEntries, setMissingMediaEntries] = useState<readonly MissingMediaEntry[]>([]);
@@ -7985,6 +8037,9 @@ function EditorWorkspace({
       return (
         <AgentPanel
           storage={context.storage}
+          {...(nativeSave === undefined
+            ? {}
+            : { migrateNativeSession: migrateNativeJoyCodeSession })}
           loadProjectAssetBlob={context.loadProjectAssetBlob}
           project={context.timelineProject}
           selectedClipIds={state.selectedIds}

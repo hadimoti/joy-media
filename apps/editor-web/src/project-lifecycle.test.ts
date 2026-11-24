@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { EditorSession } from './editor-session.js';
+import {
+  CREATIVE_ARTIFACT_LOG_KEY,
+  EditorSession,
+  WORKFLOW_GRAPH_LOG_KEY,
+} from './editor-session.js';
 import { createBlankProjectDocuments } from './project-factory.js';
 import {
   getCatalogProject,
@@ -134,6 +138,43 @@ describe('project lifecycle', () => {
       }),
     ).toThrow(/project binding/i);
     expect(getCatalogProject(storage, entry.id)?.title).toBe('Source project');
+  });
+
+  it('purges Browser history under the embedded timeline ID for a distinct catalog binding', () => {
+    const storage = memoryStorage();
+    const base = createEntry(storage, 'unrelated');
+    const entry = {
+      ...base,
+      id: 'catalog-alias',
+      title: 'Bundled project',
+      timelineProjectId: 'embedded-timeline',
+      visualProjectId: 'embedded-visual',
+    };
+    upsertCatalogProject(storage, entry);
+    const seeds = createBlankProjectDocuments(entry.id, entry.title);
+    new EditorSession(
+      storage,
+      { ...seeds.timeline, id: entry.timelineProjectId },
+      { ...seeds.visual, id: entry.visualProjectId },
+      {
+        graph: { schemaVersion: 1, nodes: [], edges: [] },
+        artifacts: { artifacts: {}, versions: {} },
+      },
+    );
+    storage.setItem(joyCodeConversationKey(entry.timelineProjectId), 'target-conversation');
+    storage.setItem(joyCodeConversationKey(base.timelineProjectId), 'unrelated-conversation');
+    const logRows = (key: string) => JSON.parse(storage.getItem(key) ?? '{}').projects;
+    expect(logRows(WORKFLOW_GRAPH_LOG_KEY)[entry.timelineProjectId]).toBeDefined();
+    expect(logRows(CREATIVE_ARTIFACT_LOG_KEY)[entry.timelineProjectId]).toBeDefined();
+
+    purgeLocalProject(storage, entry);
+    expect(logRows(WORKFLOW_GRAPH_LOG_KEY)[entry.timelineProjectId]).toBeUndefined();
+    expect(logRows(CREATIVE_ARTIFACT_LOG_KEY)[entry.timelineProjectId]).toBeUndefined();
+    expect(storage.getItem(joyCodeConversationKey(entry.timelineProjectId))).toBeNull();
+    expect(storage.getItem(joyCodeConversationKey(base.timelineProjectId))).toBe(
+      'unrelated-conversation',
+    );
+    expect(getCatalogProject(storage, base.id)).toEqual(base);
   });
 
   it('moves a project to Trash, restores it, and purges only the target data', () => {

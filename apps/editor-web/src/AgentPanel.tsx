@@ -638,6 +638,7 @@ export function AgentPanel({
   resolveAudioAssetUrl,
   loadProjectAssetBlob,
   storage,
+  migrateNativeSession,
   onOpenSettings,
   generatedMedia,
   generationAdapter,
@@ -684,6 +685,7 @@ export function AgentPanel({
   readonly loadProjectAssetBlob?: (assetId: string) => Promise<Blob | undefined>;
   /** Writer-fenced browser persistence owned by the writable editor root. */
   readonly storage: ProjectWriterStorage;
+  readonly migrateNativeSession?: (editorProjectId: string, signal: AbortSignal) => Promise<void>;
   readonly onOpenSettings?: () => void;
   /**
    * Picture and video messages: the bytes reader (by job id, never by path) and
@@ -1863,6 +1865,15 @@ export function AgentPanel({
       // Conversation persistence is optional; never block editing when storage is unavailable.
     }
   }, [conversation, project.id, storage]);
+
+  useEffect(() => {
+    if (migrateNativeSession === undefined || conversationRef.current.messages.length === 0) return;
+    const controller = new AbortController();
+    void migrateNativeSession(project.id, controller.signal).catch(() => {
+      // Keep the existing conversation readable while the native copy is unconfirmed.
+    });
+    return () => controller.abort();
+  }, [migrateNativeSession, project.id]);
 
   useEffect(() => {
     const pendingRequests = pendingGenerationRequestsRef.current;

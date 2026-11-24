@@ -21,6 +21,11 @@ type OpenState =
   | {
       readonly kind: 'native';
       readonly requestSave: () => void;
+      readonly confirmedRevision: string;
+      readonly acceptProjectedHead: (
+        bundle: ProjectDocumentBundle,
+        revision: string,
+      ) => Promise<boolean>;
       readonly notice?: string;
       readonly draft?: AdoptedNativeDraftSession;
     }
@@ -33,6 +38,11 @@ type OpenState =
 
 export interface DesktopProjectSaveStatus {
   readonly requestSave: () => void;
+  readonly confirmedRevision: string;
+  readonly acceptProjectedHead: (
+    bundle: ProjectDocumentBundle,
+    revision: string,
+  ) => Promise<boolean>;
   readonly notice?: string;
   readonly reopen: () => void;
 }
@@ -125,7 +135,7 @@ export function DesktopProjectOpenGate({
           }
           // The re-open binds the confirmed native revision before the editor mounts.
           lifecycle = verifyLifecycle;
-          mountNative(verifyLifecycle, draft);
+          mountNative(verifyLifecycle, verified.revision, draft);
           return;
         }
         if (
@@ -154,7 +164,11 @@ export function DesktopProjectOpenGate({
           case 'bound':
           case 'promoted':
           case 'local-draft': {
-            mountNative(current, adoptedDraft);
+            mountNative(
+              current,
+              result.kind === 'local-draft' ? result.headRevision : result.revision,
+              adoptedDraft,
+            );
             return;
           }
           case 'cancelled':
@@ -163,10 +177,12 @@ export function DesktopProjectOpenGate({
 
         function mountNative(
           nativeLifecycle: ProjectHeadLifecycle,
+          initialRevision: string,
           draft?: AdoptedNativeDraftSession,
         ): void {
           let queued = false;
           let saving = false;
+          let reconciling = false;
           let stopped = false;
           const reportFailure = (message: string) => {
             if (!isWriterCurrent()) return;
@@ -175,8 +191,15 @@ export function DesktopProjectOpenGate({
               current.kind === 'native' ? { ...current, notice: message } : current,
             );
           };
+          const setConfirmedRevision = (confirmedRevision: string) => {
+            setState((current) =>
+              current.kind === 'native' && current.confirmedRevision !== confirmedRevision
+                ? { ...current, confirmedRevision }
+                : current,
+            );
+          };
           const drain = async () => {
-            if (saving || stopped) return;
+            if (saving || reconciling || stopped) return;
             saving = true;
             try {
               while (queued && isWriterCurrent()) {
@@ -196,6 +219,7 @@ export function DesktopProjectOpenGate({
                   );
                   return;
                 }
+                setConfirmedRevision(saved.revision);
               }
             } catch {
               reportFailure('The native save could not be confirmed. Your local edits are kept.');
@@ -205,10 +229,38 @@ export function DesktopProjectOpenGate({
           };
           setState({
             kind: 'native',
+            confirmedRevision: initialRevision,
             ...(draft === undefined ? {} : { draft }),
             requestSave: () => {
               queued = true;
               void drain();
+            },
+            acceptProjectedHead: async (bundle, revision) => {
+              if (!isWriterCurrent() || stopped || reconciling || saving) return false;
+              reconciling = true;
+              let accepted = false;
+              try {
+                const verified = await nativeLifecycle.confirmProjectedHead(
+                  bundle,
+                  revision,
+                  isWriterCurrent,
+                );
+                if (!isWriterCurrent()) return false;
+                if (verified) {
+                  accepted = true;
+                  setConfirmedRevision(revision);
+                  return true;
+                }
+              } catch {
+                // The exact native receipt remains available for recovery.
+              } finally {
+                reconciling = false;
+                if (accepted && queued) void drain();
+              }
+              reportFailure(
+                'Could not confirm the new saved revision. Open the project again to recover it.',
+              );
+              return false;
             },
           });
         }
@@ -233,6 +285,8 @@ export function DesktopProjectOpenGate({
     return children(
       {
         requestSave: state.requestSave,
+        confirmedRevision: state.confirmedRevision,
+        acceptProjectedHead: state.acceptProjectedHead,
         ...(state.notice === undefined ? {} : { notice: state.notice }),
         reopen,
       },

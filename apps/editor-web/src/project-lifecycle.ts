@@ -206,14 +206,16 @@ export function restoreLocalProject(
 export function purgeLocalProject(storage: BrowserKeyValueStore, entry: ProjectCatalogEntry): void {
   new BrowserProjectStore(storage, TIMELINE_LOG_KEY).deleteProject(entry.timelineProjectId);
   new BrowserProjectStore(storage, VISUAL_LOG_KEY).deleteProject(entry.visualProjectId);
-  new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY).deleteProject(entry.id);
-  new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY).deleteProject(entry.id);
+  new BrowserProjectStore(storage, WORKFLOW_GRAPH_LOG_KEY).deleteProject(entry.timelineProjectId);
+  new BrowserProjectStore(storage, CREATIVE_ARTIFACT_LOG_KEY).deleteProject(
+    entry.timelineProjectId,
+  );
   new BrowserProjectStore(storage, LOOK_INSTANCES_LOG_KEY).deleteProject(entry.timelineProjectId);
   removeAudioState(storage, entry.id);
-  removeAgentIdempotencyRecords(storage, entry.id);
+  removeAgentIdempotencyRecords(storage, entry.timelineProjectId);
   new ProjectOperationLedger(storage, entry.id).removeAll();
-  removeJoyCodeThreads(storage, entry.id);
-  removeJoyCodeConversationData(storage, entry.id);
+  removeJoyCodeThreads(storage, entry.timelineProjectId);
+  removeJoyCodeConversationData(storage, entry.timelineProjectId);
   purgeCatalogProject(storage, entry.id);
 }
 

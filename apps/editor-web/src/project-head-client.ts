@@ -86,7 +86,12 @@ export interface ProjectHeadIpcBridge {
   invoke(channel: string, payload?: unknown): Promise<unknown>;
 }
 
-export async function inspectDesktopProjectHead(bridge: ProjectHeadIpcBridge, projectId: string) {
+export async function inspectDesktopProjectHead(
+  bridge: ProjectHeadIpcBridge,
+  projectId: string,
+): Promise<
+  { readonly kind: 'found'; readonly revision: string } | { readonly kind: 'missing' | 'purged' }
+> {
   const value = await bridge.invoke('desktop.media.project.head.inspect', {
     version: 1,
     projectId,
@@ -290,7 +295,7 @@ export class ProjectHeadClient {
     }
     return Promise.resolve(put)
       .then(async (response) => {
-        const result = validateWriteResponse(response, request);
+        const result = validateProjectHeadWriteResponse(response, request);
         if (result.kind === 'saved') {
           if (confirmReceipt !== undefined) {
             try {
@@ -414,7 +419,7 @@ export class IndexedDbPendingProjectHeadStore implements PendingProjectHeadStore
   }
 }
 
-function validateWriteResponse(
+export function validateProjectHeadWriteResponse(
   response: unknown,
   request: ProjectHeadWriteRequest,
 ): ProjectHeadSaveResult {
@@ -465,6 +470,14 @@ function isStoredRequest(value: string, projectId: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function parseStoredProjectHeadWriteRequest(
+  value: string,
+  projectId: string,
+): ProjectHeadWriteRequest | undefined {
+  if (!isProjectHeadProjectId(projectId) || !isStoredRequest(value, projectId)) return undefined;
+  return JSON.parse(value) as ProjectHeadWriteRequest;
 }
 
 export function isProjectHeadBundle(value: unknown): value is ProjectDocumentBundle {
