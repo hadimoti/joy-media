@@ -72,4 +72,73 @@ describe('nested timeline playback projection', () => {
       3_000_000, 4_000_000, 4_000_000,
     ]);
   });
+
+  it('carries track mute state per nested leaf when different compositions reuse a clip ID', () => {
+    const childBase = emptySpikeProject({ durationUs: 2_000_000 });
+    const childProject = withClips(
+      {
+        ...childBase,
+        id: 'muted-child-project',
+        rootCompositionId: 'muted-child',
+        compositions: {
+          'muted-child': { ...childBase.compositions.root!, id: 'muted-child' },
+        },
+      },
+      'track-0',
+      [makeVideoClip('shared-leaf', 0, 2_000_000)],
+    );
+    const mutedChild = childProject.compositions['muted-child']!;
+    const audibleChild = {
+      ...mutedChild,
+      id: 'audible-child',
+      tracks: mutedChild.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.map((clip) => ({ ...clip, id: 'shared-leaf' })),
+      })),
+    };
+    const rootBase = emptySpikeProject({ durationUs: 4_000_000 });
+    const rootWithMutedCompound = withClips(rootBase, 'track-0', [
+      makeCompositionClip('muted-compound', 0, 2_000_000, 'muted-child'),
+    ]);
+    const rootWithBothCompounds = {
+      ...rootWithMutedCompound,
+      compositions: {
+        ...rootWithMutedCompound.compositions,
+        root: {
+          ...rootWithMutedCompound.compositions.root!,
+          tracks: [
+            {
+              ...rootWithMutedCompound.compositions.root!.tracks[0]!,
+              muted: true,
+            },
+            {
+              ...rootWithMutedCompound.compositions.root!.tracks[0]!,
+              id: 'track-audible',
+              order: 1,
+              muted: false,
+              clips: [makeCompositionClip('audible-compound', 0, 2_000_000, 'audible-child')],
+            },
+          ],
+        },
+      },
+    };
+    const project = {
+      ...rootWithBothCompounds,
+      compositions: {
+        ...rootWithBothCompounds.compositions,
+        'muted-child': mutedChild,
+        'audible-child': audibleChild,
+      },
+    };
+
+    expect(
+      flattenRootTimelineVideoClips(project).map((clip) => [
+        clip.compositionPath[0],
+        clip.isTrackMuted === true,
+      ]),
+    ).toEqual([
+      ['audible-compound', false],
+      ['muted-compound', true],
+    ]);
+  });
 });

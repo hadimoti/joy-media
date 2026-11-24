@@ -625,6 +625,7 @@ import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
 import {
   flattenRootTimelineVideoClips,
+  type RootTimelineVideoClip,
   withFlattenedRootTimeline,
 } from './timeline-nested-playback.js';
 import {
@@ -5339,11 +5340,14 @@ function EditorWorkspace({
           );
         };
         const clipsByBoundary = playableTimelineClips;
-        const transitionPartnerClips = (exportVisualProject.transitions ?? []).flatMap(
-          (transition) =>
-            [transition.leftClipId, transition.rightClipId]
-              .map((clipId) => findVideoClipById(exportTimelineProject, clipId))
-              .filter((clip): clip is VideoClip => clip !== undefined),
+        const transitionPartnerIds = new Set(
+          (exportVisualProject.transitions ?? []).flatMap((transition) => [
+            transition.leftClipId,
+            transition.rightClipId,
+          ]),
+        );
+        const transitionPartnerClips = allTimelineClips.filter((clip) =>
+          transitionPartnerIds.has(clip.id),
         );
         const exportClips = [...clipsByBoundary, ...transitionPartnerClips].filter(
           (clip, index, clips) =>
@@ -5385,19 +5389,6 @@ function EditorWorkspace({
         );
         const visualClipIds = new Set(exportClips.map((clip) => clip.id));
         const audioClipIds = new Set(audioMixClips.map((clip) => clip.id));
-        const mutedAudioClipIds = new Set(
-          audioMixClips
-            .filter((clip) =>
-              Object.values(exportTimelineProject.compositions).some((composition) =>
-                composition.tracks.some(
-                  (track) =>
-                    track.muted === true &&
-                    track.clips.some((candidate) => clip.compositionPath.includes(candidate.id)),
-                ),
-              ),
-            )
-            .map((clip) => clip.id),
-        );
         const defaultClipAudioConfig: {
           readonly gain: number;
           readonly pan: number;
@@ -5475,7 +5466,7 @@ function EditorWorkspace({
           }
         >();
         const exportMedia: Array<{
-          readonly clip: VideoClip;
+          readonly clip: RootTimelineVideoClip;
           readonly video: HTMLVideoElement | undefined;
           readonly decoder: ReturnType<typeof createHtmlMediaDecoder> | undefined;
           /** Frame length and timestamp tolerance of the source; seeks aim at the middle of a frame. */
@@ -5584,7 +5575,7 @@ function EditorWorkspace({
           // out of the mix, so it is silent without fetching or decoding anything.
           const clipTiming = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
           let channelData: readonly Float32Array[];
-          if (audioClipIds.has(clip.id) && !mutedAudioClipIds.has(clip.id)) {
+          if (audioClipIds.has(clip.id) && clip.isTrackMuted !== true) {
             try {
               // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
               const authoredAudioBlob = await preloadStage(
@@ -5688,11 +5679,16 @@ function EditorWorkspace({
               samples: media.audio.channelData[0]!,
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
-              config: exportAudioState.clips[media.clip.id] ?? {
-                gain: 1,
-                pan: 0,
-                mute: false,
-                solo: false,
+              config: {
+                ...(exportAudioState.clips[media.clip.id] ?? {
+                  gain: 1,
+                  pan: 0,
+                  mute: false,
+                  solo: false,
+                }),
+                mute:
+                  media.clip.isTrackMuted === true ||
+                  (exportAudioState.clips[media.clip.id]?.mute ?? false),
               },
               effects: exportAudioState.effects
                 .filter((effect) => effect.targetId === media.clip.id)
@@ -5706,14 +5702,21 @@ function EditorWorkspace({
             endUs: durationUs,
             automation: {
               clipAt: (clipId, timeUs, fallback) => {
-                if (mutedAudioClipIds.has(clipId)) return { ...fallback, mute: true };
                 const clip = exportVisualProject.audio?.clips[clipId];
                 return clip === undefined
                   ? fallback
-                  : evaluateAudioClipAtTime(clip, clipId, exportVisualProject.propertyAnimations, {
-                      compositionTimeUs: timeUs,
-                      audioTimelineTimeUs: timeUs,
-                    });
+                  : (() => {
+                      const evaluated = evaluateAudioClipAtTime(
+                        clip,
+                        clipId,
+                        exportVisualProject.propertyAnimations,
+                        {
+                          compositionTimeUs: timeUs,
+                          audioTimelineTimeUs: timeUs,
+                        },
+                      );
+                      return fallback.mute ? { ...evaluated, mute: true } : evaluated;
+                    })();
               },
               busAt: (busId, timeUs, fallback) => {
                 const bus = exportVisualProject.audio?.buses.find(

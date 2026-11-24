@@ -14,6 +14,8 @@ import { timelineEffectiveDurationUs } from './timeline-layout.js';
  */
 export interface RootTimelineVideoClip extends VideoClip {
   readonly compositionPath: readonly string[];
+  /** Present only when this leaf or an ancestor compound lane is muted. */
+  readonly isTrackMuted?: true;
 }
 
 function flattenComposition(
@@ -22,12 +24,14 @@ function flattenComposition(
   baseUs: number,
   visibleStartUs: number,
   visibleEndUs: number,
+  ancestorTrackMuted: boolean,
   path: readonly string[],
   visiting: ReadonlySet<string>,
   output: RootTimelineVideoClip[],
 ): void {
   for (const track of composition.tracks) {
     if (!track.enabled) continue;
+    const trackMuted = ancestorTrackMuted || track.muted === true;
     for (const clip of track.clips) {
       const absoluteStartUs = baseUs + clip.startUs;
       const absoluteEndUs = absoluteStartUs + clip.durationUs;
@@ -42,6 +46,7 @@ function flattenComposition(
           durationUs: endUs - startUs,
           sourceInUs: sourceTimeAtVideoClipTime(clip, localCompositionTimeUs),
           compositionPath: [...path, clip.id],
+          ...(trackMuted ? { isTrackMuted: true as const } : {}),
         });
         continue;
       }
@@ -57,6 +62,7 @@ function flattenComposition(
         childBaseUs,
         startUs,
         Math.min(endUs, childBaseUs + timelineEffectiveDurationUs(child)),
+        trackMuted,
         [...path, clip.id],
         new Set([...visiting, clip.compositionId]),
         output,
@@ -78,6 +84,7 @@ export function flattenRootTimelineVideoClips(
     0,
     0,
     timelineEffectiveDurationUs(root),
+    false,
     [],
     new Set([root.id]),
     output,

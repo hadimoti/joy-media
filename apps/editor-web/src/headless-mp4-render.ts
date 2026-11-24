@@ -135,7 +135,7 @@ export async function renderHeadlessMp4({
 }
 
 async function mixAudio(
-  { timeline, visual }: ProjectDocumentBundle,
+  { visual }: ProjectDocumentBundle,
   clips: ReturnType<typeof flattenRootTimelineVideoClips>,
   loadAsset: (id: string) => Promise<Blob | undefined>,
   settings: ResolvedExportSettings,
@@ -143,18 +143,11 @@ async function mixAudio(
   signal: AbortSignal,
 ): Promise<readonly Float32Array[]> {
   const state = audioStateFromProject(visual);
-  const mutedClipIds = new Set(
-    Object.values(timeline.compositions).flatMap((composition) =>
-      composition.tracks
-        .filter((track) => track.muted === true)
-        .flatMap((track) => track.clips.map((clip) => clip.id)),
-    ),
-  );
   const sampleRate = settings.audio.sampleRate;
   const inputs: Parameters<typeof renderOfflineAudio>[0][number][] = [];
   for (const clip of selectExportAudioClips(clips, visual.assets, state.clips)) {
     signal.throwIfAborted();
-    if (clip.compositionPath.some((id) => mutedClipIds.has(id))) continue;
+    if (clip.isTrackMuted === true) continue;
     const config = state.clips[clip.id] ?? DEFAULT_AUDIO_CONFIG;
     const id = state.clips[clip.id]?.sourceAssetId ?? clip.assetId;
     const blob = await loadAsset(id);
