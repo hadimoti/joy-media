@@ -920,7 +920,6 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     binding.startUs !== match.clip.startUs ||
     binding.durationUs !== match.clip.durationUs ||
     binding.elementKind !== 'video' ||
-    deckRow?.family === 'audio' ||
     binding.source.kind !== 'asset' ||
     binding.source.id !== match.clip.assetId ||
     binding.sourceInUs !== match.clip.sourceInUs
