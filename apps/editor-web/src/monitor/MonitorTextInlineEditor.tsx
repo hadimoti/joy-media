@@ -43,6 +43,11 @@ export function MonitorTextInlineEditor({
     onCommit(draftText);
     onClose();
   };
+  const cancel = () => {
+    if (committedRef.current) return;
+    committedRef.current = true;
+    onClose();
+  };
 
   return (
     <textarea
@@ -87,7 +92,7 @@ export function MonitorTextInlineEditor({
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
-          finish();
+          cancel();
         }
       }}
     />

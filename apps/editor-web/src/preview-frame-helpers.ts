@@ -18,6 +18,7 @@ import { applyColorGradeToPixels, type ParsedCubeLut } from '@joy-media/renderer
 import { rootTimelineVideoClipById } from './timeline-nested-playback.js';
 import { effectsByObjectIdAt } from './adjustment-render.js';
 import { stickerImageCache } from './editor-runtime-singletons.js';
+import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
 
 /**
  * Frame-building helpers shared by the monitor preview and the export path.
@@ -84,6 +85,11 @@ export function trackLayerOrder(
       if (typeof objectId !== 'string') continue;
       order[objectId] = Math.max(order[objectId] ?? 0, layer);
     }
+  }
+  const fractions = monitorVisualLayerFractions(project, timeline);
+  for (const [objectId, fraction] of Object.entries(fractions)) {
+    const layer = order[objectId];
+    if (layer !== undefined) order[objectId] = layer + fraction;
   }
   return order;
 }

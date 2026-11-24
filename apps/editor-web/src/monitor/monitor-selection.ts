@@ -206,7 +206,8 @@ export interface MonitorSelectionSetters {
   readonly clearSelection: () => void;
 }
 
-export type MonitorContextAction = 'fit' | 'fill' | 'crop' | 'relink' | 'centre' | 'reset';
+export type MonitorContextAction =
+  'fit' | 'fill' | 'crop' | 'relink' | 'centre' | 'reset' | 'bring-forward' | 'send-backward';
 
 export interface MonitorContextMenuItem {
   readonly label: string;
@@ -239,6 +240,9 @@ export function buildMonitorContextMenuItems(input: {
   readonly resetDisabledReason?: string;
   readonly alreadyCentred?: boolean;
   readonly alreadyReset?: boolean;
+  readonly showLayerActions?: boolean;
+  readonly canBringForward?: boolean;
+  readonly canSendBackward?: boolean;
   readonly onAction: (action: MonitorContextAction, targetId: string) => void;
 }): readonly MonitorContextMenuItem[] {
   const items: MonitorContextMenuItem[] = [];
@@ -271,6 +275,24 @@ export function buildMonitorContextMenuItems(input: {
         label: 'Reset transform',
         action: () => input.onAction('reset', input.objectId),
         ...(resetReason === undefined ? {} : { disabled: true, disabledReason: resetReason }),
+      },
+    );
+  }
+  if (input.showLayerActions === true) {
+    items.push(
+      {
+        label: 'Bring forward',
+        action: () => input.onAction('bring-forward', input.objectId),
+        ...(input.canBringForward === true
+          ? {}
+          : { disabled: true, disabledReason: 'This layer is already at the front.' }),
+      },
+      {
+        label: 'Send backward',
+        action: () => input.onAction('send-backward', input.objectId),
+        ...(input.canSendBackward === true
+          ? {}
+          : { disabled: true, disabledReason: 'This layer is already at the back.' }),
       },
     );
   }

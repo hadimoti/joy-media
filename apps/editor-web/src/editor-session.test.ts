@@ -30,6 +30,33 @@ function controlledWriter(fence = 1): {
 }
 
 describe('EditorSession', () => {
+  it('records a Program Monitor layer step as one undoable visual-document operation', () => {
+    const initialOrder = { version: 1, tracks: { 'visual-track': ['picture', 'title'] } };
+    const storage = memoryStorage();
+    const session = new EditorSession(storage, buildReferenceSpikeProject(), {
+      ...INITIAL_EDITOR_PROJECT,
+      pluginData: { 'joy.monitor.layerOrder': initialOrder },
+    });
+    const next = {
+      ...session.visualProject,
+      pluginData: {
+        ...session.visualProject.pluginData,
+        'joy.monitor.layerOrder': { version: 1, tracks: { 'visual-track': ['title', 'picture'] } },
+      },
+    };
+
+    session.dispatchCompound('Bring forward', { document: next });
+    expect(session.visualProject.pluginData['joy.monitor.layerOrder']).toEqual({
+      version: 1,
+      tracks: { 'visual-track': ['title', 'picture'] },
+    });
+    expect(session.historyCursorSequence).toBe(1);
+
+    session.undo();
+    expect(session.visualProject.pluginData['joy.monitor.layerOrder']).toEqual(initialOrder);
+    expect(session.historyCursorSequence).toBe(0);
+  });
+
   it('does not start recovery when its supplied writer capability is already released', () => {
     const storage = {
       getItem: vi.fn(() => null),

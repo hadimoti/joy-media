@@ -34,7 +34,8 @@ const resolveMonitorOverlayObject = (
   }
 ).resolveMonitorOverlayObject;
 
-type ContextMenuAction = 'fit' | 'fill' | 'crop' | 'relink' | 'centre' | 'reset';
+type ContextMenuAction =
+  'fit' | 'fill' | 'crop' | 'relink' | 'centre' | 'reset' | 'bring-forward' | 'send-backward';
 type MonitorContextMenuBuilder = (input: {
   readonly objectId: string;
   readonly clipId: string;
@@ -47,6 +48,9 @@ type MonitorContextMenuBuilder = (input: {
   readonly resetDisabledReason?: string;
   readonly alreadyCentred?: boolean;
   readonly alreadyReset?: boolean;
+  readonly showLayerActions?: boolean;
+  readonly canBringForward?: boolean;
+  readonly canSendBackward?: boolean;
   readonly onAction: (action: ContextMenuAction, targetId: string) => void;
 }) => readonly {
   readonly label: string;
@@ -210,6 +214,30 @@ describe('Monitor context menu actions', () => {
       ['Centre', true, 'A parent of this element is on a locked track.'],
       ['Reset transform', true, 'A parent of this element is on a locked track.'],
     ]);
+  });
+
+  it('offers visual document layer steps and disables the current boundaries', () => {
+    const onAction = vi.fn();
+    const items = buildMonitorContextMenuItems!({
+      objectId: 'title-1',
+      clipId: 'clip-1',
+      canFit: false,
+      canCrop: false,
+      missing: false,
+      showLayerActions: true,
+      canBringForward: true,
+      canSendBackward: false,
+      onAction,
+    });
+
+    expect(
+      items.map(({ label, disabled, disabledReason }) => [label, disabled, disabledReason]),
+    ).toEqual([
+      ['Bring forward', undefined, undefined],
+      ['Send backward', true, 'This layer is already at the back.'],
+    ]);
+    items[0]!.action();
+    expect(onAction).toHaveBeenCalledWith('bring-forward', 'title-1');
   });
 
   it('disables only the transform action whose own reason blocks it', () => {

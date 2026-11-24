@@ -85,25 +85,31 @@ function mount(onCommit = vi.fn(), onClose = vi.fn()) {
 }
 
 describe('MonitorTextInlineEditor', () => {
-  it('commits on Escape once and keeps right-to-left direction', () => {
+  it('discards the inline draft on Escape and keeps right-to-left direction', () => {
     const { editor, onCommit, onClose } = mount();
     expect(editor.dir).toBe('rtl');
 
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    setValue.call(editor, 'draft');
+    act(() => editor.dispatchEvent(new Event('input', { bubbles: true })));
+    expect(editor.value).toBe('draft');
     act(() => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
     act(() => editor.blur());
 
-    expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith('hello');
+    expect(onCommit).not.toHaveBeenCalled();
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it('commits once when focus leaves the text box', () => {
     const { editor, onCommit, onClose } = mount();
+    const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+    setValue.call(editor, 'draft');
+    act(() => editor.dispatchEvent(new Event('input', { bubbles: true })));
 
     act(() => editor.blur());
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith('hello');
+    expect(onCommit).toHaveBeenCalledWith('draft');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

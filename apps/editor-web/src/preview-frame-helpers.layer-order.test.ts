@@ -69,6 +69,25 @@ describe('trackLayerOrder', () => {
     expect(trackLayerOrder(objects, tl, 1_500_000)).toEqual({});
   });
 
+  it('applies the visual document layer order inside its existing timeline track band', () => {
+    const tl = timeline([
+      { order: 0, clips: [{ id: 'clip-a' }, { id: 'clip-b' }] },
+      { order: 1, clips: [{ id: 'clip-c' }] },
+    ]);
+    const document = {
+      ...project({ 'clip-a': 'a', 'clip-b': 'b', 'clip-c': 'c' }),
+      visualObjects: { a: { id: 'a' }, b: { id: 'b' }, c: { id: 'c' } },
+      pluginData: {
+        'joy.clipObjects': { 'clip-a': 'a', 'clip-b': 'b', 'clip-c': 'c' },
+        'joy.monitor.layerOrder': { version: 1, tracks: { t0: ['b', 'a'] } },
+      },
+    } as unknown as JoyProjectV1;
+    const order = trackLayerOrder(document, tl);
+    expect(order['b']).toBeLessThan(order['a']!);
+    expect(order['b']).toBeLessThan(order['c']!);
+    expect(order['a']).toBeLessThan(order['c']!);
+  });
+
   it('reads only the root composition and tolerates a project without bindings', () => {
     const nested = timeline([{ order: 5, clips: [{ id: 'child' }] }], 'merged');
     expect(trackLayerOrder(project({ child: 'x' }, 'root'), nested)['x']).toBe(6);
