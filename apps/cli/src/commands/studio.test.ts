@@ -196,6 +196,49 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
   });
 
+  it('inspects a saved graph and reviews, applies and undoes one compatible connection', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-graph-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: {
+        ...bundle(),
+        graph: {
+          schemaVersion: 1,
+          nodes: ['source', 'target'].map((id) => ({
+            id,
+            type: 'transform.trim',
+            schemaVersion: 1,
+            label: id,
+            inputs: [{ id: 'in', label: 'Input', dataType: 'VideoArtifact', required: true }],
+            outputs: [{ id: 'out', label: 'Output', dataType: 'VideoArtifact', required: true }],
+            config: { text: 'private-query-sentinel' },
+            executionPolicy: { requiredCapabilities: ['timeline.write'], requiresApproval: false },
+          })),
+          edges: [],
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    store.close();
+    const io = streams(
+      'graph\nedit graph.edge.connect source out target in\napply\napply\ngraph\nundo\nundo\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('Node "source" "transform.trim"');
+    expect(output).toContain('"source" "out" → "target" "in"');
+    expect(output).toContain('Undo saved at revision');
+    expect(output).not.toContain('private-query-sentinel');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(before.bundle);
+  });
+
   it('discovers a prepared native edit, shows the quoted Unicode intent and uses exact Apply and Undo', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-prepared-'));
     const database = join(profile, 'projects.sqlite3');

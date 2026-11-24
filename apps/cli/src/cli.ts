@@ -19,6 +19,7 @@ import { handleRenderCommand } from './commands/render-cmd.js';
 import { handleRenderJobCommand } from './commands/render-jobs.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
+import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
 import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
@@ -207,7 +208,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media studio [--project <catalog-id>]',
     subcommands: [
       ['title', 'Prepare, review, and explicitly apply a clean title'],
-      ['undo', 'Undo the last Studio title edit'],
+      ['graph [cursor]', 'Inspect saved workflow topology'],
+      ['undo', 'Undo the last Studio edit'],
       ['encode', 'Encode a verified local MP4'],
       ['/help, /search, /history, quit', 'Browse actions and session history'],
     ],
@@ -283,6 +285,17 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',
       'Duplicate creates a new native project head and reuses the source project’s saved media references in this profile.',
       'Native project heads do not have a reversible trash/restore marker; the native store only exposes irreversible purge to the Desktop host.',
+    ],
+  },
+  graph: {
+    summary: 'Inspect the saved workflow graph',
+    usage: 'joy-media graph inspect --project <catalog-id>',
+    subcommands: [['inspect', 'List saved nodes, ports and connections']],
+    options: [
+      ['--project <catalog-id>', 'Saved native project (required)'],
+      ['--limit <1-200>', 'Maximum topology rows per page'],
+      ['--cursor <token>', 'Continue the same saved revision'],
+      ['--format json|ndjson', 'Versioned machine output'],
     ],
   },
   timeline: {
@@ -559,6 +572,7 @@ export function printHelp(): void {
   console.log(`  ${c('Commands:', 'bold')}`);
   console.log(
     `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
+    `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
   );
   console.log(
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
@@ -947,6 +961,8 @@ async function dispatchParsed(
         return await handleStudioCommand(subArgs, flags, parseStudioEditArguments);
       case 'project':
         return await handleProjectCommand(subArgs, flags);
+      case 'graph':
+        return handleSavedGraphCommand(subArgs, flags);
       case 'timeline':
         if (subArgs[0] === 'query')
           return handleSavedTimelineQuery('timeline', subArgs.slice(1), flags);

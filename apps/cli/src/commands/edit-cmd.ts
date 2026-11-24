@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { applyTransaction } from '@joy-media/commands';
+import { applyGraphCommand, applyTransaction, GraphCommandError } from '@joy-media/commands';
 import {
   AudioMixEditError,
   compileAudioMixEdit,
@@ -14,7 +14,14 @@ import {
   readLegacyPropertyAnimation,
 } from '@joy-media/property-system';
 import type { SpikeCommand } from '@joy-media/commands';
-import type { ClipV1, ColorGradeV2, JsonValue, Track, TrackV1 } from '@joy-media/project-schema';
+import type {
+  ClipV1,
+  ColorGradeV2,
+  JsonValue,
+  Track,
+  TrackV1,
+  WorkflowEdgeV2,
+} from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
   createIdentityColorGrade,
@@ -170,7 +177,13 @@ interface CaptionTimingOperation {
   readonly endUs: number;
 }
 
+interface GraphConnectOperation {
+  readonly kind: 'graph.edge.connect';
+  readonly edge: WorkflowEdgeV2;
+}
+
 type EditOperation =
+  | GraphConnectOperation
   | AudioMixOperation
   | MotionSetKeyframeOperation
   | TextContentOperation
@@ -319,6 +332,39 @@ function readHead(database: string, projectId: string): ProjectHead {
 }
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+  if (operation.kind === 'graph.edge.connect') {
+    const graph = head.bundle.graph;
+    if (graph === undefined)
+      throw new CommandFailure(
+        'GRAPH_DOCUMENT_UNAVAILABLE',
+        'This project has no saved workflow graph.',
+        2,
+      );
+    const { edge } = operation;
+    if (
+      graph.edges.some(
+        (existing) =>
+          existing.fromNodeId === edge.fromNodeId &&
+          existing.fromPortId === edge.fromPortId &&
+          existing.toNodeId === edge.toNodeId &&
+          existing.toPortId === edge.toPortId,
+      )
+    )
+      throw new CommandFailure(
+        'GRAPH_EDGE_ALREADY_CONNECTED',
+        'Those graph ports are already connected.',
+        2,
+      );
+    try {
+      const next = applyGraphCommand(graph, { type: operation.kind, payload: { edge } });
+      return { ...head.bundle, graph: next.graph };
+    } catch (error) {
+      if (error instanceof GraphCommandError)
+        throw new CommandFailure(error.code, error.message, 2);
+      throw error;
+    }
+  }
+
   if (operation.kind === 'audio.mixClip') {
     assertTimelineTrackEditable(head, operation.compositionId, operation.trackId);
     try {
@@ -2609,6 +2655,23 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'graph.edge.connect') {
+    const [, , fromNodeId, fromPortId, toNodeId, toPortId] = args;
+    if (
+      args.length === 6 &&
+      isSafeIdentifier(fromNodeId) &&
+      isSafeIdentifier(fromPortId) &&
+      isSafeIdentifier(toNodeId) &&
+      isSafeIdentifier(toPortId)
+    )
+      return {
+        kind,
+        edge: { id: `${requestKey}-edge-0`, fromNodeId, fromPortId, toNodeId, toPortId },
+      };
+    throw usageFailure(
+      'Use edit prepare graph.edge.connect <from-node-id> <from-port-id> <to-node-id> <to-port-id> --project <catalog-id>.',
+    );
+  }
   if (kind === 'caption.setSegmentText') {
     const captionClip = findCaptionClip(head, flags.clip);
     const segmentId = args[2];
@@ -2963,6 +3026,18 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (value.kind === 'graph.edge.connect' && isRecord(value.edge)) {
+    const { id, fromNodeId, fromPortId, toNodeId, toPortId } = value.edge;
+    if (
+      id === `${requestKey}-edge-0` &&
+      isSafeIdentifier(fromNodeId) &&
+      isSafeIdentifier(fromPortId) &&
+      isSafeIdentifier(toNodeId) &&
+      isSafeIdentifier(toPortId)
+    )
+      return { kind: value.kind, edge: { id, fromNodeId, fromPortId, toNodeId, toPortId } };
+    return undefined;
+  }
   if (
     value.kind === 'audio.mixClip' &&
     isSafeIdentifier(value.compositionId) &&

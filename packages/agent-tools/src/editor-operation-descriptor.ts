@@ -228,6 +228,11 @@ function preparedCliRoute(
 
 const NATIVE_ONLY_CLI = [
   [
+    'graph.edge.connect',
+    '<from-node-id> <from-port-id> <to-node-id> <to-port-id>',
+    'Connect compatible saved workflow ports without executing the graph.',
+  ],
+  [
     'timeline.addTrack',
     '<visual|audio> <name> --track <new-track-id>',
     'Add an enabled visual or audio row to the saved root timeline.',
@@ -333,6 +338,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         id: 'timeline.query',
         availability: 'available',
         example: 'joy-media timeline query --project <catalog-id> --limit 50 --format json',
+      },
+      {
+        id: 'graph.inspect',
+        availability: 'available',
+        example: 'joy-media graph inspect --project <catalog-id> --limit 50 --format json',
       },
       {
         id: 'assets.list.audio',

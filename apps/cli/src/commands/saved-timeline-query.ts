@@ -3,6 +3,7 @@ import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import { normalizeUniversalTimeline } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { logLine } from '../utils/logger.js';
+import { decodeCursor, encodeCursor } from '../utils/saved-query-cursor.js';
 import {
   CommandFailure,
   emitJson,
@@ -14,33 +15,6 @@ import {
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MAX_LIMIT = 200;
 const DEFAULT_LIMIT = 50;
-
-interface QueryCursor {
-  readonly revision: string;
-  readonly filter: string;
-  readonly offset: number;
-}
-
-function decodeCursor(input: string | undefined, filter: string): QueryCursor | undefined {
-  if (input === undefined) return undefined;
-  try {
-    if (!/^[A-Za-z0-9_-]{1,768}$/u.test(input)) throw new Error();
-    const decoded: unknown = JSON.parse(Buffer.from(input, 'base64url').toString('utf8'));
-    if (
-      !Array.isArray(decoded) ||
-      decoded.length !== 3 ||
-      typeof decoded[0] !== 'string' ||
-      decoded[0].length > 256 ||
-      decoded[1] !== filter ||
-      !Number.isSafeInteger(decoded[2]) ||
-      decoded[2] <= 0
-    )
-      throw new Error();
-    return { revision: decoded[0], filter, offset: decoded[2] };
-  } catch {
-    throw usageFailure('Use the cursor returned for this same project query.');
-  }
-}
 
 function toMicroseconds(seconds: number | undefined): number | undefined {
   if (seconds === undefined) return undefined;
@@ -198,10 +172,7 @@ export function handleSavedTimelineQuery(
     if (cursor !== undefined && offset >= total) throw usageFailure('The query cursor is invalid.');
     const items = view.slice(offset, offset + limit);
     const nextOffset = offset + items.length;
-    const nextCursor =
-      nextOffset >= total
-        ? null
-        : Buffer.from(JSON.stringify([head.revision, filter, nextOffset])).toString('base64url');
+    const nextCursor = nextOffset >= total ? null : encodeCursor(head.revision, filter, nextOffset);
     const result = {
       version: 1,
       kind: kind === 'track' ? 'track-list' : 'timeline-query',

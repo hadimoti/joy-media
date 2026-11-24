@@ -24,6 +24,7 @@ const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
   project: ['list', 'create', 'show', 'open', 'rename', 'duplicate', 'status', 'export', 'import'],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
+  graph: ['inspect'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   capabilities: ['list', 'show'],
@@ -184,6 +185,14 @@ const SPECIFIC_FAILURES = new Set([
   'ASSET_RELINK_RETRY',
   'ASSET_ORIGINAL_UNAVAILABLE',
   'ASSET_ORIGINAL_CORRUPT',
+  'GRAPH_DOCUMENT_UNAVAILABLE',
+  'GRAPH_EDGE_EXISTS',
+  'GRAPH_EDGE_ALREADY_CONNECTED',
+  'GRAPH_NODE_MISSING',
+  'GRAPH_PORT_MISSING',
+  'GRAPH_PORT_OCCUPIED',
+  'GRAPH_PORT_TYPE_MISMATCH',
+  'GRAPH_COMMAND_RESULT_INVALID',
   'EDIT_NOT_APPLIED',
   'EDIT_AUDIO_MIX_AMBIGUOUS_CLIP',
   'EDIT_AUDIO_MIX_EMPTY',
@@ -414,8 +423,10 @@ export async function runMachineCommand(
       command === 'project rename' ||
       command === 'project duplicate';
     const timelineRead = command === 'timeline query' || command === 'track list';
+    const graphRead = command === 'graph inspect';
     const pagedRead =
       timelineRead ||
+      graphRead ||
       (command === 'project list' && values.native === true) ||
       command === 'job list';
     const assetInspect = command === 'assets inspect';
@@ -434,6 +445,7 @@ export async function runMachineCommand(
       values['expected-revision'] !== undefined &&
       ((entry !== 'edit' &&
         !timelineRead &&
+        !graphRead &&
         !assetRevision &&
         entry !== 'caption' &&
         command !== 'project rename' &&

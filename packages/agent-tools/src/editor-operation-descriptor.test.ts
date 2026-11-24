@@ -141,6 +141,11 @@ describe('JOY editor operation discovery descriptor', () => {
         example: 'joy-media timeline query --project <catalog-id> --limit 50 --format json',
       },
       {
+        id: 'graph.inspect',
+        availability: 'available',
+        example: 'joy-media graph inspect --project <catalog-id> --limit 50 --format json',
+      },
+      {
         id: 'assets.list.audio',
         availability: 'available',
         example: 'joy-media assets list --kind audio --json',

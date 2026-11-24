@@ -14,6 +14,7 @@ import { handleEditCommand } from './edit-cmd.js';
 import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
 import { handleSavedTimelineQuery } from './saved-timeline-query.js';
+import { handleSavedGraphCommand } from './saved-graph-cmd.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const ACTIONS = [
@@ -22,6 +23,7 @@ const ACTIONS = [
   'place',
   'timeline',
   'tracks',
+  'graph',
   'edit',
   'apply',
   'discard',
@@ -197,7 +199,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV or static PNG; place — review an imported image/audio placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -288,6 +290,19 @@ export async function handleStudioCommand(
           if (field !== 'kind') say(`${field} ${JSON.stringify(value)}`);
         }
         say('Use apply to approve this exact edit or discard to remove the plan.');
+        continue;
+      }
+      if (action === 'graph') {
+        const [, cursor, ...extra] = value.split(/\s+/u);
+        if (extra.length > 0) {
+          say('Use graph, or graph followed by the cursor from its previous page.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleSavedGraphCommand(['inspect'], { ...baseFlags, cursor, limit: 20 }),
+        );
+        if (result.output) for (const line of result.output.split('\n')) say(line);
+        else if (result.code !== 0) say('Could not inspect the saved workflow graph.');
         continue;
       }
       if (action === 'timeline') {
@@ -779,6 +794,7 @@ function resolveAction(
 ): Action | undefined {
   const normalized = value.toLowerCase();
   if (/^edit\s/u.test(normalized)) return 'edit';
+  if (/^graph\s/u.test(normalized)) return 'graph';
   if (normalized === '/history') {
     say(history.length ? `Recent: ${history.slice(-8).join(' · ')}` : 'No actions yet.');
     return 'help';
