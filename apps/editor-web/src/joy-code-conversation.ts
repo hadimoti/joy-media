@@ -71,12 +71,8 @@ export function loadJoyCodeConversation(
 ): JoyCodeConversation | undefined {
   const raw = storage.getItem(joyCodeConversationKey(projectId));
   if (raw !== null) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (isJoyCodeConversation(parsed)) return normalizeConversation(parsed);
-    } catch {
-      // A malformed current record falls back to the recoverable legacy data.
-    }
+    const parsed = parseJoyCodeConversation(raw);
+    if (parsed !== undefined) return parsed;
   }
 
   const sessionStore = readSessionStore(storage, projectId);
@@ -96,6 +92,16 @@ export function loadJoyCodeConversation(
     messages: latestLegacyThread.messages,
     updatedAt: latestLegacyThread.updatedAt,
   });
+}
+
+/** Parse one current conversation without consulting or mutating legacy storage. */
+export function parseJoyCodeConversation(raw: string): JoyCodeConversation | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isJoyCodeConversation(parsed) ? normalizeConversation(parsed) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function saveJoyCodeConversation(
