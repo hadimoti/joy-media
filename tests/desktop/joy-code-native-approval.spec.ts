@@ -40,7 +40,13 @@ interface LocalStub {
 
 async function startLocalStub(
   profile: string,
-  response?: { readonly marker: string; readonly status: number },
+  response?: {
+    readonly marker: string;
+    readonly status?: number;
+    readonly delayMs?: number;
+    readonly content?: string;
+    readonly toolCalls?: readonly unknown[];
+  },
 ): Promise<LocalStub> {
   const scriptPath = join(profile, 'stub-script.json');
   const logPath = join(profile, 'stub-requests.jsonl');
@@ -61,12 +67,22 @@ async function startLocalStub(
     ],
   });
   if (response !== undefined) {
-    script.responses.unshift({
-      error: { message: 'provider-body-redaction-sentinel', code: 'synthetic_fault' },
-      reusable: true,
-      status_code: response.status,
-      match: { user_includes: response.marker, last_role: 'user' },
-    });
+    script.responses.unshift(
+      response.status === undefined
+        ? {
+            content: response.content ?? null,
+            tool_calls: response.toolCalls ?? [],
+            delay_ms: response.delayMs ?? 0,
+            reusable: false,
+            match: { user_includes: response.marker, last_role: 'user' },
+          }
+        : {
+            error: { message: 'provider-body-redaction-sentinel', code: 'synthetic_fault' },
+            reusable: true,
+            status_code: response.status,
+            match: { user_includes: response.marker, last_role: 'user' },
+          },
+    );
   }
   writeFileSync(scriptPath, JSON.stringify(script), 'utf8');
   const serverPath = resolve('tooling/qa/stub-model/server.mjs');
@@ -633,6 +649,91 @@ test.describe('packaged Desktop JOY Code native approval', () => {
           projectId,
         )) as NativeHead,
       ).toMatchObject({ kind: 'found' });
+    } finally {
+      await app?.close().catch(() => undefined);
+      await stub?.stop().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('cancels one pending model response and does not resume it or reveal a stale proposal after restart', async () => {
+    test.setTimeout(180_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-native-cancel-restart-'));
+    let stub: LocalStub | undefined;
+    let app: ElectronApplication | undefined;
+    try {
+      const marker = 'STUB-CANCEL-PENDING';
+      stub = await startLocalStub(profile, {
+        marker,
+        delayMs: 5_000,
+        toolCalls: [
+          {
+            id: 'call-delayed-context',
+            type: 'function',
+            function: {
+              name: 'read_project_context',
+              arguments: JSON.stringify({ domain: 'overview', pageSize: 1 }),
+            },
+          },
+        ],
+      });
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      const projectTitle = `JoyCancelRestart${Date.now()}`;
+      await createProject(page, projectTitle);
+      await openJoyCode(page);
+      await configureLocalModel(page, stub.baseUrl);
+
+      const projectId = await page.evaluate(() => {
+        const active = JSON.parse(
+          window.localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+        ) as { projectId?: unknown } | null;
+        return typeof active?.projectId === 'string' ? active.projectId : undefined;
+      });
+      expect(projectId).toBeTruthy();
+      const readHead = () =>
+        page.evaluate(
+          async (id) =>
+            window.joyDesktop!.invoke('desktop.media.project.head.get', {
+              version: 1,
+              projectId: id,
+            }) as Promise<NativeHead>,
+          projectId,
+        );
+      await expect.poll(async () => (await readHead()).kind).toBe('found');
+      const before = await readHead();
+      const requestLog = join(profile, 'stub-requests.jsonl');
+      const countPosts = () =>
+        readFileSync(requestLog, 'utf8')
+          .split(/\r?\n/u)
+          .filter((line) => line.includes('"method":"POST"')).length;
+      const priorRequests = countPosts();
+      const composer = page.getByLabel('Message Joy Code');
+      await composer.fill(`STUB-PLAN ${marker} Do not return before I cancel.`);
+      await composer.press('Enter');
+      await expect.poll(() => countPosts()).toBe(priorRequests + 1);
+      const stop = page.locator('[data-agent-action="stop"]');
+      await expect(stop).toBeVisible();
+      await stop.click();
+      await expect(page.getByText('JOY run cancelled.', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      expect(await readHead()).toEqual(before);
+
+      // Let the scripted response reach its release point while the cancelled app is still alive.
+      await page.waitForTimeout(6_000);
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      expect(countPosts()).toBe(priorRequests + 1);
+      expect(await readHead()).toEqual(before);
+
+      await app.close();
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app, true);
+      await openJoyCode(page);
+      await expect(page.getByLabel('Message Joy Code')).toBeVisible();
+      await page.waitForTimeout(6_000);
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      expect(countPosts()).toBe(priorRequests + 1);
+      expect(await readHead()).toEqual(before);
     } finally {
       await app?.close().catch(() => undefined);
       await stub?.stop().catch(() => undefined);
