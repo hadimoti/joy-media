@@ -511,11 +511,11 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         ),
     );
     const timelineMatch = timelineMatches[0];
-    const universalItems = normalizeUniversalTimeline(head.bundle.visual).document.items.filter(
+    const rawUniversalItems = (head.bundle.visual.universalTimeline?.items ?? []).filter(
       (item) => item.id === operation.captionClipId,
     );
-    const universal = universalItems[0];
-    const hasNativeBinding = timelineMatches.length > 0 || universalItems.length > 0;
+    const universal = rawUniversalItems[0];
+    const hasNativeBinding = timelineMatches.length > 0 || rawUniversalItems.length > 0;
     const rootsAgree =
       head.bundle.timeline.rootCompositionId === head.bundle.visual.rootCompositionId &&
       selected.composition.id === head.bundle.visual.rootCompositionId;
@@ -529,13 +529,16 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
           stringRecord(head.bundle.visual.pluginData['joy.timelineElementKinds'])?.[
             operation.captionClipId
           ] !== 'caption' ||
-          universalItems.length !== 1 ||
-          universal?.compositionId !== timelineMatch.composition.id ||
-          universal.trackId !== timelineMatch.track.id ||
-          universal.source.kind !== 'caption' ||
-          universal.source.id !== operation.captionDocumentId ||
-          universal.startUs !== timelineMatch.clip.startUs ||
-          universal.durationUs !== timelineMatch.clip.durationUs))
+          rawUniversalItems.length > 1 ||
+          (universal !== undefined &&
+            (universal.compositionId !== timelineMatch.composition.id ||
+              universal.trackId !== timelineMatch.track.id ||
+              universal.source.kind !== 'caption' ||
+              universal.source.id !== operation.captionDocumentId ||
+              universal.startUs !== timelineMatch.clip.startUs ||
+              universal.durationUs !== timelineMatch.clip.durationUs)) ||
+          selected.clip.startUs !== timelineMatch.clip.startUs ||
+          selected.clip.durationUs !== timelineMatch.clip.durationUs))
     )
       throw new CommandFailure(
         'EDIT_CAPTION_SCOPE_MISMATCH',
@@ -564,10 +567,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
         'The caption document is unavailable or has a mismatched ID.',
         2,
       );
-    if (
-      timelineMatch !== undefined &&
-      document.segments.some((cue) => cue.endUs > timelineMatch.clip.durationUs)
-    )
+    if (document.segments.some((cue) => cue.endUs > selected.clip.durationUs))
       throw new CommandFailure(
         'EDIT_CAPTION_RANGE_INVALID',
         'A saved caption cue extends beyond its native caption clip.',
