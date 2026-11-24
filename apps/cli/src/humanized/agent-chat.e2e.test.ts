@@ -81,6 +81,20 @@ describe('agent chat with piped stdin (real binary)', () => {
     expect(hasAnsi(r.stdout)).toBe(false);
   });
 
+  it('keeps its revision current across two writes to a project file', async () => {
+    const file = 'chat project.json';
+    const exported = await env.run(['project', 'export', projectId, '--output', file]);
+    expect(exported.code, describeRun(exported)).toBe(0);
+
+    const result = await chat('/save\n/save\n/project\n/exit\n', ['--project', file]);
+    expect(result.code, describeRun(result)).toBe(0);
+    expect(result.out).toMatch(/Project saved at revision 2/);
+    expect(result.out).toMatch(/Project saved at revision 3/);
+    expect(result.out).toMatch(/Title: Chat Target \| Rev: 3/);
+    expect(mock.requests).toHaveLength(0);
+    expect(project().revision).toBe(1);
+  });
+
   it('exits 0 on EOF without an explicit /exit (never hangs)', async () => {
     const r = await chat('/project\n/timeline');
     expect(r.code, describeRun(r)).toBe(0);

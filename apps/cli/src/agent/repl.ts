@@ -12,19 +12,13 @@ import {
   printBanner,
   printTable,
 } from '../utils/logger.js';
-import { saveProject } from '../utils/project-loader.js';
+import { saveProject, type ProjectLoadResult } from '../utils/project-loader.js';
 import { OAuthProfileLockTimeoutError, OAuthRefreshFailedError } from './oauth-runtime.js';
 import { loadAgentSlots } from './agent-slots.js';
 import { describeOperation, runJoyAgent } from './joy-agent.js';
 import type { ResolveProviderOptions } from './provider.js';
 
-export interface ReplOptions {
-  project: JoyProjectV1;
-  revision: number;
-  source: 'sqlite' | 'file';
-  path: string;
-  providerOptions?: ResolveProviderOptions;
-}
+export type ReplOptions = ProjectLoadResult & { providerOptions?: ResolveProviderOptions };
 
 export interface DualBrainStatus {
   readonly workhorse: { readonly name: string; readonly provider: string; readonly model: string };
@@ -101,8 +95,10 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
     }
     return line;
   };
-  let currentProject = options.project;
-  let currentRev = options.revision;
+  let current: ProjectLoadResult = options;
+  const commit = (project: JoyProjectV1): void => {
+    current = { ...saveProject(project, current), project };
+  };
 
   try {
     while (true) {
@@ -114,6 +110,7 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
       const trimmed = input.trim();
 
       if (!trimmed) continue;
+      const { project: currentProject, revision: currentRev } = current;
 
       if (trimmed === '/exit' || trimmed === '/quit' || trimmed === ':q') {
         console.log(c('Goodbye!', 'dim'));
@@ -146,13 +143,10 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
         }
         const updated = splitClipInProject(currentProject, clipId, atSec);
         if (updated) {
-          currentProject = updated;
-          currentRev = saveProject(currentProject, {
-            source: options.source,
-            path: options.path,
-            revision: currentRev,
-          });
-          logSuccess(`Split ${c(clipId, 'bold')} at ${atSec}s. Saved revision ${currentRev}.`);
+          commit(updated);
+          logSuccess(
+            `Split ${c(clipId, 'bold')} at ${atSec}s. Saved revision ${current.revision}.`,
+          );
         } else {
           logWarn(`Clip "${clipId}" not found or split point out of range.`);
         }
@@ -171,25 +165,16 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
           logWarn(result.message ?? `Look "${pack}" failed.`);
           continue;
         }
-        currentProject = result.project;
-        currentRev = saveProject(currentProject, {
-          source: options.source,
-          path: options.path,
-          revision: currentRev,
-        });
+        commit(result.project);
         logSuccess(
-          `Compiled/Applied Look "${pack}" (${result.operationCount} ops). Saved revision ${currentRev}.`,
+          `Compiled/Applied Look "${pack}" (${result.operationCount} ops). Saved revision ${current.revision}.`,
         );
         continue;
       }
 
       if (trimmed === '/save') {
-        currentRev = saveProject(currentProject, {
-          source: options.source,
-          path: options.path,
-          revision: currentRev,
-        });
-        logSuccess(`Project saved at revision ${currentRev}.`);
+        commit(currentProject);
+        logSuccess(`Project saved at revision ${current.revision}.`);
         continue;
       }
 
@@ -229,13 +214,8 @@ export async function startAgentRepl(options: ReplOptions): Promise<void> {
               for (const message of applied.errors)
                 console.log(`    ${c('!', 'yellow')} ${message}`);
             } else {
-              currentProject = applied.updatedProject;
-              currentRev = saveProject(currentProject, {
-                source: options.source,
-                path: options.path,
-                revision: currentRev,
-              });
-              logSuccess(`Saved updated project revision ${currentRev}.`);
+              commit(applied.updatedProject);
+              logSuccess(`Saved updated project revision ${current.revision}.`);
             }
           } else {
             logInfo('Changes discarded.');

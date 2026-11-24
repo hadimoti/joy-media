@@ -1,5 +1,6 @@
 /* global process */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import type { Buffer } from 'node:buffer';
 import {
   existsSync,
   mkdirSync,
@@ -20,12 +21,11 @@ import { logError } from './logger.js';
 
 export { getDefaultSqlitePath };
 
-export interface ProjectLoadResult {
-  readonly project: JoyProjectV1;
-  readonly revision: number;
-  readonly source: 'sqlite' | 'file';
-  readonly path: string;
-}
+export type ProjectRevision = { readonly path: string; readonly revision: number } & (
+  { readonly source: 'sqlite' } | { readonly source: 'file'; readonly contentHash: string }
+);
+
+export type ProjectLoadResult = ProjectRevision & { readonly project: JoyProjectV1 };
 
 export interface ProjectSummary {
   readonly id: string;
@@ -390,15 +390,22 @@ export function extractProject(parsed: unknown, label: string): JoyProjectV1 {
 
 /** Read and parse a JSON file, with failures that name the file. */
 export function readProjectJson(path: string): unknown {
-  let raw: string;
+  return parseProjectJson(path, readProjectFile(path));
+}
+
+function readProjectFile(path: string): Buffer {
   try {
-    raw = readFileSync(path, 'utf8');
+    return readFileSync(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new CommandFailure('PROJECT_NOT_FOUND', `Project file not found: ${path}`);
     }
     throw new CommandFailure('IO_ERROR', `Cannot read ${path}: ${errorMessage(err)}`);
   }
+}
+
+function parseProjectJson(path: string, bytes: Buffer): unknown {
+  const raw = bytes.toString('utf8');
   try {
     return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
   } catch (err) {
@@ -409,11 +416,16 @@ export function readProjectJson(path: string): unknown {
   }
 }
 
+function projectFileHash(contents: Buffer | string): string {
+  return createHash('sha256').update(contents).digest('hex');
+}
+
 export function loadProject(identifier: string, sqlitePath?: string): ProjectLoadResult {
   const location = locateProject(identifier, sqlitePath);
 
   if (location.source === 'file') {
-    const parsed = readProjectJson(location.path);
+    const bytes = readProjectFile(location.path);
+    const parsed = parseProjectJson(location.path, bytes);
     const revision =
       isRecord(parsed) && Number.isInteger(parsed.revision) && (parsed.revision as number) >= 0
         ? (parsed.revision as number)
@@ -423,6 +435,7 @@ export function loadProject(identifier: string, sqlitePath?: string): ProjectLoa
       revision,
       source: 'file',
       path: location.path,
+      contentHash: projectFileHash(bytes),
     };
   }
 
@@ -485,10 +498,7 @@ export function latestRevision(projectId: string, sqlitePath?: string): number {
   });
 }
 
-export function saveProject(
-  project: JoyProjectV1,
-  target: { source: 'sqlite' | 'file'; path: string; revision: number },
-): number {
+export function saveProject(project: JoyProjectV1, target: ProjectRevision): ProjectRevision {
   const nextRevision = target.revision + 1;
   const updatedProject = {
     ...project,
@@ -496,21 +506,46 @@ export function saveProject(
   };
 
   if (target.source === 'file') {
-    const output = {
-      format: 'joy-media-project',
-      schemaVersion: 1,
-      revision: nextRevision,
-      exportedAt: new Date().toISOString(),
-      id: updatedProject.id,
-      title: updatedProject.title,
-      project: updatedProject,
-    };
-    try {
-      writeFileAtomic(target.path, JSON.stringify(output, null, 2));
-    } catch (err) {
-      throw new CommandFailure('IO_ERROR', `Cannot write ${target.path}: ${errorMessage(err)}`);
-    }
-    return nextRevision;
+    return withExclusiveLock(target.path, () => {
+      const conflict = () =>
+        new CommandFailure(
+          'REVISION_CONFLICT',
+          `Project file ${target.path} changed after revision ${target.revision} was read; nothing was written. Reopen the file and retry.`,
+        );
+      let current: Buffer;
+      try {
+        current = readProjectFile(target.path);
+      } catch (err) {
+        if (err instanceof CommandFailure && err.code === 'PROJECT_NOT_FOUND') throw conflict();
+        throw err;
+      }
+      if (projectFileHash(current) !== target.contentHash) throw conflict();
+
+      const contents = JSON.stringify(
+        {
+          format: 'joy-media-project',
+          schemaVersion: 1,
+          revision: nextRevision,
+          exportedAt: new Date().toISOString(),
+          id: updatedProject.id,
+          title: updatedProject.title,
+          project: updatedProject,
+        },
+        null,
+        2,
+      );
+      try {
+        writeFileAtomic(target.path, contents);
+      } catch (err) {
+        throw new CommandFailure('IO_ERROR', `Cannot write ${target.path}: ${errorMessage(err)}`);
+      }
+      return {
+        source: 'file',
+        path: target.path,
+        revision: nextRevision,
+        contentHash: projectFileHash(contents),
+      };
+    });
   }
 
   return withExclusiveLock(target.path, () =>
@@ -538,7 +573,7 @@ export function saveProject(
           },
           10,
         );
-        return nextRevision;
+        return { source: 'sqlite', path: target.path, revision: nextRevision };
       } finally {
         store.close();
       }

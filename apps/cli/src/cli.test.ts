@@ -69,7 +69,7 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         path: testDbPath,
         revision: 0,
       });
-      expect(rev1).toBe(1);
+      expect(rev1.revision).toBe(1);
 
       const list = listProjects(testDbPath);
       expect(list.length).toBe(1);

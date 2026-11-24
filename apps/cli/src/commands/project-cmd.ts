@@ -135,7 +135,7 @@ function runCreate(args: string[], flags: CliFlags, json: boolean): number {
   });
 
   const dbPath = flags.sqlitePath ?? getDefaultSqlitePath();
-  const rev = saveProject(project, { source: 'sqlite', path: dbPath, revision: 0 });
+  const rev = saveProject(project, { source: 'sqlite', path: dbPath, revision: 0 }).revision;
 
   if (json) {
     const root = project.compositions[project.rootCompositionId];
@@ -256,7 +256,7 @@ function runExport(args: string[], flags: CliFlags, json: boolean): number {
   };
 
   try {
-    writeFileAtomic(outPath, JSON.stringify(exported, null, 2));
+    withExclusiveLock(outPath, () => writeFileAtomic(outPath, JSON.stringify(exported, null, 2)));
   } catch (err) {
     throw new CommandFailure('IO_ERROR', `Export failed: cannot write ${outPath}: ${reason(err)}`);
   }
@@ -306,7 +306,7 @@ function runImport(args: string[], flags: CliFlags, json: boolean): number {
         source: 'sqlite',
         path: dbPath,
         revision: Math.max(head, fileRevision),
-      }),
+      }).revision,
       replaced: head > 0,
     };
   });

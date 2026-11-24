@@ -70,6 +70,7 @@ import {
 import type { OAuthCredential } from '../utils/credential-store.js';
 import { c } from '../utils/logger.js';
 import {
+  CommandFailure,
   createDefaultProject,
   listProjects,
   loadProject,
@@ -1223,10 +1224,7 @@ async function handleChat(flags: CliFlags): Promise<number> {
     out.step('Override model', flags.model);
   }
   await startAgentRepl({
-    project: projectInfo.project,
-    revision: projectInfo.revision,
-    source: projectInfo.source,
-    path: projectInfo.path,
+    ...projectInfo,
     providerOptions,
   });
   return 0;
@@ -1320,12 +1318,15 @@ async function handleRun(args: string[], flags: CliFlags, out: AgentOutput): Pro
 
   let nextRev: number;
   try {
-    nextRev = saveProject(result.updatedProject, {
-      source: projectInfo.source,
-      path: projectInfo.path,
-      revision: projectInfo.revision,
-    });
+    nextRev = saveProject(result.updatedProject, projectInfo).revision;
   } catch (err) {
+    if (
+      projectInfo.source === 'file' &&
+      err instanceof CommandFailure &&
+      err.code === 'REVISION_CONFLICT'
+    ) {
+      throw failure(`Could not save the project: ${err.message}`, err.code);
+    }
     const message = err instanceof Error ? err.message : String(err);
     throw failure(
       /constraint|unique/i.test(message)

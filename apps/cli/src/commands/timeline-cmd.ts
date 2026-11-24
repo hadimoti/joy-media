@@ -108,13 +108,7 @@ export async function handleTimelineCommand(args: string[], flags: CliFlags): Pr
       const tracks = root.tracks as unknown as TimelineTrack[];
 
       const result = apply(subcommand, tracks, flags);
-      const saved = result.changed
-        ? saveProject(edited, {
-            source: info.source,
-            path: info.path,
-            revision: info.revision,
-          })
-        : info.revision;
+      const saved = result.changed ? saveProject(edited, info).revision : info.revision;
       return { revision: saved, outcome: result, projectId: edited.id };
     });
 

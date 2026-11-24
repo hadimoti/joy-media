@@ -7,7 +7,7 @@
  *     message and leave the project untouched;
  *   - invalid proposals never partially mutate the project.
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -325,6 +325,59 @@ describe('agent run (real binary, mock LLM)', () => {
     expect(project().revision).toBe(2);
     expect(clipsOf(project()).map((c) => c.id)).toEqual([humanClip]);
   });
+
+  it.each(['new revision', 'same revision', 'removed'] as const)(
+    'refuses to overwrite a project file changed mid-run (%s)',
+    async (change) => {
+      const file = 'edit.json';
+      const exported = await env.run(['project', 'export', projectId, '--output', file]);
+      expect(exported.code, describeRun(exported)).toBe(0);
+      const path = env.sb.path(file);
+
+      const release = deferred<ChatReply>();
+      mock.script({ kind: 'deferred', reply: release.promise }, text('Done.'));
+      const live = env.spawn([
+        'agent',
+        'run',
+        'add an intro',
+        '--project',
+        file,
+        '--apply',
+        '--json',
+        ...provider(),
+      ]);
+
+      let expected: Buffer | undefined;
+      try {
+        await mock.waitForRequests(1, '/chat/completions');
+        if (change === 'removed') {
+          unlinkSync(path);
+        } else if (change === 'new revision') {
+          const edit = await env.run(['timeline', 'add-clip', '--project', file, '--json']);
+          expect(edit.code, describeRun(edit)).toBe(0);
+          expect(edit.json()).toMatchObject({ revision: 2, changed: true });
+          expected = readFileSync(path);
+        } else {
+          const original = readFileSync(path, 'utf8');
+          expect(original).toContain('Run Target');
+          writeFileSync(path, original.replaceAll('Run Target', 'Externally edited'));
+          expected = readFileSync(path);
+        }
+      } finally {
+        release.resolve(toolCalls(proposeTimeline(insertOp('agent-intro'))));
+        await live.done;
+      }
+
+      const result = await live.done;
+      expect(result.code, describeRun(result)).toBe(1);
+      expect(result.json()).toMatchObject({ ok: false, error: { code: 'REVISION_CONFLICT' } });
+      if (expected === undefined) {
+        expect(existsSync(path)).toBe(false);
+      } else {
+        expect(readFileSync(path)).toEqual(expected);
+      }
+    },
+  );
 
   it('Persian, emoji and a very long instruction reach the model byte-for-byte', async () => {
     const instruction = `کلیپ اول را کوتاه کن 🎬✂️ — ${'افزودن زیرنویس '.repeat(2_000)}پایان 🚀`;
