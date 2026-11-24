@@ -253,6 +253,11 @@ const NATIVE_ONLY_CLI = [
     'Set bounded ColorGradeV2 controls on one saved visual asset clip.',
   ],
   [
+    'effect.addClip',
+    '--clip <clip-id> --track <track-id> --effect sepia --amount <0.01..1>',
+    'Append one supported built-in Sepia effect to a saved visual asset clip.',
+  ],
+  [
     'text.setStyle',
     '<object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
     'Set the font size or color of a saved title.',

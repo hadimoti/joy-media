@@ -1554,6 +1554,567 @@ describe('native edit command', () => {
     });
   });
 
+  it('appends a supported built-in effect through prepare, replay, and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const mapped = {
+      ...bundle,
+      visual: {
+        ...bundle.visual,
+        visualObjects: {
+          ...bundle.visual.visualObjects,
+          [objectId]: {
+            id: objectId,
+            kind: 'null' as const,
+            assetId: 'movie-source',
+            transform: {
+              x: 0,
+              y: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+          },
+        },
+        pluginData: {
+          ...bundle.visual.pluginData,
+          'joy.clipObjects': { 'effect-footage': objectId },
+          'joy.clipMediaKinds': { 'effect-footage': 'video' },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-effect-controller',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-effect-controller',
+      bundle: mapped,
+    });
+    const seeded = store.readHead(projectId)!;
+    const withExisting = store.commit({
+      projectId,
+      expectedRevision: seeded.revision,
+      requestKey: 'seed-existing-effect',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-existing-effect',
+      bundle: {
+        ...seeded.bundle,
+        visual: {
+          ...seeded.bundle.visual,
+          visualObjects: {
+            ...seeded.bundle.visual.visualObjects,
+            [objectId]: {
+              ...seeded.bundle.visual.visualObjects[objectId]!,
+              effects: [
+                { id: 'keep-effect', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const stable = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.55',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(stable);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(after.bundle.visual.visualObjects[objectId]?.effects).toEqual([
+      { id: 'keep-effect', effectId: 'sepia', enabled: true, params: { amount: 0.2 } },
+      {
+        id: `${prepared.value.requestKey}-effect`,
+        effectId: 'sepia',
+        enabled: true,
+        params: { amount: 0.55 },
+      },
+    ]);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual({
+      ...stable,
+      revision: undone.value.receipt.resultingRevision,
+    });
+    expect(withExisting.resultingRevision).toBe(stable.revision);
+    const capabilityOutput = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      expect(
+        await runCli(['capabilities', 'show', 'effect.addClip', '--project', projectId, '--json']),
+      ).toBe(0);
+      expect(JSON.parse(String(capabilityOutput.mock.calls[0]?.[0]))).toMatchObject({
+        entry: { id: 'effect.addClip' },
+      });
+    } finally {
+      capabilityOutput.mockRestore();
+    }
+    const lockedBundle = {
+      ...stable.bundle,
+      timeline: {
+        ...stable.bundle.timeline,
+        compositions: {
+          ...stable.bundle.timeline.compositions,
+          root: {
+            ...stable.bundle.timeline.compositions.root!,
+            tracks: stable.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    };
+    const locked = store.commit({
+      projectId,
+      expectedRevision: store.readHead(projectId)!.revision,
+      requestKey: 'lock-effect-track',
+      policyDigest: 'fixture',
+      operationDigest: 'lock-effect-track',
+      bundle: lockedBundle,
+    });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.addClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect',
+        'sepia',
+        '--amount',
+        '0.55',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)?.revision).toBe(locked.resultingRevision);
+  });
+
+  it('refuses to append when another clip shares the mapped media controller', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const controller = {
+      id: objectId,
+      kind: 'null' as const,
+      assetId: 'movie-source',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-shared-effect-controller',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-shared-effect-controller',
+      bundle: {
+        ...bundle,
+        visual: {
+          ...bundle.visual,
+          visualObjects: { ...bundle.visual.visualObjects, [objectId]: controller },
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': { 'effect-footage': objectId, movie: objectId },
+            'joy.clipMediaKinds': { 'effect-footage': 'video', movie: 'video' },
+          },
+        },
+      },
+    });
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.6',
+    ]);
+
+    expect(prepared).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+  });
+
+  it('accepts only the matching Desktop still-image controller binding', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const universalTimeline = bundle.visual.universalTimeline!;
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-desktop-still-effect-controller',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-desktop-still-effect-controller',
+      bundle: {
+        ...bundle,
+        visual: {
+          ...bundle.visual,
+          assets: {
+            ...bundle.visual.assets,
+            'movie-source': {
+              id: 'movie-source',
+              kind: 'image',
+              displayName: 'Still image',
+              descriptor: { mimeType: 'image/png', width: 320, height: 240 },
+            },
+          },
+          visualObjects: {
+            ...bundle.visual.visualObjects,
+            [objectId]: {
+              id: objectId,
+              kind: 'image' as const,
+              assetId: 'movie-source',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+          },
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': { 'effect-footage': objectId },
+            'joy.clipMediaKinds': { 'effect-footage': 'image' },
+          },
+          universalTimeline: {
+            ...universalTimeline,
+            items: universalTimeline.items.map((item) =>
+              item.id === 'effect-footage'
+                ? {
+                    ...item,
+                    elementKind: 'video' as const,
+                    source: { kind: 'asset' as const, id: 'movie-source' },
+                  }
+                : item,
+            ),
+          },
+        },
+      },
+    });
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.35',
+    ]);
+
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+
+    const accepted = store.readHead(projectId)!;
+    const mismatchedKind = store.commit({
+      projectId,
+      expectedRevision: accepted.revision,
+      requestKey: 'seed-counterfeit-still-kind',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-counterfeit-still-kind',
+      bundle: {
+        ...accepted.bundle,
+        visual: {
+          ...accepted.bundle.visual,
+          pluginData: {
+            ...accepted.bundle.visual.pluginData,
+            'joy.clipMediaKinds': { 'effect-footage': 'video' },
+          },
+        },
+      },
+    });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.addClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect',
+        'sepia',
+        '--amount',
+        '0.35',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_SCOPE_MISMATCH' } });
+    expect(store.readHead(projectId)?.revision).toBe(mismatchedKind.resultingRevision);
+  });
+
+  it('creates the standard controller for a safe unbound CLI image clip', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const universalTimeline = bundle.visual.universalTimeline!;
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-unbound-cli-image',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-unbound-cli-image',
+      bundle: {
+        ...bundle,
+        visual: {
+          ...bundle.visual,
+          assets: {
+            ...bundle.visual.assets,
+            'movie-source': {
+              id: 'movie-source',
+              kind: 'image',
+              displayName: 'CLI image',
+              descriptor: { mimeType: 'image/png', width: 160, height: 90 },
+            },
+          },
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': {},
+            'joy.timelineElementKinds': { 'effect-footage': 'image' },
+          },
+          universalTimeline: {
+            ...universalTimeline,
+            items: universalTimeline.items.map((item) =>
+              item.id === 'effect-footage'
+                ? {
+                    ...item,
+                    elementKind: 'image' as const,
+                    source: { kind: 'asset' as const, id: 'movie-source' },
+                  }
+                : item,
+            ),
+          },
+        },
+      },
+    });
+    const seededBundle = store.readHead(projectId)!.bundle;
+
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.45',
+    ]);
+
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(after.bundle.visual.pluginData['joy.clipObjects']).toMatchObject({
+      'effect-footage': 'media-controller-effect-footage',
+    });
+    expect(after.bundle.visual.pluginData['joy.clipMediaKinds']).toMatchObject({
+      'effect-footage': 'image',
+    });
+    expect(after.bundle.visual.visualObjects['media-controller-effect-footage']).toMatchObject({
+      id: 'media-controller-effect-footage',
+      kind: 'null',
+      assetId: 'movie-source',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      effects: [{ effectId: 'sepia', params: { amount: 0.45 } }],
+    });
+    const firstEffectHead = store.readHead(projectId)!;
+    const repeated = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.2',
+    ]);
+    expect(repeated.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(firstEffectHead);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(seededBundle);
+  });
+
+  it('preserves the native-size origin transform when an unbound video receives Sepia', async () => {
+    const before = store.readHead(projectId)!;
+    const source = bundleWithRenamedRootMovieClip(before.bundle, 'effect-video');
+    const timelineRoot = source.timeline.compositions.root!;
+    const visualRoot = source.visual.compositions.root!;
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-unbound-video-geometry',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-unbound-video-geometry',
+      bundle: {
+        ...source,
+        timeline: {
+          ...source.timeline,
+          compositions: {
+            ...source.timeline.compositions,
+            root: { ...timelineRoot, width: 320, height: 240 },
+          },
+        },
+        visual: {
+          ...source.visual,
+          assets: {
+            ...source.visual.assets,
+            'movie-source': {
+              ...source.visual.assets['movie-source']!,
+              descriptor: { mimeType: 'video/mp4', width: 160, height: 90, durationUs: 10_000_000 },
+            },
+          },
+          compositions: {
+            ...source.visual.compositions,
+            root: { ...visualRoot, width: 320, height: 240 },
+          },
+          pluginData: { ...source.visual.pluginData, 'joy.clipObjects': {} },
+        },
+      },
+    });
+    const seededBundle = store.readHead(projectId)!.bundle;
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-video',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.45',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store.readHead(projectId)?.bundle.visual.visualObjects['media-controller-effect-video'],
+    ).toMatchObject({
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+      effects: [{ effectId: 'sepia', params: { amount: 0.45 } }],
+    });
+    const applied = store.readHead(projectId)!;
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(seededBundle);
+    expect(store.readHead(projectId)?.revision).toBe(undone.value.receipt.resultingRevision);
+    expect(
+      applied.bundle.visual.visualObjects['media-controller-effect-video']?.effects,
+    ).toHaveLength(1);
+  });
+
+  it('does not fabricate a media controller referenced by the creative graph', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'effect-footage');
+    const objectId = 'media-controller-effect-footage';
+    const graph = {
+      ...(bundle.graph ?? { schemaVersion: 1, nodes: [], edges: [] }),
+      nodes: [
+        {
+          id: 'unrelated-node',
+          type: 'fixture',
+          schemaVersion: 1,
+          label: 'Unrelated node',
+          inputs: [],
+          outputs: [],
+          config: { selectedController: objectId },
+          executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+        },
+      ],
+    };
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-graph-controller-reference',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-graph-controller-reference',
+      bundle: {
+        ...bundle,
+        graph,
+        visual: {
+          ...bundle.visual,
+          pluginData: {
+            ...bundle.visual.pluginData,
+            'joy.clipObjects': {},
+          },
+        },
+      },
+    });
+
+    const prepared = await invoke([
+      'prepare',
+      'effect.addClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect',
+      'sepia',
+      '--amount',
+      '0.4',
+    ]);
+
+    expect(prepared).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]).toBeUndefined();
+  });
+
   it('prepares without a write, applies one deterministic edit, and replays its exact receipt after a later change', async () => {
     const preview = await invoke(['prepare', 'text.setContent', 'title', 'Approved title']);
     expect(preview.code).toBe(0);

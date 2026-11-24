@@ -8,6 +8,7 @@ import {
 } from './audio-mix-edit.js';
 import type { AudioMixOperation } from './audio-mix-edit.js';
 import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
+import { listBuiltinEffects } from '@joy-media/visual-effects';
 import {
   applyCaptionProjectCommand,
   mergeCaptionCueWithPrevious,
@@ -24,6 +25,7 @@ import type {
   JsonValue,
   Track,
   TrackV1,
+  VisualObjectV1,
   WorkflowEdgeV2,
 } from '@joy-media/project-schema';
 import {
@@ -206,7 +208,16 @@ interface CaptionJoinCueOperation {
   readonly text: string;
 }
 
+interface ClipEffectOperation {
+  readonly kind: 'effect.addClip';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly effectId: 'sepia';
+  readonly amount: number;
+}
+
 type EditOperation =
+  | ClipEffectOperation
   | GraphConnectOperation
   | AudioMixOperation
   | MotionSetKeyframeOperation
@@ -358,6 +369,8 @@ function readHead(database: string, projectId: string): ProjectHead {
 }
 
 function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+  if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
+
   if (operation.kind === 'graph.edge.connect') {
     const graph = head.bundle.graph;
     if (graph === undefined)
@@ -1451,6 +1464,393 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     visual: {
       ...visual,
       clipColorGrades: { ...(visual.clipColorGrades ?? {}), [operation.clipId]: grade },
+    },
+  };
+}
+
+function compileClipEffect(head: ProjectHead, operation: ClipEffectOperation, planId: string) {
+  const matches = Object.entries(head.bundle.timeline.compositions).flatMap(
+    ([compositionId, composition]) =>
+      composition.tracks.flatMap((track) =>
+        track.clips
+          .filter((clip) => clip.id === operation.clipId)
+          .map((clip) => ({ compositionId, track, clip })),
+      ),
+  );
+  const target = matches.find(
+    (entry) =>
+      entry.compositionId === head.bundle.timeline.rootCompositionId &&
+      entry.track.id === operation.trackId,
+  );
+  if (matches.length !== 1 || target === undefined || target.clip.kind !== 'video')
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'Choose one ordinary visual asset clip by exact track and clip IDs.',
+      2,
+    );
+  const visual = head.bundle.visual;
+  if (visual.rootCompositionId !== head.bundle.timeline.rootCompositionId)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The saved render and timeline roots disagree.',
+      2,
+    );
+  const renderTrack = visual.compositions[target.compositionId]?.tracks.find(
+    (track) => track.id === operation.trackId,
+  );
+  const deck = visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === target.compositionId && row.trackId === operation.trackId,
+  );
+  if (target.track.locked === true || renderTrack?.locked === true || deck?.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+      2,
+    );
+  if (
+    (target.track.family ?? 'visual') !== 'visual' ||
+    (renderTrack?.family ?? (renderTrack?.kind === 'audio' ? 'audio' : 'visual')) !== 'visual' ||
+    deck?.family === 'audio'
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'Built-in visual effects require a visual track.',
+      2,
+    );
+  const asset = visual.assets[target.clip.assetId];
+  if (asset === undefined || (asset.kind !== 'image' && asset.kind !== 'video'))
+    throw new CommandFailure(
+      'EDIT_EFFECT_UNSUPPORTED',
+      'Only image and video assets support this effect.',
+      2,
+    );
+  const normalized = normalizeUniversalTimeline(visual).document;
+  const items = normalized.items.filter((item) => item.id === operation.clipId);
+  const item = items[0];
+  const clipObjectsValue = visual.pluginData['joy.clipObjects'];
+  const mediaKindsValue = visual.pluginData['joy.clipMediaKinds'];
+  const elementKindsValue = visual.pluginData['joy.timelineElementKinds'];
+  const mediaKinds = projectMetadataRecord(visual.pluginData['joy.clipMediaKinds']);
+  const elementKinds = projectMetadataRecord(visual.pluginData['joy.timelineElementKinds']);
+  if (
+    (clipObjectsValue !== undefined && projectMetadataRecord(clipObjectsValue) === undefined) ||
+    (mediaKindsValue !== undefined && mediaKinds === undefined) ||
+    (elementKindsValue !== undefined && elementKinds === undefined)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The saved clip-media binding metadata is malformed.',
+      2,
+    );
+  const mediaKind = mediaKinds?.[operation.clipId];
+  const canonicalItemSource =
+    item?.source.kind === 'asset' && item.source.id === target.clip.assetId;
+  const exactCanonicalBinding =
+    item?.compositionId === target.compositionId &&
+    item.trackId === operation.trackId &&
+    canonicalItemSource &&
+    item.startUs === target.clip.startUs &&
+    item.durationUs === target.clip.durationUs &&
+    item.sourceInUs === target.clip.sourceInUs;
+  const canonicalVideoBinding =
+    asset.kind === 'video' &&
+    item?.elementKind === 'video' &&
+    exactCanonicalBinding &&
+    (mediaKind === undefined || mediaKind === 'video') &&
+    (elementKinds?.[operation.clipId] === undefined || elementKinds[operation.clipId] === 'video');
+  const canonicalCliImageBinding =
+    asset.kind === 'image' &&
+    item?.elementKind === 'image' &&
+    exactCanonicalBinding &&
+    (mediaKind === undefined || mediaKind === 'image') &&
+    (elementKinds?.[operation.clipId] === undefined || elementKinds[operation.clipId] === 'image');
+  // Desktop stills retain the video-shaped ClipV1 but record their actual media
+  // family explicitly. Requiring the asset source, media-kind tag, and matching
+  // image controller avoids treating a counterfeit video binding as a still.
+  const legacyDesktopImageBinding =
+    asset.kind === 'image' &&
+    item?.elementKind === 'video' &&
+    exactCanonicalBinding &&
+    mediaKind === 'image' &&
+    (elementKinds?.[operation.clipId] === undefined ||
+      elementKinds[operation.clipId] === 'image' ||
+      elementKinds[operation.clipId] === 'video');
+  if (
+    items.length !== 1 ||
+    !exactCanonicalBinding ||
+    (!canonicalVideoBinding && !canonicalCliImageBinding && !legacyDesktopImageBinding)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip does not have one exact canonical render binding.',
+      2,
+    );
+  const visualClipMatches = Object.values(visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((clip) => clip.id === operation.clipId)
+        .map((clip) => ({ composition, track, clip })),
+    ),
+  );
+  const visualClip = visualClipMatches[0];
+  if (
+    visualClipMatches.length > 1 ||
+    (visualClip !== undefined &&
+      (visualClip.composition.id !== target.compositionId ||
+        visualClip.track.id !== operation.trackId ||
+        visualClip.clip.kind !== 'video' ||
+        visualClip.clip.assetId !== target.clip.assetId ||
+        visualClip.clip.startUs !== target.clip.startUs ||
+        visualClip.clip.durationUs !== target.clip.durationUs ||
+        visualClip.clip.sourceInUs !== target.clip.sourceInUs))
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The visual and creative timeline clips do not have one exact binding.',
+      2,
+    );
+
+  const rawClipObjects = projectMetadataRecord(clipObjectsValue);
+  const clipObjects = stringRecord(rawClipObjects);
+  const expectedObjectId = `media-controller-${operation.clipId}`;
+  const mappedObjectId = rawClipObjects?.[operation.clipId];
+  if (Object.hasOwn(rawClipObjects ?? {}, operation.clipId) && typeof mappedObjectId !== 'string')
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip has an invalid controller mapping.',
+      2,
+    );
+  const objectId = typeof mappedObjectId === 'string' ? mappedObjectId : expectedObjectId;
+  const existingObject = visual.visualObjects[objectId];
+  const unboundCliStill =
+    asset.kind === 'image' &&
+    item?.elementKind === 'image' &&
+    exactCanonicalBinding &&
+    mappedObjectId === undefined;
+  const generatedCliStillController =
+    asset.kind === 'image' &&
+    item?.elementKind === 'image' &&
+    exactCanonicalBinding &&
+    mappedObjectId === expectedObjectId &&
+    mediaKind === 'image' &&
+    existingObject?.kind === 'null';
+  const expectedObjectKind =
+    asset.kind === 'image' && !unboundCliStill && !generatedCliStillController ? 'image' : 'null';
+  const hasSharedControllerMap = Object.entries(clipObjects).some(
+    ([clipId, attachedId]) => clipId !== operation.clipId && attachedId === objectId,
+  );
+  const hasUnrelatedTimelineControllerReference = normalized.items.some(
+    (candidate) =>
+      (candidate.source.kind === 'object' || candidate.source.kind === 'controller') &&
+      candidate.source.id === objectId &&
+      !(
+        candidate.id === `${operation.clipId}:object:${objectId}` &&
+        candidate.compositionId === target.compositionId &&
+        candidate.trackId === operation.trackId &&
+        candidate.startUs === target.clip.startUs &&
+        candidate.durationUs === target.clip.durationUs
+      ),
+  );
+  const hasChildObjectReference = Object.values(visual.visualObjects).some(
+    (candidate) => candidate.id !== objectId && candidate.parentId === objectId,
+  );
+  const hasCameraReference = Object.values(visual.compositions).some(
+    (composition) => composition.activeCameraId === objectId,
+  );
+  const effectLayerTargets = projectMetadataRecord(visual.pluginData['joy.effectLayerTargets']);
+  const hasEffectLayerReference = Object.hasOwn(effectLayerTargets ?? {}, objectId);
+  const hasAnimationReference = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) => animation.binding.ownerId === objectId,
+  );
+  const hasLookReference = Object.values(head.bundle.lookInstances.instances).some(
+    (look) =>
+      Object.values(look.entityBindings).includes(objectId) ||
+      look.createdEntityIds.includes(objectId),
+  );
+  const hasGraphReference = (() => {
+    const contains = (value: unknown, expected: string): boolean => {
+      if (value === expected) return true;
+      if (Array.isArray(value)) return value.some((entry) => contains(entry, expected));
+      if (typeof value === 'object' && value !== null)
+        return Object.values(value).some((entry) => contains(entry, expected));
+      return false;
+    };
+    const graph = head.bundle.graph;
+    return (
+      graph?.nodes.some(
+        (node) =>
+          node.id === objectId ||
+          (node.binding?.type === 'item' && node.binding.itemId === operation.clipId) ||
+          contains(node.config, objectId) ||
+          contains(node.config, operation.clipId),
+      ) === true ||
+      graph?.edges.some((edge) => edge.fromNodeId === objectId || edge.toNodeId === objectId) ===
+        true ||
+      graph?.groups?.some((group) => group.nodeIds.includes(objectId)) === true
+    );
+  })();
+  const hasOtherOwnerReference =
+    hasSharedControllerMap ||
+    hasUnrelatedTimelineControllerReference ||
+    hasChildObjectReference ||
+    hasCameraReference ||
+    hasEffectLayerReference ||
+    hasAnimationReference ||
+    hasLookReference ||
+    hasGraphReference ||
+    (visual.audio?.effects ?? []).some((effect) => effect.targetId === objectId) ||
+    Object.hasOwn(visual.audio?.clips ?? {}, objectId) ||
+    Object.hasOwn(visual.clipColorGrades ?? {}, objectId) ||
+    Object.hasOwn(elementKinds ?? {}, objectId);
+  if (hasOtherOwnerReference)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The media controller is shared or referenced outside this clip.',
+      2,
+    );
+  if (
+    mappedObjectId !== undefined &&
+    (objectId !== expectedObjectId ||
+      existingObject?.id !== objectId ||
+      existingObject.kind !== expectedObjectKind ||
+      existingObject.assetId !== target.clip.assetId)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip does not have one exact matching media controller.',
+      2,
+    );
+  if (mediaKind !== undefined && mediaKind !== 'video' && mediaKind !== 'image')
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip media-kind metadata does not match a visual asset.',
+      2,
+    );
+  if (mediaKind !== undefined && mediaKind !== asset.kind)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The clip media-kind metadata does not match its asset.',
+      2,
+    );
+  if (mappedObjectId === undefined && existingObject !== undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The standard media-controller ID is already occupied.',
+      2,
+    );
+  if (mappedObjectId === undefined && Object.values(clipObjects).includes(expectedObjectId))
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'Another clip already references the standard media-controller ID.',
+      2,
+    );
+  if (legacyDesktopImageBinding && existingObject?.kind !== 'image')
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The Desktop still-image controller does not match the image asset.',
+      2,
+    );
+  if (
+    mappedObjectId === undefined &&
+    item?.elementKind !== 'video' &&
+    item?.elementKind !== 'image'
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'Only canonical video and image clips can receive this effect.',
+      2,
+    );
+
+  const object: VisualObjectV1 =
+    existingObject ??
+    (() => {
+      const composition = visual.compositions[target.compositionId]!;
+      const sourceWidth = asset.descriptor?.width;
+      const sourceHeight = asset.descriptor?.height;
+      if (
+        asset.kind === 'image' &&
+        (sourceWidth === undefined ||
+          sourceHeight === undefined ||
+          ![sourceWidth, sourceHeight, composition.width, composition.height].every(
+            (value) => Number.isFinite(value) && value > 0,
+          ))
+      )
+        throw new CommandFailure(
+          'EDIT_EFFECT_UNSUPPORTED',
+          'A safe image controller requires valid source and composition dimensions.',
+          2,
+        );
+      return {
+        id: objectId,
+        kind: expectedObjectKind,
+        assetId: target.clip.assetId,
+        transform: {
+          // A controller added only to host the effect must preserve the
+          // clip's existing origin and native-pixel-size render geometry.
+          x: 0,
+          y: 0,
+          scaleX: 1,
+          scaleY: 1,
+          rotationDeg: 0,
+          opacity: 1,
+          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        },
+      };
+    })();
+  if (
+    existingObject !== undefined &&
+    (object.id !== objectId || object.kind !== expectedObjectKind || object.assetId !== asset.id)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The media controller does not exactly match the selected asset.',
+      2,
+    );
+  const descriptor = listBuiltinEffects().find((entry) => entry.id === operation.effectId);
+  if (
+    descriptor === undefined ||
+    !descriptor.backend.deterministic ||
+    !descriptor.backend.headless ||
+    !descriptor.backend.ffmpeg
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_UNSUPPORTED',
+      'This built-in effect is not supported by deterministic preview and export.',
+      2,
+    );
+  const instanceId = `${planId}-effect`;
+  if ((object.effects ?? []).some((entry) => entry.id === instanceId))
+    throw new CommandFailure(
+      'EDIT_EFFECT_ID_COLLISION',
+      'The effect instance ID already exists.',
+      2,
+    );
+  const effect = {
+    id: instanceId,
+    effectId: operation.effectId,
+    enabled: true,
+    params: { amount: operation.amount },
+  };
+  const pluginData =
+    mappedObjectId === undefined
+      ? {
+          ...visual.pluginData,
+          ['joy.clipObjects']: { ...(rawClipObjects ?? {}), [operation.clipId]: objectId },
+          ['joy.clipMediaKinds']: {
+            ...(mediaKinds ?? {}),
+            [operation.clipId]: asset.kind,
+          },
+        }
+      : visual.pluginData;
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      pluginData,
+      visualObjects: {
+        ...visual.visualObjects,
+        [objectId]: { ...object, effects: [...(object.effects ?? []), effect] },
+      },
     },
   };
 }
@@ -2845,6 +3245,27 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'effect.addClip') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      flags.effect === 'sepia' &&
+      flags.amount !== undefined &&
+      flags.amount >= 0.01 &&
+      flags.amount <= 1
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectId: 'sepia',
+        amount: flags.amount,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare effect.addClip --clip <clip-id> --track <track-id> --effect sepia --amount <0.01..1> --project <catalog-id>.',
+    );
+  }
   if (kind === 'graph.edge.connect') {
     const [, , fromNodeId, fromPortId, toNodeId, toPortId] = args;
     if (
@@ -3264,7 +3685,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, motion.setKeyframe, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, motion.setKeyframe, effect.addClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -3272,6 +3693,25 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'effect.addClip' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    value.effectId === 'sepia' &&
+    typeof value.amount === 'number' &&
+    Number.isFinite(value.amount) &&
+    value.amount >= 0.01 &&
+    value.amount <= 1
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      effectId: 'sepia',
+      amount: value.amount,
+    };
+
   if (value.kind === 'graph.edge.connect' && isRecord(value.edge)) {
     const { id, fromNodeId, fromPortId, toNodeId, toPortId } = value.edge;
     if (

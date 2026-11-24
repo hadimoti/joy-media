@@ -119,6 +119,9 @@ importers:
       '@joy-media/provider-sdk':
         specifier: workspace:*
         version: link:../../packages/provider-sdk
+      '@joy-media/visual-effects':
+        specifier: workspace:*
+        version: link:../../packages/visual-effects
       '@joy-media/worker':
         specifier: workspace:*
         version: link:../worker

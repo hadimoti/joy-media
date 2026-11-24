@@ -95,6 +95,8 @@ export interface CliFlags {
   gamma?: number | undefined;
   saturation?: number | undefined;
   enabled?: string | undefined;
+  effect?: string | undefined;
+  amount?: number | undefined;
   sqlitePath: string | undefined;
   preset: string | undefined;
   out: string | undefined;
@@ -172,6 +174,8 @@ export const CLI_OPTIONS = {
   gamma: { type: 'string', numeric: true },
   saturation: { type: 'string', numeric: true },
   enabled: { type: 'string' },
+  effect: { type: 'string' },
+  amount: { type: 'string', numeric: true },
   'sqlite-path': { type: 'string' },
   preset: { type: 'string' },
   out: { type: 'string' },
@@ -724,6 +728,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     gain: parseFloatFlag('gain', v.gain),
     saturation: parseFloatFlag('saturation', v.saturation, { min: 0, max: 2 }),
     enabled: str('enabled'),
+    effect: str('effect'),
+    amount: parseFloatFlag('amount', v.amount),
     sqlitePath: str('sqlite-path'),
     preset: str('preset'),
     out: str('out'),
