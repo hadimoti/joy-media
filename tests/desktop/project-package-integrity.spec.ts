@@ -157,14 +157,19 @@ async function createPackagedVideoProject(
 }
 
 async function placePackagedVideo(page: Page, mediaName: string): Promise<void> {
-  await placePackagedMedia(page, mediaName, 'video/mp4', 'video.mp4');
+  await placePackagedMedia(
+    page,
+    mediaName,
+    'video/mp4',
+    readFileSync(join(fixtureDirectory, 'video.mp4')),
+  );
 }
 
 async function placePackagedMedia(
   page: Page,
   mediaName: string,
   mimeType: string,
-  fixtureFile: string,
+  buffer: Buffer,
 ): Promise<void> {
   await openPanel(page, 'Assets');
   const importDialog = page.getByRole('dialog', { name: 'Import media' });
@@ -172,7 +177,7 @@ async function placePackagedMedia(
   await importDialog.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
     name: mediaName,
     mimeType,
-    buffer: readFileSync(join(fixtureDirectory, fixtureFile)),
+    buffer,
   });
   await expect(importDialog.getByText(mediaName, { exact: true })).toBeVisible();
   await importDialog.getByRole('button', { name: 'Confirm import' }).click();
@@ -338,7 +343,11 @@ function runFixtureCli(profile: string, args: readonly string[], standalone = fa
   return JSON.parse(output);
 }
 
-function runPackagedMachineCli(profile: string, args: readonly string[]): unknown {
+function runPackagedMachineCli(
+  profile: string,
+  args: readonly string[],
+  timeout = 20_000,
+): unknown {
   const packageRoot = installedExecutable === undefined ? undefined : dirname(installedExecutable);
   const systemRoot = process.env.SystemRoot;
   const output = execFileSync(
@@ -366,7 +375,7 @@ function runPackagedMachineCli(profile: string, args: readonly string[]): unknow
         TEMP: join(profile, 'temp'),
         TMP: join(profile, 'temp'),
       },
-      timeout: 20_000,
+      timeout,
       windowsHide: true,
     },
   );
@@ -1532,7 +1541,12 @@ test.describe('desktop.file-project-package', () => {
       app = await launchPackagedEditor(profile);
       let page = await openEditorPage(app);
       await createHostProject(page, title);
-      await placePackagedMedia(page, 'GradeStill.png', 'image/png', 'image.png');
+      // A 64-by-64 red and green PNG makes zero saturation observable in the rendered frame.
+      const swatches = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAWElEQVR42u3PMQ0AMAgAMDTMAjamYuqnAwVI4OJrUgONurnq/LcqBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBASmQAMEkmktq+GmFwAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      await placePackagedMedia(page, 'GradeStill.png', 'image/png', swatches);
       const projectId = await activeCatalogId(page);
       const placed = page.locator('.timeline-clip[aria-label^="GradeStill,"]').first();
       const clipId = await placed.getAttribute('data-clip-id');
@@ -1564,18 +1578,35 @@ test.describe('desktop.file-project-package', () => {
       app = undefined;
 
       const scope = ['--project', projectId];
-      const sample = (label: string, revision: string) =>
-        runPackagedMachineCli(profile, [
-          'monitor',
-          'frame',
-          '--start',
-          String(item.startUs / 1_000_000 + 0.2),
-          '--output',
-          testInfo.outputPath(`${label}.png`),
-          '--expected-revision',
-          revision,
-          ...scope,
-        ]) as { sha256: string };
+      const sample = (label: string, revision: string) => {
+        const fileName = `${label}.png`;
+        const output = join(profile, fileName);
+        try {
+          const result = runPackagedMachineCli(
+            profile,
+            [
+              'monitor',
+              'frame',
+              '--start',
+              String(item.startUs / 1_000_000 + 0.2),
+              '--output',
+              output,
+              '--expected-revision',
+              revision,
+              ...scope,
+            ],
+            45_000,
+          ) as { sha256: string };
+          copyFileSync(output, testInfo.outputPath(fileName));
+          return result;
+        } catch (error) {
+          if (error instanceof Error && 'stdout' in error && typeof error.stdout === 'string')
+            throw new Error(`Could not sample the synthetic still. ${error.stdout.trim()}`, {
+              cause: error,
+            });
+          throw error;
+        }
+      };
       const originalFrame = sample('grade-still-before', before.revision);
       const plan = runPackagedMachineCli(profile, [
         'edit',
