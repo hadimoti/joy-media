@@ -253,6 +253,12 @@ it('duplicates a complete native bundle with stable concurrent receipt replay an
   const currentDuplicate = laterEdit.readHead(firstResult.projectId)!;
   laterEdit.close();
 
+  const purgeSource = new SqliteProjectHeadStore(database);
+  const sourceAtPurge = purgeSource.readHead(sourceId)!;
+  purgeSource.purgeHead(sourceId, sourceAtPurge.revision);
+  purgeSource.close();
+  const beforeSourceMissingReplay = readFileSync(database);
+
   const replay = await sandbox.run(args);
   expect(replay.code, replay.all).toBe(0);
   expect(replay.json()).toMatchObject({
@@ -264,6 +270,7 @@ it('duplicates a complete native bundle with stable concurrent receipt replay an
       replayed: true,
     },
   });
+  expect(readFileSync(database)).toEqual(beforeSourceMissingReplay);
   const afterReplay = new SqliteProjectHeadStore(database);
   expect(afterReplay.readHead(firstResult.projectId)).toEqual(currentDuplicate);
   afterReplay.close();
@@ -276,6 +283,7 @@ it('duplicates a complete native bundle with stable concurrent receipt replay an
     ok: false,
     error: { code: 'PROJECT_HEAD_REQUEST_CONFLICT' },
   });
+  expect(readFileSync(database)).toEqual(beforeSourceMissingReplay);
 });
 
 it('requires approval and classifies stale, missing, and legacy sources without writing', async () => {
@@ -308,6 +316,28 @@ it('requires approval and classifies stale, missing, and legacy sources without 
     },
   });
   expect(readFileSync(database)).toEqual(beforeDenied);
+
+  const absentProfile = sandbox.path('absent-profile.sqlite3');
+  const absentResult = await sandbox.run([
+    'project',
+    'duplicate',
+    'missing-project',
+    'No copy',
+    '--expected-revision',
+    'revision-absent',
+    '--idempotency-key',
+    'absent-profile-key',
+    '--apply',
+    '--sqlite-path',
+    absentProfile,
+    '--format=json',
+  ]);
+  expect(absentResult.code).toBe(1);
+  expect(absentResult.json()).toMatchObject({
+    ok: false,
+    error: { code: 'PROJECT_HEAD_NOT_FOUND' },
+  });
+  expect(() => readFileSync(absentProfile)).toThrow();
 
   const stale = await sandbox.run([
     ...request,
@@ -358,6 +388,30 @@ it('requires approval and classifies stale, missing, and legacy sources without 
     error: { code: 'PROJECT_DUPLICATE_LEGACY_UNSUPPORTED' },
   });
   expect(readFileSync(database)).toEqual(legacyBefore);
+
+  const legacyOnlyDatabase = sandbox.path('legacy-only.sqlite3');
+  saveProject(legacy, { source: 'sqlite', path: legacyOnlyDatabase, revision: 0 });
+  const legacyOnlyBefore = readFileSync(legacyOnlyDatabase);
+  const legacyOnlyResult = await sandbox.run([
+    'project',
+    'duplicate',
+    legacyId,
+    'Legacy copy',
+    '--expected-revision',
+    'legacy-revision',
+    '--idempotency-key',
+    'legacy-only-key',
+    '--apply',
+    '--sqlite-path',
+    legacyOnlyDatabase,
+    '--format=json',
+  ]);
+  expect(legacyOnlyResult.code).toBe(1);
+  expect(legacyOnlyResult.json()).toMatchObject({
+    ok: false,
+    error: { code: 'PROJECT_DUPLICATE_LEGACY_UNSUPPORTED' },
+  });
+  expect(readFileSync(legacyOnlyDatabase)).toEqual(legacyOnlyBefore);
 });
 
 it('publishes native project duplicate syntax in command help', async () => {

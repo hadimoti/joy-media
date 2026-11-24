@@ -10,6 +10,7 @@ import {
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   readSavedProjectHead,
+  readSavedProjectOperationReceipt,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
@@ -250,6 +251,54 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
   if (!existsSync(databasePath))
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
 
+  const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
+  const policyDigest = 'native-project-duplicate-v1';
+  const operationDigest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        operation: 'project.duplicate.native',
+        sourceProjectId,
+        expectedSourceRevision,
+        title,
+      }),
+      'utf8',
+    )
+    .digest('hex');
+  try {
+    const receipt = readSavedProjectOperationReceipt(databasePath, {
+      projectId: duplicatedProjectId,
+      requestKey,
+      expectedRevision: null,
+      policyDigest,
+      operationDigest,
+    });
+    if (receipt !== undefined) {
+      const response = duplicateResponse(
+        sourceProjectId,
+        expectedSourceRevision,
+        duplicatedProjectId,
+        title,
+        receipt.resultingRevision,
+        true,
+      );
+      if (json) emitJson(response);
+      else logSuccess(`Duplicated saved project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+      return 0;
+    }
+  } catch (error) {
+    if (error instanceof ProjectHeadRequestConflictError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        'That idempotency key is already bound to a different project duplication request.',
+      );
+    if (error instanceof ProjectHeadRequestRetiredError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_RETIRED',
+        'That duplication request was retired.',
+      );
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
+  }
+
   let sourceHead: ReturnType<typeof readSavedProjectHead>;
   try {
     sourceHead = readSavedProjectHead(databasePath, sourceProjectId);
@@ -268,7 +317,6 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
   }
 
-  const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
   let store: SqliteProjectHeadStore;
   try {
     store = new SqliteProjectHeadStore(databasePath);

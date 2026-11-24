@@ -19,6 +19,7 @@ export {
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
   readSavedProjectHead,
+  readSavedProjectOperationReceipt,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
   StaleProjectHeadError,

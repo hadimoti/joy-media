@@ -681,6 +681,61 @@ export function readSavedProjectHead(filePath: string, projectId: string): Proje
   }
 }
 
+/**
+ * Read a deterministic operation receipt without opening a writable store or creating tables.
+ * SQLite may create transient WAL/SHM locking sidecars for a cold existing database; this reader
+ * never provisions tables or changes the database's main-file bytes.
+ */
+export function readSavedProjectOperationReceipt(
+  filePath: string,
+  request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+): ProjectHeadReceipt | undefined {
+  validateRequestIdentity(request);
+  if (statSync(filePath, { throwIfNoEntry: false }) === undefined) return undefined;
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    const table = (name: string): boolean =>
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'").get(name) !==
+      undefined;
+    const retired = table('project_head_retired_requests')
+      ? (db
+          .prepare(
+            `SELECT project_id, request_key_digest, base_revision, input_digest,
+                    policy_digest_hash, operation_digest_hash
+             FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?`,
+          )
+          .get(request.projectId, hash(request.requestKey)) as unknown as
+          RetiredRequestRow | undefined)
+      : undefined;
+    if (retired !== undefined) {
+      assertRetiredIdentityMatches(retired, request);
+      throw new ProjectHeadRequestRetiredError();
+    }
+    if (!table('project_head_receipts')) return undefined;
+    const row = db
+      .prepare(
+        `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                operation_digest_hash, resulting_revision
+         FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+      )
+      .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+    if (row === undefined) return undefined;
+    if (
+      row.project_id !== request.projectId ||
+      row.request_key_digest !== hash(request.requestKey) ||
+      row.base_revision !== request.expectedRevision ||
+      row.policy_digest_hash !== hash(request.policyDigest) ||
+      row.operation_digest_hash !== hash(request.operationDigest) ||
+      !isStoredRevision(row.resulting_revision)
+    )
+      throw new ProjectHeadRequestConflictError();
+    return receiptFromRow(row);
+  } finally {
+    db.close();
+  }
+}
+
 export interface SavedProjectHeadSummary {
   readonly projectId: string;
   readonly title: string;
