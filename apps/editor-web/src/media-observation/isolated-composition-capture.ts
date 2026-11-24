@@ -300,7 +300,8 @@ export function createIsolatedCompositionCapture(
     const mattes = readImageMatteMap(visualProject);
     const images = Object.values(visualProject.visualObjects).filter(
       (object) =>
-        object.kind === 'image' && isBoundObjectActive(visualProject, object.id, timeUs, hidden),
+        object.kind === 'image' &&
+        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject),
     );
     for (const object of images) {
       signal.throwIfAborted();
@@ -339,7 +340,9 @@ export function createIsolatedCompositionCapture(
     const hidden = hiddenClipIds(timelineProject);
     const activeObjectIds = new Set(
       Object.values(visualProject.visualObjects)
-        .filter((object) => isBoundObjectActive(visualProject, object.id, timeUs, hidden))
+        .filter((object) =>
+          isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject),
+        )
         .map((object) => object.id),
     );
     for (const [id, bitmap] of stickerCache.bitmaps(timeUs)) {

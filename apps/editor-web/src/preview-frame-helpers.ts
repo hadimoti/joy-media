@@ -15,9 +15,14 @@ import {
   type ClipTimingLookup,
 } from '@joy-media/visual-object-renderer';
 import { applyColorGradeToPixels, type ParsedCubeLut } from '@joy-media/renderer-pixi';
-import { rootTimelineVideoClipById } from './timeline-nested-playback.js';
+import {
+  flattenRootTimelineVideoClips,
+  rootTimelineVideoClipById,
+} from './timeline-nested-playback.js';
 import { effectsByObjectIdAt } from './adjustment-render.js';
 import { stickerImageCache } from './editor-runtime-singletons.js';
+import { readClipObjectMap } from './sticker-bindings.js';
+import { hiddenClipIds } from './timeline-hidden-clips.js';
 import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
 
 /**
@@ -47,6 +52,7 @@ export function renderFrameOptions(
       : project.colorGrade;
   return {
     effectsByObjectId: effectsByObjectIdAt(project, timeline, timeUs),
+    clipGradesByImageId: clipGradesByImageIdAt(project, timeline, timeUs),
     propertyAnimations: project.propertyAnimations,
     ...(outputGrade !== undefined ? { colorGrade: outputGrade } : {}),
     ...(project.transitions !== undefined ? { transitions: project.transitions } : {}),
@@ -54,6 +60,32 @@ export function renderFrameOptions(
     ...(imageSizesByObjectId !== undefined ? { imageSizesByObjectId } : {}),
     zIndexByObjectId: trackLayerOrder(project, timeline, timeUs),
   };
+}
+
+function clipGradesByImageIdAt(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  timeUs: number,
+): Readonly<Record<string, ColorGradeIR>> {
+  if (Object.keys(project.clipColorGrades ?? {}).length === 0) return {};
+  const bindings = readClipObjectMap(project);
+  const hidden = hiddenClipIds(timeline);
+  const activeClipsByImage = new Map<string, VideoClip | undefined>();
+  for (const clip of flattenRootTimelineVideoClips(timeline, 'visual')) {
+    if (hidden.has(clip.id) || timeUs < clip.startUs || timeUs >= clip.startUs + clip.durationUs)
+      continue;
+    const imageId = bindings[clip.id];
+    const object = imageId === undefined ? undefined : project.visualObjects[imageId];
+    if (imageId === undefined || object?.kind !== 'image' || object.assetId !== clip.assetId)
+      continue;
+    activeClipsByImage.set(imageId, activeClipsByImage.has(imageId) ? undefined : clip);
+  }
+  return Object.fromEntries(
+    [...activeClipsByImage].flatMap(([id, clip]) => {
+      const grade = clip === undefined ? undefined : colorGradeForClipAtTime(project, clip, timeUs);
+      return grade === undefined ? [] : [[id, grade]];
+    }),
+  );
 }
 
 /**

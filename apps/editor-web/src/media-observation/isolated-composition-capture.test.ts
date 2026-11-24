@@ -11,6 +11,7 @@ import { videoFrameNodeFromDecoded } from '@joy-media/playback-engine';
 import { nodeBoundsFromBox } from '@joy-media/render-ir';
 import { createCompositionObserver } from './composition-observer.js';
 import { StickerImageCache } from '../sticker-image-cache.js';
+import { bindMediaClipToProject, mediaControllerIdFor } from '../media-project.js';
 
 const mocks = vi.hoisted(() => ({
   createRenderer: vi.fn(),
@@ -901,6 +902,53 @@ describe('isolated composition capture', () => {
     }
     expect(renderer.render).not.toHaveBeenCalled();
     expect(renderer.readPixels).not.toHaveBeenCalled();
+  });
+
+  it('grades the rendered image controller of a Desktop still placement', async () => {
+    stubImageDecode();
+    const renderer = fakeRenderer();
+    const asset = {
+      id: 'desktop-still',
+      kind: 'image' as const,
+      displayName: 'Desktop still',
+      descriptor: { mimeType: 'image/png', width: 4, height: 4 },
+    };
+    const clip: VideoClip = {
+      id: 'bound-still',
+      kind: 'video',
+      assetId: asset.id,
+      sourceInUs: 0,
+      startUs: 0,
+      durationUs: 1_000_000,
+    };
+    const grade = createIdentityColorGrade();
+    const visual = bindMediaClipToProject(visualProject(), asset, clip.id);
+    const capture = createIsolatedCompositionCapture({
+      visualProject: {
+        ...visual,
+        clipColorGrades: { [clip.id]: { ...grade, adjust: { ...grade.adjust!, saturation: 0 } } },
+      },
+      timelineProject: activeVideoTimeline(clip),
+      loadProjectAssetBlob: async () =>
+        Object.assign(new Blob(['still'], { type: asset.descriptor.mimeType }), {
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }),
+    });
+    try {
+      const result = await createCompositionObserver().capture(requestFor(capture));
+      expect(result.status, JSON.stringify(result)).toBe('captured');
+      const renderArgs = renderer.render.mock.calls[0];
+      const frame = renderArgs?.[0] as { nodes: Array<{ id: string; colorGrade?: unknown }> };
+      const bitmaps = renderArgs?.[1] as Map<string, unknown>;
+      const imageId = mediaControllerIdFor(clip.id);
+      expect(bitmaps.has(imageId)).toBe(true);
+      expect(frame.nodes.find(({ id }) => id === imageId)).toMatchObject({
+        kind: 'video-frame',
+        colorGrade: { adjust: { saturation: 0 } },
+      });
+    } finally {
+      capture.release();
+    }
   });
 
   it('copies ImageData dimensions from the forward video path into the renderer', async () => {

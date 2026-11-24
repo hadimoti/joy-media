@@ -481,7 +481,12 @@ describe('native edit command', () => {
         'joy.clipObjects': { [target]: controllerId },
       },
     };
-    function saveFixture(requestKey: string, expectedRevision: string, imageAssetId: string) {
+    function saveFixture(
+      requestKey: string,
+      expectedRevision: string,
+      imageAssetId: string,
+      shared = false,
+    ) {
       return store.commit({
         projectId: targetProject,
         requestKey,
@@ -492,6 +497,14 @@ describe('native edit command', () => {
           ...before.bundle,
           visual: {
             ...fixture,
+            ...(shared
+              ? {
+                  pluginData: {
+                    ...fixture.pluginData,
+                    'joy.clipObjects': { [target]: controllerId, 'other-clip': controllerId },
+                  },
+                }
+              : {}),
             visualObjects: {
               ...fixture.visualObjects,
               [controllerId]: {
@@ -529,7 +542,13 @@ describe('native edit command', () => {
       value: { code: 'EDIT_COLOR_GRADE_SCOPE_MISMATCH' },
     });
     expect(store.readHead(targetProject)?.revision).toBe(mismatch.resultingRevision);
-    saveFixture('matching-controller', mismatch.resultingRevision, assetId);
+    const shared = saveFixture('shared-controller', mismatch.resultingRevision, assetId, true);
+    expect(await invoke(gradeArgs, targetProject)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_COLOR_GRADE_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(targetProject)?.revision).toBe(shared.resultingRevision);
+    saveFixture('matching-controller', shared.resultingRevision, assetId);
     const original = store.readHead(targetProject)!;
     const grade = await invoke(gradeArgs, targetProject);
     expect(grade.code).toBe(0);

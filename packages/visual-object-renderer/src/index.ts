@@ -65,6 +65,8 @@ export interface BuildRenderFrameOptions {
   readonly colorGrade?: ColorGradeV1 | ColorGradeV2 | ColorGradeIR;
   /** Per-object effect stacks from `VisualObjectV1.effects` (P16). */
   readonly effectsByObjectId?: Readonly<Record<string, readonly EffectInstanceV1[]>>;
+  /** Frame-local clip grades for the rendered image controllers. */
+  readonly clipGradesByImageId?: Readonly<Record<string, ColorGradeIR>>;
   /** Universal property animation map used for frame-local effect sampling. */
   readonly propertyAnimations?: JoyProjectV1['propertyAnimations'];
   /** Intrinsic pixel size for image stickers when real bitmaps are available. */
@@ -153,6 +155,7 @@ export function visualObjectToRenderNode(
   resolved: ResolvedObject,
   effects?: readonly EffectInstanceIR[],
   imageSize?: { readonly width: number; readonly height: number },
+  imageGrade?: ColorGradeIR,
 ): RenderNode | undefined {
   const { object, transform } = resolved;
   if (object.kind === 'null' || object.kind === 'camera') return undefined;
@@ -253,6 +256,7 @@ export function visualObjectToRenderNode(
       height: imageSize.height,
       sourceTimeUs: 0,
       color: { r: 0, g: 0, b: 0, a: 0 },
+      ...(imageGrade === undefined ? {} : { colorGrade: imageGrade }),
       ...(effectList ? { effects: effectList } : {}),
     };
   }
@@ -297,7 +301,12 @@ export function buildRenderFrameIR(
       options.propertyAnimations,
     );
     const imageSize = options.imageSizesByObjectId?.[resolved.object.id];
-    const node = visualObjectToRenderNode(resolved, effects, imageSize);
+    const node = visualObjectToRenderNode(
+      resolved,
+      effects,
+      imageSize,
+      options.clipGradesByImageId?.[resolved.object.id],
+    );
     if (node) {
       const rotationRadians = ((node.transform.rotationDeg ?? 0) * Math.PI) / 180;
       const defaultTextWrapDimension =

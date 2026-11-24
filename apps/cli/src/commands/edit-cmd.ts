@@ -857,6 +857,7 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
       ),
   );
   if (
+    creativeMatches.length > 1 ||
     creativeMatches.some(
       (candidate) =>
         candidate.compositionId !== match.compositionId || candidate.trackId !== operation.trackId,
@@ -915,14 +916,27 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
   const binding = bindings[0];
   const controllerId = `media-controller-${operation.clipId}`;
   const controller = visual.visualObjects[controllerId];
+  const clipObjects = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const boundObject = clipObjects?.[operation.clipId];
+  if (
+    asset.kind === 'image' &&
+    typeof boundObject === 'string' &&
+    Object.entries(clipObjects ?? {}).some(
+      ([clipId, objectId]) => clipId !== operation.clipId && objectId === boundObject,
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
+      'The image controller is shared by more than one saved clip.',
+      2,
+    );
   // Desktop saved stills as video timeline elements with a separate image controller.
   const legacyDesktopStill =
     asset.kind === 'image' &&
     binding?.elementKind === 'video' &&
     projectMetadataRecord(visual.pluginData['joy.clipMediaKinds'])?.[operation.clipId] ===
       'image' &&
-    projectMetadataRecord(visual.pluginData['joy.clipObjects'])?.[operation.clipId] ===
-      controllerId &&
+    boundObject === controllerId &&
     controller?.id === controllerId &&
     controller.kind === 'image' &&
     controller.assetId === asset.id;
