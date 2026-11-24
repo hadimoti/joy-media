@@ -1499,6 +1499,9 @@ test.describe('desktop.file-project-package', () => {
       let page = await openEditorPage(app);
       await createHostProject(page, projectTitle);
       const projectId = await activeCatalogId(page);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
       const readHead = async () =>
         invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<{
           kind: string;
@@ -1528,12 +1531,12 @@ test.describe('desktop.file-project-package', () => {
         bundle: approvedBundle,
       };
 
-      const beforeRead = await readHead();
+      await expect(readHead()).resolves.toEqual(initial);
       await expect(invokeProjectHead(page, 'receipt', approvedRequest)).resolves.toEqual({
         version: 1,
         kind: 'missing',
       });
-      await expect(readHead()).resolves.toEqual(beforeRead);
+      await expect(readHead()).resolves.toEqual(initial);
 
       const committed = (await invokeProjectHead(page, 'commit-approved', approvedRequest)) as {
         kind: string;
@@ -1647,9 +1650,6 @@ test.describe('desktop.file-project-package', () => {
           title: 'External newer winner',
         },
       };
-      await page.getByRole('button', { name: 'File', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
-      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
       await app.close();
       app = undefined;
       const externalReceipt = commitHeadInSeparateProcess(profile, {
