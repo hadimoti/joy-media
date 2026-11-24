@@ -13,7 +13,9 @@
     { "path": "../../packages/commands" },
     { "path": "../../packages/agent-tools" },
     { "path": "../../packages/captions-core" },
+    { "path": "../../packages/evaluator" },
     { "path": "../../packages/motion-core" },
+    { "path": "../../packages/property-system" },
     { "path": "../../packages/provider-sdk" },
     { "path": "../../packages/provider-oauth" },
     { "path": "../worker" }
