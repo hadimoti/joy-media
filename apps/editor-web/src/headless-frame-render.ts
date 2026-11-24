@@ -28,10 +28,15 @@ export async function renderHeadlessFrame({
   if (root === undefined) throw new Error('The saved composition is missing.');
   if (root.width <= 0 || root.height <= 0 || root.width * root.height > MAX_PIXELS)
     throw new Error('The requested frame exceeds the offscreen capture limit.');
+  let missingSource = false;
   const capture = createIsolatedCompositionCapture({
     timelineProject: bundle.timeline,
     visualProject: bundle.visual,
-    loadProjectAssetBlob: (id) => loadAsset(id, signal),
+    loadProjectAssetBlob: async (id) => {
+      const blob = await loadAsset(id, signal);
+      if (blob === undefined || blob.size === 0) missingSource = true;
+      return blob;
+    },
     cspSafe: true,
     requireCustomLuts: true,
   });
@@ -41,6 +46,7 @@ export async function renderHeadlessFrame({
     if (ready.asset !== 'ready')
       throw new Error('A custom color LUT could not be loaded or verified.');
     const canvas = await capture.paintFrame(timeUs, signal);
+    if (missingSource) throw new Error('A visible frame source is unavailable or changed.');
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (value) =>

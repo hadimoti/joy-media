@@ -344,6 +344,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         use: 'Write the saved caption clip as SRT or WebVTT with clip-relative times.',
       },
       {
+        id: 'monitor.frame-png',
+        example:
+          'joy-media monitor frame --project <catalog-id> --start 1.25 --output frame.png --format json',
+        use: 'Sample one exact saved frame locally with the packaged Windows renderer.',
+      },
+      {
         id: 'render.encode-mp4',
         example:
           'joy-media render encode --project <catalog-id> --preset mp4 --output <file.mp4> --json',

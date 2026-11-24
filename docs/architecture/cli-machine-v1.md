@@ -68,6 +68,12 @@ encodes, fully decodes, and publishes an MP4 from the installed or portable
 Windows package. It uses the exact saved project revision and refuses to
 overwrite a file without `--replace`.
 
+Use `monitor frame --project PROJECT --start 1.25 --output "preview.png" --format json`
+to read a single native frame with the Windows package. Supply
+`--expected-revision` to pin the project read. Capture uses seconds from the
+root composition, emits decoded PNG dimensions and SHA-256, and refuses to
+replace an existing output file.
+
 Run `joy-media verify export "output.mp4" --format json` to independently
 decode that file and obtain its SHA-256 and video and audio stream data.
 

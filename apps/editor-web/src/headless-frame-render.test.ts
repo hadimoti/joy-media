@@ -89,4 +89,40 @@ describe('headless sampled frame renderer', () => {
     expect(harness.capture.paintFrame).not.toHaveBeenCalled();
     expect(harness.capture.release).toHaveBeenCalledOnce();
   });
+
+  it('refuses a frame whose source disappeared during capture instead of publishing a placeholder', async () => {
+    let loadVisibleAsset: ((id: string) => Promise<Blob | undefined>) | undefined;
+    harness.createCapture.mockImplementationOnce(
+      (input: { loadProjectAssetBlob: (id: string) => Promise<Blob | undefined> }) => {
+        loadVisibleAsset = input.loadProjectAssetBlob;
+        return harness.capture;
+      },
+    );
+    harness.capture.paintFrame.mockImplementationOnce(async () => {
+      expect(await loadVisibleAsset?.('active-picture')).toBeUndefined();
+      return {
+        width: 640,
+        height: 360,
+        toBlob: () => {
+          throw new Error('unexpected publication');
+        },
+      };
+    });
+    const bundle = {
+      visual: {
+        rootCompositionId: 'root',
+        compositions: { root: { width: 640, height: 360 } },
+      },
+      timeline: {},
+    };
+    await expect(
+      renderHeadlessFrame({
+        bundle: bundle as never,
+        timeUs: 0,
+        loadAsset: vi.fn(async () => undefined),
+        signal: new AbortController().signal,
+      }),
+    ).rejects.toThrow('A visible frame source is unavailable or changed.');
+    expect(harness.capture.release).toHaveBeenCalledOnce();
+  });
 });
