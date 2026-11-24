@@ -185,6 +185,10 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     args: 'clean-title <text> --start <seconds> --duration <seconds> --preset center',
     coverage: 'The clean-title template with an explicit placement and timing.',
   },
+  'timeline.splitClip': {
+    args: '--clip <clip-id> --track <track-id> --at <seconds>',
+    coverage: 'An ordinary saved media clip with no conflicting linked changes.',
+  },
   'timeline.trimClip': {
     args: '--clip <clip-id> --start <seconds> --end <seconds>',
     coverage: 'Ordinary timeline clips with absolute start and end times.',

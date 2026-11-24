@@ -20,6 +20,11 @@ Use `capabilities list --format json` to discover registered operations and
 local delivery routes. Use `capabilities show <capability-id> --format json`
 for its scope and exact argument schema where one is registered.
 
+Read bundled editor resources with `catalog list` or `catalog list fonts`.
+Use `catalog show fonts "Vazirmatn Variable" --format json` for font script
+coverage, licensing and source. The same catalog serves caption templates,
+motion presets and Looks. Each entry identifies the Desktop action.
+
 | Exit status | Meaning                                                         |
 | ----------- | --------------------------------------------------------------- |
 | 0           | Command completed                                               |

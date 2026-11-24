@@ -61,6 +61,7 @@ describe('JOY editor operation discovery descriptor', () => {
       'text.setContent',
       'timeline.insertExistingAsset',
       'timeline.moveClip',
+      'timeline.splitClip',
       'timeline.trimClip',
     ]);
     expect(descriptor.deliveryCli.find(({ id }) => id === 'render.encode-mp4')?.example).toContain(

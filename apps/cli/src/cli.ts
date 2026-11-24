@@ -1,3 +1,4 @@
+import { handleCatalogCommand } from './commands/catalog.js';
 /* global console, process */
 import { handleAgentCommand } from './commands/agent-cmd.js';
 import { handleAssetsCommand } from './commands/assets-cmd.js';
@@ -384,6 +385,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--project <catalog-id>', 'Native project to update when importing media'],
       ['--sqlite-path <path>', 'Native Desktop project database'],
       ['--json', 'Machine-readable output'],
+    ],
+  },
+  catalog: {
+    summary: 'Discover bundled fonts, caption templates, motion presets, and Looks',
+    usage: 'joy-media catalog [list [family]|show <family> <id>] [--format json]',
+    subcommands: [
+      ['list [family]', 'Discover the local catalog families or entries'],
+      ['show <family> <id>', 'Read metadata and a Desktop entry point'],
     ],
   },
   capabilities: {
@@ -810,6 +819,8 @@ async function dispatchParsed(
         return await handleAssetsCommand(subArgs, flags);
       case 'operations':
         return await handleOperationsCommand(subArgs, flags);
+      case 'catalog':
+        return handleCatalogCommand(subArgs, flags);
       case 'capabilities':
         return handleCapabilityCommand(subArgs, flags);
       case 'schema':

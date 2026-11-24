@@ -102,6 +102,44 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(readdirSync(sandbox.home).sort()).toEqual(before);
   });
 
+  it('reports bundled editor catalogs without provisioning a local profile', async () => {
+    const before = readdirSync(sandbox.home).sort();
+    const families = await sandbox.run(['catalog', 'list', '--non-interactive']);
+    expect(families.code, families.all).toBe(0);
+    expect(families.json()).toMatchObject({
+      command: 'catalog list',
+      result: {
+        kind: 'catalog-families',
+        families: [{ id: 'fonts' }, { id: 'captions' }, { id: 'motion' }, { id: 'looks' }],
+      },
+    });
+    const font = await sandbox.run([
+      'catalog',
+      'show',
+      'fonts',
+      'Vazirmatn Variable',
+      '--format=json',
+    ]);
+    expect(font.json()).toMatchObject({
+      result: {
+        family: 'fonts',
+        entry: { license: 'OFL-1.1', bundled: true, scripts: expect.stringContaining('Persian') },
+      },
+    });
+    const motion = await sandbox.run(['catalog', 'show', 'motion', 'joy-fade-in', '--format=json']);
+    expect(motion.json()).toMatchObject({ result: { entry: { channels: ['opacity'] } } });
+    const missing = await sandbox.run([
+      'catalog',
+      'show',
+      'captions',
+      'not-a-template',
+      '--format=json',
+    ]);
+    expect(missing.code).toBe(1);
+    expect(missing.json()).toMatchObject({ error: { code: 'CATALOG_ENTRY_NOT_FOUND' } });
+    expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
+
   it('reads a live publication and an exited local job without replaying the work', async () => {
     const databasePath = sandbox.path('worker lifecycle.sqlite3');
     const database = ['--sqlite-path', databasePath, '--format=json'];

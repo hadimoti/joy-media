@@ -27,6 +27,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
   capabilities: ['list', 'show'],
+  catalog: ['list', 'show'],
   schema: [''],
   job: ['start', 'list', 'show', 'wait', 'cancel'],
   render: ['plan', 'encode'],
@@ -36,6 +37,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
 };
 const DEFAULT_ACTION: Readonly<Record<string, string>> = {
   capabilities: 'list',
+  catalog: 'list',
   project: 'list',
   assets: 'list',
   render: 'plan',
@@ -150,6 +152,7 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
 const SPECIFIC_FAILURES = new Set([
   'ASSET_NOT_FOUND',
   'CAPABILITY_NOT_FOUND',
+  'CATALOG_ENTRY_NOT_FOUND',
   'ASSET_RELINK_MISMATCH',
   'ASSET_RELINK_RETRY',
   'ASSET_ORIGINAL_UNAVAILABLE',
