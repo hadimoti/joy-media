@@ -13,6 +13,8 @@ import {
 } from '@joy-media/project-schema';
 import { removeClipPropertyAnimations } from '@joy-media/property-system';
 import { buildDerivedClipPresentation } from './speed-ramp.js';
+import { readTimelineElementKindMap } from './timeline-element-kind.js';
+import { canPlaceTimelineElement } from './timeline-track-family.js';
 import { updateUniversalTimelineForTransaction } from './universal-placement.js';
 
 export interface TimelinePresentationPreparation {
@@ -53,7 +55,13 @@ function moveClassicCaptionPlacement(
   const clip = track?.clips.find((candidate) => candidate.id === move.clipId);
   if (clip === undefined || clip.kind !== 'video')
     throw new RangeError('Classic CC move does not match its saved caption placement.');
-  if (track?.family !== 'visual' || targetTrack?.family !== 'visual')
+  const elementKinds = readTimelineElementKindMap(project);
+  if (
+    track === undefined ||
+    targetTrack === undefined ||
+    !canPlaceTimelineElement('caption', track, elementKinds) ||
+    !canPlaceTimelineElement('caption', targetTrack, elementKinds)
+  )
     throw new CommandError(
       'COMMAND_VALIDATION_UNSUPPORTED',
       'Classic CC captions can only move between visual timeline rows.',
