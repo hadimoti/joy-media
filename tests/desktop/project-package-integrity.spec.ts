@@ -1512,6 +1512,128 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('splits a Desktop-placed asset clip through the bundled CLI and reopens its two source windows', async () => {
+    test.setTimeout(120_000);
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-split-'));
+    const title = 'CrossHostClipSplitFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, title);
+      await placePackagedVideo(page, 'NativeSplitSource.mp4');
+      const projectId = await activeCatalogId(page);
+      const firstClip = page.locator('.timeline-clip[aria-label^="NativeSplitSource,"]').first();
+      const clipId = await firstClip.getAttribute('data-clip-id');
+      if (clipId === null) throw new Error('The placed media has no clip identity.');
+      type Clip = {
+        id: string;
+        assetId: string;
+        startUs: number;
+        sourceInUs: number;
+        durationUs: number;
+      };
+      type Head = {
+        revision: string;
+        bundle: {
+          timeline: {
+            rootCompositionId: string;
+            compositions: Record<string, { tracks: { id: string; clips: Clip[] }[] }>;
+          };
+          visual: {
+            assets: Record<string, unknown>;
+            pluginData: { 'joy.clipObjects': Record<string, string> };
+          };
+        };
+      };
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<Head>;
+      const tracksOf = (head: Head) => {
+        const timeline = head.bundle?.timeline;
+        return timeline?.compositions[timeline.rootCompositionId]?.tracks ?? [];
+      };
+      await expect
+        .poll(async () =>
+          tracksOf(await readHead()).some((track) => track.clips.some(({ id }) => id === clipId)),
+        )
+        .toBe(true);
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = await readHead();
+      const track = tracksOf(before).find((track) => track.clips.some(({ id }) => id === clipId))!;
+      const clip = track.clips.find(({ id }) => id === clipId)!;
+      const splitOffsetUs = Math.floor(clip.durationUs / 2);
+      const splitAtUs = clip.startUs + splitOffsetUs;
+      await app.close();
+      app = undefined;
+
+      const scope = ['--project', projectId];
+      const plan = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        clipId,
+        '--track',
+        track.id,
+        '--at',
+        String(splitAtUs / 1_000_000),
+        '--expected-revision',
+        before.revision,
+        ...scope,
+      ]) as { operation: { newClipId: string } };
+      const rightClipId = plan.operation.newClipId;
+      const planPath = join(profile, 'Reviewed desktop placement split.json');
+      writeFileSync(planPath, JSON.stringify(plan), 'utf8');
+      const apply = [
+        'edit',
+        'apply',
+        planPath,
+        '--expected-revision',
+        before.revision,
+        '--apply',
+        ...scope,
+      ];
+      const applied = runPackagedMachineCli(profile, apply) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, apply)).toEqual(applied);
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      const split = await readHead();
+      expect(split.revision).toBe(applied.receipt.resultingRevision);
+      const restoredTrack = tracksOf(split).find((row) => row.id === track.id)!;
+      expect(restoredTrack.clips).toEqual([
+        { ...clip, durationUs: splitOffsetUs },
+        {
+          ...clip,
+          id: rightClipId,
+          startUs: splitAtUs,
+          durationUs: clip.durationUs - splitOffsetUs,
+          sourceInUs: clip.sourceInUs + splitOffsetUs,
+        },
+      ]);
+      const controllers = split.bundle.visual.pluginData['joy.clipObjects'];
+      expect(controllers[clipId]).toBe(before.bundle.visual.pluginData['joy.clipObjects'][clipId]);
+      expect(controllers[rightClipId]).not.toBe(controllers[clipId]);
+      expect(typeof controllers[rightClipId]).toBe('string');
+      expect(split.bundle.visual.assets).toEqual(before.bundle.visual.assets);
+      for (const id of [clipId, rightClipId]) {
+        await expect(page.locator(`.timeline-clip[data-clip-id="${id}"]`)).toBeVisible();
+      }
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
   test('removes a Desktop-placed asset clip through the bundled CLI and reopens exact Undo', async () => {
     test.setTimeout(150_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-remove-'));
