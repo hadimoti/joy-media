@@ -22,7 +22,7 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
-  project: ['list', 'create', 'show', 'open', 'export', 'import'],
+  project: ['list', 'create', 'show', 'open', 'rename', 'export', 'import'],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   edit: ['prepare', 'apply', 'undo'],
   operations: [''],
@@ -202,6 +202,9 @@ const SPECIFIC_FAILURES = new Set([
   'MISSING_MEDIA',
   'PROJECT_HEAD_NOT_FOUND',
   'PROJECT_HEAD_REQUEST_CONFLICT',
+  'PROJECT_HEAD_REQUEST_RETIRED',
+  'PROJECT_HEAD_UNREADABLE',
+  'PROJECT_HEAD_BUSY',
   'PROJECT_MISSING',
   'PROJECT_NOT_FOUND',
   'ARTIFACT_CHANGED',
@@ -380,7 +383,11 @@ export async function runMachineCommand(
       throw failure('unsupported');
     }
     const editCommit = command === 'edit apply' || command === 'edit undo';
-    const commitRoute = editCommit || command === 'caption import' || command === 'caption undo';
+    const commitRoute =
+      editCommit ||
+      command === 'caption import' ||
+      command === 'caption undo' ||
+      command === 'project rename';
     const timelineRead = command === 'timeline query' || command === 'track list';
     const pagedRead =
       timelineRead ||
@@ -404,6 +411,7 @@ export async function runMachineCommand(
         !timelineRead &&
         !assetRevision &&
         entry !== 'caption' &&
+        command !== 'project rename' &&
         command !== 'monitor frame' &&
         command !== 'render encode' &&
         command !== 'job start') ||

@@ -4,9 +4,13 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
+  ProjectHeadPublicationInProgressError,
+  ProjectHeadRequestConflictError,
+  ProjectHeadRequestRetiredError,
   readSavedProjectHead,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
+  StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import {
   createEmptyEditorProject,
@@ -52,10 +56,10 @@ export interface ProjectCommandFlags {
   sqlitePath?: string | undefined;
 }
 
-const SUBCOMMANDS = ['list', 'create', 'show', 'export', 'import', 'open'] as const;
+const SUBCOMMANDS = ['list', 'create', 'show', 'export', 'import', 'open', 'rename'] as const;
 
 /**
- * `joy-media project <list|create|show|export|import|open>`.
+ * `joy-media project <list|create|show|export|import|open|rename>`.
  *
  * Contract: exit 0 on success, 1 when the command could not be carried out
  * (project not found, unreadable database ...), 2 when the command line is
@@ -84,14 +88,151 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runImport(args, flags, json);
       case 'open':
         return runOpen(args, flags, json);
+      case 'rename':
+        return runRenameNative(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,
         );
     }
   } catch (err) {
+    if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
+    if (err instanceof StaleProjectHeadError && json) {
+      emitJson({ type: 'error', code: err.code, currentRevision: err.currentRevision });
+      return 1;
+    }
     return reportFailure(err, json, 'project');
   }
+}
+
+function runRenameNative(args: string[], flags: CliFlags, json: boolean): number {
+  const projectId = args[1];
+  const title = args.slice(2).join(' ').trim();
+  const expectedRevision = flags.expectedRevision;
+  const requestKey = flags.idempotencyKey;
+  const usage =
+    'Usage: joy-media project rename <catalog-id> <title...> --expected-revision <revision> --idempotency-key <key> --apply [--sqlite-path <path>] [--json].';
+  if (
+    args.length < 3 ||
+    projectId === undefined ||
+    title.length === 0 ||
+    title.length > 255 ||
+    hasControlCharacter(title) ||
+    expectedRevision === undefined ||
+    expectedRevision.length === 0 ||
+    requestKey === undefined ||
+    requestKey.trim().length === 0 ||
+    requestKey.length > 256
+  )
+    throw usageFailure(usage);
+  if (!flags.apply)
+    throw new CommandFailure(
+      'APPROVAL_REQUIRED',
+      'Project rename requires explicit --apply approval. No project data was changed.',
+    );
+
+  const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  let head: ReturnType<typeof readSavedProjectHead>;
+  try {
+    head = readSavedProjectHead(databasePath, projectId);
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError)
+      throw usageFailure('The project ID must be a valid native catalog ID.');
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be read.');
+  }
+  if (head === undefined)
+    throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+  const policyDigest = createHash('sha256')
+    .update('joy-media-cli-native-project-rename-v1')
+    .digest('hex');
+  const operationDigest = createHash('sha256')
+    .update(JSON.stringify({ operation: 'project.rename', projectId, title }))
+    .digest('hex');
+  let store: SqliteProjectHeadStore;
+  try {
+    store = new SqliteProjectHeadStore(databasePath);
+  } catch {
+    throw new CommandFailure('PROJECT_HEAD_UNREADABLE', 'The saved project could not be opened.');
+  }
+  try {
+    const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
+    const priorReceipt = store.readOperationReceipt(identity);
+    if (priorReceipt !== undefined) {
+      const response = {
+        version: 1,
+        kind: 'project-renamed',
+        projectId,
+        title,
+        baseRevision: priorReceipt.baseRevision,
+        resultingRevision: priorReceipt.resultingRevision,
+        replayed: true,
+      };
+      if (json) emitJson(response);
+      else logSuccess(`Renamed saved project to ${c(title, 'bold')} (${projectId}).`);
+      return 0;
+    }
+
+    if (head.revision !== expectedRevision) throw new StaleProjectHeadError(head.revision);
+
+    const updatedAt = nextStableProjectUpdateTime(head.bundle.visual.updatedAt);
+    const bundle = {
+      ...head.bundle,
+      visual: { ...head.bundle.visual, title, updatedAt },
+    };
+    flags.machine?.signal.throwIfAborted();
+    const receipt = store.commitWithUndo({
+      ...identity,
+      bundle,
+    });
+    const response = {
+      version: 1,
+      kind: 'project-renamed',
+      projectId,
+      title,
+      baseRevision: receipt.baseRevision,
+      resultingRevision: receipt.resultingRevision,
+      replayed: false,
+    };
+    if (json) emitJson(response);
+    else logSuccess(`Renamed saved project to ${c(title, 'bold')} (${projectId}).`);
+    return 0;
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError)
+      throw usageFailure('The project ID or request key is not valid for the native store.');
+    if (error instanceof ProjectHeadRequestConflictError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_REQUEST_CONFLICT',
+        'That idempotency key is already bound to a different rename request.',
+      );
+    if (error instanceof ProjectHeadRequestRetiredError)
+      throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That rename request was retired.');
+    if (error instanceof ProjectHeadPublicationInProgressError)
+      throw new CommandFailure(
+        'PROJECT_HEAD_BUSY',
+        'A saved project operation is in progress. Retry after it finishes.',
+      );
+    throw error;
+  } finally {
+    store.close();
+  }
+}
+
+/** A deterministic one-millisecond tick keeps exact request bytes replayable. */
+function nextStableProjectUpdateTime(previous: string): string {
+  const parsed = Date.parse(previous);
+  if (!Number.isFinite(parsed))
+    throw new CommandFailure(
+      'PROJECT_HEAD_UNREADABLE',
+      'The saved project has invalid update metadata and was left unchanged.',
+    );
+  return new Date(parsed + 1).toISOString();
+}
+
+function hasControlCharacter(value: string): boolean {
+  return [...value].some((character) => {
+    const codePoint = character.codePointAt(0)!;
+    return codePoint <= 0x1f || codePoint === 0x7f;
+  });
 }
 
 function runOpen(args: string[], flags: CliFlags, json: boolean): number {
