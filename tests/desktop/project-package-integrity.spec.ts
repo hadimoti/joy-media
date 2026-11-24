@@ -1439,6 +1439,70 @@ test.describe('desktop.file-project-package', () => {
     }
   });
 
+  test('discards an inline Monitor title draft on Escape and undoes a committed edit', async () => {
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-monitor-title-'));
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createHostProject(page, 'MonitorTitleDraftFixture');
+      const projectId = await activeCatalogId(page);
+      await openPanel(page, 'Text');
+      await page.getByRole('button', { name: 'Add Clean Title', exact: true }).click();
+
+      type SavedTitle = { readonly id: string; readonly kind: string; readonly text?: string };
+      const readTitle = async () => {
+        const head = (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+          revision?: string;
+          bundle?: { visual: { visualObjects: Record<string, SavedTitle> } };
+        };
+        return {
+          revision: head.revision,
+          title: Object.values(head.bundle?.visual.visualObjects ?? {}).find(
+            (object) => object.kind === 'text',
+          ),
+        };
+      };
+      await expect.poll(async () => (await readTitle()).title?.kind).toBe('text');
+      const initial = await readTitle();
+      if (initial.title?.text === undefined) throw new Error('No saved editable title');
+      const outline = page.locator(
+        `.monitor-selection-outline[data-node-id="${initial.title.id}"]`,
+      );
+      const editor = page.getByRole('textbox', { name: 'Edit text on Monitor' });
+      const openInlineEditor = async () => {
+        await expect(outline).toBeVisible();
+        const box = await outline.boundingBox();
+        if (box === null) throw new Error('No rendered title outline in the Program Monitor');
+        await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(editor).toBeFocused();
+      };
+
+      await openInlineEditor();
+      await expect(editor).toHaveValue(initial.title.text);
+      await editor.fill('متن آزمایشی که باید دور انداخته شود');
+      await editor.press('Escape');
+      await expect(editor).toBeHidden();
+      expect(await readTitle()).toEqual(initial);
+      await openInlineEditor();
+      await expect(editor).toHaveValue(initial.title.text);
+
+      const committedText = 'ویرایش Monitor Česko';
+      await editor.fill(committedText);
+      await editor.press('Tab');
+      await expect(editor).toBeHidden();
+      await expect.poll(async () => (await readTitle()).title?.text).toBe(committedText);
+      expect((await readTitle()).revision).not.toBe(initial.revision);
+
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
+      await page.getByRole('menuitem', { name: /^Undo/u }).click();
+      await expect.poll(async () => (await readTitle()).title).toEqual(initial.title);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+    }
+  });
+
   test('applies a prepared CLI edit offline and reopens its editable title in Desktop', async () => {
     test.setTimeout(90_000);
     const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-edit-'));
