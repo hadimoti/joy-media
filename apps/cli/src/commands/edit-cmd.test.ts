@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+// @ts-expect-error The evaluator is used only by this focused test, not a CLI runtime dependency.
+import { buildActiveTimelineRenderPlan } from '@joy-media/evaluator';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
@@ -607,6 +609,76 @@ describe('native edit command', () => {
     expect(afterItems.map((item) => item.withinTrackOrder)).toEqual([0, 1, 2]);
   });
 
+  it('uses within-track order when the persisted universal item array is shuffled', async () => {
+    const initial = store.readHead(projectId)!;
+    const visual = initial.bundle.visual;
+    const sourceItem = visual.universalTimeline!.items.find((item) => item.id === 'movie')!;
+    const peer = {
+      id: 'shuffled-layer-title',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      elementKind: 'text' as const,
+      startUs: 0,
+      durationUs: 10_000_000,
+      source: { kind: 'object' as const, id: 'title' },
+      withinTrackOrder: sourceItem.withinTrackOrder + 1,
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-shuffled-universal-order',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-shuffled-universal-order',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            root: { ...visual.compositions.root!, width: 1920, height: 1080 },
+          },
+          universalTimeline: {
+            ...visual.universalTimeline!,
+            items: [peer, ...visual.universalTimeline!.items],
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const overlappingIds = (timeUs: number) =>
+      buildActiveTimelineRenderPlan(before.bundle.visual, timeUs).items.map(
+        (item: { readonly id: string }) => item.id,
+      );
+    expect(overlappingIds(2_500_000)).toEqual(['movie', peer.id]);
+    expect(overlappingIds(3_500_000)).toEqual(['movie', peer.id]);
+
+    const prepared = await invoke([
+      'prepare',
+      'timeline.splitClip',
+      '--clip',
+      'movie',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+
+    const after = store.readHead(projectId)!;
+    expect(
+      buildActiveTimelineRenderPlan(after.bundle.visual, 2_500_000).items.map(
+        (item: { readonly id: string }) => item.id,
+      ),
+    ).toEqual(['movie', peer.id]);
+    expect(
+      buildActiveTimelineRenderPlan(after.bundle.visual, 3_500_000).items.map(
+        (item: { readonly id: string }) => item.id,
+      ),
+    ).toEqual([prepared.value.operation.newClipId, peer.id]);
+  });
+
   it('prepares a source-continuous visual split and replays or undoes the exact mirrored edit', async () => {
     const initial = store.readHead(projectId)!;
     const timelineRoot = initial.bundle.timeline.compositions.root!;
@@ -897,6 +969,63 @@ describe('native edit command', () => {
     ).toMatchObject({ code: 2, value: { code: 'EDIT_SPLIT_DEPENDENCY_UNSUPPORTED' } });
     expect(store.readHead(projectId)).toEqual(before);
   });
+  it('refuses a split when the matching editor deck row is locked', async () => {
+    const initial = store.readHead(projectId)!;
+    const visualRoot = initial.bundle.visual.compositions.root!;
+    const visual = {
+      ...initial.bundle.visual,
+      compositions: {
+        ...initial.bundle.visual.compositions,
+        root: { ...visualRoot, width: 1920, height: 1080 },
+      },
+      timelineTrackDeck: {
+        schemaVersion: 1 as const,
+        rows: [
+          {
+            compositionId: 'root',
+            trackId: 'movie-track',
+            family: 'visual' as const,
+            name: 'Movie',
+            order: 0,
+            enabled: true,
+            locked: true,
+          },
+        ],
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-split-deck-locked-track',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-split-deck-locked-track',
+      bundle: { ...initial.bundle, visual },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    expect(
+      before.bundle.timeline.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.locked,
+    ).toBeUndefined();
+    expect(
+      before.bundle.visual.compositions.root?.tracks.find((track) => track.id === 'movie-track')
+        ?.locked,
+    ).toBe(false);
+    expect(
+      await invoke([
+        'prepare',
+        'timeline.splitClip',
+        '--clip',
+        'movie',
+        '--track',
+        'movie-track',
+        '--at',
+        '3',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(before);
+  });
+
   it('refuses a locked split without writing', async () => {
     const initial = store.readHead(projectId)!;
     const timelineRoot = initial.bundle.timeline.compositions.root!;

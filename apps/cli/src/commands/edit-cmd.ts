@@ -1091,7 +1091,10 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       'The saved timeline and render project do not share the requested composition, track, and clip.',
       2,
     );
-  if (timelineTrack.locked === true || visualTrack.locked === true)
+  const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
+  );
+  if (timelineTrack.locked === true || visualTrack.locked === true || deckRow?.locked === true)
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
@@ -1227,7 +1230,8 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     );
 
   const newItemId = `${operation.newClipId}:object:`;
-  const normalized = normalizeUniversalTimeline(visual).document;
+  const normalizedTimeline = normalizeUniversalTimeline(visual);
+  const normalized = normalizedTimeline.document;
   if (
     normalized.items.some(
       (item) => item.id === operation.newClipId || item.id.startsWith(newItemId),
@@ -1308,11 +1312,17 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
       updateItem(item, secondAfter, `${operation.newClipId}${suffix}`),
     ];
   });
-  const order = new Map<string, number>();
-  for (const item of items) {
-    if (item.compositionId === operation.compositionId && item.trackId === operation.trackId)
-      order.set(item.id, order.size);
-  }
+  const targetItems = items
+    .map((item, index) => ({ item, index }))
+    .filter(
+      ({ item }) =>
+        item.compositionId === operation.compositionId && item.trackId === operation.trackId,
+    )
+    .sort(
+      (left, right) =>
+        left.item.withinTrackOrder - right.item.withinTrackOrder || left.index - right.index,
+    );
+  const order = new Map(targetItems.map(({ item }, index) => [item.id, index]));
   items = items.map((item) => {
     const withinTrackOrder = order.get(item.id);
     return withinTrackOrder === undefined ? item : { ...item, withinTrackOrder };
