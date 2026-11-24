@@ -330,6 +330,7 @@ function runFixtureCli(profile: string, args: readonly string[], standalone = fa
     {
       encoding: 'utf8',
       env: {
+        ...packagedUserHome(profile),
         SystemRoot: process.env.SystemRoot,
         WINDIR: process.env.WINDIR,
         JOY_MEDIA_HOME: profile,
@@ -364,6 +365,7 @@ function runPackagedMachineCli(
     {
       encoding: 'utf8',
       env: {
+        ...packagedUserHome(profile),
         SystemRoot: systemRoot,
         WINDIR: process.env.WINDIR,
         PATH:
@@ -1831,7 +1833,11 @@ test.describe('desktop.file-project-package', () => {
       transition('restore', 1);
       await page.reload();
       await expect(actions()).toBeVisible();
-      expect(status()).toEqual({ ...saved, generation: 2 });
+      expect(status()).toEqual({
+        ...saved,
+        generation: 2,
+        lifecycleRevision: saved.revision,
+      });
 
       await page
         .getByRole('button', { name: new RegExp(title) })
@@ -1846,7 +1852,11 @@ test.describe('desktop.file-project-package', () => {
       await actions().click();
       await page.getByRole('menuitem', { name: 'Restore', exact: true }).click();
       await expect(page.getByText('Project restored.', { exact: true })).toBeVisible();
-      expect(status()).toEqual({ ...saved, generation: 4 });
+      expect(status()).toEqual({
+        ...saved,
+        generation: 4,
+        lifecycleRevision: saved.revision,
+      });
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
