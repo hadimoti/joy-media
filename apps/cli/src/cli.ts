@@ -281,6 +281,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],
       ['--native', 'Create or list projects for the Desktop editor'],
+      ['--duration <seconds>', 'Timeline capacity for native create (default 60 seconds)'],
       ['--limit <1-200> --cursor <token>', 'Advance a page of saved Desktop projects'],
       ['--output, -o <file.json>', 'Export destination'],
       ['--expected-revision <revision>', 'Required saved revision for native project changes'],

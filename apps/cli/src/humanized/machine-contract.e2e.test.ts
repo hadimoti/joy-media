@@ -49,6 +49,38 @@ describe('versioned machine interface at the normal process entry point', () => 
     return document.result;
   }
 
+  it('creates a native project at the explicit duration and keeps the default for existing scripts', async () => {
+    const sqlitePath = sandbox.path('native-duration.sqlite3');
+    const { projectId: defaultProjectId } = await makeProject(sqlitePath);
+    const response = await sandbox.run([
+      'project',
+      'create',
+      'Synthetic ten-minute project',
+      '--native',
+      '--duration',
+      '600.125',
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(response.code, response.all).toBe(0);
+    expect(response.stderr).toBe('');
+    const { result } = response.json<{ result: Head }>();
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      const requestedDuration = 600_125_000;
+      const head = store.readHead(result.projectId);
+      const defaultHead = store.readHead(defaultProjectId);
+      expect(head?.revision).toBe(result.revision);
+      expect(head?.bundle.timeline.compositions.root?.durationUs).toBe(requestedDuration);
+      expect(head?.bundle.visual.compositions.root?.durationUs).toBe(requestedDuration);
+      expect(defaultHead?.bundle.timeline.compositions.root?.durationUs).toBe(60_000_000);
+      expect(defaultHead?.bundle.visual.compositions.root?.durationUs).toBe(60_000_000);
+    } finally {
+      store.close();
+    }
+  });
+
   it('routes native project trash through the machine approval and receipt contract', async () => {
     const sqlitePath = sandbox.path('project-lifecycle-machine.sqlite3');
     const { projectId, revision } = await makeProject(sqlitePath);

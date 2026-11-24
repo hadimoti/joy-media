@@ -9,6 +9,7 @@ interface EmptyEditorProjectOptions {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly durationUs?: number | undefined;
   readonly exportPreset?: ExportPresetId | undefined;
 }
 
@@ -20,10 +21,10 @@ export function createEmptyEditorProject({
   width,
   height,
   fps,
+  durationUs = 60_000_000,
   exportPreset,
 }: EmptyEditorProjectOptions): { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 } {
   const frameRate = rational(fps, 1);
-  const durationUs = 60_000_000;
   const timeline: SpikeProject = {
     schemaVersion: 0,
     id: projectId,

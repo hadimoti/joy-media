@@ -883,6 +883,7 @@ function runCreate(args: string[], flags: CliFlags, json: boolean): number {
 }
 
 function runCreateNative(title: string, flags: CliFlags, json: boolean): number {
+  validateRange(flags.duration, NUMERIC_RANGES.duration, 'duration');
   const projectId = randomUUID();
   const width = flags.width ?? 1920;
   const height = flags.height ?? 1080;
@@ -894,6 +895,7 @@ function runCreateNative(title: string, flags: CliFlags, json: boolean): number 
     width,
     height,
     fps,
+    durationUs: flags.duration === undefined ? undefined : Math.round(flags.duration * 1_000_000),
     exportPreset: 'custom',
   });
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath());
