@@ -904,7 +904,7 @@ describe('isolated composition capture', () => {
     expect(renderer.readPixels).not.toHaveBeenCalled();
   });
 
-  it('grades the rendered image controller of a Desktop still placement', async () => {
+  it('renders one clip-owned still layer and avoids duplicate alpha compositing', async () => {
     stubImageDecode();
     const renderer = fakeRenderer();
     const asset = {
@@ -946,6 +946,183 @@ describe('isolated composition capture', () => {
         kind: 'video-frame',
         colorGrade: { adjust: { saturation: 0 } },
       });
+      expect(frame.nodes.filter(({ id }) => id === imageId)).toHaveLength(1);
+      expect(frame.nodes.filter((node) => node.id === clip.id)).toHaveLength(0);
+    } finally {
+      capture.release();
+    }
+  });
+
+  it('keeps a bound transition still bitmap while suppressing its duplicate fallback layer', async () => {
+    const renderer = fakeRenderer();
+    stubObjectUrls();
+    mocks.openExportFrameSource.mockResolvedValue({
+      frameAt: vi.fn(async () => ({
+        assetId: 'dissolve-video',
+        sourceTimeUs: 0,
+        token: 1,
+        bitmap: { width: 4, height: 4, data: new Uint8ClampedArray(4 * 4 * 4).fill(90) },
+      })),
+      size: () => ({ width: 4, height: 4 }),
+      seekTiming: undefined,
+      close: vi.fn(),
+    });
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => ({ width: 4, height: 4, close: vi.fn() })),
+    );
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({
+        width: 4,
+        height: 4,
+        data: new Uint8ClampedArray(4 * 4 * 4).map((_, index) =>
+          index % 4 === 2 ? 255 : index % 4 === 3 ? 255 : 0,
+        ),
+      })),
+    } as never);
+    const left: VideoClip = {
+      id: 'dissolve-left',
+      kind: 'video',
+      assetId: 'dissolve-video',
+      sourceInUs: 0,
+      startUs: 0,
+      durationUs: 1_000_000,
+    };
+    const right: VideoClip = {
+      id: 'dissolve-right-still',
+      kind: 'video',
+      assetId: 'dissolve-still',
+      sourceInUs: 0,
+      startUs: 1_000_000,
+      durationUs: 1_000_000,
+    };
+    const baseTimeline = activeVideoTimeline(left);
+    const root = baseTimeline.compositions.root!;
+    const timeline = {
+      ...baseTimeline,
+      compositions: {
+        ...baseTimeline.compositions,
+        root: {
+          ...root,
+          durationUs: 2_000_000,
+          tracks: [{ ...root.tracks[0]!, clips: [left, right] }],
+        },
+      },
+    } as SpikeProject;
+    const imageAsset = {
+      id: right.assetId,
+      kind: 'image' as const,
+      displayName: 'Blue still',
+      descriptor: { mimeType: 'image/png', width: 4, height: 4 },
+    };
+    const visual = bindMediaClipToProject(
+      {
+        ...visualProject(),
+        assets: { 'dissolve-video': { id: 'dissolve-video', kind: 'video', displayName: 'Clip' } },
+        transitions: [
+          {
+            id: 'mp4-to-png',
+            trackId: 'track-0',
+            leftClipId: left.id,
+            rightClipId: right.id,
+            type: 'dissolve',
+            durationUs: 600_000,
+          },
+        ],
+      } as JoyProjectV1,
+      imageAsset,
+      right.id,
+    );
+    const capture = createIsolatedCompositionCapture({
+      visualProject: visual,
+      timelineProject: timeline,
+      loadProjectAssetBlob: async (assetId) =>
+        Object.assign(
+          new Blob([assetId], { type: assetId === right.assetId ? 'image/png' : 'video/mp4' }),
+          {
+            arrayBuffer: async () => new ArrayBuffer(0),
+          },
+        ),
+    });
+    try {
+      await capture.paintFrame(800_000, new AbortController().signal);
+      const [frameArg, bitmapArg] = renderer.render.mock.calls[0]!;
+      const frame = frameArg as { nodes: Array<{ id: string; kind: string }> };
+      const bitmaps = bitmapArg as Map<string, { data: Uint8ClampedArray }>;
+      expect([...bitmaps.keys()]).toContain(right.id);
+      expect(bitmaps.get(right.id)?.data.slice(0, 4)).toEqual(
+        new Uint8ClampedArray([0, 0, 255, 255]),
+      );
+      expect(frame.nodes.some(({ id, kind }) => id === right.id && kind === 'video-frame')).toBe(
+        false,
+      );
+      expect(
+        frame.nodes.some(({ id, kind }) => id === 'transition-mp4-to-png' && kind === 'transition'),
+      ).toBe(true);
+    } finally {
+      capture.release();
+    }
+  });
+
+  it('keeps fallback decoding for markerless stills and other clips sharing their asset', async () => {
+    stubImageDecode();
+    const renderer = fakeRenderer();
+    const asset = {
+      id: 'shared-still',
+      kind: 'image' as const,
+      displayName: 'Shared still',
+      descriptor: { mimeType: 'image/png', width: 4, height: 4 },
+    };
+    const boundClip: VideoClip = {
+      id: 'bound-still',
+      kind: 'video',
+      assetId: asset.id,
+      sourceInUs: 0,
+      startUs: 0,
+      durationUs: 1_000_000,
+    };
+    const markerlessClip: VideoClip = { ...boundClip, id: 'markerless-shared-still' };
+    const timeline = activeVideoTimeline(boundClip);
+    const root = timeline.compositions.root!;
+    const capture = createIsolatedCompositionCapture({
+      visualProject: bindMediaClipToProject(visualProject(), asset, boundClip.id),
+      timelineProject: {
+        ...timeline,
+        compositions: {
+          ...timeline.compositions,
+          root: {
+            ...root,
+            tracks: [
+              { ...root.tracks[0]!, clips: [boundClip] },
+              {
+                ...root.tracks[0]!,
+                id: 'markerless-track',
+                order: 1,
+                clips: [markerlessClip],
+              },
+            ],
+          },
+        },
+      },
+      loadProjectAssetBlob: async () =>
+        Object.assign(new Blob(['still'], { type: 'image/png' }), {
+          arrayBuffer: async () => new ArrayBuffer(0),
+        }),
+    });
+    try {
+      await capture.paintFrame(0, new AbortController().signal);
+      const frame = renderer.render.mock.calls[0]?.[0] as {
+        nodes: Array<{ id: string; kind: string }>;
+      };
+      expect(frame.nodes.filter(({ kind }) => kind === 'video-frame').map(({ id }) => id)).toEqual([
+        markerlessClip.id,
+        mediaControllerIdFor(boundClip.id),
+      ]);
+      expect(
+        frame.nodes.filter(({ id }) => id === mediaControllerIdFor(boundClip.id)),
+      ).toHaveLength(1);
     } finally {
       capture.release();
     }

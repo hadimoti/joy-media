@@ -161,6 +161,8 @@ interface TimelineInsertAssetOperation {
   readonly startUs: number;
   readonly durationUs: number;
   readonly clipId: string;
+  /** New prepares opt into Desktop-compatible clip controller projection. Missing means legacy replay. */
+  readonly controllerIntentVersion?: 1;
 }
 
 interface AddTrackOperation {
@@ -1017,7 +1019,12 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
           : 'Video requires a visual timeline track.',
       2,
     );
-  assertTimelineTrackEditable(head, operation.compositionId, operation.targetTrackId);
+  assertPreparedMediaTrackEditable(
+    head,
+    operation.compositionId,
+    operation.targetTrackId,
+    operation.controllerIntentVersion === 1,
+  );
   if (
     operation.startUs + operation.durationUs > composition.durationUs ||
     (asset.descriptor?.durationUs !== undefined &&
@@ -1050,7 +1057,7 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
   return {
     ...head.bundle,
     timeline,
-    visual: addMediaPlacement(head.bundle.visual, operation, asset.kind, targetTrack),
+    visual: addMediaPlacement(head.bundle.visual, operation, asset.kind, targetTrack, asset),
   };
 }
 
@@ -2699,6 +2706,31 @@ function assertTimelineTrackEditable(
     );
 }
 
+function assertPreparedMediaTrackEditable(
+  head: ProjectHead,
+  compositionId: string,
+  trackId: string,
+  controllerIntent: boolean,
+): void {
+  assertTimelineTrackEditable(head, compositionId, trackId);
+  if (!controllerIntent) return;
+  const visual = head.bundle.visual;
+  const visualTracks =
+    visual.compositions[compositionId]?.tracks.filter((track) => track.id === trackId) ?? [];
+  const deckRows = (visual.timelineTrackDeck?.rows ?? []).filter(
+    (row) => row.compositionId === compositionId && row.trackId === trackId,
+  );
+  if (
+    visualTracks.some((track) => track.locked === true) ||
+    deckRows.some((row) => row.locked === true)
+  )
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${trackId}" before placing media.`,
+      2,
+    );
+}
+
 function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOperation) {
   const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
   const visualComposition = head.bundle.visual.compositions[operation.compositionId];
@@ -3761,6 +3793,7 @@ function addMediaPlacement(
   operation: TimelineInsertAssetOperation,
   mediaKind: 'audio' | 'image' | 'video',
   targetTrack: Track,
+  asset: ProjectHead['bundle']['visual']['assets'][string],
 ) {
   const family = mediaKind === 'audio' ? 'audio' : 'visual';
   const trackKind = mediaKind === 'audio' ? 'audio' : 'video';
@@ -3844,7 +3877,7 @@ function addMediaPlacement(
     solo: false,
     inputs: [],
   };
-  return {
+  const updated = {
     ...visual,
     compositions: {
       ...visual.compositions,
@@ -3884,6 +3917,71 @@ function addMediaPlacement(
           withinTrackOrder,
         },
       ],
+    },
+  };
+  if (operation.controllerIntentVersion !== 1 || mediaKind === 'audio') return updated;
+
+  const objectId = `media-controller-${operation.clipId}`;
+  const currentObjects = visual.visualObjects;
+  const rawBindings = visual.pluginData['joy.clipObjects'];
+  const currentBindings = rawBindings === undefined ? {} : projectMetadataRecord(rawBindings);
+  if (currentBindings === undefined)
+    throw new CommandFailure(
+      'EDIT_CONTROLLER_BINDING_MALFORMED',
+      'The saved clip controller bindings are opaque and cannot be safely extended.',
+      2,
+    );
+  if (
+    Object.hasOwn(currentObjects, objectId) ||
+    Object.hasOwn(currentBindings, operation.clipId) ||
+    Object.entries(currentBindings).some(
+      ([clipId, boundObjectId]) => clipId !== operation.clipId && boundObjectId === objectId,
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_CONTROLLER_COLLISION',
+      'The deterministic media controller ID is already owned by project content.',
+      2,
+    );
+  const visualComposition = visual.compositions[operation.compositionId];
+  const sourceWidth = asset?.descriptor?.width;
+  const sourceHeight = asset?.descriptor?.height;
+  const canFit =
+    visualComposition === undefined ||
+    sourceWidth === undefined ||
+    sourceHeight === undefined ||
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    sourceWidth <= 0 ||
+    sourceHeight <= 0
+      ? false
+      : true;
+  const fitted = canFit
+    ? Math.min(visualComposition!.width / sourceWidth!, visualComposition!.height / sourceHeight!)
+    : undefined;
+  const transform = {
+    x: fitted === undefined ? 0 : (visualComposition!.width - sourceWidth! * fitted) / 2,
+    y: fitted === undefined ? 0 : (visualComposition!.height - sourceHeight! * fitted) / 2,
+    scaleX: fitted ?? 1,
+    scaleY: fitted ?? 1,
+    rotationDeg: 0,
+    opacity: 1,
+    crop: { left: 0, top: 0, right: 0, bottom: 0 },
+  };
+  return {
+    ...updated,
+    visualObjects: {
+      ...updated.visualObjects,
+      [objectId]: {
+        id: objectId,
+        kind: mediaKind === 'image' ? ('image' as const) : ('null' as const),
+        assetId: operation.assetId,
+        transform,
+      },
+    },
+    pluginData: {
+      ...updated.pluginData,
+      ['joy.clipObjects']: { ...currentBindings, [operation.clipId]: objectId },
     },
   };
 }
@@ -4531,6 +4629,9 @@ function parseOperation(
         startUs,
         durationUs,
         clipId: `${requestKey}-asset-0`,
+        ...((targetTrack.family ?? 'visual') === 'visual'
+          ? { controllerIntentVersion: 1 as const }
+          : {}),
       };
     throw usageFailure(
       'Usage: joy-media edit prepare timeline.insertExistingAsset --asset <asset-id> --track <track-id> --start <seconds> --duration <seconds> --project <catalog-id>.',
@@ -4991,14 +5092,17 @@ function operationFromPlan(
     };
 
   if (
-    Object.keys(value).length === 7 &&
+    (Object.keys(value).length === 7 || Object.keys(value).length === 8) &&
     value.kind === 'timeline.insertExistingAsset' &&
     isSafeIdentifier(value.compositionId) &&
     isSafeIdentifier(value.targetTrackId) &&
     isSafeIdentifier(value.assetId) &&
     isNonNegativeInteger(value.startUs) &&
     isPositiveInteger(value.durationUs) &&
-    value.clipId === `${requestKey}-asset-0`
+    value.clipId === `${requestKey}-asset-0` &&
+    (Object.keys(value).length === 7
+      ? value.controllerIntentVersion === undefined
+      : value.controllerIntentVersion === 1)
   )
     return {
       kind: value.kind,
@@ -5008,6 +5112,7 @@ function operationFromPlan(
       startUs: value.startUs,
       durationUs: value.durationUs,
       clipId: value.clipId,
+      ...(value.controllerIntentVersion === 1 ? { controllerIntentVersion: 1 as const } : {}),
     };
 
   if (

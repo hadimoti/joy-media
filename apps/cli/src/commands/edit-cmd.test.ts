@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
@@ -6880,7 +6881,38 @@ describe('native edit command', () => {
   });
 
   it('places a scoped MP4 video on its visual track with exact replay and Undo', async () => {
+    const head = store.readHead(projectId)!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-placement-video-dimensions',
+      expectedRevision: head.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-placement-video-dimensions',
+      bundle: {
+        ...head.bundle,
+        visual: {
+          ...head.bundle.visual,
+          pluginData: {
+            ...head.bundle.visual.pluginData,
+            'joy.clipObjects': { 'opaque-legacy-clip': { retained: true } },
+          },
+          assets: {
+            ...head.bundle.visual.assets,
+            'movie-source': {
+              ...head.bundle.visual.assets['movie-source']!,
+              descriptor: {
+                mimeType: 'video/mp4',
+                durationUs: 10_000_000,
+                width: 1920,
+                height: 1080,
+              },
+            },
+          },
+        },
+      },
+    });
     const before = store.readHead(projectId)!;
+    expect(seeded.resultingRevision).toBe(before.revision);
     const prepare = ['prepare', 'timeline.insertExistingAsset', '--asset', 'movie-source'];
     expect(
       await invoke([...prepare, '--track', 'audio-track', '--start', '0', '--duration', '1']),
@@ -6898,6 +6930,7 @@ describe('native edit command', () => {
       '0.8',
     ]);
     expect(reviewed.code).toBe(0);
+    expect(reviewed.value.operation).toMatchObject({ controllerIntentVersion: 1 });
     expect(store.readHead(projectId)).toEqual(before);
     writeFileSync(planFile, JSON.stringify(reviewed.value));
     const applied = await invoke(['apply', planFile, '--apply']);
@@ -6905,6 +6938,21 @@ describe('native edit command', () => {
     expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
     const clipId = reviewed.value.operation.clipId;
     const placed = store.readHead(projectId)!;
+    expect(placed.bundle.visual.visualObjects[`media-controller-${clipId}`]).toMatchObject({
+      id: `media-controller-${clipId}`,
+      kind: 'null',
+      assetId: 'movie-source',
+      transform: expect.objectContaining({ scaleX: 0.5625, scaleY: 0.5625, x: 0, y: 656.25 }),
+    });
+    expect(placed.bundle.visual.pluginData['joy.clipObjects']).toMatchObject({
+      'opaque-legacy-clip': { retained: true },
+      [clipId]: `media-controller-${clipId}`,
+    });
+    expect(
+      Object.values(
+        placed.bundle.visual.pluginData['joy.clipObjects'] as Record<string, string>,
+      ).filter((boundId) => boundId === `media-controller-${clipId}`),
+    ).toHaveLength(1);
     expect(placed.bundle.visual.universalTimeline?.items).toContainEqual(
       expect.objectContaining({
         id: clipId,
@@ -6922,6 +6970,264 @@ describe('native edit command', () => {
       ]),
     );
     expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
+  it('projects still placements to an image controller while retaining other visual objects', async () => {
+    const head = store.readHead(projectId)!;
+    const visual = head.bundle.visual;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-placement-still',
+      expectedRevision: head.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-placement-still',
+      bundle: {
+        ...head.bundle,
+        visual: {
+          ...visual,
+          pluginData: {
+            ...visual.pluginData,
+            'joy.clipObjects': { 'opaque-legacy-clip': { retained: true } },
+          },
+          assets: {
+            ...visual.assets,
+            'still-source': {
+              id: 'still-source',
+              kind: 'image',
+              displayName: 'Still source',
+              descriptor: { mimeType: 'image/png', width: 400, height: 200 },
+            },
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const reviewed = await invoke([
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'still-source',
+      '--track',
+      'movie-track',
+      '--start',
+      '0',
+      '--duration',
+      '1',
+    ]);
+    expect(reviewed.code).toBe(0);
+    expect(reviewed.value.operation).toMatchObject({ controllerIntentVersion: 1 });
+    writeFileSync(planFile, JSON.stringify(reviewed.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const placed = store.readHead(projectId)!;
+    const clipId = reviewed.value.operation.clipId;
+    expect(placed.bundle.visual.visualObjects[`media-controller-${clipId}`]).toMatchObject({
+      kind: 'image',
+      assetId: 'still-source',
+      transform: expect.objectContaining({ scaleX: 2.7, scaleY: 2.7, x: 0, y: 690 }),
+    });
+    expect(placed.bundle.visual.pluginData['joy.clipObjects']).toMatchObject({
+      'opaque-legacy-clip': { retained: true },
+      [clipId]: `media-controller-${clipId}`,
+    });
+    expect(placed.bundle.visual.visualObjects.title).toEqual(
+      before.bundle.visual.visualObjects.title,
+    );
+    expect(placed.bundle.visual.visualObjects[`media-controller-${clipId}`]).toBeDefined();
+    expect(
+      Object.keys(placed.bundle.visual.visualObjects).filter(
+        (id) => id === `media-controller-${clipId}`,
+      ),
+    ).toHaveLength(1);
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects).toEqual(
+      placed.bundle.visual.visualObjects,
+    );
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+    expect(seeded.resultingRevision).toBe(before.revision);
+
+    const legacyPreview = await invoke([
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'still-source',
+      '--track',
+      'movie-track',
+      '--start',
+      '0',
+      '--duration',
+      '1',
+    ]);
+    const { controllerIntentVersion: _controllerVersion, ...legacyOperation } =
+      legacyPreview.value.operation;
+    const legacyIntent = {
+      version: legacyPreview.value.version,
+      kind: legacyPreview.value.kind,
+      projectId: legacyPreview.value.projectId,
+      baseRevision: legacyPreview.value.baseRevision,
+      requestKey: legacyPreview.value.requestKey,
+      operation: legacyOperation,
+      policyDigest: legacyPreview.value.policyDigest,
+    };
+    writeFileSync(
+      planFile,
+      JSON.stringify({
+        ...legacyIntent,
+        operationDigest: createHash('sha256').update(JSON.stringify(legacyIntent)).digest('hex'),
+      }),
+    );
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects).toEqual(
+      before.bundle.visual.visualObjects,
+    );
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
+  it('refuses prepared visual media placement when any persisted track projection is locked', async () => {
+    const projections = [
+      {
+        name: 'timeline',
+        edit: (bundle: ProjectDocumentBundle): ProjectDocumentBundle => ({
+          ...bundle,
+          timeline: {
+            ...bundle.timeline,
+            compositions: {
+              ...bundle.timeline.compositions,
+              root: {
+                ...bundle.timeline.compositions.root!,
+                tracks: bundle.timeline.compositions.root!.tracks.map((track) =>
+                  track.id === 'movie-track' ? { ...track, locked: true } : track,
+                ),
+              },
+            },
+          },
+        }),
+      },
+      {
+        name: 'visual',
+        edit: (bundle: ProjectDocumentBundle): ProjectDocumentBundle => ({
+          ...bundle,
+          visual: {
+            ...bundle.visual,
+            compositions: {
+              ...bundle.visual.compositions,
+              root: {
+                ...bundle.visual.compositions.root!,
+                tracks: bundle.visual.compositions.root!.tracks.map((track) =>
+                  track.id === 'movie-track' ? { ...track, locked: true } : track,
+                ),
+              },
+            },
+          },
+        }),
+      },
+      {
+        name: 'deck',
+        edit: (bundle: ProjectDocumentBundle): ProjectDocumentBundle => ({
+          ...bundle,
+          visual: {
+            ...bundle.visual,
+            timelineTrackDeck: {
+              schemaVersion: 1,
+              rows: [
+                ...(bundle.visual.timelineTrackDeck?.rows ?? []).filter(
+                  (row) => row.trackId !== 'movie-track',
+                ),
+                {
+                  compositionId: 'root',
+                  trackId: 'movie-track',
+                  family: 'visual',
+                  name: 'Locked movie row',
+                  order: 0,
+                  enabled: true,
+                  locked: true,
+                },
+              ],
+            },
+          },
+        }),
+      },
+    ];
+    for (const projection of projections) {
+      const head = store.readHead(projectId)!;
+      store.commit({
+        projectId,
+        requestKey: `reset-lock-${projection.name}`,
+        expectedRevision: head.revision,
+        policyDigest: 'fixture',
+        operationDigest: `reset-lock-${projection.name}`,
+        bundle: studioBundle(),
+      });
+      const unlockedHead = store.readHead(projectId)!;
+      const seed = store.commit({
+        projectId,
+        requestKey: `lock-${projection.name}`,
+        expectedRevision: unlockedHead.revision,
+        policyDigest: 'fixture',
+        operationDigest: `lock-${projection.name}`,
+        bundle: projection.edit(unlockedHead.bundle),
+      });
+      const before = store.readHead(projectId)!;
+      const result = await invoke([
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        'movie-source',
+        '--track',
+        'movie-track',
+        '--start',
+        '0',
+        '--duration',
+        '1',
+      ]);
+      expect(result, projection.name).toMatchObject({
+        code: 2,
+        value: { code: 'EDIT_TRACK_LOCKED' },
+      });
+      expect(store.readHead(projectId)?.revision).toBe(seed.resultingRevision);
+      expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+    }
+  });
+
+  it('refuses a marked visual placement when raw clip bindings are opaque', async () => {
+    const head = store.readHead(projectId)!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-opaque-clip-bindings',
+      expectedRevision: head.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-opaque-clip-bindings',
+      bundle: {
+        ...head.bundle,
+        visual: {
+          ...head.bundle.visual,
+          pluginData: {
+            ...head.bundle.visual.pluginData,
+            'joy.clipObjects': ['preserve-opaque-legacy-value'],
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'movie-source',
+      '--track',
+      'movie-track',
+      '--start',
+      '0',
+      '--duration',
+      '1',
+    ]);
+    expect(prepared).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_CONTROLLER_BINDING_MALFORMED' },
+    });
+    expect(store.readHead(projectId)?.revision).toBe(seeded.resultingRevision);
     expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
   });
 });

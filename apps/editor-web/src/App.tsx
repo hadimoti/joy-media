@@ -52,6 +52,7 @@ import { buildDuplicateSelectionTransaction } from './timeline-clip-interaction.
 import { inspectorClipTitle } from './inspector-title.js';
 import { readPlayheadMemory, writePlayheadMemory } from './playhead-memory.js';
 import { hiddenClipIds } from './timeline-hidden-clips.js';
+import { hasClipOwnedStillController } from './media-observation/clip-owned-still-controller.js';
 import type { TimelineTrackView, TimelineViewport } from '@joy-media/timeline-engine';
 import { validateH264ExportDimensions } from '@joy-media/job-protocol';
 import type {
@@ -6241,12 +6242,16 @@ function EditorWorkspace({
                 timelineElementKindForClip(candidate, exportElementKinds) === 'video' ? 0 : 1,
             );
             const bitmaps = new Map<string, ImageDataLike>();
-            const captureExportClip = async (target: VideoClip): Promise<VideoFrameNode> => {
+            const captureExportClip = async (
+              target: VideoClip,
+            ): Promise<VideoFrameNode | undefined> => {
               const media = mediaForClip.get(target.id);
               if (media === undefined)
                 throw new Error(`Export media for ${target.id} was not prepared`);
               if (media.stillFrame !== undefined) {
                 bitmaps.set(target.id, media.stillFrame);
+                if (hasClipOwnedStillController(exportVisualProject, exportTimelineProject, target))
+                  return undefined;
                 return videoFrameNodeFromDecoded(
                   videoClipSpecAt(
                     exportVisualProject,
@@ -6268,6 +6273,8 @@ function EditorWorkspace({
                 const sourceTimeUs = sourceTimeForTransitionSample(target, timeUs, transition);
                 const frame = media.animatedFrameSource.frameAt(sourceTimeUs - target.sourceInUs);
                 bitmaps.set(target.id, frame.bitmap);
+                if (hasClipOwnedStillController(exportVisualProject, exportTimelineProject, target))
+                  return undefined;
                 return videoFrameNodeFromDecoded(
                   videoClipSpecAt(
                     exportVisualProject,
@@ -6325,7 +6332,8 @@ function EditorWorkspace({
             const nodes: VideoFrameNode[] = [];
             for (const clip of activeClips) {
               abortController.signal.throwIfAborted();
-              nodes.push(await captureExportClip(clip));
+              const node = await captureExportClip(clip);
+              if (node !== undefined) nodes.push(node);
             }
             if (transition !== undefined) {
               for (const clipId of [transition.leftClipId, transition.rightClipId]) {
@@ -6334,8 +6342,10 @@ function EditorWorkspace({
                 if (
                   partner !== undefined &&
                   hasRenderableExportMedia(mediaForClip.get(partner.id) ?? {})
-                )
-                  nodes.push(await captureExportClip(partner));
+                ) {
+                  const node = await captureExportClip(partner);
+                  if (node !== undefined) nodes.push(node);
+                }
               }
             }
             const scenes =

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -594,6 +595,175 @@ describe('versioned machine interface at the normal process entry point', () => 
       kind: 'clip-effect-list',
       effects: stack.map((effect) => ({ id: effect.id, effectId: effect.effectId })),
     });
+  });
+
+  it('returns malformed controller bindings through the real machine route without writing', async () => {
+    const sqlitePath = sandbox.path('controller-malformed.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    let revision: string;
+    try {
+      const head = store.readHead(projectId)!;
+      revision = head.revision;
+      store.commit({
+        projectId,
+        requestKey: 'seed-malformed-controller-bindings',
+        expectedRevision: head.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'malformed-controller-bindings',
+        bundle: {
+          ...head.bundle,
+          visual: {
+            ...head.bundle.visual,
+            assets: {
+              ...head.bundle.visual.assets,
+              'controller-source': {
+                id: 'controller-source',
+                kind: 'image',
+                displayName: 'Controller source',
+                descriptor: { mimeType: 'image/png', width: 4, height: 4 },
+              },
+            },
+            pluginData: {
+              ...head.bundle.visual.pluginData,
+              'joy.clipObjects': ['preserved-opaque-value'],
+            },
+          },
+        },
+      });
+      revision = store.readHead(projectId)!.revision;
+    } finally {
+      store.close();
+    }
+    const result = await sandbox.run([
+      'edit',
+      'prepare',
+      'timeline.insertExistingAsset',
+      '--asset',
+      'controller-source',
+      '--track',
+      'track-0',
+      '--start',
+      '0',
+      '--duration',
+      '1',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'controller.malformed',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit prepare',
+      ok: false,
+      error: { code: 'EDIT_CONTROLLER_BINDING_MALFORMED' },
+      exitCode: 2,
+    });
+    const after = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(after.readHead(projectId)?.revision).toBe(revision);
+    } finally {
+      after.close();
+    }
+  });
+
+  it('returns a controller ID collision through the real machine route without writing', async () => {
+    const sqlitePath = sandbox.path('controller-collision.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    let plan: Record<string, unknown>;
+    let seededRevision: string;
+    try {
+      const head = store.readHead(projectId)!;
+      const requestKey = '8f403f85-c5a5-4b91-8d5e-7f8c071bd300';
+      const operation = {
+        kind: 'timeline.insertExistingAsset',
+        compositionId: head.bundle.timeline.rootCompositionId,
+        targetTrackId:
+          head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]!.tracks[0]!.id,
+        assetId: 'collision-image',
+        startUs: 0,
+        durationUs: 1_000_000,
+        clipId: `${requestKey}-asset-0`,
+        controllerIntentVersion: 1,
+      };
+      const seeded = store.commit({
+        projectId,
+        requestKey: 'seed-controller-id-collision',
+        expectedRevision: head.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'controller-id-collision',
+        bundle: {
+          ...head.bundle,
+          visual: {
+            ...head.bundle.visual,
+            assets: {
+              ...head.bundle.visual.assets,
+              'collision-image': {
+                id: 'collision-image',
+                kind: 'image',
+                displayName: 'Collision source',
+                descriptor: { mimeType: 'image/png', width: 4, height: 4 },
+              },
+            },
+            pluginData: {
+              ...head.bundle.visual.pluginData,
+              'joy.clipObjects': { [`${requestKey}-asset-0`]: 'existing-project-object' },
+            },
+          },
+        },
+      });
+      seededRevision = seeded.resultingRevision;
+      const intent = {
+        version: 1,
+        kind: 'prepared-edit',
+        projectId,
+        baseRevision: seededRevision,
+        requestKey,
+        operation,
+        policyDigest: 'joy-media-cli-deterministic-edit-v1',
+      };
+      plan = {
+        ...intent,
+        operationDigest: createHash('sha256').update(JSON.stringify(intent)).digest('hex'),
+      };
+    } finally {
+      store.close();
+    }
+    const result = await sandbox.run(
+      [
+        'edit',
+        'apply',
+        '--input=-',
+        '--apply',
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--format=json',
+        '--request-id',
+        'controller.collision',
+      ],
+      { input: JSON.stringify(plan) },
+    );
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit apply',
+      ok: false,
+      error: { code: 'EDIT_CONTROLLER_COLLISION' },
+      exitCode: 2,
+    });
+    const after = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(after.readHead(projectId)?.revision).toBe(seededRevision);
+    } finally {
+      after.close();
+    }
   });
 
   it('reports a missing dissolve junction through the real machine process route', async () => {

@@ -48,6 +48,7 @@ import {
   transitionClipTimes,
 } from '../preview-frame-helpers.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
+import { hasClipOwnedStillController } from './clip-owned-still-controller.js';
 import { waitForContentFonts } from '../font-readiness.js';
 import { effectInstancesForTimelineClip } from '../adjustment-render.js';
 import { readClipObjectIdsMap, resolveObjectIdForSelection } from '../sticker-bindings.js';
@@ -436,54 +437,56 @@ export function createIsolatedCompositionCapture(
       if (resource.still !== undefined) {
         const bitmap = copyPixels(resource.still);
         bitmaps.set(nodeId, bitmap);
-        nodes.push(
-          videoFrameNodeFromDecoded(
-            {
-              ...videoClipSpecAt(
-                visualProject,
-                timelineProject,
-                clip,
-                timeUs,
-                frame.viewport.height,
-              ),
-              id: nodeId,
-            },
-            {
-              assetId: maskSources[clip.id] ?? clip.assetId,
-              bitmap,
-              sourceTimeUs: clip.sourceInUs,
-              token: `still:${clip.assetId}`,
-            },
-            { width: bitmap.width, height: bitmap.height },
-          ),
-        );
+        if (!hasClipOwnedStillController(visualProject, timelineProject, clip))
+          nodes.push(
+            videoFrameNodeFromDecoded(
+              {
+                ...videoClipSpecAt(
+                  visualProject,
+                  timelineProject,
+                  clip,
+                  timeUs,
+                  frame.viewport.height,
+                ),
+                id: nodeId,
+              },
+              {
+                assetId: maskSources[clip.id] ?? clip.assetId,
+                bitmap,
+                sourceTimeUs: clip.sourceInUs,
+                token: `still:${clip.assetId}`,
+              },
+              { width: bitmap.width, height: bitmap.height },
+            ),
+          );
         continue;
       }
       if (resource.animated !== undefined) {
         const image = resource.animated.frameAt(sourceUs - clip.sourceInUs);
         const bitmap = copyPixels(image.bitmap);
         bitmaps.set(nodeId, bitmap);
-        nodes.push(
-          videoFrameNodeFromDecoded(
-            {
-              ...videoClipSpecAt(
-                visualProject,
-                timelineProject,
-                clip,
-                timeUs,
-                frame.viewport.height,
-              ),
-              id: nodeId,
-            },
-            {
-              assetId: maskSources[clip.id] ?? clip.assetId,
-              bitmap,
-              sourceTimeUs: sourceUs,
-              token: `animated:${clip.assetId}:${image.startUs}`,
-            },
-            { width: bitmap.width, height: bitmap.height },
-          ),
-        );
+        if (!hasClipOwnedStillController(visualProject, timelineProject, clip))
+          nodes.push(
+            videoFrameNodeFromDecoded(
+              {
+                ...videoClipSpecAt(
+                  visualProject,
+                  timelineProject,
+                  clip,
+                  timeUs,
+                  frame.viewport.height,
+                ),
+                id: nodeId,
+              },
+              {
+                assetId: maskSources[clip.id] ?? clip.assetId,
+                bitmap,
+                sourceTimeUs: sourceUs,
+                token: `animated:${clip.assetId}:${image.startUs}`,
+              },
+              { width: bitmap.width, height: bitmap.height },
+            ),
+          );
         continue;
       }
       const decoded =
