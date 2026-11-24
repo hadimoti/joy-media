@@ -1953,6 +1953,13 @@ function recoverOptionalDocument<P, T>(
 } {
   try {
     const recovered = persistence.recover(persistenceProjectId(initial));
+    const expectedProjectId = persistenceProjectId(initial);
+    const recoveredProjectId = persistenceProjectId(recovered.project);
+    if (recoveredProjectId !== expectedProjectId)
+      throw new PersistenceError(
+        'PERSISTENCE_PROJECT_SCOPE_MISMATCH',
+        `${label} log belongs to project "${recoveredProjectId}" instead of "${expectedProjectId}"`,
+      );
     const state = recovered.recoveredWithWarnings ? 'corrupt' : 'loaded';
     return {
       project: recovered.project,
@@ -1972,7 +1979,8 @@ function recoverOptionalDocument<P, T>(
       allowCorruptFallback &&
       (error.code === 'PERSISTENCE_SNAPSHOT_CORRUPT' ||
         error.code === 'PERSISTENCE_DATABASE_CORRUPT' ||
-        error.code === 'PERSISTENCE_READ_FAILED')
+        error.code === 'PERSISTENCE_READ_FAILED' ||
+        error.code === 'PERSISTENCE_PROJECT_SCOPE_MISMATCH')
     ) {
       const unreadable = error.code === 'PERSISTENCE_READ_FAILED';
       return {

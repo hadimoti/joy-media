@@ -9,7 +9,7 @@ import {
 import { createBlankProjectDocuments } from './project-factory.js';
 import { getCatalogProject, upsertCatalogProject } from './project-catalog.js';
 import { createProjectPackage, importProjectPackage } from './project-package.js';
-import { readProjectBundle } from './project-lifecycle.js';
+import { duplicateLocalProject, readProjectBundle } from './project-lifecycle.js';
 
 function storage() {
   const values = new Map<string, string>();
@@ -36,6 +36,16 @@ function storage() {
       denyGetKey = key;
     },
   };
+}
+
+function snapshotChecksum(value: unknown): string {
+  const text = JSON.stringify(value);
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 it('preserves explicitly supplied graph and artifacts through disabled import, reopen, and autosave', async () => {
@@ -351,6 +361,82 @@ it('classifies malformed optional log entries without throwing or rewriting them
     expect(opened.recoveryWarnings.join('\n')).toMatch(/invalid record/i);
     expect(source.entries().find(([key]) => key === WORKFLOW_GRAPH_LOG_KEY)?.[1]).toBe(original);
   }
+});
+
+it('classifies coherent-checksum null graph snapshots without throwing or rewriting them', () => {
+  const at = '2026-11-24T00:00:00.000Z';
+  const id = 'null-payload';
+  for (const payload of [null, { id, graph: null }]) {
+    const source = storage();
+    source.setItem(DUAL_LENS_FLAG_KEY, 'off');
+    source.setItem(
+      WORKFLOW_GRAPH_LOG_KEY,
+      JSON.stringify({
+        projects: {
+          [id]: {
+            snapshots: [
+              { payload, checksum: snapshotChecksum(payload), revision: 0, schemaVersion: 1 },
+            ],
+            transactions: [],
+          },
+        },
+      }),
+    );
+    const original = source.entries().find(([key]) => key === WORKFLOW_GRAPH_LOG_KEY)?.[1];
+    const seed = createBlankProjectDocuments(id, 'Null payload', at);
+    const opened = new EditorSession(source, seed.timeline, seed.visual);
+    expect(opened.graphDocumentState).toBe('corrupt');
+    expect(opened.recoveryWarnings.join('\n')).toMatch(/no valid snapshot/i);
+    expect(source.entries().find(([key]) => key === WORKFLOW_GRAPH_LOG_KEY)?.[1]).toBe(original);
+    const entry = {
+      id,
+      title: 'Null payload',
+      createdAt: at,
+      updatedAt: at,
+      timelineProjectId: id,
+      visualProjectId: id,
+    };
+    upsertCatalogProject(source, entry);
+    expect(() =>
+      duplicateLocalProject(source, entry, 'Should not copy', { createId: () => 'copy' }),
+    ).toThrow(/workflow graph log is corrupt/i);
+    expect(getCatalogProject(source, 'copy')).toBeUndefined();
+  }
+});
+
+it('does not recover an optional document whose payload belongs to another project', () => {
+  const at = '2026-11-24T00:00:00.000Z';
+  const source = storage();
+  source.setItem(DUAL_LENS_FLAG_KEY, 'off');
+  const expectedId = 'expected-project';
+  const foreignPayload = {
+    id: 'foreign-project',
+    graph: { schemaVersion: 1, nodes: [], edges: [] },
+  };
+  source.setItem(
+    WORKFLOW_GRAPH_LOG_KEY,
+    JSON.stringify({
+      projects: {
+        [expectedId]: {
+          snapshots: [
+            {
+              payload: foreignPayload,
+              checksum: snapshotChecksum(foreignPayload),
+              revision: 0,
+              schemaVersion: 1,
+            },
+          ],
+          transactions: [],
+        },
+      },
+    }),
+  );
+  const original = source.entries().find(([key]) => key === WORKFLOW_GRAPH_LOG_KEY)?.[1];
+  const seed = createBlankProjectDocuments(expectedId, 'Expected project', at);
+  const opened = new EditorSession(source, seed.timeline, seed.visual);
+  expect(opened.graphDocumentState).toBe('corrupt');
+  expect(opened.workflowGraph.nodes).toEqual([]);
+  expect(source.entries().find(([key]) => key === WORKFLOW_GRAPH_LOG_KEY)?.[1]).toBe(original);
 });
 
 it('does not overwrite a malformed optional domain database during explicit bundle import', async () => {

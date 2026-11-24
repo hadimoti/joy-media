@@ -246,11 +246,11 @@ export class LocalProjectPersistence<P, T> {
         warnings.push(`ignored snapshot revision ${candidate.revision}: checksum failed`);
         return false;
       }
-      if (candidate.schemaVersion !== this.adapter.schemaVersion(candidate.payload)) {
-        warnings.push(`ignored snapshot revision ${candidate.revision}: schema version mismatch`);
-        return false;
-      }
       try {
+        if (candidate.schemaVersion !== this.adapter.schemaVersion(candidate.payload)) {
+          warnings.push(`ignored snapshot revision ${candidate.revision}: schema version mismatch`);
+          return false;
+        }
         this.assertValid(candidate.payload);
         return true;
       } catch (error) {
