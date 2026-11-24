@@ -913,13 +913,26 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
   const universal = normalizeUniversalTimeline(visual).document;
   const bindings = universal.items.filter((item) => item.id === operation.clipId);
   const binding = bindings[0];
+  const controllerId = `media-controller-${operation.clipId}`;
+  const controller = visual.visualObjects[controllerId];
+  // Desktop saved stills as video timeline elements with a separate image controller.
+  const legacyDesktopStill =
+    asset.kind === 'image' &&
+    binding?.elementKind === 'video' &&
+    projectMetadataRecord(visual.pluginData['joy.clipMediaKinds'])?.[operation.clipId] ===
+      'image' &&
+    projectMetadataRecord(visual.pluginData['joy.clipObjects'])?.[operation.clipId] ===
+      controllerId &&
+    controller?.id === controllerId &&
+    controller.kind === 'image' &&
+    controller.assetId === asset.id;
   if (
     bindings.length !== 1 ||
     binding?.compositionId !== match.compositionId ||
     binding.trackId !== operation.trackId ||
     binding.startUs !== match.clip.startUs ||
     binding.durationUs !== match.clip.durationUs ||
-    binding.elementKind !== asset.kind ||
+    (binding.elementKind !== asset.kind && !legacyDesktopStill) ||
     binding.source.kind !== 'asset' ||
     binding.source.id !== match.clip.assetId ||
     binding.sourceInUs !== match.clip.sourceInUs

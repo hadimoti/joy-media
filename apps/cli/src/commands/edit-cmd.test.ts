@@ -456,6 +456,93 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.bundle).toEqual(placed.bundle);
   });
 
+  it('grades a legacy Desktop still only when its controller confirms the stored asset kind', async () => {
+    const targetProject = 'desktop-grade-still';
+    const { before, target, trackId } = seedDesktopAudioMixProject(targetProject);
+    const visual = before.bundle.visual;
+    const item = visual.universalTimeline?.items.find((candidate) => candidate.id === target);
+    expect(item?.elementKind).toBe('video');
+    const assetId = item!.source.id;
+    const controllerId = `media-controller-${target}`;
+    const fixture = {
+      ...visual,
+      assets: {
+        ...visual.assets,
+        [assetId]: {
+          id: assetId,
+          kind: 'image' as const,
+          displayName: 'Desktop still',
+          descriptor: { mimeType: 'image/png', width: 64, height: 64 },
+        },
+      },
+      pluginData: {
+        ...visual.pluginData,
+        'joy.clipMediaKinds': { [target]: 'image' },
+        'joy.clipObjects': { [target]: controllerId },
+      },
+    };
+    function saveFixture(requestKey: string, expectedRevision: string, imageAssetId: string) {
+      return store.commit({
+        projectId: targetProject,
+        requestKey,
+        expectedRevision,
+        policyDigest: 'fixture',
+        operationDigest: requestKey,
+        bundle: {
+          ...before.bundle,
+          visual: {
+            ...fixture,
+            visualObjects: {
+              ...fixture.visualObjects,
+              [controllerId]: {
+                id: controllerId,
+                kind: 'image',
+                assetId: imageAssetId,
+                transform: {
+                  x: 0,
+                  y: 0,
+                  scaleX: 1,
+                  scaleY: 1,
+                  rotationDeg: 0,
+                  opacity: 1,
+                  crop: { left: 0, top: 0, right: 0, bottom: 0 },
+                },
+              },
+            },
+          },
+        },
+      });
+    }
+    const gradeArgs = [
+      'prepare',
+      'color.setClipGrade',
+      '--clip',
+      target,
+      '--track',
+      trackId,
+      '--saturation',
+      '0',
+    ];
+    const mismatch = saveFixture('mismatched-controller', before.revision, 'another-asset');
+    expect(await invoke(gradeArgs, targetProject)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_COLOR_GRADE_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(targetProject)?.revision).toBe(mismatch.resultingRevision);
+    saveFixture('matching-controller', mismatch.resultingRevision, assetId);
+    const original = store.readHead(targetProject)!;
+    const grade = await invoke(gradeArgs, targetProject);
+    expect(grade.code).toBe(0);
+    expect(store.readHead(targetProject)).toEqual(original);
+    writeFileSync(planFile, JSON.stringify(grade.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle.visual.clipColorGrades?.[target]).toMatchObject({
+      adjust: { saturation: 0 },
+    });
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(original.bundle);
+  });
+
   let profile: string;
   let database: string;
   let planFile: string;

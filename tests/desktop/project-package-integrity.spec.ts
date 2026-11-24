@@ -157,13 +157,22 @@ async function createPackagedVideoProject(
 }
 
 async function placePackagedVideo(page: Page, mediaName: string): Promise<void> {
+  await placePackagedMedia(page, mediaName, 'video/mp4', 'video.mp4');
+}
+
+async function placePackagedMedia(
+  page: Page,
+  mediaName: string,
+  mimeType: string,
+  fixtureFile: string,
+): Promise<void> {
   await openPanel(page, 'Assets');
   const importDialog = page.getByRole('dialog', { name: 'Import media' });
   await page.getByRole('button', { name: 'Import media' }).first().click();
   await importDialog.locator('input[type="file"][aria-label="Media file"]').setInputFiles({
     name: mediaName,
-    mimeType: 'video/mp4',
-    buffer: readFileSync(join(fixtureDirectory, 'video.mp4')),
+    mimeType,
+    buffer: readFileSync(join(fixtureDirectory, fixtureFile)),
   });
   await expect(importDialog.getByText(mediaName, { exact: true })).toBeVisible();
   await importDialog.getByRole('button', { name: 'Confirm import' }).click();
@@ -171,7 +180,7 @@ async function placePackagedVideo(page: Page, mediaName: string): Promise<void> 
   await expect(assetCard).toBeVisible();
   await assetCard.getByRole('button', { name: `Add ${mediaName} to timeline` }).click();
   await expect(
-    page.locator(`.timeline-clip[aria-label^="${mediaName.replace(/\.mp4$/, '')},"]`).first(),
+    page.locator(`.timeline-clip[aria-label^="${mediaName.replace(/\.[^.]+$/u, '')},"]`).first(),
   ).toBeVisible();
 }
 
@@ -1506,6 +1515,133 @@ test.describe('desktop.file-project-package', () => {
       await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
       await expect(page.locator('.project-library-card', { hasText: renamed })).toHaveCount(1);
       await expect(page.locator('.project-library-card', { hasText: original })).toHaveCount(0);
+    } finally {
+      await app?.close().catch(() => undefined);
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('grades a Desktop-placed still through the bundled CLI and undoes it exactly', async () => {
+    test.setTimeout(120_000);
+    const testInfo = test.info();
+    mkdirSync(testInfo.outputDir, { recursive: true });
+    const profile = mkdtempSync(join(tmpdir(), 'joy-media-pkg-cli-grade-still-'));
+    const title = 'CrossHostStillGradeFixture';
+    let app: ElectronApplication | undefined;
+    try {
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createHostProject(page, title);
+      await placePackagedMedia(page, 'GradeStill.png', 'image/png', 'image.png');
+      const projectId = await activeCatalogId(page);
+      const placed = page.locator('.timeline-clip[aria-label^="GradeStill,"]').first();
+      const clipId = await placed.getAttribute('data-clip-id');
+      if (clipId === null) throw new Error('The placed still has no clip identity.');
+
+      type Head = {
+        revision: string;
+        bundle: {
+          visual: {
+            universalTimeline: {
+              items: { id: string; trackId: string; elementKind: string; startUs: number }[];
+            };
+            clipColorGrades?: Record<string, unknown>;
+          };
+        };
+      };
+      const readHead = () =>
+        invokeProjectHead(page, 'get', { version: 1, projectId }) as Promise<Head>;
+      const findItem = (head: Head) =>
+        head.bundle?.visual.universalTimeline?.items.find(({ id }) => id === clipId);
+      await expect.poll(async () => findItem(await readHead())?.trackId).toBeDefined();
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      const before = await readHead();
+      const item = findItem(before)!;
+      expect(item.elementKind).toBe('video'); // The Desktop form of a saved still.
+      await app.close();
+      app = undefined;
+
+      const scope = ['--project', projectId];
+      const sample = (label: string, revision: string) =>
+        runPackagedMachineCli(profile, [
+          'monitor',
+          'frame',
+          '--start',
+          String(item.startUs / 1_000_000 + 0.2),
+          '--output',
+          testInfo.outputPath(`${label}.png`),
+          '--expected-revision',
+          revision,
+          ...scope,
+        ]) as { sha256: string };
+      const originalFrame = sample('grade-still-before', before.revision);
+      const plan = runPackagedMachineCli(profile, [
+        'edit',
+        'prepare',
+        'color.setClipGrade',
+        '--clip',
+        clipId,
+        '--track',
+        item.trackId,
+        '--saturation',
+        '0',
+        '--expected-revision',
+        before.revision,
+        ...scope,
+      ]);
+      const planPath = join(profile, 'Reviewed still image grade.json');
+      writeFileSync(planPath, JSON.stringify(plan), 'utf8');
+      const apply = [
+        'edit',
+        'apply',
+        planPath,
+        '--expected-revision',
+        before.revision,
+        '--apply',
+        ...scope,
+      ];
+      const applied = runPackagedMachineCli(profile, apply) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, apply)).toEqual(applied);
+      const gradedFrame = sample('grade-still-after', applied.receipt.resultingRevision);
+      expect(gradedFrame.sha256).not.toBe(originalFrame.sha256);
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app);
+      await page
+        .getByRole('button', { name: new RegExp(title) })
+        .first()
+        .click();
+      await expect(page.locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toBeVisible();
+      const graded = await readHead();
+      expect(graded.revision).toBe(applied.receipt.resultingRevision);
+      expect(graded.bundle.visual.clipColorGrades?.[clipId]).toMatchObject({
+        adjust: { saturation: 0 },
+      });
+      await page.getByRole('button', { name: 'File', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Projects Library…', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
+      await app.close();
+      app = undefined;
+
+      const undo = [
+        'edit',
+        'undo',
+        planPath,
+        '--expected-revision',
+        graded.revision,
+        '--apply',
+        ...scope,
+      ];
+      const undone = runPackagedMachineCli(profile, undo) as {
+        receipt: { resultingRevision: string };
+      };
+      expect(runPackagedMachineCli(profile, undo)).toEqual(undone);
+      const restored = sample('grade-still-undone', undone.receipt.resultingRevision);
+      expect(restored.sha256).toBe(originalFrame.sha256);
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
