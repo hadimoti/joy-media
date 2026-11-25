@@ -236,6 +236,16 @@ describe('versioned machine interface at the normal process entry point', () => 
       id: 'portable-source-image',
       kind: 'image' as const,
       displayName: 'cover.png',
+      generationProvenance: {
+        providerId: 'local-synthetic',
+        modelId: 'test-image',
+        modelVersion: '1',
+        prompt: 'Synthetic fixture',
+        inputAssetHashes: [],
+        parameters: {},
+        generatedAssetId: 'portable-source-image',
+        createdAt: '2026-11-25T00:00:00.000Z',
+      },
     };
     const asset = {
       id: 'portable-source-image',
@@ -244,12 +254,25 @@ describe('versioned machine interface at the normal process entry point', () => 
       bytes: mediaBytes.byteLength,
       sha256: mediaHash,
       descriptor: { mimeType: 'image/png' },
+      generationProvenance: documentAsset.generationProvenance,
     };
     const missingAsset = {
       id: 'portable-source-missing-video',
       kind: 'video' as const,
       displayName: 'offline.mp4',
     };
+    const lutAsset = {
+      id: 'portable-source-lut',
+      kind: 'lut' as const,
+      displayName: 'film.cube',
+    };
+    const animatedLutBinding = {
+      ownerKind: 'color-output' as const,
+      ownerId: 'output',
+      propertyId: 'lut.reference',
+      timeDomain: 'output' as const,
+    };
+    const lutDigest = 'c'.repeat(64);
     const pkg: PortableProjectPackageV1 = {
       format: 'joy-media-project',
       schemaVersion: 1,
@@ -264,7 +287,25 @@ describe('versioned machine interface at the normal process entry point', () => 
       documents: {
         visual: {
           ...source.visual,
-          assets: { [documentAsset.id]: documentAsset, [missingAsset.id]: missingAsset },
+          assets: {
+            [documentAsset.id]: documentAsset,
+            [missingAsset.id]: missingAsset,
+            [lutAsset.id]: lutAsset,
+          },
+          propertyAnimations: {
+            [canonicalBindingKey(animatedLutBinding)]: {
+              binding: animatedLutBinding,
+              value: {
+                kind: 'string',
+                keys: [
+                  {
+                    timeUs: 0,
+                    value: `asset:${lutAsset.id}:${lutDigest}`,
+                  },
+                ],
+              },
+            },
+          },
         },
         timeline: source.timeline,
         lookInstances: emptyLookInstancesDocument('portable-source'),
@@ -272,6 +313,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       media: [
         { asset, status: 'embedded', dataBase64: mediaBytes.toString('base64') },
         { asset: missingAsset, status: 'missing', missingReason: 'unavailable' },
+        { asset: lutAsset, status: 'missing', missingReason: 'unavailable' },
       ],
     };
     const packagePath = sandbox.path('portable-source.joyproject.json');
@@ -299,7 +341,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         kind: 'project-package-unpack-prepared',
         projectId: targetProjectId,
-        media: { embedded: 1, missing: 1, verifiedBytes: mediaBytes.byteLength },
+        media: { embedded: 1, missing: 2, verifiedBytes: mediaBytes.byteLength },
       },
     });
     const preparedDigest = dryRun.json<{ result: { contentDigest: string } }>().result
@@ -359,7 +401,7 @@ describe('versioned machine interface at the normal process entry point', () => 
         kind: 'project-package-unpacked',
         projectId: targetProjectId,
         baseRevision: null,
-        media: { embedded: 1, missing: 1, verifiedBytes: mediaBytes.byteLength },
+        media: { embedded: 1, missing: 2, verifiedBytes: mediaBytes.byteLength },
       },
     });
     const importedHead = readSavedProjectHead(sqlitePath, targetProjectId)!;
@@ -370,8 +412,21 @@ describe('versioned machine interface at the normal process entry point', () => 
       bytes: mediaBytes.byteLength,
       sha256: mediaHash,
       descriptor: { mimeType: 'image/png' },
+      generationProvenance: {
+        generatedAssetId: importedAsset.id,
+      },
     });
-    expect(Object.values(importedHead.bundle.visual.assets)).toHaveLength(2);
+    expect(Object.values(importedHead.bundle.visual.assets)).toHaveLength(3);
+    const importedLut = Object.values(importedHead.bundle.visual.assets).find(
+      (candidate) => candidate.kind === 'lut',
+    )!;
+    const importedLutAnimation = Object.values(
+      importedHead.bundle.visual.propertyAnimations ?? {},
+    ).find((animation) => animation.binding.propertyId === 'lut.reference')!;
+    expect(importedLutAnimation.value).toMatchObject({
+      kind: 'string',
+      keys: [{ value: `asset:${importedLut.id}:${lutDigest}` }],
+    });
     const importedDatabase = new DatabaseSync(sqlitePath, { readOnly: true });
     try {
       expect(
@@ -467,8 +522,8 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(repacked.code, repacked.all).toBe(0);
     const repackedPackage = parseProjectPackage(JSON.parse(readFileSync(repackedPath, 'utf8')));
     expect(repackedPackage.documents).toEqual(importedHead.bundle);
-    expect(repackedPackage.media).toHaveLength(2);
-    expect(repackedPackage.media.filter((entry) => entry.status === 'missing')).toHaveLength(1);
+    expect(repackedPackage.media).toHaveLength(3);
+    expect(repackedPackage.media.filter((entry) => entry.status === 'missing')).toHaveLength(2);
     const repackedEmbedded = repackedPackage.media.find((entry) => entry.status === 'embedded')!;
     expect(Buffer.from(repackedEmbedded.dataBase64!, 'base64')).toEqual(mediaBytes);
     expect(readdirSync(sandbox.path('unpacked-profile', 'media', 'originals'))).toEqual([

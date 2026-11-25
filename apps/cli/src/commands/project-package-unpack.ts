@@ -289,7 +289,21 @@ function prepareImportPlan(
   const assets = { ...remapped.visual.assets };
   for (const media of verified.media) {
     const id = assetIdMap[media.asset.id]!;
-    assets[id] = { ...assets[id], ...media.asset, id };
+    const mediaProvenance = media.asset.generationProvenance;
+    assets[id] = {
+      ...assets[id],
+      ...media.asset,
+      id,
+      ...(mediaProvenance === undefined
+        ? {}
+        : {
+            generationProvenance: {
+              ...mediaProvenance,
+              generatedAssetId:
+                assetIdMap[mediaProvenance.generatedAssetId] ?? mediaProvenance.generatedAssetId,
+            },
+          }),
+    };
   }
   const bundle: ProjectDocumentBundle = {
     timeline: remapped.timeline,

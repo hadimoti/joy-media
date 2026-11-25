@@ -1,10 +1,12 @@
 import type { ArtifactStore } from '@joy-media/commands';
-import type {
-  AssetRecordV1,
-  JoyProjectV1,
-  LookInstancesDocument,
-  SpikeProject,
-  WorkflowGraphV2,
+import {
+  decodeColorLutReference,
+  encodeColorLutReference,
+  type AssetRecordV1,
+  type JoyProjectV1,
+  type LookInstancesDocument,
+  type SpikeProject,
+  type WorkflowGraphV2,
 } from '@joy-media/project-schema';
 
 /** Versioned, self-describing editable project interchange format. */
@@ -158,6 +160,29 @@ export function remapPortableProjectDocuments(
                 : item.source,
           })),
         };
+  const remappedPropertyAnimations =
+    visual.propertyAnimations === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(visual.propertyAnimations).map(([animationId, animation]) => [
+            animationId,
+            animation.binding.propertyId === 'lut.reference' && animation.value.kind === 'string'
+              ? {
+                  ...animation,
+                  value: {
+                    ...animation.value,
+                    keys: animation.value.keys.map((key) => ({
+                      ...key,
+                      value:
+                        typeof key.value === 'string'
+                          ? remapEncodedColorLutReference(key.value, remapAssetId)
+                          : key.value,
+                    })),
+                  },
+                }
+              : animation,
+          ]),
+        );
   const remappedVisual: JoyProjectV1 = {
     ...visual,
     id: projectId,
@@ -166,6 +191,9 @@ export function remapPortableProjectDocuments(
     updatedAt: timestamp,
     assets: remappedVisualAssets,
     compositions: remappedVisualCompositions,
+    ...(remappedPropertyAnimations === undefined
+      ? {}
+      : { propertyAnimations: remappedPropertyAnimations }),
     ...(visual.colorGrade === undefined
       ? {}
       : { colorGrade: remapColorGradeLut(visual.colorGrade, remapAssetId) }),
@@ -232,6 +260,19 @@ export function remapPortableProjectDocuments(
       ? {}
       : { lookInstances: remappedLookInstances }),
   };
+}
+
+function remapEncodedColorLutReference(
+  value: string,
+  remapAssetId: (id: string) => string,
+): string {
+  const reference = decodeColorLutReference(value);
+  if (reference === undefined || reference.assetId === undefined) return value;
+  return encodeColorLutReference({
+    ...reference,
+    assetId: remapAssetId(reference.assetId),
+    intensity: 1,
+  });
 }
 
 function remapColorGradeLut<T extends JoyProjectV1['colorGrade']>(
