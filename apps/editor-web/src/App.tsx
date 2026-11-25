@@ -636,6 +636,7 @@ import {
 import { PlaybackOperationGate, playMediaWhenCurrent } from './playback-operation.js';
 import { resolveOptionalPlaybackSource } from './optional-playback-source.js';
 import {
+  forgetPreviewMediaPresentation,
   seekAndWaitForPreviewMediaFrame,
   seekPreviewMedia as seekDetachedVideo,
 } from './preview-media-seek.js';
@@ -3329,6 +3330,7 @@ function EditorWorkspace({
       playbackDiagnostics.current.start(clip.id, 'full');
       const sourceUrl = new URL(source.url, window.location.href).href;
       if (video.src !== sourceUrl) {
+        forgetPreviewMediaPresentation(video);
         setHtmlMediaSource(video, sourceUrl);
         if (play) {
           await new Promise<void>((resolve, reject) => {
@@ -3917,6 +3919,7 @@ function EditorWorkspace({
       replacementAudio?.pause();
       decoderRef.current = null;
       clockRef.current = null;
+      forgetPreviewMediaPresentation(video);
       video.removeAttribute('src');
       video.load();
       replacementAudio?.removeAttribute('src');

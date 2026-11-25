@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { seekAndWaitForPreviewMediaFrame } from './preview-media-seek.js';
+import {
+  forgetPreviewMediaPresentation,
+  seekAndWaitForPreviewMediaFrame,
+} from './preview-media-seek.js';
 
 class PreviewFrameVideo extends EventTarget {
   #currentTime = 0;
@@ -110,7 +113,7 @@ describe('seekAndWaitForPreviewMediaFrame', () => {
     expect(video.listenerCounts.get('loadeddata')).toBe(0);
   });
 
-  it('ignores a cold presentation while seeking the requested target', async () => {
+  it('waits until a cold frame is presented and the target seek completes in either order', async () => {
     const video = new PresentedPreviewFrameVideo();
     const pending = seekAndWaitForPreviewMediaFrame(
       video as unknown as HTMLVideoElement,
@@ -119,27 +122,56 @@ describe('seekAndWaitForPreviewMediaFrame', () => {
 
     video.publishMetadata();
     expect(video.currentTime).toBe(7.5);
-    video.presentFrame();
     expect(video.frames.size).toBe(1);
     video.publishDecodedFrame(7.5);
-    expect(video.frames.size).toBe(1);
-
+    video.seeking = true;
     video.presentFrame();
+    expect(video.listenerCounts.get('seeked')).toBe(1);
+    video.finishSeek();
     await expect(pending).resolves.toBeUndefined();
   });
 
-  it('cancels the pending presentation callback when a seek is superseded', async () => {
+  it('keeps the same cold source observation across superseded waits', async () => {
     const video = new PresentedPreviewFrameVideo();
     const controller = new AbortController();
-    const pending = seekAndWaitForPreviewMediaFrame(video as unknown as HTMLVideoElement, {
+    const media = video as unknown as HTMLVideoElement;
+    const pending = seekAndWaitForPreviewMediaFrame(media, {
       ...options(video),
       signal: controller.signal,
     });
+    void pending.catch(() => undefined);
     expect(video.frames.size).toBe(1);
+    video.publishDecodedFrame();
     controller.abort();
 
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(video.listenerCounts.get('loadeddata')).toBe(0);
+    expect(video.frames.size).toBe(1);
+    let resolved = false;
+    const replacement = seekAndWaitForPreviewMediaFrame(media, options(video)).then(() => {
+      resolved = true;
+    });
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    video.presentFrame();
+    await replacement;
     expect(video.frames.size).toBe(0);
+  });
+
+  it('cancels the old source observation on release', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    const media = video as unknown as HTMLVideoElement;
+    const controller = new AbortController();
+    const pending = seekAndWaitForPreviewMediaFrame(media, {
+      ...options(video),
+      signal: controller.signal,
+    });
+    void pending.catch(() => undefined);
+    expect(video.frames.size).toBe(1);
+    controller.abort();
+    forgetPreviewMediaPresentation(media);
+    expect(video.frames.size).toBe(0);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('keeps the immediate path for an already presented frame at the target', async () => {

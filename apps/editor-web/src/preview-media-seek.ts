@@ -36,6 +36,73 @@ export interface PreviewMediaFrameOptions {
   readonly timeoutMs?: number;
 }
 
+interface ColdPreviewPresentation {
+  readonly sourceUrl: string;
+  presented: boolean;
+  readonly listeners: Set<() => void>;
+  readonly stop: () => void;
+}
+
+const coldPresentations = new WeakMap<HTMLVideoElement, ColdPreviewPresentation>();
+
+export function forgetPreviewMediaPresentation(video: HTMLVideoElement): void {
+  coldPresentations.get(video)?.stop();
+  coldPresentations.delete(video);
+}
+
+function observeColdPreviewPresentation(
+  video: HTMLVideoElement,
+  sourceUrl: string,
+): ColdPreviewPresentation | undefined {
+  const existing = coldPresentations.get(video);
+  if (existing?.sourceUrl === sourceUrl) return existing;
+  if (existing !== undefined) forgetPreviewMediaPresentation(video);
+  if (
+    typeof video.requestVideoFrameCallback !== 'function' ||
+    typeof video.cancelVideoFrameCallback !== 'function' ||
+    (video.readyState >= 2 && video.currentSrc === sourceUrl)
+  ) {
+    return undefined;
+  }
+
+  // Chromium can report HAVE_ENOUGH_DATA before the first frame is drawable.
+  // Observe the load itself, so a new seek can replace its waiter without
+  // missing the one callback a newly loaded paused source may produce.
+  let callback: number | undefined;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timeout);
+    if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+    callback = undefined;
+    video.removeEventListener('error', stop);
+  };
+  const presentation: ColdPreviewPresentation = {
+    sourceUrl,
+    presented: false,
+    listeners: new Set(),
+    stop,
+  };
+  const onFrame = () => {
+    if (stopped) return;
+    callback = undefined;
+    if (video.src !== sourceUrl) {
+      forgetPreviewMediaPresentation(video);
+    } else if (video.currentSrc === sourceUrl && video.readyState >= 2) {
+      presentation.presented = true;
+      stop();
+      for (const listener of presentation.listeners) listener();
+    } else {
+      callback = video.requestVideoFrameCallback(onFrame);
+    }
+  };
+  const timeout = setTimeout(stop, PREVIEW_MEDIA_FRAME_TIMEOUT_MS);
+  coldPresentations.set(video, presentation);
+  video.addEventListener('error', stop, { once: true });
+  callback = video.requestVideoFrameCallback(onFrame);
+  return presentation;
+}
+
 /** Apply the target when metadata is ready, then wait boundedly for a drawable frame. */
 export function seekAndWaitForPreviewMediaFrame(
   video: HTMLVideoElement,
@@ -44,24 +111,19 @@ export function seekAndWaitForPreviewMediaFrame(
   if (options.signal?.aborted || !hasExpectedSource(video, options)) {
     return Promise.reject(previewAbortError());
   }
-  // Chromium can report HAVE_ENOUGH_DATA before the first frame is drawable.
-  // A cold source already needs to wait, so let its frame presentation drive
-  // capture. A warm source can reuse its current frame or await an ordinary seek.
-  const needsPresentation =
-    typeof video.requestVideoFrameCallback === 'function' &&
-    (video.readyState < 2 || video.currentSrc !== options.sourceUrl);
-  if (!needsPresentation && hasExpectedFrame(video, options)) return Promise.resolve();
   if (video.error !== null && video.error !== undefined) {
     return Promise.reject(new Error('Unable to load preview media'));
   }
+  const presentation = observeColdPreviewPresentation(video, options.sourceUrl);
+  const canCapture = () => presentation?.presented !== false && hasExpectedFrame(video, options);
+  if (canCapture()) return Promise.resolve();
 
   return new Promise((resolve, reject) => {
     let settled = false;
     let targetApplied = false;
-    let presentationCallback: number | undefined;
     const cleanup = () => {
       clearTimeout(timeout);
-      if (presentationCallback !== undefined) video.cancelVideoFrameCallback(presentationCallback);
+      presentation?.listeners.delete(onReady);
       video.removeEventListener('loadedmetadata', onReady);
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('canplay', onReady);
@@ -98,22 +160,7 @@ export function seekAndWaitForPreviewMediaFrame(
           }
         }
       }
-      if (!needsPresentation && targetApplied && hasExpectedFrame(video, options)) finish();
-    };
-    const onFramePresented = () => {
-      presentationCallback = undefined;
-      if (settled) return;
-      if (!hasExpectedSource(video, options)) {
-        finish(previewAbortError());
-      } else if (
-        targetApplied &&
-        video.currentSrc === options.sourceUrl &&
-        hasExpectedFrame(video, options)
-      ) {
-        finish();
-      } else {
-        presentationCallback = video.requestVideoFrameCallback(onFramePresented);
-      }
+      if (targetApplied && canCapture()) finish();
     };
     const onError = () => finish(new Error('Unable to load preview media'));
     const onAbort = () => finish(previewAbortError());
@@ -127,9 +174,7 @@ export function seekAndWaitForPreviewMediaFrame(
     video.addEventListener('seeked', onReady);
     video.addEventListener('error', onError);
     options.signal?.addEventListener('abort', onAbort, { once: true });
-    if (needsPresentation) {
-      presentationCallback = video.requestVideoFrameCallback(onFramePresented);
-    }
+    presentation?.listeners.add(onReady);
     onReady();
   });
 }
