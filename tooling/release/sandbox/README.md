@@ -5,11 +5,12 @@ These scripts produce the receipts that the local-only release gate reads
 with networking off. The Sandbox user is `WDAGUtilityAccount`; the host install, profile and
 `joy://` key are never touched.
 
-| Run                                                                                         | Script          | Receipt (file under `docs/release/attended/<candidate-sha>/`) |
-| ------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
-| Clean install: install, open, close, uninstall                                              | `lifecycle.ps1` | `sandbox-lifecycle.json`                                      |
-| Upgrade from v1.0.2 (zip): v1.0.2 installed and run, the candidate over it, uninstall       | `upgrade.ps1`   | `sandbox-upgrade.json`                                        |
-| Upgrade from v1.1.0 (setup exe): v1.1.0 installed and run, the candidate over it, uninstall | `upgrade.ps1`   | `sandbox-upgrade-from-1.1.0.json`                             |
+| Run                                                                                          | Script          | Receipt (file under `docs/release/attended/<candidate-sha>/`) |
+| -------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------- |
+| Clean install: install, open, close, uninstall                                               | `lifecycle.ps1` | `sandbox-lifecycle.json`                                      |
+| Upgrade from v1.0.2 (zip): v1.0.2 installed and run, the candidate over it, uninstall        | `upgrade.ps1`   | `sandbox-upgrade.json`                                        |
+| Upgrade from v1.1.0 (setup exe): v1.1.0 installed and run, the candidate over it, uninstall  | `upgrade.ps1`   | `sandbox-upgrade-from-1.1.0.json`                             |
+| Upgrade from the shipped v1.1.2 setup exe: install and run, the candidate over it, uninstall | `upgrade.ps1`   | `sandbox-upgrade-from-1.1.2.json`                             |
 
 Run them with the helper (it starts the Sandbox, waits for the script, copies the receipt out):
 
@@ -26,11 +27,19 @@ $dir = "docs\release\attended\$sha"
 .\tooling\release\sandbox\run-sandbox.ps1 -Kind upgrade -SetupExe apps\desktop\dist\releases\joy-media-setup.exe `
   -ToVersion <candidate x.y.z> -FromSetupExe <path>\joy-media-setup-1.1.0.exe -FromVersion 1.1.0 -FromSha256 <sha256 of that exe> `
   -OutDir C:\jgp\sandbox-upgrade-110-$sha -Receipt $dir\sandbox-upgrade-from-1.1.0.json
+# close the Sandbox window, then upgrade from the archived shipped v1.1.2 setup:
+.\tooling\release\sandbox\run-sandbox.ps1 -Kind upgrade -SetupExe apps\desktop\dist\releases\joy-media-setup.exe `
+  -ToVersion <candidate x.y.z> -FromSetupExe C:\jgp\v111\evidence\JOY-V112-EXECUTION\final-2f8a793f\artifacts\joy-media-setup.exe `
+  -FromVersion 1.1.2 -FromSha256 5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b `
+  -OutDir C:\jgp\sandbox-upgrade-112-$sha -Receipt $dir\sandbox-upgrade-from-1.1.2.json
 ```
 
-The gate needs both upgrade receipts (`sandbox-upgrade.json` from 1.0.2 and
-`sandbox-upgrade-from-1.1.0.json` from 1.1.0); each must end on the candidate version from
-`apps/desktop/package.json`.
+The gate needs all three upgrade receipts (`sandbox-upgrade.json` from 1.0.2,
+`sandbox-upgrade-from-1.1.0.json` from 1.1.0, and `sandbox-upgrade-from-1.1.2.json` from 1.1.2);
+each must end on the candidate version from `apps/desktop/package.json`. The v1.1.2 receipt is
+accepted only for the archived setup SHA-256 shown above; the runner and gate both enforce that
+pin. `-DryRun` validates this upgrade input and prints its offline Sandbox configuration without
+starting Windows Sandbox.
 
 The gate (`tooling/release/src/sandbox-lifecycle-receipt.ts`) accepts a receipt only when:
 

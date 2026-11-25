@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   REQUIRED_LIFECYCLE_STEPS,
   SANDBOX_LIFECYCLE_SCHEMA,
@@ -12,6 +13,7 @@ import {
 const SETUP = 'c'.repeat(64);
 const OTHER = 'd'.repeat(64);
 const FROM_SETUP = 'f'.repeat(64);
+const V112_SETUP = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b';
 const CLI_CHECK_STEPS = [
   'joy-cmd-version-reported',
   'joy-media-cmd-version-reported',
@@ -70,7 +72,14 @@ function upgrade(
     steps: ids.map((id) => ({
       id,
       result: 'pass',
-      detail: id === 'new-setup-digest' ? SETUP : id.endsWith('-digest') ? FROM_SETUP : 'ok',
+      detail:
+        id === 'new-setup-digest'
+          ? SETUP
+          : id === 'v112-setup-digest'
+            ? V112_SETUP
+            : id.endsWith('-digest')
+              ? FROM_SETUP
+              : 'ok',
     })),
     [`S1-${fromTag}-installed`]: { appPackageVersion: from },
     'S3-upgraded': { appPackageVersion: to, uninstallDisplayVersion: to },
@@ -199,19 +208,63 @@ describe('sandbox upgrade receipt', () => {
     ).toEqual(expect.arrayContaining([expect.stringMatching(/different version/u)]));
   });
 
+  it('accepts an upgrade from the exact shipped v1.1.2 setup', () => {
+    const run = upgrade({}, '1.1.2', '1.1.3');
+    expect(
+      validateSandboxUpgrade(run, {
+        setupSha256: SETUP,
+        fromVersion: '1.1.2',
+        fromSha256: V112_SETUP,
+        toVersion: '1.1.3',
+      }),
+    ).toEqual([]);
+  });
+
+  it('requires the pinned v1.1.2 setup hash in both expectation and receipt', () => {
+    const run = upgrade({}, '1.1.2', '1.1.3');
+    const fromDigest = (run.steps as Array<{ id: string; detail: string }>).find(
+      (step) => step.id === 'v112-setup-digest',
+    );
+    if (fromDigest === undefined) throw new Error('v1.1.2 setup digest step is missing');
+    fromDigest.detail = OTHER;
+
+    const blockers = validateSandboxUpgrade(run, {
+      setupSha256: SETUP,
+      fromVersion: '1.1.2',
+      fromSha256: V112_SETUP,
+      toVersion: '1.1.3',
+    }).join(';');
+    expect(blockers).toMatch(/not the 1\.1\.2 setup given/u);
+    expect(
+      validateSandboxUpgrade(upgrade({}, '1.1.2', '1.1.3'), {
+        setupSha256: SETUP,
+        fromVersion: '1.1.2',
+        fromSha256: OTHER,
+        toVersion: '1.1.3',
+      }).join(';'),
+    ).toMatch(/expected v1\.1\.2 setup/u);
+    expect(
+      validateSandboxUpgrade(upgrade({}, '1.1.2', '1.1.3'), {
+        setupSha256: SETUP,
+        fromVersion: '1.1.2',
+        toVersion: '1.1.3',
+      }).join(';'),
+    ).toMatch(/expected v1\.1\.2 setup/u);
+  });
+
   it('accepts a receipt from before the run recorded its versions as a v1.0.2 upgrade', () => {
     const legacy = upgrade({ fromVersion: undefined, fromMode: undefined });
     expect(validateSandboxUpgrade(legacy, EXPECT_110)).toEqual([]);
   });
 
-  it('refuses a start version other than 1.0.2 or 1.1.0', () => {
+  it('refuses a start version other than 1.0.2, 1.1.0 or 1.1.2', () => {
     const run = upgrade({ fromVersion: '1.0.1' }, '1.0.1', '1.1.0');
     const text = validateSandboxUpgrade(run, {
       setupSha256: SETUP,
       fromVersion: '1.0.1',
       toVersion: '1.1.0',
     }).join(';');
-    expect(text).toMatch(/must start from 1\.0\.2 or 1\.1\.0, not 1\.0\.1/u);
+    expect(text).toMatch(/must start from 1\.0\.2, 1\.1\.0 or 1\.1\.2, not 1\.0\.1/u);
   });
 
   it('refuses a receipt for a different start version than the one the gate asked for', () => {
@@ -230,6 +283,15 @@ describe('sandbox upgrade receipt', () => {
         setupSha256: SETUP,
         fromVersion: '1.1.0',
         toVersion: '1.1.1',
+      }).join(';'),
+    ).toMatch(/only v1\.0\.2 comes from a zip/u);
+    const zipFrom112 = upgrade({ fromMode: 'zip' }, '1.1.2', '1.1.3');
+    expect(
+      validateSandboxUpgrade(zipFrom112, {
+        setupSha256: SETUP,
+        fromVersion: '1.1.2',
+        fromSha256: V112_SETUP,
+        toVersion: '1.1.3',
       }).join(';'),
     ).toMatch(/only v1\.0\.2 comes from a zip/u);
     const text = validateSandboxUpgrade(upgrade(), {
@@ -282,5 +344,33 @@ describe('sandbox upgrade receipt', () => {
     const text = validateSandboxUpgrade(run, EXPECT_110).join(';');
     expect(text).toMatch(/not v1\.0\.2/u);
     expect(text).toMatch(/step data-marker-kept did not pass/u);
+  });
+});
+
+describe('Sandbox upgrade input digest fail-closed ordering', () => {
+  it('records every input digest and aborts before any installer process starts on mismatch', () => {
+    const source = readFileSync(new URL('../sandbox/upgrade.ps1', import.meta.url), 'utf8');
+    const digestGate = source.slice(
+      source.indexOf('  # Digests of the inputs.'),
+      source.indexOf('  # Phase A:'),
+    );
+    expect(digestGate).toContain("Add-Step 'new-setup-digest'");
+    expect(digestGate).toContain('input digests did not match');
+    expect(digestGate).toContain('throw');
+    expect(digestGate).toContain('v112SetupSha256');
+    expect(digestGate).not.toContain('Start-Process');
+    expect(source.indexOf('  # Phase A:')).toBeGreaterThan(
+      source.indexOf('input digests did not match'),
+    );
+
+    const runner = readFileSync(new URL('../sandbox/run-sandbox.ps1', import.meta.url), 'utf8');
+    const hostPreflight = runner.slice(
+      runner.indexOf("Assert-StagedSha256 -Path (Join-Path $in 'joy-media-setup.exe')"),
+      runner.indexOf('Start-Process -FilePath "$env:SystemRoot'),
+    );
+    expect(hostPreflight).toContain("-Label 'Candidate setup'");
+    expect(hostPreflight).toContain("-Label 'v1.0.2 zip'");
+    expect(hostPreflight).toContain('setup"');
+    expect(runner).toContain('if ($actual -ne $Expected.ToLowerInvariant())');
   });
 });

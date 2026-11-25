@@ -24,7 +24,8 @@ import {
 
 const CANDIDATE = 'a'.repeat(40);
 const SETUP = 'c'.repeat(64);
-const CANDIDATE_VERSION = '1.1.1';
+const V112_SETUP = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b';
+const CANDIDATE_VERSION = '1.1.3';
 
 function attendedReceipt(scenarioId: keyof typeof LOCAL_ONLY_ATTENDED_SCENARIOS) {
   return {
@@ -82,9 +83,9 @@ function lifecycleReceipt() {
 }
 
 /** A fake upgrade receipt from `from` to the candidate version. */
-function upgradeReceipt(from: '1.0.2' | '1.1.0') {
-  const fromTag = from === '1.0.2' ? 'v102' : 'v110';
-  const toTag = 'v111';
+function upgradeReceipt(from: '1.0.2' | '1.1.0' | '1.1.2', to = CANDIDATE_VERSION) {
+  const fromTag = from === '1.0.2' ? 'v102' : from === '1.1.0' ? 'v110' : 'v112';
+  const toTag = `v${to.replaceAll('.', '')}`;
   return {
     schema: SANDBOX_UPGRADE_SCHEMA,
     startedAt: '2026-11-12T10:00:00.000Z',
@@ -92,17 +93,15 @@ function upgradeReceipt(from: '1.0.2' | '1.1.0') {
     identity: { user: 'WDAGUtilityAccount' },
     fromVersion: from,
     fromMode: from === '1.0.2' ? 'zip' : 'setup',
-    steps: requiredUpgradeSteps(from, CANDIDATE_VERSION, from === '1.0.2' ? 'zip' : 'setup').map(
-      (id) => ({
-        id,
-        result: 'pass',
-        detail: id === 'new-setup-digest' ? SETUP : 'ok',
-      }),
-    ),
+    steps: requiredUpgradeSteps(from, to, from === '1.0.2' ? 'zip' : 'setup').map((id) => ({
+      id,
+      result: 'pass',
+      detail: id === 'new-setup-digest' ? SETUP : id === 'v112-setup-digest' ? V112_SETUP : 'ok',
+    })),
     [`S1-${fromTag}-installed`]: { appPackageVersion: from },
     'S3-upgraded': {
-      appPackageVersion: CANDIDATE_VERSION,
-      uninstallDisplayVersion: CANDIDATE_VERSION,
+      appPackageVersion: to,
+      uninstallDisplayVersion: to,
     },
     [`S4-${toTag}-after-run`]: { dataFolderExists: true },
     'S5-uninstalled': {
@@ -125,6 +124,7 @@ function evidence(overrides: Partial<ReleaseAttendedEvidence> = {}): ReleaseAtte
     sandboxLifecycle: lifecycleReceipt(),
     sandboxUpgrade: upgradeReceipt('1.0.2'),
     sandboxUpgradeFrom110: upgradeReceipt('1.1.0'),
+    sandboxUpgradeFrom112: upgradeReceipt('1.1.2'),
     candidateVersion: CANDIDATE_VERSION,
     ...overrides,
   };
@@ -167,6 +167,7 @@ describe('owner waiver of the Sandbox receipts', () => {
       sandboxLifecycle: undefined,
       sandboxUpgrade: undefined,
       sandboxUpgradeFrom110: undefined,
+      sandboxUpgradeFrom112: undefined,
       ...extra,
     });
   const run = (attendedEvidence: ReleaseAttendedEvidence) =>
@@ -315,6 +316,39 @@ describe('local-only gate profile', () => {
     );
   });
 
+  it('requires the exact v1.1.2 baseline upgrade receipt', () => {
+    const missing = evidence({ sandboxUpgradeFrom112: undefined });
+    expect(status({ profile: 'local-only', attendedEvidence: missing }, 'lifecycle-evidence')).toBe(
+      'failed',
+    );
+    const swapped = evidence({ sandboxUpgradeFrom112: upgradeReceipt('1.1.0') });
+    const result = evaluateReleaseGate(
+      input({ profile: 'local-only', attendedEvidence: swapped }),
+      NOW,
+    );
+    expect(result.checks.find((item) => item.id === 'lifecycle-evidence')?.message).toContain(
+      'upgrade-from-1.1.2: the receipt is for an upgrade from 1.1.0, not 1.1.2',
+    );
+  });
+
+  it('keeps the shipped v1.1.2 gate compatible with its historical receipts', () => {
+    const historical = evidence({
+      candidateVersion: '1.1.2',
+      sandboxUpgrade: upgradeReceipt('1.0.2', '1.1.2'),
+      sandboxUpgradeFrom110: upgradeReceipt('1.1.0', '1.1.2'),
+      sandboxUpgradeFrom112: undefined,
+    });
+    expect(
+      status({ profile: 'local-only', attendedEvidence: historical }, 'lifecycle-evidence'),
+    ).toBe('passed');
+    const message = evaluateReleaseGate(
+      input({ profile: 'local-only', attendedEvidence: historical }),
+      NOW,
+    ).checks.find((item) => item.id === 'lifecycle-evidence')?.message;
+    expect(message).toContain('upgrades over v1.0.2 and v1.1.0');
+    expect(message).not.toContain('v1.1.2');
+  });
+
   it('judges the source as a clean tree and marks the hosted performance check not applicable', () => {
     const source = {
       commitSha: 'a'.repeat(40),
@@ -358,6 +392,7 @@ describe('readAttendedEvidence', () => {
       );
       writeFileSync(join(folder, 'sandbox-upgrade.json'), '{not json');
       writeFileSync(join(folder, 'sandbox-upgrade-from-1.1.0.json'), JSON.stringify({ x: 3 }));
+      writeFileSync(join(folder, 'sandbox-upgrade-from-1.1.2.json'), JSON.stringify({ y: 4 }));
       mkdirSync(join(root, 'apps', 'desktop'), { recursive: true });
       writeFileSync(
         join(root, 'apps', 'desktop', 'package.json'),
@@ -376,6 +411,7 @@ describe('readAttendedEvidence', () => {
       expect(found?.sandboxLifecycle).toEqual({ b: 2 });
       expect(found?.sandboxUpgrade).toBeNull();
       expect(found?.sandboxUpgradeFrom110).toEqual({ x: 3 });
+      expect(found?.sandboxUpgradeFrom112).toEqual({ y: 4 });
       expect(found?.candidateVersion).toBe(CANDIDATE_VERSION);
       expect(readAttendedEvidence(root, 'b'.repeat(40))).toBeNull();
       // The digest in SHA256SUMS.txt must describe the installer that is really there.

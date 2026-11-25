@@ -11,9 +11,10 @@
 export const SANDBOX_LIFECYCLE_SCHEMA = 'joy-media.sandbox-lifecycle/1';
 export const SANDBOX_UPGRADE_SCHEMA = 'joy-media.sandbox-upgrade/1';
 export const SANDBOX_USER = 'WDAGUtilityAccount';
+export const V112_SETUP_SHA256 = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b';
 
 /** Versions the upgrade run may start from. */
-export const SUPPORTED_UPGRADE_FROM_VERSIONS: readonly string[] = ['1.0.2', '1.1.0'];
+export const SUPPORTED_UPGRADE_FROM_VERSIONS: readonly string[] = ['1.0.2', '1.1.0', '1.1.2'];
 
 /** How the older release was installed: from the released zip (v1.0.2 only) or from its setup exe. */
 export type UpgradeFromMode = 'zip' | 'setup';
@@ -81,7 +82,7 @@ export interface SandboxUpgradeExpectation extends SandboxReceiptExpectation {
   readonly fromVersion: string;
   /** Version the installed package must report after the upgrade: the candidate's version. */
   readonly toVersion: string;
-  /** SHA-256 of the from-version setup exe, when the run used one. Checked when given. */
+  /** SHA-256 of the from-version setup exe, when required or supplied. */
   readonly fromSha256?: string;
 }
 
@@ -217,7 +218,7 @@ export function validateSandboxUpgrade(
   const toVersion = expected.toVersion;
   if (!SUPPORTED_UPGRADE_FROM_VERSIONS.includes(String(fromVersion))) {
     blockers.push(
-      `the upgrade must start from ${SUPPORTED_UPGRADE_FROM_VERSIONS.join(' or ')}, not ${String(fromVersion)}`,
+      `the upgrade must start from ${SUPPORTED_UPGRADE_FROM_VERSIONS.join(', ').replace(/, ([^,]+)$/u, ' or $1')}, not ${String(fromVersion)}`,
     );
   }
   if (fromVersion !== expected.fromVersion) {
@@ -227,6 +228,10 @@ export function validateSandboxUpgrade(
   }
   if (fromMode !== 'zip' && fromMode !== 'setup') blockers.push('the from-install mode is unknown');
   if (fromMode === 'zip' && fromVersion !== '1.0.2') blockers.push('only v1.0.2 comes from a zip');
+  if (fromVersion === '1.1.2' && fromMode !== 'setup')
+    blockers.push('v1.1.2 must come from the shipped setup exe');
+  if (fromVersion === '1.1.2' && expected.fromSha256?.toLowerCase() !== V112_SETUP_SHA256)
+    blockers.push('the expected v1.1.2 setup digest must match the shipped baseline');
   if (!VERSION.test(toVersion)) blockers.push('the expected after version is not x.y.z');
   if (toVersion === fromVersion) blockers.push('the upgrade must end on a different version');
   if (record.toVersion !== undefined && record.toVersion !== toVersion) {
@@ -246,8 +251,9 @@ export function validateSandboxUpgrade(
     blockers,
   );
   const fromDigest = steps.get(fromDigestId);
-  if (expected.fromSha256 !== undefined && fromDigest !== undefined) {
-    if (fromDigest.detail.toLowerCase() !== expected.fromSha256.toLowerCase()) {
+  const requiredFromSha256 = fromVersion === '1.1.2' ? V112_SETUP_SHA256 : expected.fromSha256;
+  if (requiredFromSha256 !== undefined && fromDigest !== undefined) {
+    if (fromDigest.detail.toLowerCase() !== requiredFromSha256.toLowerCase()) {
       blockers.push(`the from-version install is not the ${String(fromVersion)} setup given`);
     }
   }

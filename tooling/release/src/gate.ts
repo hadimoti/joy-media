@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 // checkout where no compiled font-assets.js sibling exists yet.
 import { scanFontAssets } from './font-assets.ts';
 import { validateAttendedReceipt } from './attended-receipt.ts';
-import { validateSandboxLifecycle, validateSandboxUpgrade } from './sandbox-lifecycle-receipt.ts';
+import {
+  V112_SETUP_SHA256,
+  validateSandboxLifecycle,
+  validateSandboxUpgrade,
+} from './sandbox-lifecycle-receipt.ts';
 import { refusedInputs, verifyReport } from './hosted-verify.mjs';
 
 export const REQUIRED_BUILD_IDS = ['editor', 'worker'] as const;
@@ -90,6 +94,8 @@ export interface ReleaseAttendedEvidence {
   readonly sandboxUpgrade: unknown;
   /** Upgrade receipt from v1.1.0 (sandbox-upgrade-from-1.1.0.json). */
   readonly sandboxUpgradeFrom110?: unknown;
+  /** Upgrade receipt from the pinned v1.1.2 setup (sandbox-upgrade-from-1.1.2.json). */
+  readonly sandboxUpgradeFrom112?: unknown;
   /** The candidate's version, from apps/desktop/package.json: the version each upgrade must end on. */
   readonly candidateVersion?: string;
   /** Reasons the receipts can not be tied to the commit under test (see resolveAttendedCandidate). Empty when they can. */
@@ -476,6 +482,12 @@ function attendedJourneyMessage(evidence: ReleaseAttendedEvidence | null | undef
     : `attended receipts are incomplete: ${blockers.join('; ')}`;
 }
 
+function candidateRequiresV112Upgrade(candidateVersion: string | undefined): boolean {
+  if (!/^\d+\.\d+\.\d+$/u.test(candidateVersion ?? '')) return false;
+  const [major = 0, minor = 0, patch = 0] = (candidateVersion as string).split('.').map(Number);
+  return major > 1 || (major === 1 && minor > 1) || (major === 1 && minor === 1 && patch > 2);
+}
+
 function lifecycleBlockers(evidence: ReleaseAttendedEvidence | null | undefined): string[] {
   if (evidence === undefined) return [];
   if (evidence === null) return ['no Sandbox receipts were found for this candidate'];
@@ -486,10 +498,13 @@ function lifecycleBlockers(evidence: ReleaseAttendedEvidence | null | undefined)
       setupSha256: evidence.setupSha256,
     }))
       blockers.push(`lifecycle: ${reason}`);
-  const upgrades: readonly [string, string, unknown][] = [
+  const upgrades: [string, string, unknown][] = [
     ['1.0.2', 'upgrade', evidence.sandboxUpgrade],
     ['1.1.0', 'upgrade-from-1.1.0', evidence.sandboxUpgradeFrom110],
   ];
+  if (candidateRequiresV112Upgrade(evidence.candidateVersion)) {
+    upgrades.push(['1.1.2', 'upgrade-from-1.1.2', evidence.sandboxUpgradeFrom112]);
+  }
   for (const [fromVersion, label, receipt] of upgrades) {
     if (receipt === undefined) {
       blockers.push(`${label}: the receipt is missing`);
@@ -498,6 +513,7 @@ function lifecycleBlockers(evidence: ReleaseAttendedEvidence | null | undefined)
     for (const reason of validateSandboxUpgrade(receipt, {
       setupSha256: evidence.setupSha256,
       fromVersion,
+      ...(fromVersion === '1.1.2' ? { fromSha256: V112_SETUP_SHA256 } : {}),
       toVersion: evidence.candidateVersion ?? '',
     }))
       blockers.push(`${label}: ${reason}`);
@@ -506,10 +522,13 @@ function lifecycleBlockers(evidence: ReleaseAttendedEvidence | null | undefined)
 }
 
 function lifecycleMessage(evidence: ReleaseAttendedEvidence | null | undefined): string {
-  if (evidence === undefined) return 'Sandbox receipts not supplied to pure evaluator';
+  if (evidence == null) return 'Sandbox receipts not supplied to pure evaluator';
   const blockers = lifecycleBlockers(evidence);
+  const upgradeSources = candidateRequiresV112Upgrade(evidence.candidateVersion)
+    ? 'v1.0.2, v1.1.0 and v1.1.2'
+    : 'v1.0.2 and v1.1.0';
   return blockers.length === 0
-    ? 'Windows Sandbox install, upgrades over v1.0.2 and v1.1.0 and uninstall passed on the candidate setup'
+    ? `Windows Sandbox install, upgrades over ${upgradeSources} and uninstall passed on the candidate setup`
     : `Sandbox receipts are incomplete: ${blockers.join('; ')}`;
 }
 
@@ -1572,6 +1591,7 @@ export function readAttendedEvidence(
     sandboxLifecycle: readJson('sandbox-lifecycle.json'),
     sandboxUpgrade: readJson('sandbox-upgrade.json'),
     sandboxUpgradeFrom110: readJson('sandbox-upgrade-from-1.1.0.json'),
+    sandboxUpgradeFrom112: readJson('sandbox-upgrade-from-1.1.2.json'),
     sandboxWaiver: readJson('sandbox-waiver.json'),
     candidateVersion,
     bindingProblems: [...bindingProblems, ...setupProblems],

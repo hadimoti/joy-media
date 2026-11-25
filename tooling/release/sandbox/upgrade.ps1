@@ -1,4 +1,4 @@
-# Windows Sandbox upgrade run: install an older release (v1.0.2 from the released zip, or v1.1.0 or 1.0.2 from its setup exe) and run it once, then install the candidate setup over it, run it, uninstall.
+# Windows Sandbox upgrade run: install an older release (v1.0.2 from the released zip or setup, or v1.1.0/v1.1.2 from setup) and run it once, then install the candidate setup over it, run it, uninstall.
 # Inputs in C:\in: upgrade-plan.json (fromVersion, fromMode, toVersion), joy-media-setup.exe, expected-new.sha256, and either
 #   zip mode:   v102.zip + expected-v102.sha256
 #   setup mode: from-setup.exe + expected-from.sha256
@@ -9,6 +9,7 @@ $out = 'C:\out'
 $logPath = Join-Path $out 'progress.log'
 $steps = New-Object System.Collections.ArrayList
 $record = [ordered]@{ schema = 'joy-media.sandbox-upgrade/1'; startedAt = (Get-Date).ToUniversalTime().ToString('o'); steps = $steps }
+$v112SetupSha256 = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b'
 function Write-Log([string]$Text) { Add-Content -Path $logPath -Value ("{0} {1}" -f (Get-Date).ToUniversalTime().ToString('HH:mm:ss'), $Text) -Encoding utf8 }
 function Save-Record { $record | ConvertTo-Json -Depth 8 | Set-Content -Path (Join-Path $out 'upgrade.json') -Encoding utf8 }
 function Add-Step([string]$Id, [bool]$Ok, [string]$Detail) {
@@ -86,9 +87,10 @@ try {
   $fromVersion = [string]$plan.fromVersion
   $fromMode = [string]$plan.fromMode
   $toVersion = [string]$plan.toVersion
-  if ($fromVersion -notin @('1.0.2', '1.1.0')) { throw "Refusing to run: unsupported start version $fromVersion." }
+  if ($fromVersion -notin @('1.0.2', '1.1.0', '1.1.2')) { throw "Refusing to run: unsupported start version $fromVersion." }
   if ($fromMode -notin @('zip', 'setup')) { throw "Refusing to run: unknown install mode $fromMode." }
   if ($fromMode -eq 'zip' -and $fromVersion -ne '1.0.2') { throw 'Refusing to run: only v1.0.2 comes from a zip.' }
+  if ($fromVersion -eq '1.1.2' -and $fromMode -ne 'setup') { throw 'Refusing to run: v1.1.2 must come from its shipped setup exe.' }
   if ($toVersion -notmatch '^\d+\.\d+\.\d+$' -or $toVersion -eq $fromVersion) { throw "Refusing to run: bad after version $toVersion." }
   $fromTag = 'v' + ($fromVersion -replace '\.', '')
   $toTag = 'v' + ($toVersion -replace '\.', '')
@@ -100,15 +102,27 @@ try {
   Snap 'S0-clean'
 
   # Digests of the inputs.
+  $inputDigestsMatch = $true
   if ($fromMode -eq 'zip') {
     $zipH = (Get-FileHash -Algorithm SHA256 'C:\in\v102.zip').Hash.ToLower()
-    Add-Step "$fromTag-zip-digest" ($zipH -eq (Get-Content 'C:\in\expected-v102.sha256' -Raw).Trim()) $zipH
+    $expectedZipH = (Get-Content 'C:\in\expected-v102.sha256' -Raw).Trim().ToLower()
+    $zipDigestMatches = $zipH -eq $expectedZipH
+    Add-Step "$fromTag-zip-digest" $zipDigestMatches $zipH
+    if (-not $zipDigestMatches) { $inputDigestsMatch = $false }
   } else {
     $fromH = (Get-FileHash -Algorithm SHA256 'C:\in\from-setup.exe').Hash.ToLower()
-    Add-Step "$fromTag-setup-digest" ($fromH -eq (Get-Content 'C:\in\expected-from.sha256' -Raw).Trim()) $fromH
+    $expectedFromH = (Get-Content 'C:\in\expected-from.sha256' -Raw).Trim().ToLower()
+    $fromDigestMatches = $fromH -eq $expectedFromH
+    if ($fromVersion -eq '1.1.2' -and $expectedFromH -ne $v112SetupSha256) { $fromDigestMatches = $false }
+    Add-Step "$fromTag-setup-digest" $fromDigestMatches $fromH
+    if (-not $fromDigestMatches) { $inputDigestsMatch = $false }
   }
   $newH = (Get-FileHash -Algorithm SHA256 'C:\in\joy-media-setup.exe').Hash.ToLower()
-  Add-Step 'new-setup-digest' ($newH -eq (Get-Content 'C:\in\expected-new.sha256' -Raw).Trim()) $newH
+  $expectedNewH = (Get-Content 'C:\in\expected-new.sha256' -Raw).Trim().ToLower()
+  $newDigestMatches = $newH -eq $expectedNewH
+  Add-Step 'new-setup-digest' $newDigestMatches $newH
+  if (-not $newDigestMatches) { $inputDigestsMatch = $false }
+  if (-not $inputDigestsMatch) { throw 'Refusing to install: input digests did not match their expected artifacts.' }
 
   # Phase A: the older release installed and first run.
   if ($fromMode -eq 'zip') {

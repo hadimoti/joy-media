@@ -4,11 +4,12 @@
 #   run-sandbox.ps1 -Kind upgrade   -SetupExe <joy-media-setup.exe> -ToVersion <candidate x.y.z> `
 #                   -V102Zip <joy-media-windows-x64-v1.0.2.zip> -OutDir <new folder> -Receipt <path>
 #   run-sandbox.ps1 -Kind upgrade   -SetupExe <joy-media-setup.exe> -ToVersion <candidate x.y.z> `
-#                   -FromSetupExe <joy-media-setup-from.exe> -FromVersion 1.1.0 -FromSha256 <hash> `
+#                   -FromSetupExe <joy-media-setup-from.exe> -FromVersion 1.1.0|1.1.2 -FromSha256 <hash> `
 #                   -OutDir <new folder> -Receipt <path>
 #
-# -FromVersion is 1.0.2 or 1.1.0. The zip is the released v1.0.2 zip (-V102Zip, which implies 1.0.2); a
-# setup exe needs -FromVersion and -FromSha256, and the exe's own digest must match -FromSha256.
+# -FromVersion is 1.0.2, 1.1.0 or 1.1.2. The zip is the released v1.0.2 zip (-V102Zip, which implies 1.0.2); a
+# setup exe needs -FromVersion and -FromSha256, and the exe's own digest must match -FromSha256. The v1.1.2 setup
+# is pinned to the shipped digest 5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b.
 # -ToVersion is the candidate's version. It is a parameter so that no version is written into the script.
 #
 # The Sandbox has networking off and sees two folders: in (read-only) and out. The script refuses to start when a
@@ -29,6 +30,14 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+$V112SetupSha256 = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b'
+
+function Assert-StagedSha256([string]$Path, [string]$Expected, [string]$Label) {
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $Expected.ToLowerInvariant()) {
+        throw "$Label changed while staging (expected $Expected, got $actual). Windows Sandbox was not started."
+    }
+}
 
 function New-SandboxConfigurationText([string]$HostIn, [string]$HostOut, [switch]$RunOfflineSmoke) {
     $hostInXml = [System.Security.SecurityElement]::Escape($HostIn)
@@ -44,6 +53,53 @@ function New-SandboxConfigurationText([string]$HostIn, [string]$HostOut, [switch
   <LogonCommand><Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\in\lifecycle.ps1$offlineArgument</Command></LogonCommand>
 </Configuration>
 "@
+}
+
+function Resolve-UpgradePlan {
+    if ($Kind -ne 'upgrade') { return $null }
+    if ($V102Zip -ne '' -and $FromSetupExe -ne '') { throw 'Use either -V102Zip or -FromSetupExe, not both.' }
+    if ($V102Zip -ne '') {
+        if (-not (Test-Path -LiteralPath $V102Zip -PathType Leaf)) { throw "V102Zip not found: $V102Zip" }
+        if ($FromVersion -ne '' -and $FromVersion -ne '1.0.2') { throw '-V102Zip is v1.0.2; use -FromSetupExe for another start version.' }
+        $version = '1.0.2'
+        $mode = 'zip'
+        $sha256 = ''
+    } elseif ($FromSetupExe -ne '') {
+        if (-not (Test-Path -LiteralPath $FromSetupExe -PathType Leaf)) { throw "FromSetupExe not found: $FromSetupExe" }
+        if ($FromVersion -notin @('1.0.2', '1.1.0', '1.1.2')) { throw '-FromSetupExe needs -FromVersion 1.0.2, 1.1.0 or 1.1.2.' }
+        if ($FromSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw '-FromSetupExe needs -FromSha256 (64 hex characters).' }
+        $sha256 = $FromSha256.ToLowerInvariant()
+        $actualSha256 = (Get-FileHash -LiteralPath $FromSetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualSha256 -ne $sha256) { throw "FromSetupExe does not match -FromSha256 (its digest is $actualSha256)." }
+        if ($FromVersion -eq '1.1.2' -and $sha256 -ne $V112SetupSha256) {
+            throw "The v1.1.2 baseline must be the shipped setup with SHA-256 $V112SetupSha256."
+        }
+        $version = $FromVersion
+        $mode = 'setup'
+    } else {
+        throw 'upgrade needs -V102Zip, or -FromSetupExe with -FromVersion and -FromSha256.'
+    }
+    if ($ToVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'upgrade needs -ToVersion x.y.z (the candidate version).' }
+    if ($ToVersion -eq $version) { throw "-ToVersion must differ from the start version $version." }
+    return [pscustomobject]@{ FromVersion = $version; FromMode = $mode; FromSha256 = $sha256 }
+}
+
+$upgradePlan = Resolve-UpgradePlan
+
+if ($DryRun -and $Kind -eq 'upgrade') {
+    if ($OfflineSmoke) { throw '-OfflineSmoke can be used only with -Kind lifecycle.' }
+    if (-not (Test-Path -LiteralPath $SetupExe -PathType Leaf)) { throw "Setup exe not found: $SetupExe" }
+    $dryIn = Join-Path $OutDir 'in'
+    $dryOutFolder = Join-Path $OutDir 'out'
+    $dryWsb = New-SandboxConfigurationText -HostIn $dryIn -HostOut $dryOutFolder
+    [void][xml]$dryWsb
+    Write-Output ("DRY RUN: would install v{0} from {1} and upgrade to v{2}." -f $upgradePlan.FromVersion, $upgradePlan.FromMode, $ToVersion)
+    if ($upgradePlan.FromMode -eq 'setup') { Write-Output ("DRY RUN: pinned from-setup SHA-256 {0}." -f $upgradePlan.FromSha256) }
+    Write-Output 'Windows Sandbox was not started'
+    Write-Output 'DRY RUN WSB BEGIN'
+    Write-Output $dryWsb
+    Write-Output 'DRY RUN WSB END'
+    return
 }
 
 if ($DryRun) {
@@ -141,35 +197,15 @@ if (-not (Test-Path -LiteralPath $SetupExe -PathType Leaf)) { throw "Setup exe n
 if (Test-Path -LiteralPath $OutDir) { throw "OutDir must be a new folder (nothing is deleted): $OutDir" }
 
 # Which older release the upgrade starts from, and how it is installed.
-$upgradeFrom = $null
-$fromMode = $null
-if ($Kind -eq 'upgrade') {
-    if ($V102Zip -ne '' -and $FromSetupExe -ne '') { throw 'Use either -V102Zip or -FromSetupExe, not both.' }
-    if ($V102Zip -ne '') {
-        if (-not (Test-Path -LiteralPath $V102Zip -PathType Leaf)) { throw "V102Zip not found: $V102Zip" }
-        if ($FromVersion -ne '' -and $FromVersion -ne '1.0.2') { throw '-V102Zip is v1.0.2; use -FromSetupExe for another start version.' }
-        $upgradeFrom = '1.0.2'
-        $fromMode = 'zip'
-    } elseif ($FromSetupExe -ne '') {
-        if (-not (Test-Path -LiteralPath $FromSetupExe -PathType Leaf)) { throw "FromSetupExe not found: $FromSetupExe" }
-        if ($FromVersion -notin @('1.0.2', '1.1.0')) { throw '-FromSetupExe needs -FromVersion 1.0.2 or 1.1.0.' }
-        if ($FromSha256 -notmatch '^[0-9a-fA-F]{64}$') { throw '-FromSetupExe needs -FromSha256 (64 hex characters).' }
-        $fromHash = (Get-FileHash -LiteralPath $FromSetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($fromHash -ne $FromSha256.ToLowerInvariant()) { throw "FromSetupExe does not match -FromSha256 (its digest is $fromHash)." }
-        $upgradeFrom = $FromVersion
-        $fromMode = 'setup'
-    } else {
-        throw 'upgrade needs -V102Zip, or -FromSetupExe with -FromVersion and -FromSha256.'
-    }
-    if ($ToVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'upgrade needs -ToVersion x.y.z (the candidate version).' }
-    if ($ToVersion -eq $upgradeFrom) { throw "-ToVersion must differ from the start version $upgradeFrom." }
-}
+$upgradeFrom = if ($upgradePlan) { $upgradePlan.FromVersion } else { $null }
+$fromMode = if ($upgradePlan) { $upgradePlan.FromMode } else { $null }
 
 $in = Join-Path $OutDir 'in'
 $out = Join-Path $OutDir 'out'
 New-Item -ItemType Directory -Force -Path $in, $out | Out-Null
-Copy-Item -LiteralPath $SetupExe -Destination (Join-Path $in 'joy-media-setup.exe')
 $setupHash = (Get-FileHash -LiteralPath $SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+Copy-Item -LiteralPath $SetupExe -Destination (Join-Path $in 'joy-media-setup.exe')
+Assert-StagedSha256 -Path (Join-Path $in 'joy-media-setup.exe') -Expected $setupHash -Label 'Candidate setup'
 $script = if ($Kind -eq 'lifecycle') { 'lifecycle.ps1' } else { 'upgrade.ps1' }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $in 'lifecycle.ps1')
 if ($Kind -eq 'lifecycle') {
@@ -208,12 +244,14 @@ if ($Kind -eq 'lifecycle') {
     $plan = [ordered]@{ fromVersion = $upgradeFrom; fromMode = $fromMode; toVersion = $ToVersion }
     Set-Content -LiteralPath (Join-Path $in 'upgrade-plan.json') -Value ($plan | ConvertTo-Json) -Encoding UTF8
     if ($fromMode -eq 'zip') {
-        Copy-Item -LiteralPath $V102Zip -Destination (Join-Path $in 'v102.zip')
         $zipHash = (Get-FileHash -LiteralPath $V102Zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        Copy-Item -LiteralPath $V102Zip -Destination (Join-Path $in 'v102.zip')
+        Assert-StagedSha256 -Path (Join-Path $in 'v102.zip') -Expected $zipHash -Label 'v1.0.2 zip'
         Set-Content -LiteralPath (Join-Path $in 'expected-v102.sha256') -Value $zipHash -NoNewline
     } else {
         Copy-Item -LiteralPath $FromSetupExe -Destination (Join-Path $in 'from-setup.exe')
-        Set-Content -LiteralPath (Join-Path $in 'expected-from.sha256') -Value $FromSha256.ToLowerInvariant() -NoNewline
+        Assert-StagedSha256 -Path (Join-Path $in 'from-setup.exe') -Expected $upgradePlan.FromSha256 -Label "v$($upgradePlan.FromVersion) setup"
+        Set-Content -LiteralPath (Join-Path $in 'expected-from.sha256') -Value $upgradePlan.FromSha256 -NoNewline
     }
 }
 
