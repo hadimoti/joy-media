@@ -16,6 +16,8 @@ import {
   type ProjectDocumentBundle,
 } from '@joy-media/project-persistence';
 import {
+  MAX_PROJECT_PACKAGE_PUBLISH_ASSETS,
+  MAX_PROJECT_PACKAGE_PUBLISH_MEDIA_BYTES,
   ProjectPackageOriginalPublishError,
   canonicalizeNativeProjectDatabasePath,
   publishVerifiedPackageMedia,
@@ -263,6 +265,7 @@ function prepareImportPlan(
   readonly assetIds: readonly string[];
   readonly embeddedMedia: readonly { asset: AssetRecordV1; bytes: Buffer }[];
 } {
+  assertPublisherInputLimits(verified.media);
   const title = verified.pkg.source.title.trim();
   if (verified.pkg.source.id === projectId)
     throw new ProjectPackageUnpackError(
@@ -320,6 +323,26 @@ function prepareImportPlan(
       bytes: entry.bytes,
     })),
   };
+}
+
+function assertPublisherInputLimits(
+  media: ReturnType<typeof readVerifiedProjectPackageFile>['media'],
+): void {
+  if (media.length > MAX_PROJECT_PACKAGE_PUBLISH_ASSETS)
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_MEDIA_LIMIT',
+      'Embedded project media exceeds the native import limits.',
+    );
+  let totalBytes = 0;
+  for (const entry of media) {
+    totalBytes += entry.bytes.byteLength;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_PROJECT_PACKAGE_PUBLISH_MEDIA_BYTES) {
+      throw new ProjectPackageUnpackError(
+        'PROJECT_PACKAGE_MEDIA_LIMIT',
+        'Embedded project media exceeds the native import limits.',
+      );
+    }
+  }
 }
 
 function deterministicAssetId(projectId: string, sourceAssetId: string): string {

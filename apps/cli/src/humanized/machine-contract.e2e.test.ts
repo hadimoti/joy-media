@@ -627,6 +627,86 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
   });
 
+  it('rejects media fanout above the publisher limit before creating native SQLite state', async () => {
+    const source = createEmptyEditorProject({
+      projectId: 'fanout-source',
+      title: 'Fanout fixture',
+      now: '2026-11-25T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    const bytes = Buffer.from('x');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const assets = Object.fromEntries(
+      Array.from({ length: 10_001 }, (_, index) => {
+        const id = `fanout-image-${index}`;
+        return [
+          id,
+          {
+            id,
+            kind: 'image' as const,
+            displayName: `image-${index}.png`,
+            bytes: bytes.byteLength,
+            sha256,
+          },
+        ];
+      }),
+    );
+    const pkg: PortableProjectPackageV1 = {
+      format: 'joy-media-project',
+      schemaVersion: 1,
+      app: 'JOY Media',
+      exportedAt: '2026-11-25T00:00:00.000Z',
+      source: {
+        id: 'fanout-source',
+        title: 'Fanout fixture',
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      },
+      documents: {
+        visual: { ...source.visual, assets },
+        timeline: source.timeline,
+        lookInstances: emptyLookInstancesDocument('fanout-source'),
+      },
+      media: Object.values(assets).map((asset) => ({
+        asset,
+        status: 'embedded' as const,
+        dataBase64: bytes.toString('base64'),
+      })),
+    };
+    const packagePath = sandbox.path('fanout.joyproject.json');
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const sqlitePath = sandbox.path('fanout-profile', 'joy-media.sqlite3');
+    const digest = createHash('sha256').update(readFileSync(packagePath)).digest('hex');
+
+    const applied = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      'fanout-copy',
+      '--idempotency-key',
+      'fanout-import',
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-package-digest',
+      digest,
+      '--apply',
+      '--format=json',
+    ]);
+
+    expect(applied.code).toBe(1);
+    expect(applied.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_MEDIA_LIMIT' },
+    });
+    expect(existsSync(sqlitePath)).toBe(false);
+    expect(existsSync(sandbox.path('fanout-profile', 'media'))).toBe(false);
+  });
+
   it('returns a prepared human summary without approval and a success summary after commit', async () => {
     const source = createEmptyEditorProject({
       projectId: 'human-source',
