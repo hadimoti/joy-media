@@ -20349,6 +20349,8 @@ body:not([data-editor-pointer-dragging])
 .missing-media-state {
   order: 2;
   flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
   line-height: 1.35;
