@@ -103,6 +103,10 @@ function buildWorkspaceAliases() {
   const packagesDir = resolve(REPO_ROOT, 'packages');
   const aliases = {
     '@joy-media/renderer-pixi/browser': resolve(packagesDir, 'renderer-pixi/src/browser.ts'),
+    '@joy-media/renderer-pixi/browser-export': resolve(
+      packagesDir,
+      'renderer-pixi/src/browser-export.ts',
+    ),
   };
   for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
