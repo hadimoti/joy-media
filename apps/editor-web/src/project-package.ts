@@ -265,6 +265,12 @@ export async function importProjectPackage(
       record: { ...media.asset, id: mappedId },
     });
   }
+  // Remapping traverses the artifact maps, so validate them before touching
+  // their entries as well as validating the remapped documents below.
+  if (pkg.documents.artifacts !== undefined) {
+    const invalid = validateArtifactStore(pkg.documents.artifacts)[0];
+    if (invalid !== undefined) throw new Error(`artifacts.${invalid.code}: ${invalid.message}`);
+  }
   const { timeline, visual, graph, artifacts, lookInstances } = remapPortableProjectDocuments(pkg, {
     projectId: id,
     title,
