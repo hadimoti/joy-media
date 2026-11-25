@@ -1,4 +1,5 @@
 import { MediaUnavailableError } from './media-unavailable-error.js';
+import { setHtmlMediaSource } from '@joy-media/playback-engine';
 
 export const EXPORT_PRELOAD_TIMEOUT_MS = 15_000;
 /** Decoding one clip's audio window can take longer than the seeks the other stages wait for. */
@@ -236,7 +237,7 @@ export function loadDetachedVideo(
   video.preload = 'auto';
   video.playsInline = true;
   video.muted = true;
-  video.src = sourceUrl;
+  setHtmlMediaSource(video, sourceUrl);
   return runExportPreloadStage(
     'loading detached video',
     (stageSignal) =>

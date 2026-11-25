@@ -10,6 +10,7 @@ class FakeVideo implements HtmlVideoElementLike {
   videoWidth = 0;
   videoHeight = 0;
   src = '';
+  crossOrigin: string | null = null;
   currentTime = 0;
   readyState = 4;
   readonly seekListeners: Array<() => void> = [];

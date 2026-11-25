@@ -31,6 +31,8 @@ export type { FrameDecoder, MediaSource } from './decoder.js';
 export { requestDecodedFrame, selectDecodeSource } from './decoder.js';
 export type { HtmlMediaDecoder, HtmlVideoElementLike } from './html-decoder.js';
 export { createHtmlMediaDecoder } from './html-decoder.js';
+export type { HtmlMediaSourceTarget } from './media-source.js';
+export { setHtmlMediaSource } from './media-source.js';
 export { sourceTimeAtPlayhead } from './source-time.js';
 export {
   PlaybackDiagnosticsSession,

@@ -1,6 +1,7 @@
 import type { DecodedFrame } from './index.js';
 import type { FrameDecoder } from './decoder.js';
 import type { ImageDataLike } from './image-data.js';
+import { setHtmlMediaSource, type HtmlMediaSourceTarget } from './media-source.js';
 
 /** Browser decoder with a no-seek path for video-frame-driven playback. */
 export interface HtmlMediaDecoder extends FrameDecoder {
@@ -9,10 +10,9 @@ export interface HtmlMediaDecoder extends FrameDecoder {
 }
 
 /** Minimal DOM boundary, enabling a proxy-backed HTML media decode tier in the editor. */
-export interface HtmlVideoElementLike {
+export interface HtmlVideoElementLike extends HtmlMediaSourceTarget {
   readonly videoWidth: number;
   readonly videoHeight: number;
-  src: string;
   currentTime: number;
   readyState: number;
   addEventListener(
@@ -55,7 +55,7 @@ export function createHtmlMediaDecoder(
   let currentSourceToken = '';
   return {
     async decode(sourceToken, sourceTimeUs, requestToken): Promise<DecodedFrame> {
-      if (video.src !== sourceToken) video.src = sourceToken;
+      setHtmlMediaSource(video, sourceToken);
       currentSourceToken = sourceToken;
       video.currentTime = sourceTimeUs / 1_000_000;
       if (video.readyState < 2) await waitForSeek(video);

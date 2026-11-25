@@ -32,6 +32,7 @@ import {
   createHtmlVideoMediaClock,
   PlaybackDiagnosticsSession,
   PlaybackScheduler,
+  setHtmlMediaSource,
   videoFrameNodeFromDecoded,
   withVideoFrameNodes,
   type DecodedFrame,
@@ -3223,7 +3224,7 @@ function EditorWorkspace({
         const { video, decoder } = ensurePartnerDecoder();
         activeMediaConsumersRef.current.add(video);
         if (video.src !== sourceUrl) {
-          video.src = sourceUrl;
+          setHtmlMediaSource(video, sourceUrl);
           await new Promise<void>((resolve, reject) => {
             const cleanup = () => {
               video.removeEventListener('loadeddata', onLoaded);
@@ -3317,7 +3318,7 @@ function EditorWorkspace({
       playbackDiagnostics.current.start(clip.id, 'full');
       const sourceUrl = new URL(source.url, window.location.href).href;
       if (video.src !== sourceUrl) {
-        video.src = sourceUrl;
+        setHtmlMediaSource(video, sourceUrl);
         await new Promise<void>((resolve, reject) => {
           const cleanup = () => {
             video.removeEventListener('loadeddata', onLoaded);

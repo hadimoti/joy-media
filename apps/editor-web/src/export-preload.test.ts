@@ -14,12 +14,32 @@ class FakeVideo extends EventTarget {
   preload = '';
   playsInline = false;
   muted = false;
-  src = '';
+  private _src = '';
+  private _crossOrigin: string | null = null;
   readyState = 0;
   currentTime = 0;
   load = vi.fn();
+  readonly sourceWrites: string[] = [];
   readonly added: string[] = [];
   readonly removed: string[] = [];
+
+  get src(): string {
+    return this._src;
+  }
+
+  set src(value: string) {
+    this.sourceWrites.push(`src:${value}`);
+    this._src = value;
+  }
+
+  get crossOrigin(): string | null {
+    return this._crossOrigin;
+  }
+
+  set crossOrigin(value: string | null) {
+    this.sourceWrites.push(`crossOrigin:${value}`);
+    this._crossOrigin = value;
+  }
 
   override addEventListener(type: string, listener: EventListenerOrEventListenerObject): void {
     this.added.push(type);
@@ -239,6 +259,22 @@ describe('export preload stages', () => {
     expect(video.load).not.toHaveBeenCalled();
     expect(video.removed).toEqual(expect.arrayContaining(['loadeddata', 'error']));
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('sets anonymous CORS before loading a trusted detached JOY asset', async () => {
+    const video = new FakeVideo();
+    video.readyState = 2;
+
+    await loadDetachedVideo(
+      video as unknown as HTMLVideoElement,
+      'joy-asset://library/video/clip.mp4',
+      new AbortController().signal,
+    );
+
+    expect(video.sourceWrites).toEqual([
+      'crossOrigin:anonymous',
+      'src:joy-asset://library/video/clip.mp4',
+    ]);
   });
 
   it('reports an actionable stage timeout and clears its timer', async () => {
