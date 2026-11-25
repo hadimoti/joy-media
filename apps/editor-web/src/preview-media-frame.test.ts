@@ -58,6 +58,28 @@ class PreviewFrameVideo extends EventTarget {
   }
 }
 
+class PresentedPreviewFrameVideo extends PreviewFrameVideo {
+  #nextFrameId = 0;
+  readonly frames = new Map<number, () => void>();
+  currentSrc = this.src;
+
+  requestVideoFrameCallback(callback: () => void): number {
+    const id = this.#nextFrameId++;
+    this.frames.set(id, callback);
+    return id;
+  }
+
+  cancelVideoFrameCallback(id: number): void {
+    this.frames.delete(id);
+  }
+
+  presentFrame(): void {
+    const callbacks = [...this.frames.values()];
+    this.frames.clear();
+    for (const callback of callbacks) callback();
+  }
+}
+
 function options(video: PreviewFrameVideo, expectedTimeSeconds = 0) {
   return {
     sourceUrl: video.src,
@@ -67,6 +89,69 @@ function options(video: PreviewFrameVideo, expectedTimeSeconds = 0) {
 }
 
 describe('seekAndWaitForPreviewMediaFrame', () => {
+  it('waits for a cold frame to reach Chromium before attempting the first paint', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    let resolved = false;
+    const pending = seekAndWaitForPreviewMediaFrame(
+      video as unknown as HTMLVideoElement,
+      options(video),
+    ).then(() => {
+      resolved = true;
+    });
+
+    video.publishDecodedFrame();
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+    expect(video.frames.size).toBe(1);
+
+    video.presentFrame();
+    await pending;
+    expect(video.frames.size).toBe(0);
+    expect(video.listenerCounts.get('loadeddata')).toBe(0);
+  });
+
+  it('ignores a cold presentation while seeking the requested target', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    const pending = seekAndWaitForPreviewMediaFrame(
+      video as unknown as HTMLVideoElement,
+      options(video, 7.5),
+    );
+
+    video.publishMetadata();
+    expect(video.currentTime).toBe(7.5);
+    video.presentFrame();
+    expect(video.frames.size).toBe(1);
+    video.publishDecodedFrame(7.5);
+    expect(video.frames.size).toBe(1);
+
+    video.presentFrame();
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it('cancels the pending presentation callback when a seek is superseded', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    const controller = new AbortController();
+    const pending = seekAndWaitForPreviewMediaFrame(video as unknown as HTMLVideoElement, {
+      ...options(video),
+      signal: controller.signal,
+    });
+    expect(video.frames.size).toBe(1);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(video.frames.size).toBe(0);
+  });
+
+  it('keeps the immediate path for an already presented frame at the target', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    video.publishDecodedFrame();
+
+    await expect(
+      seekAndWaitForPreviewMediaFrame(video as unknown as HTMLVideoElement, options(video)),
+    ).resolves.toBeUndefined();
+    expect(video.frames.size).toBe(0);
+  });
+
   it('waits for the first decoded frame at time zero', async () => {
     const video = new PreviewFrameVideo();
     const pending = seekAndWaitForPreviewMediaFrame(

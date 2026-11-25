@@ -36,7 +36,7 @@ export interface PreviewMediaFrameOptions {
   readonly timeoutMs?: number;
 }
 
-/** Apply the target when metadata is ready, then wait boundedly for its decoded frame. */
+/** Apply the target when metadata is ready, then wait boundedly for a drawable frame. */
 export function seekAndWaitForPreviewMediaFrame(
   video: HTMLVideoElement,
   options: PreviewMediaFrameOptions,
@@ -44,7 +44,13 @@ export function seekAndWaitForPreviewMediaFrame(
   if (options.signal?.aborted || !hasExpectedSource(video, options)) {
     return Promise.reject(previewAbortError());
   }
-  if (hasExpectedFrame(video, options)) return Promise.resolve();
+  // Chromium can report HAVE_ENOUGH_DATA before the first frame is drawable.
+  // A cold source already needs to wait, so let its frame presentation drive
+  // capture. A warm source can reuse its current frame or await an ordinary seek.
+  const needsPresentation =
+    typeof video.requestVideoFrameCallback === 'function' &&
+    (video.readyState < 2 || video.currentSrc !== options.sourceUrl);
+  if (!needsPresentation && hasExpectedFrame(video, options)) return Promise.resolve();
   if (video.error !== null && video.error !== undefined) {
     return Promise.reject(new Error('Unable to load preview media'));
   }
@@ -52,8 +58,10 @@ export function seekAndWaitForPreviewMediaFrame(
   return new Promise((resolve, reject) => {
     let settled = false;
     let targetApplied = false;
+    let presentationCallback: number | undefined;
     const cleanup = () => {
       clearTimeout(timeout);
+      if (presentationCallback !== undefined) video.cancelVideoFrameCallback(presentationCallback);
       video.removeEventListener('loadedmetadata', onReady);
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('canplay', onReady);
@@ -90,7 +98,22 @@ export function seekAndWaitForPreviewMediaFrame(
           }
         }
       }
-      if (targetApplied && hasExpectedFrame(video, options)) finish();
+      if (!needsPresentation && targetApplied && hasExpectedFrame(video, options)) finish();
+    };
+    const onFramePresented = () => {
+      presentationCallback = undefined;
+      if (settled) return;
+      if (!hasExpectedSource(video, options)) {
+        finish(previewAbortError());
+      } else if (
+        targetApplied &&
+        video.currentSrc === options.sourceUrl &&
+        hasExpectedFrame(video, options)
+      ) {
+        finish();
+      } else {
+        presentationCallback = video.requestVideoFrameCallback(onFramePresented);
+      }
     };
     const onError = () => finish(new Error('Unable to load preview media'));
     const onAbort = () => finish(previewAbortError());
@@ -104,6 +127,9 @@ export function seekAndWaitForPreviewMediaFrame(
     video.addEventListener('seeked', onReady);
     video.addEventListener('error', onError);
     options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (needsPresentation) {
+      presentationCallback = video.requestVideoFrameCallback(onFramePresented);
+    }
     onReady();
   });
 }
