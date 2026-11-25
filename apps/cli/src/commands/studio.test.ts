@@ -6,7 +6,11 @@ import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
-import { parseProjectPackage, type ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
+  parseProjectPackage,
+  serializeProjectPackage,
+  type ProjectDocumentBundle,
+} from '@joy-media/project-persistence';
 import { parseSrt } from '@joy-media/captions-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseStudioEditArguments, type CliFlags } from '../cli.js';
@@ -226,6 +230,45 @@ describe('joy-media studio', () => {
     expect(pkg.source.title).toBe('Studio test');
     expect(io.text()).toContain('Created editable project package');
     expect(seeded.resultingRevision).toBe(readSavedProjectHead(database, projectId)?.revision);
+  });
+
+  it('validates a package read only without changing the selected project revision', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-validate-package-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-validate-package',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-validate-package',
+      bundle: bundle(),
+    });
+    store.close();
+    const source = join(profile, 'valid.joyproject.json');
+    const saved = readSavedProjectHead(database, projectId)!;
+    writeFileSync(
+      source,
+      serializeProjectPackage({
+        format: 'joy-media-project',
+        schemaVersion: 1,
+        app: 'JOY Media',
+        exportedAt: saved.bundle.visual.updatedAt,
+        source: {
+          id: projectId,
+          title: saved.bundle.visual.title,
+          createdAt: saved.bundle.visual.createdAt,
+          updatedAt: saved.bundle.visual.updatedAt,
+        },
+        documents: saved.bundle,
+        media: [],
+      }),
+    );
+
+    const io = streams(`validate-package "${source}"\nquit\n`, true);
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('Package valid (read only)');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
   });
 
   it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {

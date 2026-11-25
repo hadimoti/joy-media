@@ -55,6 +55,10 @@ import {
   writeFileAtomic,
 } from '../utils/project-loader.js';
 import { packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
+import {
+  inspectProjectPackageFile,
+  ProjectPackageInspectionError,
+} from './project-package-inspect.js';
 
 export interface ProjectCommandFlags {
   width?: number | undefined;
@@ -138,6 +142,37 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
 function runPackage(args: string[], flags: CliFlags, json: boolean): number {
   const usage =
     'Usage: joy-media project package pack <catalog-id> --output <new-file.joyproject.json> [--expected-revision <revision>] [--sqlite-path <path>]';
+  if (args[1] === 'inspect') {
+    if (
+      args.length !== 3 ||
+      flags.output !== undefined ||
+      flags.project !== undefined ||
+      flags.expectedRevision !== undefined ||
+      flags.apply ||
+      flags.idempotencyKey !== undefined
+    ) {
+      throw usageFailure(
+        'Usage: joy-media project package inspect <file.joyproject.json> [--format=json]. Read-only validation only.',
+      );
+    }
+    try {
+      const result = inspectProjectPackageFile(args[2]!);
+      if (json) emitJson(result);
+      else {
+        logSuccess('Project package is valid.');
+        logStep(
+          'Package contents',
+          `${result.documents.compositions} compositions, ${result.documents.assets} assets, ${result.media.embedded} embedded media verified (${result.media.verifiedBytes} bytes), ${result.media.missing} missing media.`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      if (error instanceof ProjectPackageInspectionError) {
+        throw new CommandFailure(error.code, error.message);
+      }
+      throw error;
+    }
+  }
   if (args[1] !== 'pack' || args.length !== 3 || flags.output === undefined) {
     throw usageFailure(usage);
   }

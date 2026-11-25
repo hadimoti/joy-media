@@ -25,6 +25,10 @@ import { inspectSavedScene, sceneInspectionLines } from './scene-cmd.js';
 import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
 import { packSavedProjectPackage } from './project-package-pack.js';
 import {
+  inspectProjectPackageFile,
+  ProjectPackageInspectionError,
+} from './project-package-inspect.js';
+import {
   FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
   inspectFirstPartyWorkflowInfo,
   listFirstPartyWorkflowInfo,
@@ -57,6 +61,7 @@ const ACTIONS = [
   'graph',
   'scene',
   'package',
+  'validate-package',
   'workflow',
   'speech status',
   'cues',
@@ -257,7 +262,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -299,6 +304,29 @@ export async function handleStudioCommand(
         } catch (error) {
           say(
             `Package failed safely: ${error instanceof Error ? error.message : 'local operation failed'}`,
+          );
+        }
+        continue;
+      }
+      if (action === 'validate-package') {
+        const tokens = studioEditTokens(value.replace(/^validate-package\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 1) {
+          say('Use validate-package with at most one .joyproject.json path.');
+          continue;
+        }
+        const packagePath = tokens[0] ?? (await ask('Package path to validate: '))?.trim();
+        if (packagePath === undefined || packagePath.length === 0) {
+          say('No package path selected.');
+          continue;
+        }
+        try {
+          const result = inspectProjectPackageFile(unquotePath(packagePath));
+          say(
+            `Package valid (read only): ${result.documents.compositions} compositions, ${result.documents.assets} assets, ${result.media.embedded} embedded media verified (${result.media.verifiedBytes} bytes), ${result.media.missing} missing media.`,
+          );
+        } catch (error) {
+          say(
+            `Package validation failed: ${error instanceof ProjectPackageInspectionError ? error.message : 'local validation failed'}`,
           );
         }
         continue;
@@ -1063,6 +1091,7 @@ function resolveAction(
   if (/^scene(?:\s|$)/u.test(normalized)) return 'scene';
   if (/^workflow(?:\s|$)/u.test(normalized)) return 'workflow';
   if (/^package(?:\s|$)/u.test(normalized)) return 'package';
+  if (/^validate-package(?:\s|$)/u.test(normalized)) return 'validate-package';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (/^keyframes(?:\s|$)/u.test(normalized)) return 'keyframes';
   if (normalized === '/history') {

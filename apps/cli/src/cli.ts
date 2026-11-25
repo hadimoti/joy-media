@@ -286,6 +286,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'package pack <catalog-id>',
         'Create a Desktop-editable .joyproject.json package from one saved native revision',
       ],
+      [
+        'package inspect <file.joyproject.json>',
+        'Read-only validate package documents and embedded media; does not import',
+      ],
       ['import <file.json>', 'Import a project from JSON'],
     ],
     options: [

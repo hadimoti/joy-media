@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
@@ -127,6 +127,59 @@ describe('versioned machine interface at the normal process entry point', () => 
       head.bundle,
     );
 
+    const inspected = await sandbox.run([
+      'project',
+      'package',
+      'inspect',
+      versionedPath,
+      '--format=json',
+    ]);
+    expect(inspected.code, inspected.all).toBe(0);
+    expect(inspected.stderr).toBe('');
+    expect(inspected.json()).toMatchObject({
+      command: 'project package',
+      ok: true,
+      result: {
+        kind: 'project-package-inspected',
+        readOnly: true,
+        app: 'JOY Media',
+        documents: { compositions: 1, assets: 0 },
+        media: { embedded: 0, missing: 0, verifiedBytes: 0 },
+      },
+    });
+    expect(readSavedProjectHead(sqlitePath, projectId)?.revision).toBe(revision);
+
+    const unpack = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      versionedPath,
+      '--format=json',
+    ]);
+    expect(unpack.code).toBe(2);
+    expect(unpack.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'USAGE' },
+    });
+
+    const brokenPackage = sandbox.path('broken.joyproject.json');
+    writeFileSync(brokenPackage, '{"format":"not-a-package"}');
+    const rejected = await sandbox.run([
+      'project',
+      'package',
+      'inspect',
+      brokenPackage,
+      '--format=json',
+    ]);
+    expect(rejected.code).toBe(1);
+    expect(rejected.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_INVALID' },
+    });
+    expect(readSavedProjectHead(sqlitePath, projectId)?.revision).toBe(revision);
+
     const stalePath = sandbox.path('stale.joyproject.json');
     const stale = await sandbox.run([
       'project',
@@ -149,6 +202,133 @@ describe('versioned machine interface at the normal process entry point', () => 
         (name) => name.includes('stale.joyproject.json.') && name.endsWith('.tmp'),
       ),
     ).toEqual([]);
+  });
+
+  it('inspects a real 4 MiB WAV emitted by native package packing through the normal process', async () => {
+    const sqlitePath = sandbox.path('large-wav.sqlite3');
+    const { projectId, revision } = await makeProject(sqlitePath);
+    const head = readSavedProjectHead(sqlitePath, projectId)!;
+    const bytes = Buffer.alloc(4 * 1024 * 1024);
+    bytes.write('RIFF', 0, 'ascii');
+    bytes.writeUInt32LE(bytes.byteLength - 8, 4);
+    bytes.write('WAVE', 8, 'ascii');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const asset = { id: 'large-wav', kind: 'audio' as const, displayName: 'large.wav' };
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    store.commit({
+      projectId,
+      requestKey: 'large-wav.add-asset',
+      expectedRevision: revision,
+      policyDigest: 'fixture',
+      operationDigest: 'large-wav.add-asset',
+      bundle: {
+        ...head.bundle,
+        visual: {
+          ...head.bundle.visual,
+          assets: { ...head.bundle.visual.assets, [asset.id]: asset },
+        },
+      },
+    });
+    store.close();
+
+    const originals = join(dirname(sqlitePath), 'media', 'originals');
+    mkdirSync(originals, { recursive: true });
+    const mediaPath = join(originals, `${sha256}.bin`);
+    writeFileSync(mediaPath, bytes);
+    const database = new DatabaseSync(sqlitePath);
+    try {
+      database.exec(`CREATE TABLE local_assets (
+        asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT,
+        created_at TEXT NOT NULL, descriptor_json TEXT, internal INTEGER NOT NULL DEFAULT 0
+      )`);
+      database
+        .prepare(
+          `INSERT INTO local_assets
+          (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, internal)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+        )
+        .run(
+          asset.id,
+          asset.kind,
+          asset.displayName,
+          sha256,
+          bytes.byteLength,
+          mediaPath,
+          new Date().toISOString(),
+        );
+    } finally {
+      database.close();
+    }
+
+    const packagePath = sandbox.path('large-wav.joyproject.json');
+    const packed = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      packagePath,
+      '--expected-revision',
+      readSavedProjectHead(sqlitePath, projectId)!.revision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(packed.code, packed.all).toBe(0);
+    const packageValue = JSON.parse(readFileSync(packagePath, 'utf8')) as {
+      media: Array<{ asset: Record<string, unknown> }>;
+      source: { title: string };
+      documents: { visual: { title: string } };
+    };
+    expect(packageValue.media[0]?.asset.bytes).toBe(bytes.byteLength);
+    // Match the legacy Desktop writer enrichment: descriptor exists in the manifest only.
+    packageValue.media[0]!.asset.descriptor = {
+      mimeType: new Blob([bytes], {
+        type: 'audio/wav; name="poster; alternate.wav"',
+      }).type,
+    };
+    packageValue.source.title = 'Catalog title differs from visual title';
+    packageValue.documents.visual.title = '   ';
+    writeFileSync(packagePath, JSON.stringify(packageValue));
+
+    const inspected = await sandbox.run([
+      'project',
+      'package',
+      'inspect',
+      packagePath,
+      '--format=json',
+    ]);
+    expect(inspected.code, inspected.all).toBe(0);
+    expect(inspected.json()).toMatchObject({
+      command: 'project package',
+      ok: true,
+      result: {
+        kind: 'project-package-inspected',
+        readOnly: true,
+        documents: { assets: 1 },
+        media: { embedded: 1, missing: 0, verifiedBytes: bytes.byteLength },
+      },
+    });
+    expect(inspected.stdout).not.toContain('Catalog title differs from visual title');
+    expect(inspected.stdout).not.toContain('audio/wav');
+
+    packageValue.source.title = '   ';
+    writeFileSync(packagePath, JSON.stringify(packageValue));
+    const emptyTitle = await sandbox.run([
+      'project',
+      'package',
+      'inspect',
+      packagePath,
+      '--format=json',
+    ]);
+    expect(emptyTitle.code).toBe(1);
+    expect(emptyTitle.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_INVALID' },
+    });
+    expect(emptyTitle.stdout).not.toContain('Catalog title');
   });
 
   it('refuses conflicting positional and --project scopes in every CLI output mode', async () => {
