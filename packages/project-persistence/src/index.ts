@@ -51,5 +51,6 @@ export {
   PROJECT_PACKAGE_FORMAT,
   PROJECT_PACKAGE_SCHEMA_VERSION,
   parseProjectPackage,
+  remapPortableProjectDocuments,
   serializeProjectPackage,
 } from './project-package.js';

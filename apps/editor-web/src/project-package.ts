@@ -34,6 +34,7 @@ import {
   PROJECT_PACKAGE_APP,
   PROJECT_PACKAGE_FORMAT,
   PROJECT_PACKAGE_SCHEMA_VERSION,
+  remapPortableProjectDocuments,
   type EmittedProjectPackageV1,
   type PortableMediaEntry,
   type PortableProjectPackageV1,
@@ -233,8 +234,9 @@ export async function importProjectPackage(
   if (!isSafeJoyAgentRunOpaqueId(id)) throw new Error('Could not allocate a valid project ID.');
   assertImportTargetAvailable(storage, id);
 
-  const assetIdMap: Record<string, string> = {};
-  for (const media of pkg.media) assetIdMap[media.asset.id] = createProjectId('asset');
+  const assetIdMap = Object.fromEntries(
+    pkg.media.map((media) => [media.asset.id, createProjectId('asset')]),
+  );
   const missingAssetIds: string[] = [];
   const verifiedAssets: ImportedProjectAsset[] = [];
   for (const media of pkg.media) {
@@ -263,44 +265,12 @@ export async function importProjectPackage(
       record: { ...media.asset, id: mappedId },
     });
   }
-  const replacements = {
-    [oldId]: id,
-    ...(pkg.documents.timeline.id === oldId ? {} : { [pkg.documents.timeline.id]: id }),
-    ...(pkg.documents.visual.id === oldId ? {} : { [pkg.documents.visual.id]: id }),
-    ...assetIdMap,
-  };
-  const timeline = {
-    ...remapJson(pkg.documents.timeline, replacements),
-    id,
-  } as SpikeProject;
-  const visual = {
-    ...remapJson(pkg.documents.visual, replacements),
-    id,
+  const { timeline, visual, graph, artifacts, lookInstances } = remapPortableProjectDocuments(pkg, {
+    projectId: id,
     title,
-    createdAt: now,
-    updatedAt: now,
-  } as JoyProjectV1;
-  const graph =
-    pkg.documents.graph === undefined
-      ? undefined
-      : (remapJson(pkg.documents.graph, replacements) as WorkflowGraphV2);
-  const artifacts =
-    pkg.documents.artifacts === undefined
-      ? undefined
-      : (remapJson(pkg.documents.artifacts, replacements) as ArtifactStore);
-  // A package that predates the Look Instances document simply has no key here;
-  // it imports as a project with no Looks. A present-but-populated document is
-  // carried across with the new project id (its `entityBindings` name
-  // visual-object ids, which `remapJson` leaves alone unless an asset rename
-  // touches them).
-  const lookInstances =
-    pkg.documents.lookInstances === undefined ||
-    Object.keys(pkg.documents.lookInstances.instances).length === 0
-      ? undefined
-      : ({
-          ...remapJson(pkg.documents.lookInstances, replacements),
-          id,
-        } as LookInstancesDocument);
+    timestamp: now,
+    assetIdMap,
+  });
   // Validate every document before any replacement purge or private-cache write.
   // EditorSession performs the same checks while persisting, but doing them at
   // this boundary keeps collision:'replace' non-destructive for malformed
@@ -534,19 +504,6 @@ function createProjectId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
     return `${prefix}-${crypto.randomUUID()}`;
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function remapJson<T>(value: T, replacements: Readonly<Record<string, string>>): T {
-  if (typeof value === 'string') return (replacements[value] ?? value) as T;
-  if (Array.isArray(value)) return value.map((item) => remapJson(item, replacements)) as T;
-  if (value !== null && typeof value === 'object') {
-    const result: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      result[replacements[key] ?? key] = remapJson(item, replacements);
-    }
-    return result as T;
-  }
-  return value;
 }
 
 async function sha256Hex(blob: Blob): Promise<string> {

@@ -60,6 +60,42 @@ export function serializeProjectPackage(pkg: PortableProjectPackageV1): string {
   return JSON.stringify(pkg);
 }
 
+/** Move portable documents into a new project scope without changing object or clip identity. */
+export function remapPortableProjectDocuments(
+  pkg: PortableProjectPackageV1,
+  target: {
+    readonly projectId: string;
+    readonly title: string;
+    readonly timestamp: string;
+    readonly assetIdMap: Readonly<Record<string, string>>;
+  },
+): PortableProjectDocumentBundle {
+  const { timeline, visual, graph, artifacts, lookInstances } = pkg.documents;
+  const { projectId, title, timestamp, assetIdMap } = target;
+  const replacements = {
+    [pkg.source.id]: projectId,
+    [timeline.id]: projectId,
+    [visual.id]: projectId,
+    ...assetIdMap,
+  };
+  const replace = (id: string) => (Object.hasOwn(replacements, id) ? replacements[id]! : id);
+  return {
+    timeline: { ...remapJson(timeline, replace), id: projectId },
+    visual: {
+      ...remapJson(visual, replace),
+      id: projectId,
+      title,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    ...(graph === undefined ? {} : { graph: remapJson(graph, replace) }),
+    ...(artifacts === undefined ? {} : { artifacts: remapJson(artifacts, replace) }),
+    ...(lookInstances === undefined || Object.keys(lookInstances.instances).length === 0
+      ? {}
+      : { lookInstances: { ...remapJson(lookInstances, replace), id: projectId } }),
+  };
+}
+
 export function parseProjectPackage(value: unknown): PortableProjectPackageV1 {
   if (!isRecord(value)) throw new Error('This file is not a JOY project package.');
   if (value.format !== PROJECT_PACKAGE_FORMAT || value.schemaVersion !== 1)
@@ -90,4 +126,15 @@ export function parseProjectPackage(value: unknown): PortableProjectPackageV1 {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function remapJson<T>(value: T, replace: (id: string) => string): T {
+  if (typeof value === 'string') return replace(value) as T;
+  if (Array.isArray(value)) return value.map((item) => remapJson(item, replace)) as T;
+  if (isRecord(value)) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [replace(key), remapJson(item, replace)]),
+    ) as T;
+  }
+  return value;
 }
