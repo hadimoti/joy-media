@@ -245,7 +245,7 @@ export function serializeJoyCodeSessionSupportReport(
         }
       : undefined;
   const safePhaseElapsedMs =
-    run !== undefined && isSafeRunPhase(run.phase)
+    run !== undefined && SAFE_ACTIVE_RUN_STATES.has(String(run.stage)) && isSafeRunPhase(run.phase)
       ? typeof run.phaseStartedAt === 'string'
         ? projectPhaseElapsedMs(run.phaseStartedAt, nowMs)
         : isNonNegativeInteger(run.phaseElapsedMs)

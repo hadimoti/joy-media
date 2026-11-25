@@ -51,6 +51,7 @@ const timedReport: JoyCodeSessionSupportReport = {
   ...report,
   run: {
     ...report.run!,
+    stage: 'preparing',
     phaseStartedAt: '2026-11-24T10:00:00.000Z',
   },
 };
@@ -96,7 +97,7 @@ describe('Joy Code session diagnostics UI', () => {
       'Prompts, messages, assets, and file paths are excluded.',
     );
     expect(dialog?.querySelector('pre')?.textContent).toContain('JOY_AGENT_TIMEOUT');
-    expect(dialog?.textContent).toContain('1.3 seconds (planning)');
+    expect(dialog?.textContent).toContain('Current phase elapsedUnavailable');
     expect(document.activeElement).toBe(button('Close'));
     act(() => dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })));
     expect(document.activeElement).toBe(button('Copy report'));
@@ -131,7 +132,7 @@ describe('Joy Code session diagnostics UI', () => {
     expect(container?.textContent).not.toContain('secret clipboard implementation detail');
   });
 
-  it('keeps the visible snapshot stable while Copy and Export use action-time elapsed values', async () => {
+  it('refreshes the visible elapsed snapshot after ordinary renders and serializes actions at click time', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-24T10:00:02.000Z'));
     const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
@@ -152,13 +153,49 @@ describe('Joy Code session diagnostics UI', () => {
     expect(JSON.parse(writeText.mock.calls[0]![0]!).run.phaseElapsedMs).toBe(8_000);
     expect(
       JSON.parse(container?.querySelector('pre')?.textContent ?? '{}').run.phaseElapsedMs,
-    ).toBe(2_000);
+    ).toBe(8_000);
 
     vi.setSystemTime(new Date('2026-11-24T10:00:12.000Z'));
     act(() => button('Export JSON').click());
     const exported = vi.mocked(downloadBrowserTextFile).mock.calls.at(-1)?.[1];
     expect(JSON.parse(exported ?? '{}').run.phaseElapsedMs).toBe(12_000);
+    expect(
+      JSON.parse(container?.querySelector('pre')?.textContent ?? '{}').run.phaseElapsedMs,
+    ).toBe(12_000);
     expect(vi.getTimerCount()).toBe(timersAtOpen);
+  });
+
+  it('keeps session, run stage, and phase data aligned when current props change while open', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-24T10:00:02.000Z'));
+    mount(timedReport);
+    act(() => button('Support info').click());
+
+    const completedReport: JoyCodeSessionSupportReport = {
+      ...timedReport,
+      scope: { sessionId: 'session-safe-2', runId: 'run-safe-2' },
+      session: {
+        ...timedReport.session!,
+        revision: 5,
+        status: 'completed',
+      },
+      run: {
+        ...timedReport.run!,
+        runId: 'run-safe-2',
+        stage: 'completed',
+      },
+    };
+    vi.setSystemTime(new Date('2026-11-24T10:00:08.000Z'));
+    act(() => root?.render(<JoyCodeSessionDiagnostics report={completedReport} />));
+
+    const serialized = JSON.parse(container?.querySelector('pre')?.textContent ?? '{}');
+    expect(container?.textContent).toContain('session-safe-2');
+    expect(container?.textContent).toContain('completed');
+    expect(serialized.scope).toMatchObject({ sessionId: 'session-safe-2', runId: 'run-safe-2' });
+    expect(serialized.run).toMatchObject({ runId: 'run-safe-2', stage: 'completed' });
+    expect(serialized.run).not.toHaveProperty('phase');
+    expect(serialized.run).not.toHaveProperty('phaseElapsedMs');
+    expect(container?.textContent).toContain('Current phase elapsedUnavailable');
   });
 
   it('exports a JSON file using a fixed filename without exposing project data in the name', () => {

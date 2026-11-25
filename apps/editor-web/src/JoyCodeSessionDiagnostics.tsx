@@ -13,9 +13,8 @@ export function JoyCodeSessionDiagnostics({
 }) {
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | undefined>();
-  const [openSnapshot, setOpenSnapshot] = useState<string | undefined>();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const serialized = openSnapshot ?? serializeJoyCodeSessionSupportReport(report);
+  const serialized = serializeJoyCodeSessionSupportReport(report);
   const serializedRun = (
     JSON.parse(serialized) as {
       readonly run?: { readonly phase?: string; readonly phaseElapsedMs?: number };
@@ -24,7 +23,6 @@ export function JoyCodeSessionDiagnostics({
 
   const close = () => {
     setOpen(false);
-    setOpenSnapshot(undefined);
     setFeedback(undefined);
     triggerRef.current?.focus();
   };
@@ -60,7 +58,6 @@ export function JoyCodeSessionDiagnostics({
         aria-controls="joy-code-session-support-dialog"
         onClick={() => {
           setFeedback(undefined);
-          setOpenSnapshot(serializeJoyCodeSessionSupportReport(report, Date.now()));
           setOpen(true);
         }}
       >
@@ -100,9 +97,9 @@ export function JoyCodeSessionDiagnostics({
             <p id="joy-code-session-support-description">
               This report is scoped to the selected session and its current run. It includes safe
               session and run IDs, lifecycle stage, current phase elapsed time, error codes, event
-              counts, and safe revisions when available. The on-screen JSON is a snapshot from when
-              opened; copied and exported reports use the latest elapsed time. Prompts, messages,
-              assets, and file paths are excluded.
+              counts, and safe revisions when available. Displayed elapsed time is a snapshot from
+              the latest UI render; copied and exported reports use the latest elapsed time.
+              Prompts, messages, assets, and file paths are excluded.
             </p>
             <dl>
               <dt>Session ID</dt>
