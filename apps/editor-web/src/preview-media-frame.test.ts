@@ -174,6 +174,21 @@ describe('seekAndWaitForPreviewMediaFrame', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('rearms a stopped observation if the same source is retried', async () => {
+    const video = new PresentedPreviewFrameVideo();
+    const media = video as unknown as HTMLVideoElement;
+    const first = seekAndWaitForPreviewMediaFrame(media, options(video));
+    video.dispatchEvent(new Event('error'));
+    await expect(first).rejects.toThrow('Unable to load preview media');
+    expect(video.frames.size).toBe(0);
+
+    video.publishDecodedFrame();
+    const second = seekAndWaitForPreviewMediaFrame(media, options(video));
+    expect(video.frames.size).toBe(1);
+    video.presentFrame();
+    await expect(second).resolves.toBeUndefined();
+  });
+
   it('keeps the immediate path for an already presented frame at the target', async () => {
     const video = new PresentedPreviewFrameVideo();
     video.publishDecodedFrame();

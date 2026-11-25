@@ -39,6 +39,7 @@ export interface PreviewMediaFrameOptions {
 interface ColdPreviewPresentation {
   readonly sourceUrl: string;
   presented: boolean;
+  readonly isStopped: () => boolean;
   readonly listeners: Set<() => void>;
   readonly stop: () => void;
 }
@@ -55,12 +56,13 @@ function observeColdPreviewPresentation(
   sourceUrl: string,
 ): ColdPreviewPresentation | undefined {
   const existing = coldPresentations.get(video);
-  if (existing?.sourceUrl === sourceUrl) return existing;
+  const sameLoad = existing?.sourceUrl === sourceUrl;
+  if (sameLoad && (existing.presented || !existing.isStopped())) return existing;
   if (existing !== undefined) forgetPreviewMediaPresentation(video);
   if (
     typeof video.requestVideoFrameCallback !== 'function' ||
     typeof video.cancelVideoFrameCallback !== 'function' ||
-    (video.readyState >= 2 && video.currentSrc === sourceUrl)
+    (!sameLoad && video.readyState >= 2 && video.currentSrc === sourceUrl)
   ) {
     return undefined;
   }
@@ -80,6 +82,7 @@ function observeColdPreviewPresentation(
   const presentation: ColdPreviewPresentation = {
     sourceUrl,
     presented: false,
+    isStopped: () => stopped,
     listeners: new Set(),
     stop,
   };
