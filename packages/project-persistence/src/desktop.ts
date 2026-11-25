@@ -14,6 +14,7 @@ export { SqliteProjectStore } from './sqlite-store.js';
 export {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
+  ProjectPackageImportAssetConflictError,
   ProjectHeadTrashedError,
   ProjectHeadPublicationInProgressError,
   ProjectHeadDuplicateTargetConflictError,
@@ -31,6 +32,8 @@ export {
 export type {
   ProjectHead,
   ProjectHeadCommitRequest,
+  ProjectPackageImportRequest,
+  ProjectPackageImportReceipt,
   ProjectHeadDuplicateRequest,
   ProjectHeadDuplicateResult,
   ProjectHeadReceipt,

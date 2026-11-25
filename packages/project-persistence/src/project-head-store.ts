@@ -1,9 +1,20 @@
 /** Atomic SQLite head and idempotency-receipt storage for the desktop host. */
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import { statSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import { constants } from 'node:fs';
 import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+  type Stats,
+} from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { dirname, join, resolve } from 'node:path';
+import {
+  type AssetRecordV1,
   validateArtifactContentRef,
   validateArtifactProvenance,
   validateCreativeArtifact,
@@ -17,6 +28,9 @@ import { isLocalProcessAlive } from './asset-catalog-lock.js';
 import { deleteJoyCodeSessionProjectRowsInTransaction } from './joy-code-session-store.js';
 
 export const MAX_PROJECT_HEAD_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_PROJECT_PACKAGE_IMPORT_MEDIA_BYTES = 128 * 1024 * 1024;
+const PACKAGE_IMPORT_POLICY_DIGEST = 'project-package-import-v1';
+const PACKAGE_IMPORT_SHA256 = /^[a-f0-9]{64}$/u;
 
 export interface ProjectHeadCommitRequest {
   readonly projectId: string;
@@ -46,6 +60,32 @@ export interface ProjectHeadReceipt {
   readonly projectId: string;
   readonly baseRevision: string | null;
   readonly resultingRevision: string;
+}
+
+/** A normalized new-project import whose media originals are already published and verified. */
+export interface ProjectPackageImportRequest {
+  readonly projectId: string;
+  readonly requestKey: string;
+  /** SHA-256 digest of the bounded source package bytes. */
+  readonly contentDigest: string;
+  readonly bundle: ProjectDocumentBundle;
+  /** Asset IDs in `bundle.visual.assets` backed by final managed originals. */
+  readonly assetIds: readonly string[];
+}
+
+/** Stable receipt returned on first commit and exact idempotent replay. */
+export interface ProjectPackageImportReceipt extends ProjectHeadReceipt {
+  readonly kind: 'project-package-imported';
+  readonly contentDigest: string;
+  readonly assetIds: readonly string[];
+}
+
+export class ProjectPackageImportAssetConflictError extends Error {
+  readonly code = 'PROJECT_PACKAGE_IMPORT_ASSET_CONFLICT';
+  constructor() {
+    super('A private local asset identity is already registered.');
+    this.name = 'ProjectPackageImportAssetConflictError';
+  }
 }
 
 export interface ProjectHead {
@@ -210,6 +250,23 @@ interface LifecycleRow {
   readonly lifecycle_revision: string;
 }
 
+interface VerifiedManagedPackageFile {
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly storedPath: string;
+  readonly device: number;
+  readonly inode: number;
+  readonly modifiedTimeMs: number;
+  readonly changedTimeMs: number;
+}
+
+interface VerifiedPackageOriginal extends AssetRecordV1 {
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly storedPath: string;
+  readonly file: VerifiedManagedPackageFile;
+}
+
 /**
  * Desktop-only atomic project head primitive. Request content identity is the
  * SHA-256 of the exact UTF-8 bytes emitted by JSON.stringify(bundle); replay
@@ -217,8 +274,10 @@ interface LifecycleRow {
  */
 export class SqliteProjectHeadStore {
   private readonly db: DatabaseSync;
+  private readonly filePath: string;
 
   constructor(filePath: string) {
+    this.filePath = filePath;
     this.db = new DatabaseSync(filePath);
     this.db.exec('PRAGMA busy_timeout = 5000');
     this.db.exec('PRAGMA journal_mode = WAL');
@@ -291,6 +350,25 @@ export class SqliteProjectHeadStore {
 
   commit(request: ProjectHeadCommitRequest): ProjectHeadReceipt {
     return this.#commit(request, false);
+  }
+
+  /**
+   * Atomically publish one already-normalized new project and its private local asset rows.
+   * Original files must already exist at their verified content-addressed managed paths; this
+   * method never stages, moves, deletes, or adds files to the shared Asset Library.
+   */
+  commitPackageImport(request: ProjectPackageImportRequest): ProjectPackageImportReceipt {
+    const normalized = validateProjectPackageImportRequest(request);
+    const existing = this.readReceiptForRequest(normalized.commitRequest);
+    if (existing.kind === 'retired') throw new ProjectHeadRequestRetiredError();
+    if (existing.kind === 'found') {
+      return projectPackageImportReceipt(request, normalized.assetIds, existing.receipt);
+    }
+
+    const receipt = this.#commit(normalized.commitRequest, false, () =>
+      verifyManagedPackageOriginals(this.filePath, normalized.assets),
+    );
+    return projectPackageImportReceipt(request, normalized.assetIds, receipt);
   }
 
   /** Record an exact inverse snapshot for the latest reviewed edit in the receipt transaction. */
@@ -582,9 +660,14 @@ export class SqliteProjectHeadStore {
     }
   }
 
-  #commit(request: ProjectHeadCommitRequest, keepUndo: boolean): ProjectHeadReceipt {
+  #commit(
+    request: ProjectHeadCommitRequest,
+    keepUndo: boolean,
+    privateAssets: () => readonly VerifiedPackageOriginal[] = () => [],
+  ): ProjectHeadReceipt {
     const { serializedBundle, inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
+    let verifiedPrivateAssets: readonly VerifiedPackageOriginal[] = [];
     try {
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
@@ -629,6 +712,11 @@ export class SqliteProjectHeadStore {
         );
       }
 
+      verifiedPrivateAssets = privateAssets();
+
+      if (verifiedPrivateAssets.length > 0)
+        registerPrivatePackageAssets(this.db, verifiedPrivateAssets);
+
       const resultingRevision = `revision-${randomUUID()}`;
       if (head === undefined) {
         this.db
@@ -671,6 +759,8 @@ export class SqliteProjectHeadStore {
           hash(request.operationDigest),
           resultingRevision,
         );
+      assertManagedPackageOriginalContents(verifiedPrivateAssets);
+      assertManagedPackageOriginalPathsUnchanged(verifiedPrivateAssets);
       this.db.exec('COMMIT');
       return {
         projectId: request.projectId,
@@ -1313,6 +1403,346 @@ function makeLifecycleReceipt(
     resultingRevision,
     replayed,
   };
+}
+
+function validateProjectPackageImportRequest(request: ProjectPackageImportRequest): {
+  readonly commitRequest: ProjectHeadCommitRequest;
+  readonly assetIds: readonly string[];
+  readonly assets: readonly AssetRecordV1[];
+} {
+  if (typeof request !== 'object' || request === null)
+    throw new InvalidProjectHeadInputError('Project package import request must be an object.');
+  validateProjectId(request.projectId);
+  if (
+    typeof request.contentDigest !== 'string' ||
+    !PACKAGE_IMPORT_SHA256.test(request.contentDigest)
+  )
+    throw new InvalidProjectHeadInputError('Project package content digest is invalid.');
+  if (!Array.isArray(request.assetIds))
+    throw new InvalidProjectHeadInputError('Project package asset references must be an array.');
+  const assetIds = [...request.assetIds];
+  for (const assetId of assetIds) validateBoundedString(assetId, 'assetId', 256);
+  if (new Set(assetIds).size !== assetIds.length)
+    throw new InvalidProjectHeadInputError('Project package contains duplicate asset references.');
+  assetIds.sort();
+
+  const operationDigest = hash(
+    JSON.stringify({ version: 1, contentDigest: request.contentDigest, assetIds }),
+  );
+  const commitRequest: ProjectHeadCommitRequest = {
+    projectId: request.projectId,
+    requestKey: request.requestKey,
+    expectedRevision: null,
+    bundle: request.bundle,
+    policyDigest: PACKAGE_IMPORT_POLICY_DIGEST,
+    operationDigest,
+  };
+  validateRequest(commitRequest);
+  if (
+    request.bundle.timeline.id !== request.projectId ||
+    request.bundle.visual.id !== request.projectId ||
+    request.bundle.lookInstances.id !== request.projectId
+  ) {
+    throw new InvalidProjectHeadInputError(
+      'The normalized project package documents do not share the target project ID.',
+    );
+  }
+
+  const visualAssets = request.bundle.visual.assets;
+  const assets: AssetRecordV1[] = [];
+  let totalBytes = 0;
+  for (const assetId of assetIds) {
+    const asset = visualAssets[assetId];
+    if (
+      asset === undefined ||
+      asset.id !== assetId ||
+      (asset.kind !== 'audio' && asset.kind !== 'image' && asset.kind !== 'video') ||
+      typeof asset.sha256 !== 'string' ||
+      !PACKAGE_IMPORT_SHA256.test(asset.sha256) ||
+      !Number.isSafeInteger(asset.bytes) ||
+      asset.bytes! < 1
+    ) {
+      throw new InvalidProjectHeadInputError(
+        'A private package asset is missing valid normalized integrity metadata.',
+      );
+    }
+    totalBytes += asset.bytes!;
+    if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_PROJECT_PACKAGE_IMPORT_MEDIA_BYTES) {
+      throw new InvalidProjectHeadInputError('Project package media exceeds the supported limit.');
+    }
+    assets.push(asset);
+  }
+  return { commitRequest, assetIds, assets };
+}
+
+function projectPackageImportReceipt(
+  request: ProjectPackageImportRequest,
+  assetIds: readonly string[],
+  receipt: ProjectHeadReceipt,
+): ProjectPackageImportReceipt {
+  return {
+    kind: 'project-package-imported',
+    projectId: receipt.projectId,
+    baseRevision: null,
+    resultingRevision: receipt.resultingRevision,
+    contentDigest: request.contentDigest,
+    assetIds,
+  };
+}
+
+function verifyManagedPackageOriginals(
+  databasePath: string,
+  assets: readonly AssetRecordV1[],
+): readonly VerifiedPackageOriginal[] {
+  if (assets.length === 0) return [];
+  if (databasePath === ':memory:')
+    throw new InvalidProjectHeadInputError(
+      'Package media requires a persistent native project database.',
+    );
+  let fd: number | undefined;
+  const verified: VerifiedPackageOriginal[] = [];
+  const verifiedByPath = new Map<string, VerifiedManagedPackageFile>();
+  try {
+    const canonicalDatabase = realpathSync(databasePath);
+    const managedRoot = resolve(dirname(canonicalDatabase), 'media', 'originals');
+    const canonicalRoot = realpathSync(managedRoot);
+    if (!samePath(canonicalRoot, managedRoot)) throw invalidManagedOriginal();
+
+    for (const asset of assets) {
+      const sha256 = asset.sha256!;
+      const expectedBytes = asset.bytes!;
+      const path = join(managedRoot, `${sha256}.bin`);
+      const canonicalFile = realpathSync(path);
+      if (!samePath(canonicalFile, path)) throw invalidManagedOriginal();
+      const pathKey = managedPathKey(canonicalFile);
+      let file = verifiedByPath.get(pathKey);
+      if (file === undefined) {
+        const before = statSync(canonicalFile);
+        if (!before.isFile() || before.size !== expectedBytes) throw invalidManagedOriginal();
+        fd = openSync(canonicalFile, constants.O_RDONLY);
+        const opened = fstatSync(fd);
+        if (!sameFileIdentity(opened, statSync(canonicalFile)) || opened.size !== expectedBytes)
+          throw invalidManagedOriginal();
+        if (hashOpenFile(fd, expectedBytes) !== sha256) throw invalidManagedOriginal();
+        const after = fstatSync(fd);
+        const finalPath = realpathSync(path);
+        const finalStat = statSync(finalPath);
+        if (
+          !sameFileIdentity(opened, after) ||
+          !sameFileIdentity(after, finalStat) ||
+          !samePath(finalPath, path) ||
+          after.size !== expectedBytes ||
+          finalStat.size !== expectedBytes
+        ) {
+          throw invalidManagedOriginal();
+        }
+        file = {
+          sha256,
+          bytes: expectedBytes,
+          storedPath: path,
+          device: opened.dev,
+          inode: opened.ino,
+          modifiedTimeMs: after.mtimeMs,
+          changedTimeMs: after.ctimeMs,
+        };
+        closeSync(fd);
+        fd = undefined;
+        verifiedByPath.set(pathKey, file);
+      } else if (file.sha256 !== sha256 || file.bytes !== expectedBytes) {
+        throw invalidManagedOriginal();
+      }
+      verified.push({ ...asset, sha256, bytes: expectedBytes, storedPath: path, file });
+    }
+    return verified;
+  } catch (error) {
+    if (error instanceof InvalidProjectHeadInputError) throw error;
+    throw invalidManagedOriginal();
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Preserve the original validation result.
+      }
+    }
+  }
+}
+
+function registerPrivatePackageAssets(
+  database: DatabaseSync,
+  assets: readonly VerifiedPackageOriginal[],
+): void {
+  ensureLocalAssetSchema(database);
+  const existing = database.prepare('SELECT 1 FROM local_assets WHERE asset_id = ?');
+  const insert = database.prepare(
+    `INSERT INTO local_assets
+       (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, descriptor_json, internal)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+  );
+  const createdAt = new Date().toISOString();
+  for (const asset of assets) {
+    if (existing.get(asset.id) !== undefined) throw new ProjectPackageImportAssetConflictError();
+    insert.run(
+      asset.id,
+      asset.kind,
+      asset.displayName,
+      asset.sha256,
+      asset.bytes,
+      asset.storedPath,
+      createdAt,
+      asset.descriptor === undefined ? null : JSON.stringify(asset.descriptor),
+    );
+  }
+}
+
+function ensureLocalAssetSchema(database: DatabaseSync): void {
+  database.exec(`CREATE TABLE IF NOT EXISTS local_assets (
+    asset_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    stored_path TEXT,
+    created_at TEXT NOT NULL,
+    descriptor_json TEXT,
+    internal INTEGER NOT NULL DEFAULT 0
+  )`);
+  const columns = database.prepare('PRAGMA table_info(local_assets)').all() as {
+    readonly name: string;
+  }[];
+  if (!columns.some((column) => column.name === 'descriptor_json'))
+    database.exec('ALTER TABLE local_assets ADD COLUMN descriptor_json TEXT');
+  if (!columns.some((column) => column.name === 'internal'))
+    database.exec('ALTER TABLE local_assets ADD COLUMN internal INTEGER NOT NULL DEFAULT 0');
+}
+
+function uniqueManagedPackageFiles(
+  assets: readonly VerifiedPackageOriginal[],
+): readonly VerifiedManagedPackageFile[] {
+  const files = new Map<string, VerifiedManagedPackageFile>();
+  for (const asset of assets) files.set(managedPathKey(asset.file.storedPath), asset.file);
+  return [...files.values()];
+}
+
+function assertManagedPackageOriginalContents(assets: readonly VerifiedPackageOriginal[]): void {
+  for (const file of uniqueManagedPackageFiles(assets)) {
+    let fd: number | undefined;
+    try {
+      const canonicalPath = realpathSync(file.storedPath);
+      const pathBefore = statSync(canonicalPath);
+      fd = openSync(canonicalPath, constants.O_RDONLY);
+      const before = fstatSync(fd);
+      if (
+        !samePath(canonicalPath, file.storedPath) ||
+        !matchesManagedIdentity(before, file) ||
+        !sameFileIdentity(before, pathBefore) ||
+        before.size !== file.bytes ||
+        before.mtimeMs !== file.modifiedTimeMs ||
+        before.ctimeMs !== file.changedTimeMs
+      ) {
+        throw invalidManagedOriginal();
+      }
+
+      if (hashOpenFile(fd, file.bytes) !== file.sha256) throw invalidManagedOriginal();
+
+      const after = fstatSync(fd);
+      const finalPath = realpathSync(file.storedPath);
+      const pathAfter = statSync(finalPath);
+      if (
+        !sameFileIdentity(before, after) ||
+        !sameFileIdentity(after, pathAfter) ||
+        !samePath(finalPath, file.storedPath) ||
+        after.size !== file.bytes ||
+        after.mtimeMs !== file.modifiedTimeMs ||
+        after.ctimeMs !== file.changedTimeMs ||
+        pathAfter.size !== file.bytes
+      ) {
+        throw invalidManagedOriginal();
+      }
+    } catch (error) {
+      if (error instanceof InvalidProjectHeadInputError) throw error;
+      throw invalidManagedOriginal();
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // Preserve the validation result.
+        }
+      }
+    }
+  }
+}
+
+function assertManagedPackageOriginalPathsUnchanged(
+  assets: readonly VerifiedPackageOriginal[],
+): void {
+  for (const file of uniqueManagedPackageFiles(assets)) {
+    try {
+      const canonicalPath = realpathSync(file.storedPath);
+      const current = statSync(canonicalPath);
+      if (
+        !current.isFile() ||
+        !samePath(canonicalPath, file.storedPath) ||
+        !matchesManagedIdentity(current, file) ||
+        current.size !== file.bytes ||
+        current.mtimeMs !== file.modifiedTimeMs ||
+        current.ctimeMs !== file.changedTimeMs
+      ) {
+        throw invalidManagedOriginal();
+      }
+    } catch (error) {
+      if (error instanceof InvalidProjectHeadInputError) throw error;
+      throw invalidManagedOriginal();
+    }
+  }
+}
+
+function hashOpenFile(fileDescriptor: number, expectedBytes: number): string {
+  const hashValue = createHash('sha256');
+  const chunk = Buffer.allocUnsafe(64 * 1024);
+  let offset = 0;
+  while (offset < expectedBytes) {
+    const count = readSync(
+      fileDescriptor,
+      chunk,
+      0,
+      Math.min(chunk.byteLength, expectedBytes - offset),
+      offset,
+    );
+    if (count === 0) throw invalidManagedOriginal();
+    hashValue.update(chunk.subarray(0, count));
+    offset += count;
+  }
+  const extra = Buffer.allocUnsafe(1);
+  if (readSync(fileDescriptor, extra, 0, 1, expectedBytes) !== 0) throw invalidManagedOriginal();
+  return hashValue.digest('hex');
+}
+
+function sameFileIdentity(left: Stats, right: Stats): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function matchesManagedIdentity(stats: Stats, file: VerifiedManagedPackageFile): boolean {
+  return stats.dev === file.device && stats.ino === file.inode;
+}
+
+function managedPathKey(path: string): string {
+  return process.platform === 'win32' ? path.toLowerCase() : path;
+}
+
+function samePath(left: string, right: string): boolean {
+  const normalize = (path: string) => {
+    const value = resolve(path).replace(/[\\/]+$/u, '');
+    return process.platform === 'win32' ? value.toLowerCase() : value;
+  };
+  return normalize(left) === normalize(right);
+}
+
+function invalidManagedOriginal(): InvalidProjectHeadInputError {
+  return new InvalidProjectHeadInputError(
+    'A private package original is not a verified managed file.',
+  );
 }
 
 function validateBundle(value: unknown): readonly string[] {
