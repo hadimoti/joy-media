@@ -282,6 +282,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['restore <catalog-id>', 'Restore a trashed native project'],
       ['status <catalog-id>', 'Read native project lifecycle state and capabilities'],
       ['export <id>', 'Export a project to JSON'],
+      ['import <file.json>', 'Import a project from JSON'],
       [
         'package pack <catalog-id>',
         'Create a Desktop-editable .joyproject.json package from one saved native revision',
@@ -290,7 +291,6 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'package inspect <file.joyproject.json>',
         'Read-only validate package documents and embedded media; does not import',
       ],
-      ['import <file.json>', 'Import a project from JSON'],
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],

@@ -489,6 +489,7 @@ it('publishes native reversible project lifecycle actions and status', async () 
         'status',
         'export',
         'import',
+        'package',
       ],
       notes: [
         'Rename changes the native saved bundle and listing. Reopen the verified project in Desktop to refresh its library title.',

@@ -73,7 +73,6 @@ const SUBCOMMANDS = [
   'create',
   'show',
   'export',
-  'package',
   'import',
   'open',
   'rename',
@@ -81,6 +80,7 @@ const SUBCOMMANDS = [
   'trash',
   'restore',
   'status',
+  'package',
 ] as const;
 
 /**

@@ -437,6 +437,7 @@ it('publishes native project duplicate syntax in command help', async () => {
         'status',
         'export',
         'import',
+        'package',
       ],
     },
   });
