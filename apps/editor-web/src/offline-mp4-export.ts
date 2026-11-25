@@ -55,8 +55,8 @@ export interface OfflineMp4VideoCapability {
   readonly ok: true;
   /** The full WebCodecs codec string, for example `avc1.640028`. */
   readonly codec: string;
-  /** The hardware preference the export encodes with. */
-  readonly hardwareAcceleration: 'prefer-hardware';
+  /** The encoder preference the export encodes with. Omitted by older callers to mean hardware. */
+  readonly hardwareAcceleration?: 'prefer-hardware' | 'prefer-software';
   /** The target bitrate in bits per second. */
   readonly bitrate: number;
 }
@@ -84,6 +84,8 @@ export interface OfflineMp4CapabilityInput {
   readonly audioSampleRate?: number;
   readonly audioChannels?: number;
   readonly audioBitrate?: number;
+  /** Retry supported H.264 candidates with software after all hardware-preferred candidates decline. */
+  readonly allowSoftwareFallback?: boolean;
 }
 
 /** The WebCodecs pieces the capability probe talks to. */
@@ -187,42 +189,48 @@ export async function detectOfflineMp4Capability(
       reason:
         'This browser has no WebCodecs video encoder, so it cannot export MP4 offline. Update to the latest Chrome.',
     };
-  for (const profile of AVC_PROFILE_ORDER) {
-    // The level has to cover the bit rate too, so a high bit rate moves the choice up a level.
-    const levels = selectAvcLevels(width, height, frameRate, bitrate, profile);
-    for (const level of levels) {
-      const codec = avcCodecString(profile, level);
-      const videoConfig: VideoEncoderConfig = {
-        codec,
-        width,
-        height,
-        framerate: frameRate,
-        bitrate,
-        hardwareAcceleration: 'prefer-hardware',
-        latencyMode: 'quality',
-      };
-      setBt709EncoderColorSpace(videoConfig);
-      const outcome = await querySupport(() => videoEncoder.isConfigSupported(videoConfig));
-      if (outcome.kind === 'timeout')
-        return {
-          ok: false,
-          reason: `The browser did not answer whether it can encode ${codec} within ${CAPABILITY_QUERY_TIMEOUT_MS / 1000} seconds.`,
+  const hardwarePreferences: readonly ('prefer-hardware' | 'prefer-software')[] =
+    input.allowSoftwareFallback === true
+      ? ['prefer-hardware', 'prefer-software']
+      : ['prefer-hardware'];
+  for (const hardwareAcceleration of hardwarePreferences) {
+    for (const profile of AVC_PROFILE_ORDER) {
+      // The level has to cover the bit rate too, so a high bit rate moves the choice up a level.
+      const levels = selectAvcLevels(width, height, frameRate, bitrate, profile);
+      for (const level of levels) {
+        const codec = avcCodecString(profile, level);
+        const videoConfig: VideoEncoderConfig = {
+          codec,
+          width,
+          height,
+          framerate: frameRate,
+          bitrate,
+          hardwareAcceleration,
+          latencyMode: 'quality',
         };
-      if (outcome.kind === 'error')
-        return {
-          ok: false,
-          reason: `The browser failed to report whether it can encode ${codec}: ${describeError(outcome.error)}`,
-        };
-      if (outcome.value.supported !== true) continue;
-      const audioFailure = await checkAudioSupport(
-        input.needsAudio,
-        input.audioSampleRate ?? AUDIO_SAMPLE_RATE,
-        input.audioChannels ?? AUDIO_CHANNEL_COUNT,
-        input.audioBitrate ?? AUDIO_BITRATE,
-        deps,
-      );
-      if (audioFailure !== undefined) return { ok: false, reason: audioFailure };
-      return { ok: true, codec, hardwareAcceleration: 'prefer-hardware', bitrate };
+        setBt709EncoderColorSpace(videoConfig);
+        const outcome = await querySupport(() => videoEncoder.isConfigSupported(videoConfig));
+        if (outcome.kind === 'timeout')
+          return {
+            ok: false,
+            reason: `The browser did not answer whether it can encode ${codec} within ${CAPABILITY_QUERY_TIMEOUT_MS / 1000} seconds.`,
+          };
+        if (outcome.kind === 'error')
+          return {
+            ok: false,
+            reason: `The browser failed to report whether it can encode ${codec}: ${describeError(outcome.error)}`,
+          };
+        if (outcome.value.supported !== true) continue;
+        const audioFailure = await checkAudioSupport(
+          input.needsAudio,
+          input.audioSampleRate ?? AUDIO_SAMPLE_RATE,
+          input.audioChannels ?? AUDIO_CHANNEL_COUNT,
+          input.audioBitrate ?? AUDIO_BITRATE,
+          deps,
+        );
+        if (audioFailure !== undefined) return { ok: false, reason: audioFailure };
+        return { ok: true, codec, hardwareAcceleration, bitrate };
+      }
     }
   }
   return {
@@ -566,7 +574,7 @@ export async function exportOfflineMp4(
       codec: 'avc',
       bitrate: source.capability.bitrate,
       fullCodecString: source.capability.codec,
-      hardwareAcceleration: 'prefer-hardware',
+      hardwareAcceleration: source.capability.hardwareAcceleration ?? 'prefer-hardware',
       latencyMode: 'quality',
       bitrateMode: 'variable',
       keyFrameInterval: 2,

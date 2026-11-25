@@ -443,6 +443,23 @@ describe('exportOfflineMp4', () => {
     expect(state.formatOptions).toEqual({ fastStart: 'fragmented' });
   });
 
+  it('passes the selected software preference to MediaBunny', async () => {
+    await exportOfflineMp4(
+      {
+        ...baseSource(),
+        capability: {
+          ok: true,
+          codec: 'avc1.640028',
+          hardwareAcceleration: 'prefer-software',
+          bitrate: 8_000_000,
+        },
+      },
+      deps,
+    );
+
+    expect(state.encodingConfig).toMatchObject({ hardwareAcceleration: 'prefer-software' });
+  });
+
   it('returns the encoded blob without downloading it', async () => {
     const source: OfflineMp4ExportSource = { ...baseSource(), filename: 'export.mp4' };
     const result = await exportOfflineMp4(source, deps);
@@ -1041,6 +1058,97 @@ describe('detectOfflineMp4Capability', () => {
     });
   });
 
+  it('falls back to supported software H.264 only when explicitly enabled', async () => {
+    const queried: VideoEncoderConfig[] = [];
+    const capability = await detectOfflineMp4Capability(
+      { ...input, allowSoftwareFallback: true },
+      {
+        videoEncoder: {
+          isConfigSupported: async (config) => {
+            queried.push(config);
+            return { supported: config.hardwareAcceleration === 'prefer-software' };
+          },
+        },
+      },
+    );
+
+    expect(capability).toEqual({
+      ok: true,
+      codec: 'avc1.640029',
+      hardwareAcceleration: 'prefer-software',
+      bitrate: 62_208_000,
+    });
+    expect(queried[0]?.hardwareAcceleration).toBe('prefer-hardware');
+    const firstSoftwarePreference = queried.findIndex(
+      (config) => config.hardwareAcceleration === 'prefer-software',
+    );
+    expect(firstSoftwarePreference).toBeGreaterThan(0);
+    expect(
+      queried
+        .slice(0, firstSoftwarePreference)
+        .every((config) => config.hardwareAcceleration === 'prefer-hardware'),
+    ).toBe(true);
+    expect(
+      queried
+        .slice(firstSoftwarePreference)
+        .every((config) => config.hardwareAcceleration === 'prefer-software'),
+    ).toBe(true);
+  });
+
+  it('keeps hardware preference when hardware and software are both supported', async () => {
+    const queried: VideoEncoderConfig[] = [];
+    const capability = await detectOfflineMp4Capability(
+      { ...input, allowSoftwareFallback: true },
+      {
+        videoEncoder: {
+          isConfigSupported: async (config) => {
+            queried.push(config);
+            return { supported: true };
+          },
+        },
+      },
+    );
+
+    expect(capability).toMatchObject({ ok: true, hardwareAcceleration: 'prefer-hardware' });
+    expect(queried).toHaveLength(1);
+    expect(queried[0]?.hardwareAcceleration).toBe('prefer-hardware');
+  });
+
+  it('reports unavailable when neither hardware nor opted-in software supports H.264', async () => {
+    const queried: VideoEncoderConfig[] = [];
+    const capability = await detectOfflineMp4Capability(
+      { ...input, allowSoftwareFallback: true },
+      {
+        videoEncoder: {
+          isConfigSupported: async (config) => {
+            queried.push(config);
+            return { supported: false };
+          },
+        },
+      },
+    );
+
+    expect(capability.ok).toBe(false);
+    expect(queried.some((config) => config.hardwareAcceleration === 'prefer-hardware')).toBe(true);
+    expect(queried.some((config) => config.hardwareAcceleration === 'prefer-software')).toBe(true);
+  });
+
+  it('does not query software when fallback is not enabled', async () => {
+    const queried: VideoEncoderConfig[] = [];
+    const capability = await detectOfflineMp4Capability(input, {
+      videoEncoder: {
+        isConfigSupported: async (config) => {
+          queried.push(config);
+          return { supported: false };
+        },
+      },
+    });
+
+    expect(capability.ok).toBe(false);
+    expect(queried.length).toBeGreaterThan(0);
+    expect(queried.every((config) => config.hardwareAcceleration === 'prefer-hardware')).toBe(true);
+  });
+
   it('falls back to a lower profile when the preferred one is refused', async () => {
     const queried: string[] = [];
     const capability = await detectOfflineMp4Capability(input, {
@@ -1086,6 +1194,23 @@ describe('detectOfflineMp4Capability', () => {
       { ...input, needsAudio: true },
       {
         videoEncoder: { isConfigSupported: async () => ({ supported: true }) },
+        audioEncoder: { isConfigSupported: async () => ({ supported: false }) },
+      },
+    );
+
+    expect(capability.ok).toBe(false);
+    expect(reasonOf(capability)).toContain('AAC');
+  });
+
+  it('keeps the AAC gate when the video path falls back to software', async () => {
+    const capability = await detectOfflineMp4Capability(
+      { ...input, needsAudio: true, allowSoftwareFallback: true },
+      {
+        videoEncoder: {
+          isConfigSupported: async (config) => ({
+            supported: config.hardwareAcceleration === 'prefer-software',
+          }),
+        },
         audioEncoder: { isConfigSupported: async () => ({ supported: false }) },
       },
     );

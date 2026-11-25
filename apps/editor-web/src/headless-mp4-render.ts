@@ -93,6 +93,7 @@ export async function renderHeadlessMp4({
     audioSampleRate: settings.audio.sampleRate,
     audioChannels: settings.audio.channels,
     audioBitrate: settings.audio.bitrate,
+    allowSoftwareFallback: true,
   });
   signal.throwIfAborted();
   if (!capability.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
