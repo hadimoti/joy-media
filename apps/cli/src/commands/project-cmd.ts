@@ -54,6 +54,7 @@ import {
   withExclusiveLock,
   writeFileAtomic,
 } from '../utils/project-loader.js';
+import { packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
 
 export interface ProjectCommandFlags {
   width?: number | undefined;
@@ -68,6 +69,7 @@ const SUBCOMMANDS = [
   'create',
   'show',
   'export',
+  'package',
   'import',
   'open',
   'rename',
@@ -103,6 +105,8 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return runShow(args, flags, json);
       case 'export':
         return runExport(args, flags, json);
+      case 'package':
+        return runPackage(args, flags, json);
       case 'import':
         return runImport(args, flags, json);
       case 'open':
@@ -128,6 +132,44 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       return 1;
     }
     return reportFailure(err, json, 'project');
+  }
+}
+
+function runPackage(args: string[], flags: CliFlags, json: boolean): number {
+  const usage =
+    'Usage: joy-media project package pack <catalog-id> --output <new-file.joyproject.json> [--expected-revision <revision>] [--sqlite-path <path>]';
+  if (args[1] !== 'pack' || args.length !== 3 || flags.output === undefined) {
+    throw usageFailure(usage);
+  }
+  try {
+    if (flags.project !== undefined && flags.project !== args[2]) {
+      throw new ProjectPackagePackError(
+        'PROJECT_PACKAGE_SCOPE_MISMATCH',
+        'The positional catalog ID must match --project.',
+      );
+    }
+    const result = packSavedProjectPackage(
+      flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
+      args[2]!,
+      flags.output,
+      flags.expectedRevision,
+    );
+    if (json) emitJson(result);
+    else {
+      logSuccess(`Created editable project package at ${c(result.outputPath, 'bold')}.`);
+      for (const warning of result.warnings) {
+        logWarn(`${warning.code}: media asset ${warning.assetId} was omitted.`);
+      }
+      if (result.warningsOmitted > 0) {
+        logWarn(`${result.warningsOmitted} additional media warning(s) were summarized.`);
+      }
+    }
+    return 0;
+  } catch (error) {
+    if (error instanceof ProjectPackagePackError) {
+      throw new CommandFailure(error.code, error.message);
+    }
+    throw error;
   }
 }
 

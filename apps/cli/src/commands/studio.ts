@@ -23,6 +23,7 @@ import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
 import { inspectSavedScene, sceneInspectionLines } from './scene-cmd.js';
 import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
+import { packSavedProjectPackage } from './project-package-pack.js';
 import {
   FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
   inspectFirstPartyWorkflowInfo,
@@ -55,6 +56,7 @@ const ACTIONS = [
   'tracks',
   'graph',
   'scene',
+  'package',
   'workflow',
   'speech status',
   'cues',
@@ -255,13 +257,50 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
       if (action === 'speech status') {
         for (const line of speechStatusSummaryLines(speechStatusFromEnvironment(process.env)))
           say(line);
+        continue;
+      }
+      if (action === 'package') {
+        const tokens = studioEditTokens(value.replace(/^package\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 1) {
+          say('Use package with at most one new .joyproject.json path.');
+          continue;
+        }
+        const destination = tokens[0] ?? (await ask('New .joyproject.json path: '))?.trim();
+        if (destination === undefined || destination.length === 0) {
+          say('No package path selected.');
+          continue;
+        }
+        const packageHead = readSavedProjectHead(database, projectId);
+        if (packageHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        try {
+          const result = packSavedProjectPackage(
+            database,
+            projectId,
+            unquotePath(destination),
+            packageHead.revision,
+          );
+          say(`Created editable project package at ${result.outputPath}.`);
+          for (const warning of result.warnings) {
+            say(`${warning.code}: media asset ${warning.assetId} was omitted.`);
+          }
+          if (result.warningsOmitted > 0) {
+            say(`${result.warningsOmitted} additional media warning(s) were summarized.`);
+          }
+        } catch (error) {
+          say(
+            `Package failed safely: ${error instanceof Error ? error.message : 'local operation failed'}`,
+          );
+        }
         continue;
       }
       if (action === 'cues') {
@@ -1023,6 +1062,7 @@ function resolveAction(
   if (/^graph\s/u.test(normalized)) return 'graph';
   if (/^scene(?:\s|$)/u.test(normalized)) return 'scene';
   if (/^workflow(?:\s|$)/u.test(normalized)) return 'workflow';
+  if (/^package(?:\s|$)/u.test(normalized)) return 'package';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (/^keyframes(?:\s|$)/u.test(normalized)) return 'keyframes';
   if (normalized === '/history') {

@@ -1,12 +1,12 @@
 import { PassThrough, Writable } from 'node:stream';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
-import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import { parseProjectPackage, type ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { parseSrt } from '@joy-media/captions-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseStudioEditArguments, type CliFlags } from '../cli.js';
@@ -201,6 +201,31 @@ describe('joy-media studio', () => {
     expect(interactiveText).toContain('Local speech preflight');
     expect(interactiveText).toContain('reachability not probed');
     expect(interactiveText).toContain('no job dispatched');
+  });
+
+  it('creates a Desktop-editable package for the selected saved revision', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-package-'));
+    const database = join(profile, 'projects.sqlite3');
+    const saved = bundle();
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-package',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-package',
+      bundle: saved,
+    });
+    store.close();
+    const output = join(profile, 'studio.joyproject.json');
+    const io = streams(`package "${output}"\nquit\n`, true);
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const pkg = parseProjectPackage(JSON.parse(readFileSync(output, 'utf8')));
+    expect(pkg.documents).toEqual(saved);
+    expect(pkg.source.id).toBe(projectId);
+    expect(pkg.source.title).toBe('Studio test');
+    expect(io.text()).toContain('Created editable project package');
+    expect(seeded.resultingRevision).toBe(readSavedProjectHead(database, projectId)?.revision);
   });
 
   it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {

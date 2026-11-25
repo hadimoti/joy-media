@@ -7,6 +7,7 @@ import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
+import { parseProjectPackage } from '@joy-media/project-persistence';
 import { canonicalBindingKey } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
@@ -52,6 +53,217 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
     return document.result;
   }
+
+  it('packs one saved native head through both versioned and legacy JSON routes', async () => {
+    const sqlitePath = sandbox.path('package-native.sqlite3');
+    const { projectId, revision } = await makeProject(sqlitePath);
+    const head = readSavedProjectHead(sqlitePath, projectId)!;
+    const versionedPath = sandbox.path('versioned.joyproject.json');
+    const versioned = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      versionedPath,
+      '--expected-revision',
+      revision,
+      '--sqlite-path',
+      sqlitePath,
+      '--project',
+      projectId,
+      '--format=json',
+    ]);
+    expect(versioned.code, versioned.all).toBe(0);
+    expect(versioned.stderr).toBe('');
+    expect(versioned.json()).toMatchObject({
+      command: 'project package',
+      ok: true,
+      result: {
+        kind: 'project-package-created',
+        projectId,
+        revision,
+        outputPath: versionedPath,
+        warnings: [],
+      },
+    });
+    const packaged = parseProjectPackage(JSON.parse(readFileSync(versionedPath, 'utf8')));
+    expect(packaged.documents).toEqual(head.bundle);
+    expect(packaged.media).toEqual([]);
+
+    const legacyPath = sandbox.path('legacy.joyproject.json');
+    const legacy = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      legacyPath,
+      '--sqlite-path',
+      sqlitePath,
+      '--json',
+    ]);
+    expect(legacy.code, legacy.all).toBe(0);
+    expect(legacy.stderr).toBe('');
+    expect(legacy.json()).toMatchObject({ kind: 'project-package-created', projectId, revision });
+    expect(parseProjectPackage(JSON.parse(readFileSync(legacyPath, 'utf8'))).documents).toEqual(
+      head.bundle,
+    );
+
+    const humanPath = sandbox.path('human.joyproject.json');
+    const human = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      humanPath,
+      '--sqlite-path',
+      sqlitePath,
+    ]);
+    expect(human.code, human.all).toBe(0);
+    expect(human.all).toContain('Created editable project package');
+    expect(parseProjectPackage(JSON.parse(readFileSync(humanPath, 'utf8'))).documents).toEqual(
+      head.bundle,
+    );
+
+    const stalePath = sandbox.path('stale.joyproject.json');
+    const stale = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      stalePath,
+      '--expected-revision',
+      'old-head',
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(stale.code).toBe(1);
+    expect(stale.json()).toMatchObject({ ok: false, error: { code: 'PROJECT_PACKAGE_STALE' } });
+    expect(existsSync(stalePath)).toBe(false);
+    expect(
+      readdirSync(sandbox.path('.')).filter(
+        (name) => name.includes('stale.joyproject.json.') && name.endsWith('.tmp'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('refuses conflicting positional and --project scopes in every CLI output mode', async () => {
+    const sqlitePath = sandbox.path('package-scope.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const conflictingId = 'different-envelope-project';
+    const cases = [
+      { mode: 'versioned-json', args: ['--format=json'] },
+      { mode: 'ndjson', args: ['--format=ndjson', '--request-id', 'pack.scope.ndjson'] },
+      { mode: 'legacy-json', args: ['--json'] },
+      { mode: 'human', args: [] },
+    ] as const;
+    for (const entry of cases) {
+      const output = sandbox.path(`scope-${entry.mode}.joyproject.json`);
+      const response = await sandbox.run([
+        'project',
+        'package',
+        'pack',
+        projectId,
+        '--project',
+        conflictingId,
+        '--output',
+        output,
+        '--sqlite-path',
+        sqlitePath,
+        ...entry.args,
+      ]);
+      expect(response.code, `${entry.mode}: ${response.all}`).toBe(1);
+      expect(existsSync(output), entry.mode).toBe(false);
+      if (entry.mode === 'versioned-json') {
+        expect(response.json()).toMatchObject({
+          command: 'project package',
+          projectId: conflictingId,
+          ok: false,
+          error: { code: 'PROJECT_PACKAGE_SCOPE_MISMATCH' },
+        });
+      } else if (entry.mode === 'ndjson') {
+        const events = response.stdout
+          .trim()
+          .split(/\r?\n/u)
+          .map((line) => JSON.parse(line));
+        expect(events.at(-1)).toMatchObject({
+          command: 'project package',
+          projectId: conflictingId,
+          type: 'failed',
+          error: { code: 'PROJECT_PACKAGE_SCOPE_MISMATCH' },
+        });
+      } else if (entry.mode === 'legacy-json') {
+        expect(response.json()).toMatchObject({
+          type: 'error',
+          code: 'PROJECT_PACKAGE_SCOPE_MISMATCH',
+        });
+      } else {
+        expect(response.stderr).toContain('must match --project');
+      }
+    }
+  });
+
+  it('redacts unsafe asset IDs from packaged-media warnings before JSON and human output', async () => {
+    const sqlitePath = sandbox.path('package-warning-redaction.sqlite3');
+    const { projectId, revision } = await makeProject(sqlitePath);
+    const head = readSavedProjectHead(sqlitePath, projectId)!;
+    const unsafeId = 'C:\\private\\customer.wav';
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    store.commit({
+      projectId,
+      requestKey: 'add-unsafe-package-warning-asset',
+      expectedRevision: revision,
+      policyDigest: 'fixture',
+      operationDigest: 'add-unsafe-package-warning-asset',
+      bundle: {
+        ...head.bundle,
+        visual: {
+          ...head.bundle.visual,
+          assets: {
+            [unsafeId]: { id: unsafeId, kind: 'audio', displayName: 'missing.wav' },
+          },
+        },
+      },
+    });
+    store.close();
+
+    const jsonOutput = sandbox.path('safe-warning-json.joyproject.json');
+    const json = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      jsonOutput,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(json.code, json.all).toBe(0);
+    expect(json.all).not.toContain(unsafeId);
+    expect(json.json()).toMatchObject({
+      result: { warnings: [{ assetId: 'redacted-asset-id' }], warningsOmitted: 0 },
+    });
+
+    const humanOutput = sandbox.path('safe-warning-human.joyproject.json');
+    const human = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      projectId,
+      '--output',
+      humanOutput,
+      '--sqlite-path',
+      sqlitePath,
+    ]);
+    expect(human.code, human.all).toBe(0);
+    expect(human.all).not.toContain(unsafeId);
+    expect(human.all).toContain('redacted-asset-id');
+  });
 
   it('creates a native project at the explicit duration and keeps the default for existing scripts', async () => {
     const sqlitePath = sandbox.path('native-duration.sqlite3');

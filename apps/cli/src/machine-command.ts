@@ -36,6 +36,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
     'restore',
     'status',
     'export',
+    'package',
     'import',
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
@@ -327,6 +328,13 @@ const SPECIFIC_FAILURES = new Set([
   'PROJECT_LIFECYCLE_UNSUPPORTED',
   'PROJECT_MISSING',
   'PROJECT_NOT_FOUND',
+  'PROJECT_PACKAGE_PROJECT_NOT_FOUND',
+  'PROJECT_PACKAGE_SCOPE_INVALID',
+  'PROJECT_PACKAGE_SCOPE_MISMATCH',
+  'PROJECT_PACKAGE_STALE',
+  'PROJECT_PACKAGE_OUTPUT_INVALID',
+  'PROJECT_PACKAGE_OUTPUT_EXISTS',
+  'PROJECT_PACKAGE_WRITE_FAILED',
   'ARTIFACT_CHANGED',
   'ARTIFACT_MISSING',
   'ENCODER_UNAVAILABLE',
@@ -555,6 +563,7 @@ export async function runMachineCommand(
         entry !== 'caption' &&
         command !== 'project rename' &&
         command !== 'project duplicate' &&
+        command !== 'project package' &&
         command !== 'project trash' &&
         command !== 'project restore' &&
         command !== 'monitor frame' &&
