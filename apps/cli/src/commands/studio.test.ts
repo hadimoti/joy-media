@@ -9,6 +9,7 @@ import {
 import {
   parseProjectPackage,
   serializeProjectPackage,
+  type PortableProjectPackageV1,
   type ProjectDocumentBundle,
 } from '@joy-media/project-persistence';
 import { parseSrt } from '@joy-media/captions-core';
@@ -81,6 +82,24 @@ function bundle(): ProjectDocumentBundle {
       },
     },
     lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+  };
+}
+
+function studioPackage(sourceId: string, title: string): PortableProjectPackageV1 {
+  const source = bundle();
+  const timestamp = '2026-11-25T00:00:00.000Z';
+  return {
+    format: 'joy-media-project',
+    schemaVersion: 1,
+    app: 'JOY Media',
+    exportedAt: timestamp,
+    source: { id: sourceId, title, createdAt: timestamp, updatedAt: timestamp },
+    documents: {
+      visual: { ...source.visual, id: sourceId, title, createdAt: timestamp, updatedAt: timestamp },
+      timeline: { ...source.timeline, id: sourceId },
+      lookInstances: { ...source.lookInstances, id: sourceId },
+    },
+    media: [],
   };
 }
 
@@ -269,6 +288,218 @@ describe('joy-media studio', () => {
     expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
     expect(io.text()).toContain('Package valid (read only)');
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+  });
+
+  it('imports a prepared package only after explicit Studio approval and reads back the new head', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-package-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const saved = bundle();
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-package',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-package',
+      bundle: saved,
+    });
+    store.close();
+    const sourceId = 'studio-package-source';
+    const packagePath = join(profile, 'source.joyproject.json');
+    const packageValue = studioPackage(sourceId, 'Imported by Studio');
+    writeFileSync(packagePath, serializeProjectPackage(packageValue));
+    const targetId = 'studio-imported-copy';
+    const io = streams(
+      `unpack-package "${packagePath}"\n${targetId}\nstudio-import-request\napply\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('Package import ready');
+    expect(output).toContain('Apply this exact package import?');
+    expect(output).toContain('Imported editable package');
+    expect(output.replace(/\s+/gu, '')).toMatch(/Reviewedpackagedigest[a-f0-9]{64}/u);
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, targetId)?.bundle.visual.title).toBe(
+      'Imported by Studio',
+    );
+  });
+
+  it('declines a prepared package without creating its target project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-decline-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-decline',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-decline',
+      bundle: bundle(),
+    });
+    store.close();
+    const packagePath = join(profile, 'declined.joyproject.json');
+    writeFileSync(
+      packagePath,
+      serializeProjectPackage(studioPackage('declined-source', 'Declined')),
+    );
+    const targetId = 'declined-copy';
+    const io = streams(
+      `unpack-package "${packagePath}"\n${targetId}\ndeclined-request\ndiscard\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text().replace(/\s+/gu, ' ')).toContain(
+      'Package import discarded; project unchanged.',
+    );
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, targetId)).toBeUndefined();
+  });
+
+  it('rejects a changed package after Studio approval without creating its target project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-stale-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-stale',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-stale',
+      bundle: bundle(),
+    });
+    store.close();
+    const packagePath = join(profile, 'stale.joyproject.json');
+    const pkg = studioPackage('stale-source', 'Stale fixture');
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const input = new PassThrough() as PassThrough & { isTTY?: boolean };
+    input.isTTY = true;
+    const outputParts: string[] = [];
+    let commandSent = false;
+    let packageChanged = false;
+    const output = new Writable({
+      write(chunk, _encoding, callback) {
+        const text = String(chunk);
+        outputParts.push(text);
+        const outputText = outputParts.join('');
+        if (!commandSent && text.includes('studio> ')) {
+          commandSent = true;
+          input.write(`unpack-package "${packagePath}"\nstale-copy\nstale-request\n`);
+        }
+        if (!packageChanged && outputText.includes('Apply this exact package import?')) {
+          packageChanged = true;
+          writeFileSync(
+            packagePath,
+            serializeProjectPackage({ ...pkg, exportedAt: '2026-11-25T00:00:01.000Z' }),
+          );
+          input.write('apply\nquit\n');
+        }
+        callback();
+      },
+    }) as Writable & { isTTY?: boolean; columns?: number };
+    output.isTTY = true;
+    Object.defineProperty(output, 'columns', { value: 80, writable: true, configurable: true });
+
+    expect(await handleStudioCommand([], flags(database), { input, output })).toBe(0);
+    const text = outputParts.join('').replace(/\s+/gu, ' ');
+    expect(text).toContain('Package import failed safely');
+    expect(text).toContain('package bytes changed after preparation');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, 'stale-copy')).toBeUndefined();
+  });
+
+  it('reports malformed package input during preparation without writing a target project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-invalid-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-invalid',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-invalid',
+      bundle: bundle(),
+    });
+    store.close();
+    const packagePath = join(profile, 'invalid.joyproject.json');
+    writeFileSync(packagePath, '{"format":"unsupported"}');
+    const io = streams(
+      `unpack-package "${packagePath}"\ninvalid-copy\ninvalid-request\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('Package preparation failed safely');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, 'invalid-copy')).toBeUndefined();
+  });
+
+  it('does not treat CLI approval flags as Studio package import confirmation', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-flags-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-flags',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-flags',
+      bundle: bundle(),
+    });
+    store.close();
+    const targetId = 'flag-import-copy';
+    const io = streams('quit\n', true);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(
+      await handleStudioCommand(
+        [],
+        { ...flags(database), apply: true, expectedPackageDigest: 'a'.repeat(64) },
+        io,
+      ),
+    ).toBe(2);
+    expect(consoleError).toHaveBeenCalledOnce();
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, targetId)).toBeUndefined();
+  });
+
+  it('preserves a pending Studio edit and its Undo across a package import', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-pending-'));
+    const database = join(profile, 'projects.sqlite3');
+    const original = bundle();
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-pending',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-pending',
+      bundle: original,
+    });
+    store.close();
+    const packagePath = join(profile, 'pending.joyproject.json');
+    writeFileSync(
+      packagePath,
+      serializeProjectPackage(studioPackage('pending-source', 'Imported while pending')),
+    );
+    const targetId = 'pending-import-copy';
+    const io = streams(
+      `title\nPending local title\n0\n2\nkeep-pending\nunpack-package "${packagePath}"\n${targetId}\npending-import-key\napply\napply\napply\nundo\nundo\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('Plan remains pending.');
+    expect(output).toContain('Package import ready');
+    expect(output).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(original);
+    expect(readSavedProjectHead(database, projectId)?.revision).not.toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, targetId)?.bundle.visual.title).toBe(
+      'Imported while pending',
+    );
   });
 
   it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {

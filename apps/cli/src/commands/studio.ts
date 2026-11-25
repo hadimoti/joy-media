@@ -28,6 +28,7 @@ import {
   inspectProjectPackageFile,
   ProjectPackageInspectionError,
 } from './project-package-inspect.js';
+import { ProjectPackageUnpackError, unpackProjectPackageFile } from './project-package-unpack.js';
 import {
   FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
   inspectFirstPartyWorkflowInfo,
@@ -62,6 +63,7 @@ const ACTIONS = [
   'scene',
   'package',
   'validate-package',
+  'unpack-package',
   'workflow',
   'speech status',
   'cues',
@@ -121,6 +123,10 @@ export async function handleStudioCommand(
   if (
     args.length !== 0 ||
     flags.json ||
+    flags.apply === true ||
+    flags.idempotencyKey !== undefined ||
+    flags.expectedPackageDigest !== undefined ||
+    flags.output !== undefined ||
     (projectId !== undefined && !PROJECT_ID.test(projectId)) ||
     flags.apiKey !== undefined ||
     flags.provider !== undefined ||
@@ -262,7 +268,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -328,6 +334,90 @@ export async function handleStudioCommand(
           say(
             `Package validation failed: ${error instanceof ProjectPackageInspectionError ? error.message : 'local validation failed'}`,
           );
+        }
+        continue;
+      }
+      if (action === 'unpack-package') {
+        const tokens = studioEditTokens(value.replace(/^unpack-package\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 1) {
+          say('Use unpack-package with at most one .joyproject.json path.');
+          continue;
+        }
+        const packagePath = tokens[0] ?? (await ask('Project package path: '))?.trim();
+        if (!packagePath) {
+          say('Package import cancelled.');
+          continue;
+        }
+        const targetProjectId = (await ask('New target project ID: '))?.trim();
+        if (!targetProjectId) {
+          say('Package import cancelled; project unchanged.');
+          continue;
+        }
+        const requestKey = (await ask('Idempotency key for this import: '))?.trim();
+        if (!requestKey) {
+          say('Package import cancelled; project unchanged.');
+          continue;
+        }
+        const unpackOptions = {
+          packagePath: unquotePath(packagePath),
+          databasePath: database,
+          projectId: targetProjectId,
+          requestKey,
+        };
+        let prepared;
+        try {
+          prepared = unpackProjectPackageFile({ ...unpackOptions, apply: false });
+        } catch (error) {
+          const message =
+            error instanceof ProjectPackageUnpackError ||
+            error instanceof ProjectPackageInspectionError
+              ? error.message
+              : 'The package could not be safely prepared.';
+          say(`Package preparation failed safely: ${message}`);
+          continue;
+        }
+        say(
+          `Package import ready for new project ${prepared.projectId}: ${prepared.media.embedded} embedded media verified (${prepared.media.verifiedBytes} bytes), ${prepared.media.missing} missing media.`,
+        );
+        say(`Reviewed package digest ${prepared.contentDigest}.`);
+        const choice = (await ask('Apply this exact package import? Type apply or discard: '))
+          ?.trim()
+          .toLowerCase();
+        if (choice !== 'apply') {
+          say(
+            choice === 'discard'
+              ? 'Package import discarded; project unchanged.'
+              : 'Package import not applied; project unchanged.',
+          );
+          continue;
+        }
+        try {
+          const applied = unpackProjectPackageFile({
+            ...unpackOptions,
+            apply: true,
+            expectedPackageDigest: prepared.contentDigest,
+          });
+          const imported = readSavedProjectHead(database, targetProjectId);
+          if (
+            applied.kind !== 'project-package-unpacked' ||
+            imported === undefined ||
+            imported.revision !== applied.resultingRevision
+          ) {
+            say(
+              'The import result could not be verified in the saved project catalog. Reopen the Library and refresh before continuing.',
+            );
+            continue;
+          }
+          say(
+            `Imported editable package as new project ${targetProjectId}; saved revision ${imported.revision}.`,
+          );
+        } catch (error) {
+          const message =
+            error instanceof ProjectPackageUnpackError ||
+            error instanceof ProjectPackageInspectionError
+              ? error.message
+              : 'The package import could not be safely applied.';
+          say(`Package import failed safely: ${message}`);
         }
         continue;
       }
@@ -1092,6 +1182,7 @@ function resolveAction(
   if (/^workflow(?:\s|$)/u.test(normalized)) return 'workflow';
   if (/^package(?:\s|$)/u.test(normalized)) return 'package';
   if (/^validate-package(?:\s|$)/u.test(normalized)) return 'validate-package';
+  if (/^unpack-package(?:\s|$)/u.test(normalized)) return 'unpack-package';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (/^keyframes(?:\s|$)/u.test(normalized)) return 'keyframes';
   if (normalized === '/history') {
