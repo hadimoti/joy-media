@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import { canonicalBindingKey } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
@@ -627,6 +628,286 @@ describe('versioned machine interface at the normal process entry point', () => 
       kind: 'clip-effect-list',
       effects: stack.map((effect) => ({ id: effect.id, effectId: effect.effectId })),
     });
+  });
+
+  it('routes revision-bound opacity keyframe read, removal, replay and Undo through the machine process', async () => {
+    const sqlitePath = sandbox.path('opacity-keyframes-machine.sqlite3');
+    const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const initial = store.readHead(projectId)!;
+    const objectId = 'machine-opacity-title';
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'machine-seed-opacity-keys',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'machine-seed-opacity-keys',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          visualObjects: {
+            ...initial.bundle.visual.visualObjects,
+            [objectId]: {
+              id: objectId,
+              kind: 'text',
+              text: 'Synthetic opacity keys',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+              animations: {
+                opacity: {
+                  keyframes: [
+                    { timeUs: 0, value: 1, interpolation: 'linear' },
+                    { timeUs: 1_000_000, value: 0.4, interpolation: 'hold' },
+                    { timeUs: 2_000_000, value: 0.2, interpolation: 'linear' },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const seededBundle = store.readHead(projectId)!.bundle;
+    store.close();
+    const scope = [
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--object',
+      objectId,
+      '--property',
+      'opacity',
+    ];
+    const help = await run(['edit', '--help', '--format=json']);
+    expect(help.json()).toMatchObject({
+      result: { machineActions: expect.arrayContaining(['keyframes', 'prepare', 'apply', 'undo']) },
+    });
+    const keys = await run([
+      'edit',
+      'keyframes',
+      ...scope,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+      '--request-id',
+      'machine-opacity-keys',
+    ]);
+    expect(keys.code, keys.all).toBe(0);
+    expect(keys.json()).toMatchObject({
+      command: 'edit keyframes',
+      baseRevision: seeded.resultingRevision,
+      result: {
+        kind: 'opacity-keyframe-list',
+        keyframes: [
+          { id: 'opacity@0', timeUs: 0 },
+          { id: 'opacity@1000000', timeUs: 1_000_000, interpolation: 'hold' },
+          { id: 'opacity@2000000', timeUs: 2_000_000 },
+        ],
+      },
+    });
+    const stale = await run([
+      'edit',
+      'keyframes',
+      ...scope,
+      '--expected-revision',
+      'stale-revision',
+      '--format=json',
+      '--request-id',
+      'machine-opacity-stale-read',
+    ]);
+    expect(stale.code).toBe(1);
+    expect(stale.json()).toMatchObject({
+      command: 'edit keyframes',
+      error: { code: 'STALE_REVISION' },
+    });
+
+    const prepared = await run([
+      'edit',
+      'prepare',
+      'motion.removeKeyframe',
+      ...scope,
+      '--at',
+      '1',
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+      '--request-id',
+      'machine-opacity-remove',
+    ]);
+    expect(prepared.code, prepared.all).toBe(0);
+    expect(prepared.json()).toMatchObject({
+      command: 'edit prepare',
+      result: {
+        kind: 'prepared-edit',
+        policyDigest: 'joy-media-cli-opacity-remove-authoritative-v2',
+        baseRevision: seeded.resultingRevision,
+        operation: {
+          kind: 'motion.removeKeyframe',
+          objectId,
+          propertyId: 'opacity',
+          timeUs: 1_000_000,
+        },
+      },
+    });
+    const planPath = sandbox.path('opacity-remove-review.json');
+    writeFileSync(planPath, prepared.stdout);
+    const applyArgs = [
+      'edit',
+      'apply',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--apply',
+      '--format=json',
+    ];
+    const applied = await run([...applyArgs, '--request-id', 'machine-opacity-apply']);
+    expect(applied.code, applied.all).toBe(0);
+    expect(applied.json()).toMatchObject({
+      command: 'edit apply',
+      ok: true,
+      result: { kind: 'edit-receipt' },
+    });
+    const appliedDocument = applied.json<{
+      readonly result: { readonly receipt: { readonly resultingRevision: string } };
+    }>();
+    const replay = await run([...applyArgs, '--request-id', 'machine-opacity-replay']);
+    expect(replay.code, replay.all).toBe(0);
+    expect(replay.json<{ readonly result: unknown }>().result).toEqual(appliedDocument.result);
+    const undo = await run([
+      'edit',
+      'undo',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--format=json',
+      '--request-id',
+      'machine-opacity-undo',
+    ]);
+    expect(undo.code, undo.all).toBe(0);
+    expect(undo.json()).toMatchObject({
+      command: 'edit undo',
+      ok: true,
+      result: { kind: 'edit-receipt' },
+    });
+    const restored = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(restored.readHead(projectId)?.bundle).toEqual(seededBundle);
+    } finally {
+      restored.close();
+    }
+  });
+
+  it('returns the opacity alias-reactivation refusal through the machine process without writing', async () => {
+    const sqlitePath = sandbox.path('opacity-alias-reactivation-machine.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const objectId = 'machine-opacity-alias-target';
+    const base = store.readHead(projectId)!;
+    const common = {
+      ownerKind: 'visual-object' as const,
+      ownerId: objectId,
+      timeDomain: 'composition' as const,
+    };
+    const shortBinding = { ...common, propertyId: 'opacity' };
+    const namespacedBinding = { ...common, propertyId: 'visual.transform.opacity' };
+    const shortCurve = {
+      keyframes: [{ timeUs: 1_000_000, value: 0.1, interpolation: 'hold' as const }],
+    };
+    const authoritativeCurve = {
+      keyframes: [{ timeUs: 1_000_000, value: 0.8, interpolation: 'hold' as const }],
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-machine-opacity-alias-reactivation',
+      expectedRevision: base.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-machine-opacity-alias-reactivation',
+      bundle: {
+        ...base.bundle,
+        visual: {
+          ...base.bundle.visual,
+          visualObjects: {
+            ...base.bundle.visual.visualObjects,
+            [objectId]: {
+              id: objectId,
+              kind: 'image',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+          },
+          propertyAnimations: {
+            [canonicalBindingKey(shortBinding)]: {
+              binding: shortBinding,
+              value: { kind: 'scalar', curve: shortCurve },
+            },
+            [canonicalBindingKey(namespacedBinding)]: {
+              binding: namespacedBinding,
+              value: { kind: 'scalar', curve: authoritativeCurve },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(projectId)!;
+    store.close();
+    const result = await sandbox.run([
+      'edit',
+      'prepare',
+      'motion.removeKeyframe',
+      '--object',
+      objectId,
+      '--property',
+      'opacity',
+      '--at',
+      '1',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'machine-opacity-alias-reactivation',
+    ]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit prepare',
+      ok: false,
+      error: { code: 'EDIT_MOTION_ALIAS_REACTIVATION' },
+      exitCode: 2,
+    });
+    const after = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(after.readHead(projectId)).toEqual(seeded);
+    } finally {
+      after.close();
+    }
   });
 
   it('returns malformed controller bindings through the real machine route without writing', async () => {
@@ -1294,7 +1575,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         machine: {
           schemaVersion: 1,
-          routes: { edit: ['effects', 'prepare', 'apply', 'undo'] },
+          routes: { edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'] },
         },
       },
     });

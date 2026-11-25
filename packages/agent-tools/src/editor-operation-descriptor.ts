@@ -177,6 +177,10 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     coverage:
       'One composition-time opacity key on a root visual object; other properties are unsupported.',
   },
+  'motion.removeKeyframe': {
+    args: '--object <root-object-id> --property opacity --at <seconds>',
+    coverage: 'Remove one exact composition-time key from a root visual opacity curve.',
+  },
   'caption.setSegmentText': {
     args: '--clip <caption-clip-id> <segment-id> <text>',
     coverage: 'A text override on a segment in the saved caption clip.',
@@ -389,6 +393,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         availability: 'available',
         example:
           'joy-media caption cues --project <catalog-id> --clip <caption-clip-id> --format json',
+      },
+      {
+        id: 'motion.keyframes.opacity',
+        availability: 'available',
+        example:
+          'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
       },
       {
         id: 'assets.list.audio',

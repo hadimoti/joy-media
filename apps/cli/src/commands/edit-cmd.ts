@@ -23,15 +23,18 @@ import {
   applyPropertyAnimationCommand,
   applyVisualObjectProjectCommand,
   readLegacyPropertyAnimation,
+  writeLegacyPropertyAnimation,
 } from '@joy-media/property-system';
 import type { SpikeCommand } from '@joy-media/commands';
 import type {
+  AnimationCurveV1,
   ClipV1,
   ColorGradeV2,
   EffectInstanceV1,
   JsonValue,
   Track,
   TrackV1,
+  PropertyBindingV2,
   VisualObjectV1,
   WorkflowEdgeV2,
 } from '@joy-media/project-schema';
@@ -67,6 +70,46 @@ import {
 } from '../utils/project-loader.js';
 
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
+const OPACITY_REMOVE_POLICY = 'joy-media-cli-opacity-remove-authoritative-v2';
+type EditPolicy = typeof POLICY | typeof OPACITY_REMOVE_POLICY;
+
+function policyForOperation(operation: EditOperation): EditPolicy {
+  return operation.kind === 'motion.removeKeyframe' ? OPACITY_REMOVE_POLICY : POLICY;
+}
+
+function opacityBindings(ownerId: string) {
+  const base = {
+    ownerKind: 'visual-object' as const,
+    ownerId,
+    timeDomain: 'composition' as const,
+  };
+  return {
+    short: { ...base, propertyId: 'opacity' },
+    namespaced: { ...base, propertyId: 'visual.transform.opacity' },
+  } satisfies { short: PropertyBindingV2; namespaced: PropertyBindingV2 };
+}
+
+function opacityCurvesEqual(left: AnimationCurveV1, right: AnimationCurveV1): boolean {
+  const semanticKeyframes = (curve: AnimationCurveV1) =>
+    [...curve.keyframes]
+      .sort((a, b) => a.timeUs - b.timeUs)
+      .map((keyframe) => ({
+        timeUs: keyframe.timeUs,
+        value: keyframe.value,
+        interpolation: keyframe.interpolation,
+        ...(keyframe.bezier === undefined
+          ? {}
+          : {
+              bezier: {
+                x1: keyframe.bezier.x1,
+                y1: keyframe.bezier.y1,
+                x2: keyframe.bezier.x2,
+                y2: keyframe.bezier.y2,
+              },
+            }),
+      }));
+  return JSON.stringify(semanticKeyframes(left)) === JSON.stringify(semanticKeyframes(right));
+}
 export const MAX_PLAN_BYTES = 8192;
 
 interface MotionSetKeyframeOperation {
@@ -75,6 +118,13 @@ interface MotionSetKeyframeOperation {
   readonly propertyId: string;
   readonly timeUs: number;
   readonly value: number;
+}
+
+interface MotionRemoveKeyframeOperation {
+  readonly kind: 'motion.removeKeyframe';
+  readonly objectId: string;
+  readonly propertyId: string;
+  readonly timeUs: number;
 }
 
 interface StaticPositionOperation {
@@ -294,6 +344,7 @@ type EditOperation =
   | CaptionTimingOperation
   | CaptionSplitCueOperation
   | CaptionJoinCueOperation
+  | MotionRemoveKeyframeOperation
   | ClipEffectAmountOperation
   | ClipEffectRemoveOperation
   | TransitionAddOperation;
@@ -305,7 +356,7 @@ interface EditIntent {
   readonly baseRevision: string;
   readonly requestKey: string;
   readonly operation: EditOperation;
-  readonly policyDigest: typeof POLICY;
+  readonly policyDigest: EditPolicy;
 }
 
 interface PreparedEdit extends EditIntent {
@@ -356,6 +407,90 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       }
       return 0;
     }
+    if (args[0] === 'keyframes') {
+      if (
+        args.length !== 1 ||
+        !isSafeIdentifier(flags.object) ||
+        flags.property !== 'opacity' ||
+        flags.apply
+      )
+        throw usageFailure(
+          'Usage: joy-media edit keyframes --object <id> --property opacity --project <catalog-id> [--expected-revision <revision>] [--format json].',
+        );
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      // Check every owning scope without invoking the Set route's binding writer.
+      validateOpacityKeyframeScope(head, flags.object);
+      const normalized = normalizePropertyAnimations(head.bundle.visual.propertyAnimations);
+      if (normalized.diagnostics.length > 0)
+        throw new CommandFailure(
+          'EDIT_MOTION_UNSUPPORTED',
+          'The project contains malformed property animation data that this query cannot safely read.',
+          2,
+        );
+      const bindings = opacityBindings(flags.object);
+      const namespaced = normalized.animations[canonicalBindingKey(bindings.namespaced)];
+      const short = normalized.animations[canonicalBindingKey(bindings.short)];
+      const legacy = readLegacyPropertyAnimation(head.bundle.visual, bindings.short);
+      const effective = namespaced ?? short;
+      if (effective !== undefined && effective.value.kind !== 'scalar')
+        throw new CommandFailure(
+          'EDIT_MOTION_UNSUPPORTED',
+          'The existing opacity animation is not a scalar curve.',
+          2,
+        );
+      if (
+        namespaced === undefined &&
+        short?.value.kind === 'scalar' &&
+        legacy !== undefined &&
+        !opacityCurvesEqual(short.value.curve, legacy.curve)
+      )
+        throw new CommandFailure(
+          'EDIT_MOTION_UNSUPPORTED',
+          'Canonical and legacy opacity curves disagree; resolve the saved animation before querying it.',
+          2,
+        );
+      const curve =
+        effective?.value.kind === 'scalar'
+          ? effective.value.curve
+          : namespaced === undefined
+            ? legacy?.curve
+            : undefined;
+      const keyframes = [...(curve?.keyframes ?? [])].sort(
+        (left, right) => left.timeUs - right.timeUs,
+      );
+      if (keyframes.length > 512)
+        throw new CommandFailure(
+          'EDIT_MOTION_KEYFRAME_LIMIT',
+          'The opacity curve exceeds the 512-key read limit.',
+          2,
+        );
+      const result = {
+        version: 1,
+        kind: 'opacity-keyframe-list',
+        projectId,
+        objectId: flags.object,
+        propertyId: 'opacity',
+        baseRevision: head.revision,
+        keyframes: keyframes.map((keyframe) => ({
+          id: `opacity@${keyframe.timeUs}`,
+          timeUs: keyframe.timeUs,
+          value: keyframe.value,
+          interpolation: keyframe.interpolation,
+        })),
+      };
+      if (flags.json) emitJson(result);
+      else {
+        logStep('Saved revision', head.revision);
+        for (const keyframe of result.keyframes)
+          logStep(
+            keyframe.id,
+            `${keyframe.timeUs} μs · ${keyframe.value} · ${keyframe.interpolation}`,
+          );
+        if (keyframes.length === 0) logStep('Opacity keys', 'none');
+      }
+      return 0;
+    }
     if (args[0] === 'prepare') {
       if (args[1] === 'text.setContent') {
         const operation = textContentOperation(args[1], args[2], args[3]);
@@ -367,7 +502,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         const head = readHead(database, projectId);
         requireRevision(head, flags.expectedRevision);
         const requestKey = randomUUID();
-        compileEdit(head, operation, requestKey);
+        compileEdit(head, operation, requestKey, POLICY);
         const intent: EditIntent = {
           version: 1,
           kind: 'prepared-edit',
@@ -385,7 +520,8 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       requireRevision(head, flags.expectedRevision);
       const requestKey = randomUUID();
       const operation = parseOperation(args, flags, head, requestKey);
-      compileEdit(head, operation, requestKey);
+      const policyDigest = policyForOperation(operation);
+      compileEdit(head, operation, requestKey, policyDigest);
       const intent: EditIntent = {
         version: 1,
         kind: 'prepared-edit',
@@ -393,7 +529,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         baseRevision: head.revision,
         requestKey,
         operation,
-        policyDigest: POLICY,
+        policyDigest,
       };
       emitJson({ ...intent, operationDigest: digest(intent) } satisfies PreparedEdit);
       return 0;
@@ -413,7 +549,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         const head = readHead(database, projectId);
         requireRevision(head, flags.expectedRevision);
         if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-        compileEdit(head, plan.operation, plan.requestKey);
+        compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
         emitJson({
           kind: 'edit-validation',
           projectId,
@@ -480,7 +616,12 @@ function readHead(database: string, projectId: string): ProjectHead {
   }
 }
 
-function compileEdit(head: ProjectHead, operation: EditOperation, planId: string) {
+function compileEdit(
+  head: ProjectHead,
+  operation: EditOperation,
+  planId: string,
+  policyDigest: EditPolicy = POLICY,
+) {
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
   if (operation.kind === 'effect.setClipAmount' || operation.kind === 'effect.removeClip')
     return compileClipEffectMutation(head, operation);
@@ -599,6 +740,10 @@ function compileEdit(head: ProjectHead, operation: EditOperation, planId: string
 
   if (operation.kind === 'motion.setKeyframe') {
     return compileOpacityKeyframe(head, operation);
+  }
+
+  if (operation.kind === 'motion.removeKeyframe') {
+    return compileOpacityKeyframeRemoval(head, operation, policyDigest);
   }
 
   if (operation.kind === 'caption.splitCue' || operation.kind === 'caption.joinCue') {
@@ -1543,9 +1688,8 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
   };
 }
 
-function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
-  const visual = head.bundle.visual;
-  const object = visual.visualObjects[operation.objectId];
+function opacityTargetObject(head: ProjectHead, objectId: string): VisualObjectV1 {
+  const object = head.bundle.visual.visualObjects[objectId];
   if (object === undefined) {
     throw new CommandFailure(
       'EDIT_MOTION_TARGET_MISSING',
@@ -1567,6 +1711,118 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
   }
+  return object;
+}
+
+function validateOpacityKeyframeScope(
+  head: ProjectHead,
+  objectId: string,
+  object: VisualObjectV1 = opacityTargetObject(head, objectId),
+): void {
+  const visual = head.bundle.visual;
+  const rootCompositionId = visual.rootCompositionId;
+  if (
+    rootCompositionId !== head.bundle.timeline.rootCompositionId ||
+    visual.compositions[rootCompositionId] === undefined ||
+    head.bundle.timeline.compositions[rootCompositionId] === undefined
+  ) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The saved render and timeline roots do not match.',
+      2,
+    );
+  }
+  const objectItems = normalizeUniversalTimeline(visual).document.items.filter(
+    (item) => item.source.kind === 'object' && item.source.id === objectId,
+  );
+  if (objectItems.some((item) => item.compositionId !== rootCompositionId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The visual object is used outside the root composition.',
+      2,
+    );
+  }
+  const objectUses = new Map<string, { compositionId: string; trackId: string }>();
+  for (const item of objectItems) {
+    objectUses.set(`${item.compositionId}\u0000${item.trackId}`, {
+      compositionId: item.compositionId,
+      trackId: item.trackId,
+    });
+  }
+  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
+  if (Reflect.get(object as object, 'locked') === true)
+    throw new CommandFailure('EDIT_TRACK_LOCKED', 'The target visual object is locked.', 2);
+  for (const [clipId, boundObjectId] of Object.entries(clipObjects)) {
+    if (boundObjectId !== objectId) continue;
+    const creativeUses: { compositionId: string; trackId: string }[] = [];
+    for (const [compositionId, composition] of Object.entries(visual.compositions)) {
+      for (const track of composition.tracks) {
+        if (!track.clips.some((clip) => clip.id === clipId)) continue;
+        if (track.locked === true)
+          throw new CommandFailure(
+            'EDIT_TRACK_LOCKED',
+            `Unlock track "${track.id}" before editing its object opacity.`,
+            2,
+          );
+        if (compositionId !== rootCompositionId)
+          throw new CommandFailure(
+            'EDIT_MOTION_SCOPE_MISMATCH',
+            'The visual object is used outside the root composition.',
+            2,
+          );
+        creativeUses.push({ compositionId, trackId: track.id });
+      }
+    }
+    const clipUse = findTimelineClip(head, clipId);
+    if (clipUse === undefined || clipUse.compositionId !== rootCompositionId) {
+      throw new CommandFailure(
+        'EDIT_MOTION_SCOPE_MISMATCH',
+        'The object is bound to an unavailable clip or a non-root composition.',
+        2,
+      );
+    }
+    objectUses.set(`${clipUse.compositionId}\u0000${clipUse.trackId}`, {
+      compositionId: clipUse.compositionId,
+      trackId: clipUse.trackId,
+    });
+    for (const use of creativeUses) objectUses.set(`${use.compositionId}\u0000${use.trackId}`, use);
+  }
+  if ([...objectUses.values()].some((use) => use.compositionId !== rootCompositionId)) {
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The visual object is used outside the root composition.',
+      2,
+    );
+  }
+  for (const use of objectUses.values()) {
+    const timelineTrack = head.bundle.timeline.compositions[use.compositionId]?.tracks.find(
+      (track) => track.id === use.trackId,
+    );
+    const visualTrack = visual.compositions[use.compositionId]?.tracks.find(
+      (track) => track.id === use.trackId,
+    );
+    const deckRow = visual.timelineTrackDeck?.rows.find(
+      (row) => row.compositionId === use.compositionId && row.trackId === use.trackId,
+    );
+    if (timelineTrack?.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+      throw new CommandFailure(
+        'EDIT_TRACK_LOCKED',
+        `Unlock track "${use.trackId}" before editing its object opacity.`,
+        2,
+      );
+    if (timelineTrack === undefined) {
+      throw new CommandFailure(
+        'EDIT_MOTION_SCOPE_MISMATCH',
+        'The object’s timeline track is unavailable.',
+        2,
+      );
+    }
+  }
+}
+
+function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
+  const visual = head.bundle.visual;
+  const object = opacityTargetObject(head, operation.objectId);
   if (operation.propertyId !== 'opacity') {
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
@@ -1588,89 +1844,10 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
 
-  const rootCompositionId = visual.rootCompositionId;
-  if (
-    rootCompositionId !== head.bundle.timeline.rootCompositionId ||
-    visual.compositions[rootCompositionId] === undefined ||
-    head.bundle.timeline.compositions[rootCompositionId] === undefined
-  ) {
-    throw new CommandFailure(
-      'EDIT_MOTION_SCOPE_MISMATCH',
-      'The saved render and timeline roots do not match.',
-      2,
-    );
-  }
-  const objectItems = normalizeUniversalTimeline(visual).document.items.filter(
-    (item) => item.source.kind === 'object' && item.source.id === operation.objectId,
-  );
-  if (objectItems.some((item) => item.compositionId !== rootCompositionId)) {
-    throw new CommandFailure(
-      'EDIT_MOTION_SCOPE_MISMATCH',
-      'The visual object is used outside the root composition.',
-      2,
-    );
-  }
-  const objectUses = new Map<string, { compositionId: string; trackId: string }>();
-  for (const item of objectItems) {
-    objectUses.set(`${item.compositionId}\u0000${item.trackId}`, {
-      compositionId: item.compositionId,
-      trackId: item.trackId,
-    });
-  }
-  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
-  for (const [clipId, boundObjectId] of Object.entries(clipObjects)) {
-    if (boundObjectId !== operation.objectId) continue;
-    const clipUse = findTimelineClip(head, clipId);
-    if (clipUse === undefined || clipUse.compositionId !== rootCompositionId) {
-      throw new CommandFailure(
-        'EDIT_MOTION_SCOPE_MISMATCH',
-        'The object is bound to an unavailable clip or a non-root composition.',
-        2,
-      );
-    }
-    objectUses.set(`${clipUse.compositionId}\u0000${clipUse.trackId}`, {
-      compositionId: clipUse.compositionId,
-      trackId: clipUse.trackId,
-    });
-  }
-  if ([...objectUses.values()].some((use) => use.compositionId !== rootCompositionId)) {
-    throw new CommandFailure(
-      'EDIT_MOTION_SCOPE_MISMATCH',
-      'The visual object is used outside the root composition.',
-      2,
-    );
-  }
-  for (const use of objectUses.values()) {
-    const timelineTrack = head.bundle.timeline.compositions[use.compositionId]?.tracks.find(
-      (track) => track.id === use.trackId,
-    );
-    const visualTrack = visual.compositions[use.compositionId]?.tracks.find(
-      (track) => track.id === use.trackId,
-    );
-    if (timelineTrack === undefined) {
-      throw new CommandFailure(
-        'EDIT_MOTION_SCOPE_MISMATCH',
-        'The object’s timeline track is unavailable.',
-        2,
-      );
-    }
-    const deckRow = visual.timelineTrackDeck?.rows.find(
-      (row) => row.compositionId === use.compositionId && row.trackId === use.trackId,
-    );
-    if (timelineTrack?.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
-      throw new CommandFailure(
-        'EDIT_TRACK_LOCKED',
-        `Unlock track "${use.trackId}" before editing its object opacity.`,
-        2,
-      );
-  }
+  validateOpacityKeyframeScope(head, operation.objectId, object);
 
-  const binding = {
-    ownerKind: 'visual-object' as const,
-    ownerId: operation.objectId,
-    propertyId: 'opacity',
-    timeDomain: 'composition' as const,
-  };
+  const bindings = opacityBindings(operation.objectId);
+  const binding = bindings.short;
   const normalized = normalizePropertyAnimations(visual.propertyAnimations);
   if (normalized.diagnostics.length > 0) {
     throw new CommandFailure(
@@ -1679,7 +1856,7 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
   }
-  const key = canonicalBindingKey(binding);
+  const key = canonicalBindingKey(bindings.short);
   const current = normalized.animations[key];
   if (current !== undefined && current.value.kind !== 'scalar') {
     throw new CommandFailure(
@@ -1688,7 +1865,7 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
   }
-  const legacy = readLegacyPropertyAnimation(visual, binding);
+  const legacy = readLegacyPropertyAnimation(visual, bindings.short);
   const currentCurve = current?.value.kind === 'scalar' ? current.value.curve : legacy?.curve;
   const existingKey = currentCurve?.keyframes.find(
     (keyframe) => keyframe.timeUs === operation.timeUs,
@@ -1730,6 +1907,99 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
       error instanceof Error ? error.message : 'The opacity animation could not be updated safely.',
+      2,
+    );
+  }
+}
+
+function compileOpacityKeyframeRemoval(
+  head: ProjectHead,
+  operation: MotionRemoveKeyframeOperation,
+  policyDigest: EditPolicy,
+) {
+  if (
+    !Number.isInteger(operation.timeUs) ||
+    operation.timeUs < 0 ||
+    operation.timeUs > 86_400_000_000
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_RANGE_INVALID',
+      'Opacity keyframes require a time from 0 to 86400 seconds.',
+      2,
+    );
+  validateOpacityKeyframeScope(head, operation.objectId);
+  const bindings = opacityBindings(operation.objectId);
+  const visual = head.bundle.visual;
+  const normalized = normalizePropertyAnimations(visual.propertyAnimations);
+  if (normalized.diagnostics.length > 0)
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The project contains malformed property animation data that this edit cannot safely rewrite.',
+      2,
+    );
+  const namespacedKey = canonicalBindingKey(bindings.namespaced);
+  const shortKey = canonicalBindingKey(bindings.short);
+  const namespaced = normalized.animations[namespacedKey];
+  const short = normalized.animations[shortKey];
+  const legacySemantics = policyDigest === POLICY;
+  const binding =
+    legacySemantics || namespaced === undefined ? bindings.short : bindings.namespaced;
+  const current = namespaced ?? short;
+  const targetCurrent = legacySemantics ? short : current;
+  if (targetCurrent !== undefined && targetCurrent.value.kind !== 'scalar')
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'The existing opacity animation is not a scalar curve.',
+      2,
+    );
+  const legacy =
+    legacySemantics || namespaced === undefined
+      ? readLegacyPropertyAnimation(visual, bindings.short)
+      : undefined;
+  if (
+    (legacySemantics || namespaced === undefined) &&
+    short?.value.kind === 'scalar' &&
+    legacy !== undefined &&
+    !opacityCurvesEqual(short.value.curve, legacy.curve)
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      'Canonical and legacy opacity curves disagree; resolve the saved animation before editing it.',
+      2,
+    );
+  const curve = targetCurrent?.value.kind === 'scalar' ? targetCurrent.value.curve : legacy?.curve;
+  if (!curve?.keyframes.some((keyframe) => keyframe.timeUs === operation.timeUs))
+    throw new CommandFailure(
+      'EDIT_MOTION_KEYFRAME_NOT_FOUND',
+      'No opacity keyframe exists at the requested exact time.',
+      2,
+    );
+  if (
+    !legacySemantics &&
+    namespaced !== undefined &&
+    namespaced.value.kind === 'scalar' &&
+    namespaced.value.curve.keyframes.length === 1 &&
+    (short !== undefined || readLegacyPropertyAnimation(visual, bindings.short) !== undefined)
+  )
+    throw new CommandFailure(
+      'EDIT_MOTION_ALIAS_REACTIVATION',
+      'Removing the final authoritative opacity key would reactivate a saved short opacity curve.',
+      2,
+    );
+  try {
+    const result = applyPropertyAnimationCommand(visual, {
+      type: 'propertyAnimation.removeKey',
+      payload: { binding, timeUs: operation.timeUs },
+    });
+    const project =
+      (legacySemantics || namespaced === undefined) && short !== undefined && legacy !== undefined
+        ? writeLegacyPropertyAnimation(result.project, binding, undefined)
+        : result.project;
+    return { ...head.bundle, visual: project };
+  } catch (error) {
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error ? error.message : 'The opacity keyframe could not be removed safely.',
       2,
     );
   }
@@ -4222,7 +4492,7 @@ function commitEdit(
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
     return store.commitWithUndo({
       ...identity,
-      bundle: compileEdit(head, plan.operation, plan.requestKey),
+      bundle: compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest),
     });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
@@ -4282,7 +4552,7 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     value.version === 1 &&
     value.kind === 'prepared-edit' &&
     value.projectId === projectId &&
-    value.policyDigest === POLICY &&
+    (value.policyDigest === POLICY || value.policyDigest === OPACITY_REMOVE_POLICY) &&
     typeof value.baseRevision === 'string' &&
     value.baseRevision.length > 0 &&
     value.baseRevision.length <= 256 &&
@@ -4291,7 +4561,12 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     isRecord(value.operation)
   ) {
     const operation = operationFromPlan(value.operation, value.requestKey);
-    if (operation !== undefined) {
+    const validPolicy =
+      operation !== undefined &&
+      (value.policyDigest === POLICY ||
+        (value.policyDigest === OPACITY_REMOVE_POLICY &&
+          operation.kind === 'motion.removeKeyframe'));
+    if (operation !== undefined && validPolicy) {
       const intent: EditIntent = {
         version: 1,
         kind: 'prepared-edit',
@@ -4299,7 +4574,7 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
         baseRevision: value.baseRevision,
         requestKey: value.requestKey,
         operation,
-        policyDigest: POLICY,
+        policyDigest: value.policyDigest,
       };
       if (value.operationDigest === digest(intent))
         return { ...intent, operationDigest: value.operationDigest };
@@ -4668,6 +4943,20 @@ function parseOperation(
       return { kind, objectId, propertyId: flags.property, timeUs, value };
     throw usageFailure(
       'Usage: joy-media edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'motion.removeKeyframe') {
+    const timeUs = secondsToMicroseconds(flags.at);
+    const objectId = flags.object;
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(objectId) &&
+      flags.property === 'opacity' &&
+      timeUs !== undefined
+    )
+      return { kind, objectId, propertyId: 'opacity', timeUs };
+    throw usageFailure(
+      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity --at <seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'text.setContent') {
@@ -5185,6 +5474,21 @@ function operationFromPlan(
       propertyId: value.propertyId,
       timeUs: value.timeUs,
       value: value.value,
+    };
+
+  if (
+    Object.keys(value).length === 4 &&
+    value.kind === 'motion.removeKeyframe' &&
+    isSafeIdentifier(value.objectId) &&
+    value.propertyId === 'opacity' &&
+    isNonNegativeInteger(value.timeUs) &&
+    value.timeUs <= 86_400_000_000
+  )
+    return {
+      kind: value.kind,
+      objectId: value.objectId,
+      propertyId: 'opacity',
+      timeUs: value.timeUs,
     };
 
   if (

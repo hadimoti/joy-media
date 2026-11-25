@@ -521,7 +521,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   edit: {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
-    usage: 'joy-media edit <effects|prepare|apply|undo> --project <catalog-id> [options]',
+    usage: 'joy-media edit <effects|keyframes|prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
       [
         'effects --clip <id> --track <id>',
@@ -546,6 +546,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       [
         'prepare motion.setKeyframe --object <id> --property opacity --at <seconds> --value <0..1>',
         'Prepare a composition-time opacity keyframe',
+      ],
+      [
+        'keyframes --object <id> --property opacity',
+        'List exact saved opacity key times and interpolation on one root visual object',
+      ],
+      [
+        'prepare motion.removeKeyframe --object <id> --property opacity --at <seconds>',
+        'Prepare removal of one exact opacity keyframe',
       ],
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       [

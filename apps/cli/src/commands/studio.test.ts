@@ -152,6 +152,65 @@ function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Pro
 }
 
 describe('joy-media studio', () => {
+  it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-keyframes-'));
+    const database = join(profile, 'projects.sqlite3');
+    const saved = bundle();
+    const root = saved.visual.compositions.root!;
+    const curve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.4, interpolation: 'hold' as const },
+        { timeUs: 2_000_000, value: 0.2, interpolation: 'linear' as const },
+      ],
+    };
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-opacity-keys',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-opacity-keys',
+      bundle: {
+        ...saved,
+        visual: {
+          ...saved.visual,
+          visualObjects: {
+            ...saved.visual.visualObjects,
+            title: {
+              id: 'title',
+              kind: 'text',
+              text: 'Opacity test',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+              animations: { opacity: curve },
+            },
+          },
+        },
+      },
+    });
+    const before = readSavedProjectHead(database, projectId)!;
+    store.close();
+    const io = streams(
+      'keyframes title\nedit motion.removeKeyframe --object title --property opacity --at 1\napply\napply\nundo\nundo\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain(`opacity@1000000 · 1000000 μs · 0.4 · hold`);
+    expect(output).toContain('motion.removeKeyframe');
+    expect(output).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(before.bundle);
+    expect(before.revision).toBe(seeded.resultingRevision);
+  });
+
   it('lists stable caption cue IDs and relative timing through the cues query', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-cues-'));
     const database = join(profile, 'projects.sqlite3');

@@ -57,6 +57,7 @@ describe('JOY editor operation discovery descriptor', () => {
     ).toEqual([
       'caption.setSegmentText',
       'caption.setSegmentTiming',
+      'motion.removeKeyframe',
       'motion.setKeyframe',
       'text.insertTemplate',
       'text.setContent',
@@ -164,6 +165,12 @@ describe('JOY editor operation discovery descriptor', () => {
           'joy-media caption cues --project <catalog-id> --clip <caption-clip-id> --format json',
       },
       {
+        id: 'motion.keyframes.opacity',
+        availability: 'available',
+        example:
+          'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
+      },
+      {
         id: 'assets.list.audio',
         availability: 'available',
         example: 'joy-media assets list --kind audio --json',
@@ -180,6 +187,17 @@ describe('JOY editor operation discovery descriptor', () => {
       'edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1>',
     );
     expect(operation?.preparedCli?.apply).toContain('edit apply <plan.json>');
+    expect(operation?.preparedCli?.undo).toContain('edit undo <plan.json>');
+  });
+
+  it('discovers the deterministic native exact opacity keyframe removal route', () => {
+    const operation = createJoyEditorOperationDescriptor().operations.find(
+      (entry) => entry.id === 'motion.removeKeyframe',
+    );
+    expect(operation?.availability.deterministicCli).toBe('prepared-native');
+    expect(operation?.preparedCli?.prepare).toContain(
+      'edit prepare motion.removeKeyframe --object <root-object-id> --property opacity --at <seconds>',
+    );
     expect(operation?.preparedCli?.undo).toContain('edit undo <plan.json>');
   });
 

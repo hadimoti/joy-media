@@ -2418,6 +2418,7 @@ describe('native edit command', () => {
     expect(preview.code).toBe(0);
     expect(preview.value).toMatchObject({
       kind: 'prepared-edit',
+      policyDigest: 'joy-media-cli-deterministic-edit-v1',
       baseRevision: seeded.revision,
       operation: {
         kind: 'motion.setKeyframe',
@@ -2613,6 +2614,863 @@ describe('native edit command', () => {
     ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
     expect(store.readHead(projectId)).toEqual(locked);
   });
+
+  it('lists revision-bound opacity keys and prepares exact removal with native replay and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: 'title',
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const curve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.4, interpolation: 'hold' as const },
+        { timeUs: 2_000_000, value: 0.2, interpolation: 'linear' as const },
+      ],
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-opacity-remove',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-opacity-remove',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            title: {
+              ...before.bundle.visual.visualObjects.title!,
+              animations: { opacity: curve },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(projectId)!;
+    const listed = await invoke(['keyframes', '--object', 'title', '--property', 'opacity']);
+    expect(listed).toMatchObject({
+      code: 0,
+      value: {
+        kind: 'opacity-keyframe-list',
+        objectId: 'title',
+        baseRevision: seeded.revision,
+        keyframes: [
+          { id: 'opacity@0', timeUs: 0, value: 1, interpolation: 'linear' },
+          { id: 'opacity@1000000', timeUs: 1_000_000, value: 0.4, interpolation: 'hold' },
+          { id: 'opacity@2000000', timeUs: 2_000_000, value: 0.2, interpolation: 'linear' },
+        ],
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(seeded);
+    expect(
+      await invoke(
+        ['keyframes', '--object', 'title', '--property', 'opacity'],
+        'missing-opacity-project',
+      ),
+    ).toMatchObject({ code: 1 });
+
+    const preview = await invoke([
+      'prepare',
+      'motion.removeKeyframe',
+      '--object',
+      'title',
+      '--property',
+      'opacity',
+      '--at',
+      '1',
+    ]);
+    expect(preview).toMatchObject({
+      code: 0,
+      value: {
+        baseRevision: seeded.revision,
+        operation: {
+          kind: 'motion.removeKeyframe',
+          objectId: 'title',
+          propertyId: 'opacity',
+          timeUs: 1_000_000,
+        },
+      },
+    });
+    expect(store.readHead(projectId)).toEqual(seeded);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    const animation = normalizePropertyAnimations(after.bundle.visual.propertyAnimations)
+      .animations[canonicalBindingKey(binding)];
+    expect(animation?.value).toMatchObject({
+      kind: 'scalar',
+      curve: { keyframes: [curve.keyframes[0], curve.keyframes[2]] },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(seeded.bundle);
+
+    const stable = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        'title',
+        '--property',
+        'opacity',
+        '--at',
+        '0.5',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_KEYFRAME_NOT_FOUND' } });
+    expect(store.readHead(projectId)).toEqual(stable);
+  });
+
+  it('refuses conflicting canonical and legacy opacity curves and clears a matching legacy copy safely', async () => {
+    const targetProject = 'native-opacity-duplicate-representation';
+    const before = store.readHead(projectId)!;
+    const binding = {
+      ownerKind: 'visual-object' as const,
+      ownerId: 'title',
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const curve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.4, interpolation: 'hold' as const },
+        { timeUs: 2_000_000, value: 0.2, interpolation: 'linear' as const },
+      ],
+    };
+    const canonical = {
+      binding,
+      value: { kind: 'scalar' as const, curve },
+    };
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-opacity-duplicate-copy',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-opacity-duplicate-copy',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          propertyAnimations: {
+            [canonicalBindingKey(binding)]: canonical,
+          },
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            title: {
+              ...before.bundle.visual.visualObjects.title!,
+              animations: { opacity: curve },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(targetProject)!;
+    const listed = await invoke(
+      ['keyframes', '--object', 'title', '--property', 'opacity'],
+      targetProject,
+    );
+    expect(listed.code).toBe(0);
+    expect(store.readHead(targetProject)).toEqual(seeded);
+    writeFileSync(
+      planFile,
+      JSON.stringify(
+        (
+          await invoke(
+            [
+              'prepare',
+              'motion.removeKeyframe',
+              '--object',
+              'title',
+              '--property',
+              'opacity',
+              '--at',
+              '1',
+            ],
+            targetProject,
+          )
+        ).value,
+      ),
+    );
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    const removed = store.readHead(targetProject)!;
+    expect(removed.bundle.visual.visualObjects.title?.animations).toBeUndefined();
+    expect(
+      normalizePropertyAnimations(removed.bundle.visual.propertyAnimations).animations[
+        canonicalBindingKey(binding)
+      ]?.value,
+    ).toMatchObject({
+      kind: 'scalar',
+      curve: { keyframes: [curve.keyframes[0], curve.keyframes[2]] },
+    });
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(seeded.bundle);
+
+    const conflicting = store.readHead(targetProject)!;
+    const conflictCurve = {
+      keyframes: [{ timeUs: 0, value: 0.25, interpolation: 'linear' as const }],
+    };
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-opacity-conflicting-copy',
+      expectedRevision: conflicting.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-opacity-conflicting-copy',
+      bundle: {
+        ...conflicting.bundle,
+        visual: {
+          ...conflicting.bundle.visual,
+          visualObjects: {
+            ...conflicting.bundle.visual.visualObjects,
+            title: {
+              ...conflicting.bundle.visual.visualObjects.title!,
+              animations: { opacity: conflictCurve },
+            },
+          },
+        },
+      },
+    });
+    const conflicted = store.readHead(targetProject)!;
+    expect(
+      await invoke(['keyframes', '--object', 'title', '--property', 'opacity'], targetProject),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.removeKeyframe',
+          '--object',
+          'title',
+          '--property',
+          'opacity',
+          '--at',
+          '0',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(targetProject)).toEqual(conflicted);
+  });
+
+  it('lists and removes the renderer-authoritative namespaced opacity key while preserving the short alias', async () => {
+    const targetProject = 'native-opacity-authoritative-binding';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'image', {
+      canonical: true,
+    });
+    const shortBinding = binding;
+    const canonicalBinding = { ...binding, propertyId: 'visual.transform.opacity' };
+    const shortCurve = {
+      keyframes: [{ timeUs: 1_000_000, value: 0.15, interpolation: 'hold' as const }],
+    };
+    const authoritativeCurve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.75, interpolation: 'hold' as const },
+        { timeUs: 2_000_000, value: 1, interpolation: 'linear' as const },
+      ],
+    };
+    const current = store.readHead(targetProject)!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-authoritative-opacity-aliases',
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-authoritative-opacity-aliases',
+      bundle: {
+        ...current.bundle,
+        visual: {
+          ...current.bundle.visual,
+          propertyAnimations: {
+            [canonicalBindingKey(shortBinding)]: {
+              binding: shortBinding,
+              value: { kind: 'scalar' as const, curve: shortCurve },
+            },
+            [canonicalBindingKey(canonicalBinding)]: {
+              binding: canonicalBinding,
+              value: { kind: 'scalar' as const, curve: authoritativeCurve },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(targetProject)!;
+    const listed = await invoke(
+      ['keyframes', '--object', objectId, '--property', 'opacity'],
+      targetProject,
+    );
+    expect(listed).toMatchObject({
+      code: 0,
+      value: {
+        keyframes: [
+          { id: 'opacity@0', value: 1 },
+          { id: 'opacity@1000000', value: 0.75 },
+          { id: 'opacity@2000000', value: 1 },
+        ],
+      },
+    });
+    expect(store.readHead(targetProject)).toEqual(seeded);
+    const listedAnimations = normalizePropertyAnimations(
+      seeded.bundle.visual.propertyAnimations,
+    ).animations;
+    expect(
+      evaluateUniversalObjectTransform(
+        seeded.bundle.visual.visualObjects[objectId]!,
+        seeded.bundle.visual.visualObjects,
+        1_000_000,
+        listedAnimations,
+      ).transform.opacity,
+    ).toBe(0.75);
+
+    const preview = await invoke(
+      [
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+      ],
+      targetProject,
+    );
+    expect(preview).toMatchObject({
+      code: 0,
+      value: {
+        operation: { kind: 'motion.removeKeyframe', propertyId: 'opacity', timeUs: 1_000_000 },
+      },
+    });
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(targetProject)!;
+    const animations = normalizePropertyAnimations(
+      after.bundle.visual.propertyAnimations,
+    ).animations;
+    expect(animations[canonicalBindingKey(canonicalBinding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: { keyframes: [authoritativeCurve.keyframes[0], authoritativeCurve.keyframes[2]] },
+    });
+    expect(animations[canonicalBindingKey(shortBinding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: shortCurve,
+    });
+    expect(
+      evaluateUniversalObjectTransform(
+        after.bundle.visual.visualObjects[objectId]!,
+        after.bundle.visual.visualObjects,
+        1_000_000,
+        animations,
+      ).transform.opacity,
+    ).toBe(1);
+    expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(seeded.bundle);
+  });
+
+  it('preserves a vintage v1 Remove plan’s short-binding intent at the reviewed revision', async () => {
+    const targetProject = 'native-opacity-vintage-remove-plan';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'image');
+    const namespacedBinding = { ...binding, propertyId: 'visual.transform.opacity' };
+    const shortCurve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.15, interpolation: 'hold' as const },
+      ],
+    };
+    const namespacedCurve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.75, interpolation: 'hold' as const },
+        { timeUs: 2_000_000, value: 1, interpolation: 'linear' as const },
+      ],
+    };
+    const initial = store.readHead(targetProject)!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-vintage-opacity-plan',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-vintage-opacity-plan',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          propertyAnimations: {
+            [canonicalBindingKey(binding)]: {
+              binding,
+              value: { kind: 'scalar', curve: shortCurve },
+            },
+            [canonicalBindingKey(namespacedBinding)]: {
+              binding: namespacedBinding,
+              value: { kind: 'scalar', curve: namespacedCurve },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(targetProject)!;
+    const legacyIntent = {
+      version: 1,
+      kind: 'prepared-edit',
+      projectId: targetProject,
+      baseRevision: seeded.revision,
+      requestKey: '11111111-1111-4111-8111-111111111111',
+      operation: {
+        kind: 'motion.removeKeyframe',
+        objectId,
+        propertyId: 'opacity',
+        timeUs: 1_000_000,
+      },
+      policyDigest: 'joy-media-cli-deterministic-edit-v1',
+    } as const;
+    const legacyPlan = {
+      ...legacyIntent,
+      operationDigest: createHash('sha256').update(JSON.stringify(legacyIntent)).digest('hex'),
+    };
+    writeFileSync(planFile, JSON.stringify(legacyPlan));
+    const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(targetProject)!;
+    const animations = normalizePropertyAnimations(
+      after.bundle.visual.propertyAnimations,
+    ).animations;
+    expect(animations[canonicalBindingKey(binding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: { keyframes: [shortCurve.keyframes[0]] },
+    });
+    expect(animations[canonicalBindingKey(namespacedBinding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: namespacedCurve,
+    });
+    expect(
+      evaluateUniversalObjectTransform(
+        after.bundle.visual.visualObjects[objectId]!,
+        after.bundle.visual.visualObjects,
+        1_000_000,
+        animations,
+      ).transform.opacity,
+    ).toBe(0.75);
+    expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(seeded.bundle);
+
+    const reviewed = await invoke(
+      [
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+      ],
+      targetProject,
+    );
+    expect(reviewed).toMatchObject({
+      code: 0,
+      value: {
+        policyDigest: 'joy-media-cli-opacity-remove-authoritative-v2',
+        operation: legacyIntent.operation,
+      },
+    });
+    expect(reviewed.value.operationDigest).not.toBe(legacyPlan.operationDigest);
+  });
+
+  it('uses the authoritative namespaced opacity despite a compatible short angle alias', async () => {
+    const targetProject = 'native-opacity-short-angle-alias';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'image');
+    const namespacedBinding = { ...binding, propertyId: 'visual.transform.opacity' };
+    const initial = store.readHead(targetProject)!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-short-angle-opacity-alias',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-short-angle-opacity-alias',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          propertyAnimations: {
+            [canonicalBindingKey(binding)]: {
+              binding,
+              value: {
+                kind: 'angle',
+                curve: {
+                  keyframes: [{ timeUs: 1_000_000, value: 0.1, interpolation: 'hold' }],
+                },
+              },
+            },
+            [canonicalBindingKey(namespacedBinding)]: {
+              binding: namespacedBinding,
+              value: {
+                kind: 'scalar',
+                curve: {
+                  keyframes: [
+                    { timeUs: 0, value: 1, interpolation: 'linear' },
+                    { timeUs: 1_000_000, value: 0.7, interpolation: 'hold' },
+                    { timeUs: 2_000_000, value: 1, interpolation: 'linear' },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(targetProject)!;
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'opacity',
+          '--at',
+          '1',
+          '--value',
+          '0.5',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_MOTION_UNSUPPORTED' } });
+    expect(store.readHead(targetProject)).toEqual(seeded);
+    expect(
+      await invoke(['keyframes', '--object', objectId, '--property', 'opacity'], targetProject),
+    ).toMatchObject({
+      code: 0,
+      value: {
+        keyframes: [{ timeUs: 0 }, { timeUs: 1_000_000, value: 0.7 }, { timeUs: 2_000_000 }],
+      },
+    });
+    const preview = await invoke(
+      [
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+      ],
+      targetProject,
+    );
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    const after = store.readHead(targetProject)!;
+    const animations = normalizePropertyAnimations(
+      after.bundle.visual.propertyAnimations,
+    ).animations;
+    expect(animations[canonicalBindingKey(namespacedBinding)]?.value).toMatchObject({
+      kind: 'scalar',
+      curve: { keyframes: [{ timeUs: 0 }, { timeUs: 2_000_000 }] },
+    });
+    expect(animations[canonicalBindingKey(binding)]?.value).toMatchObject({ kind: 'angle' });
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(seeded.bundle);
+  });
+
+  it('refuses removing the final namespaced key when it would reactivate a short opacity alias', async () => {
+    const targetProject = 'native-opacity-prevent-alias-reactivation';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'image');
+    const namespacedBinding = { ...binding, propertyId: 'visual.transform.opacity' };
+    const initial = store.readHead(targetProject)!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-reactivated-short-opacity-alias',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-reactivated-short-opacity-alias',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          propertyAnimations: {
+            [canonicalBindingKey(binding)]: {
+              binding,
+              value: {
+                kind: 'scalar',
+                curve: {
+                  keyframes: [{ timeUs: 1_000_000, value: 0.1, interpolation: 'hold' }],
+                },
+              },
+            },
+            [canonicalBindingKey(namespacedBinding)]: {
+              binding: namespacedBinding,
+              value: {
+                kind: 'scalar',
+                curve: {
+                  keyframes: [{ timeUs: 1_000_000, value: 0.8, interpolation: 'hold' }],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    const seeded = store.readHead(targetProject)!;
+    const preview = await invoke(
+      [
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+      ],
+      targetProject,
+    );
+    expect(preview).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_MOTION_ALIAS_REACTIVATION' },
+    });
+    expect(store.readHead(targetProject)).toEqual(seeded);
+    const applyIntent = {
+      version: 1,
+      kind: 'prepared-edit',
+      projectId: targetProject,
+      baseRevision: seeded.revision,
+      requestKey: '22222222-2222-4222-8222-222222222222',
+      operation: {
+        kind: 'motion.removeKeyframe',
+        objectId,
+        propertyId: 'opacity',
+        timeUs: 1_000_000,
+      },
+      policyDigest: 'joy-media-cli-opacity-remove-authoritative-v2',
+    } as const;
+    writeFileSync(
+      planFile,
+      JSON.stringify({
+        ...applyIntent,
+        operationDigest: createHash('sha256').update(JSON.stringify(applyIntent)).digest('hex'),
+      }),
+    );
+    expect(await invoke(['apply', planFile, '--apply'], targetProject)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_MOTION_ALIAS_REACTIVATION' },
+    });
+    expect(store.readHead(targetProject)).toEqual(seeded);
+  });
+
+  it('surfaces a locked creative-only clip owner even without its Classic clip twin', async () => {
+    const targetProject = 'native-opacity-locked-creative-only-distinct-clip';
+    const { before, objectId } = await seedDesktopMotionProject(targetProject, 'image');
+    const visual = before.bundle.visual;
+    const creativeClipId = 'native-opacity-creative-only-owner';
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-locked-creative-only-opacity-owner',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-locked-creative-only-opacity-owner',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...visual,
+          pluginData: {
+            ...visual.pluginData,
+            'joy.clipObjects': {
+              ...(visual.pluginData['joy.clipObjects'] as Record<string, string>),
+              [creativeClipId]: objectId,
+            },
+          },
+          compositions: {
+            ...visual.compositions,
+            root: {
+              ...visual.compositions.root!,
+              tracks: [
+                ...visual.compositions.root!.tracks,
+                {
+                  id: 'locked-creative-only-owner-track',
+                  kind: 'video' as const,
+                  name: 'Locked creative-only owner',
+                  order: 10,
+                  enabled: true,
+                  locked: true,
+                  clips: [
+                    {
+                      id: creativeClipId,
+                      kind: 'video' as const,
+                      assetId: 'native-opacity-asset',
+                      startUs: 0,
+                      durationUs: 2_000_000,
+                      sourceInUs: 0,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    });
+    const locked = store.readHead(targetProject)!;
+    expect(
+      await invoke(['keyframes', '--object', objectId, '--property', 'opacity'], targetProject),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(targetProject)).toEqual(locked);
+  });
+
+  it('accepts semantically equal canonical and legacy curves with reordered JSON fields', async () => {
+    const targetProject = 'native-opacity-order-independent-equality';
+    const { objectId, binding } = await seedDesktopMotionProject(targetProject, 'title');
+    const canonicalBinding = binding;
+    const canonicalCurve = {
+      keyframes: [
+        { timeUs: 0, value: 1, interpolation: 'linear' as const },
+        { timeUs: 1_000_000, value: 0.4, interpolation: 'hold' as const },
+      ],
+    };
+    const legacyCurve = {
+      keyframes: [
+        { interpolation: 'linear' as const, value: 1, timeUs: 0 },
+        { interpolation: 'hold' as const, value: 0.4, timeUs: 1_000_000 },
+      ],
+    };
+    const seeded = store.readHead(targetProject)!;
+    const object = seeded.bundle.visual.visualObjects[objectId]!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: 'seed-equivalent-reordered-opacity',
+      expectedRevision: seeded.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-equivalent-reordered-opacity',
+      bundle: {
+        ...seeded.bundle,
+        visual: {
+          ...seeded.bundle.visual,
+          visualObjects: {
+            ...seeded.bundle.visual.visualObjects,
+            [objectId]: { ...object, animations: { opacity: legacyCurve } },
+          },
+          propertyAnimations: {
+            [canonicalBindingKey(canonicalBinding)]: {
+              binding: canonicalBinding,
+              value: { kind: 'scalar', curve: canonicalCurve },
+            },
+          },
+        },
+      },
+    });
+    const current = store.readHead(targetProject)!;
+    expect(
+      await invoke(['keyframes', '--object', objectId, '--property', 'opacity'], targetProject),
+    ).toMatchObject({ code: 0, value: { keyframes: [{ timeUs: 0 }, { timeUs: 1_000_000 }] } });
+    const preview = await invoke(
+      [
+        'prepare',
+        'motion.removeKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'opacity',
+        '--at',
+        '1',
+      ],
+      targetProject,
+    );
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    const removed = store.readHead(targetProject)!;
+    expect(removed.bundle.visual.visualObjects[objectId]?.animations).toBeUndefined();
+    expect(
+      normalizePropertyAnimations(removed.bundle.visual.propertyAnimations).animations[
+        canonicalBindingKey(canonicalBinding)
+      ]?.value,
+    ).toMatchObject({ kind: 'scalar', curve: { keyframes: [canonicalCurve.keyframes[0]] } });
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)?.bundle).toEqual(current.bundle);
+  });
+
+  it.each(['object', 'creative-only'] as const)(
+    'refuses opacity keyframe reads and removal for a locked %s owner scope',
+    async (scope) => {
+      const targetProject = `native-opacity-${scope}-owner-lock`;
+      const { before, objectId, clipId } = await seedDesktopMotionProject(targetProject, 'image');
+      const visual = before.bundle.visual;
+      const lockedVisual =
+        scope === 'object'
+          ? {
+              ...visual,
+              visualObjects: {
+                ...visual.visualObjects,
+                [objectId]: { ...visual.visualObjects[objectId]!, locked: true },
+              },
+            }
+          : {
+              ...visual,
+              compositions: {
+                ...visual.compositions,
+                root: {
+                  ...visual.compositions.root!,
+                  tracks: [
+                    ...visual.compositions.root!.tracks,
+                    {
+                      id: 'creative-only-locked-owner',
+                      kind: 'video' as const,
+                      name: 'Creative only locked owner',
+                      order: 10,
+                      enabled: true,
+                      locked: true,
+                      clips: [
+                        {
+                          id: clipId,
+                          kind: 'video' as const,
+                          assetId: 'native-opacity-asset',
+                          startUs: 0,
+                          durationUs: 2_000_000,
+                          sourceInUs: 0,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            };
+      store.commit({
+        projectId: targetProject,
+        requestKey: `lock-${scope}-opacity-owner`,
+        expectedRevision: before.revision,
+        policyDigest: 'fixture',
+        operationDigest: `lock-${scope}-opacity-owner`,
+        bundle: { ...before.bundle, visual: lockedVisual },
+      });
+      const locked = store.readHead(targetProject)!;
+      expect(
+        await invoke(['keyframes', '--object', objectId, '--property', 'opacity'], targetProject),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+      expect(
+        await invoke(
+          [
+            'prepare',
+            'motion.removeKeyframe',
+            '--object',
+            objectId,
+            '--property',
+            'opacity',
+            '--at',
+            '1',
+          ],
+          targetProject,
+        ),
+      ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+      expect(store.readHead(targetProject)).toEqual(locked);
+    },
+  );
 
   it.each(['title', 'image'] as const)(
     'prepares native opacity for a real Desktop placed %s and the shared camera evaluator reads it',
