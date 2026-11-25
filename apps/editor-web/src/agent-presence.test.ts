@@ -20,6 +20,25 @@ const event = (overrides: Partial<JoyAgentPresenceEvent> = {}): JoyAgentPresence
 });
 
 describe('JOY agent presence reducer', () => {
+  it('measures a phase from its first event and does not reset it for same-phase updates', () => {
+    const started = reduceAgentPresence(
+      EMPTY_AGENT_PRESENCE,
+      event({ at: '2026-09-04T00:00:00.000Z', phase: 'thinking' }),
+    );
+    const repeated = reduceAgentPresence(
+      started,
+      event({ seq: 1, at: '2026-09-04T00:00:04.000Z', phase: 'thinking' }),
+    );
+    const nextPhase = reduceAgentPresence(
+      repeated,
+      event({ seq: 2, at: '2026-09-04T00:00:05.000Z', phase: 'planning' }),
+    );
+
+    expect(started.phaseStartedAt).toBe('2026-09-04T00:00:00.000Z');
+    expect(repeated.phaseStartedAt).toBe(started.phaseStartedAt);
+    expect(nextPhase.phaseStartedAt).toBe('2026-09-04T00:00:05.000Z');
+  });
+
   it('accepts one monotonic run and ignores stale, wrong-run, and terminal events', () => {
     const first = reduceAgentPresence(EMPTY_AGENT_PRESENCE, event());
     expect(first.runId).toBe('run-1');

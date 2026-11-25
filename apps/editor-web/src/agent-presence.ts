@@ -91,6 +91,8 @@ export interface AgentPresenceState {
   readonly seq: number;
   readonly revision: number;
   readonly phase: JoyAgentPhase | 'idle';
+  /** Start time from the first observed event in the current phase. */
+  readonly phaseStartedAt: string | undefined;
   readonly targets: readonly JoyAgentTarget[];
   readonly progress: JoyAgentMeasuredProgress | undefined;
   readonly preview: JoyAgentPreviewPresence | undefined;
@@ -105,6 +107,7 @@ export const EMPTY_AGENT_PRESENCE: AgentPresenceState = Object.freeze({
   seq: -1,
   revision: 0,
   phase: 'idle',
+  phaseStartedAt: undefined,
   targets: [],
   progress: undefined,
   preview: undefined,
@@ -157,6 +160,8 @@ export function reduceAgentPresence(
   const targets = event.targets === undefined ? state.targets : distinctTargets(event.targets);
   const primaryTarget = targets[0];
   const phase = event.phase;
+  const phaseStartedAt =
+    state.runId !== event.runId || state.phase !== phase ? event.at : state.phaseStartedAt;
   if (event.kind === 'cancelled' || event.kind === 'failed') {
     return Object.freeze({
       ...state,
@@ -165,6 +170,7 @@ export function reduceAgentPresence(
       seq: event.seq,
       revision: event.revision,
       phase,
+      phaseStartedAt,
       targets: [],
       progress: undefined,
       preview: undefined,
@@ -180,6 +186,7 @@ export function reduceAgentPresence(
       seq: event.seq,
       revision: event.revision,
       phase: 'completed',
+      phaseStartedAt,
       targets,
       progress: validProgress(event.progress) ? event.progress : undefined,
       preview: undefined,
@@ -194,6 +201,7 @@ export function reduceAgentPresence(
     seq: event.seq,
     revision: event.revision,
     phase,
+    phaseStartedAt,
     targets,
     progress: validProgress(event.progress)
       ? event.progress

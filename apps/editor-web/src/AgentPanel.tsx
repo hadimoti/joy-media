@@ -5393,6 +5393,11 @@ export function AgentPanel({
                 sessionContract.activeSessionId,
                 runLifecycle,
                 joyAgentRunProjectId ?? joyCodeRunConversationId(project.id),
+                {
+                  runId: presenceState.runId,
+                  phase: presenceState.phase,
+                  phaseStartedAt: presenceState.phaseStartedAt,
+                },
               )}
             />
           </div>

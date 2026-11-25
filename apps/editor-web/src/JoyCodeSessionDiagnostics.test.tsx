@@ -42,6 +42,8 @@ const report: JoyCodeSessionSupportReport = {
     stage: 'failed',
     errorCode: 'JOY_AGENT_TIMEOUT',
     changeSetVersion: 1,
+    phase: 'planning',
+    phaseElapsedMs: 1_250,
   },
 };
 
@@ -85,6 +87,7 @@ describe('Joy Code session diagnostics UI', () => {
       'Prompts, messages, assets, and file paths are excluded.',
     );
     expect(dialog?.querySelector('pre')?.textContent).toContain('JOY_AGENT_TIMEOUT');
+    expect(dialog?.textContent).toContain('1.3 seconds (planning)');
     expect(document.activeElement).toBe(button('Close'));
     act(() => dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })));
     expect(document.activeElement).toBe(button('Copy report'));

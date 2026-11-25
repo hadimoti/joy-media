@@ -15,6 +15,11 @@ export function JoyCodeSessionDiagnostics({
   const [feedback, setFeedback] = useState<string | undefined>();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const serialized = serializeJoyCodeSessionSupportReport(report);
+  const serializedRun = (
+    JSON.parse(serialized) as {
+      readonly run?: { readonly phase?: string; readonly phaseElapsedMs?: number };
+    }
+  ).run;
 
   const close = () => {
     setOpen(false);
@@ -88,8 +93,9 @@ export function JoyCodeSessionDiagnostics({
             <h2 id="joy-code-session-support-title">Joy Code support info</h2>
             <p id="joy-code-session-support-description">
               This report is scoped to the selected session and its current run. It includes safe
-              session and run IDs, lifecycle stage and error codes, event counts, and safe revisions
-              when available. Prompts, messages, assets, and file paths are excluded.
+              session and run IDs, lifecycle stage, current phase elapsed time, error codes, event
+              counts, and safe revisions when available. Prompts, messages, assets, and file paths
+              are excluded.
             </p>
             <dl>
               <dt>Session ID</dt>
@@ -108,6 +114,18 @@ export function JoyCodeSessionDiagnostics({
               </dd>
               <dt>Session events</dt>
               <dd>{report.session?.eventCount ?? 0}</dd>
+              <dt>Current phase elapsed</dt>
+              <dd>
+                {serializedRun?.phaseElapsedMs === undefined
+                  ? 'Unavailable'
+                  : `${(serializedRun.phaseElapsedMs / 1000).toFixed(1)} seconds (${serializedRun.phase})`}
+              </dd>
+              {report.run?.recoveryOutcome === 'interrupted' && (
+                <>
+                  <dt>Recovery outcome</dt>
+                  <dd>Run interrupted; no recovery was claimed.</dd>
+                </>
+              )}
             </dl>
             <pre aria-label="Redacted support report">{serialized}</pre>
             <div role="group" aria-label="Support report actions">

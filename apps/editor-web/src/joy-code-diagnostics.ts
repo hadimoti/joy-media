@@ -39,10 +39,22 @@ export interface JoyCodeSessionSupportReport {
     readonly stage: JoyAgentRunControllerSnapshot['state'];
     readonly errorCode?: string;
     readonly changeSetVersion: number;
+    readonly phase?: string;
+    readonly phaseElapsedMs?: number;
+    /** Internal timestamp used to refresh elapsed time; removed by serialization. */
+    readonly phaseStartedAt?: string;
+    readonly recoveryOutcome?: 'interrupted';
   };
 }
 
+export interface JoyCodeSupportPhaseTiming {
+  readonly runId: string | undefined;
+  readonly phase: string | undefined;
+  readonly phaseStartedAt: string | undefined;
+}
+
 const MAX_EXPORTED_EVENTS = 40;
+const MAX_PHASE_ELAPSED_MS = 24 * 60 * 60 * 1000;
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UNSAFE_ID_TEXT =
   /(?:bearer\s+|sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|https?:\/\/|ftp:\/\/|blob:|data:|file:|opfs:|(?:[A-Za-z]:[\\/])|(?:api[_-]?key|authorization|secret|token|password|credential|private[_-]?key)\s*[:=]?)/i;
@@ -101,6 +113,24 @@ const SAFE_RUN_ERROR_CODES = new Set([
   'JOY_AGENT_INTERRUPTED',
   'JOY_AGENT_VERIFICATION_FAILED',
 ]);
+const SAFE_RUN_PHASES = new Set([
+  'connecting',
+  'thinking',
+  'inspecting',
+  'planning',
+  'previewing',
+  'awaiting-approval',
+  'applying',
+]);
+const SAFE_ACTIVE_RUN_STATES = new Set([
+  'inspecting',
+  'preparing',
+  'preview-ready',
+  'awaiting-approval',
+  'committing',
+  'verifying',
+  'cancel-requested',
+]);
 
 /** Builds a session-scoped JSON report from the safe session and run authorities. */
 export function projectJoyCodeSessionSupportReport(
@@ -108,6 +138,8 @@ export function projectJoyCodeSessionSupportReport(
   sessionId: string,
   runSnapshot?: unknown,
   boundRunProjectId?: string,
+  phaseTiming?: JoyCodeSupportPhaseTiming,
+  nowMs = Date.now(),
 ): JoyCodeSessionSupportReport {
   if (!isJoyCodeProjectSessionContract(value)) {
     return { schemaVersion: 1, status: 'corrupt', scope: {}, events: [] };
@@ -137,6 +169,14 @@ export function projectJoyCodeSessionSupportReport(
   const events = scopedEvents.slice(-MAX_EXPORTED_EVENTS).flatMap(projectSafeEvent);
   const safeSessionId = isSafeId(session.id) ? session.id : undefined;
   const safeRunId = runId !== undefined && isSafeId(runId) ? runId : undefined;
+  const phaseElapsedMs =
+    phaseTiming !== undefined &&
+    phaseTiming.runId === safeRunId &&
+    SAFE_ACTIVE_RUN_STATES.has(run?.state ?? '') &&
+    SAFE_RUN_PHASES.has(String(phaseTiming.phase)) &&
+    phaseTiming.phaseStartedAt !== undefined
+      ? projectPhaseElapsedMs(phaseTiming.phaseStartedAt, nowMs)
+      : undefined;
   return {
     schemaVersion: 1,
     status: 'ready',
@@ -163,12 +203,25 @@ export function projectJoyCodeSessionSupportReport(
             stage: run.state,
             ...(run.errorCode === undefined ? {} : { errorCode: run.errorCode }),
             changeSetVersion: run.changeSetVersion,
+            ...(phaseElapsedMs === undefined || phaseTiming === undefined
+              ? {}
+              : {
+                  phase: phaseTiming.phase!,
+                  phaseElapsedMs,
+                  ...(phaseTiming.phaseStartedAt === undefined
+                    ? {}
+                    : { phaseStartedAt: phaseTiming.phaseStartedAt }),
+                }),
+            ...(run.state === 'interrupted' ? { recoveryOutcome: 'interrupted' as const } : {}),
           },
         }),
   };
 }
 
-export function serializeJoyCodeSessionSupportReport(report: JoyCodeSessionSupportReport): string {
+export function serializeJoyCodeSessionSupportReport(
+  report: JoyCodeSessionSupportReport,
+  nowMs = Date.now(),
+): string {
   const value = asRecord(report);
   const scope = asRecord(value?.scope);
   const session = asRecord(value?.session);
@@ -191,7 +244,15 @@ export function serializeJoyCodeSessionSupportReport(report: JoyCodeSessionSuppo
             : 0,
         }
       : undefined;
-  const safeRun =
+  const safePhaseElapsedMs =
+    run !== undefined && SAFE_RUN_PHASES.has(String(run.phase))
+      ? typeof run.phaseStartedAt === 'string'
+        ? projectPhaseElapsedMs(run.phaseStartedAt, nowMs)
+        : isNonNegativeInteger(run.phaseElapsedMs)
+          ? Math.min(MAX_PHASE_ELAPSED_MS, run.phaseElapsedMs)
+          : undefined
+      : undefined;
+  const safeRunRecord =
     run !== undefined &&
     isSafeId(run.runId) &&
     isPositiveInteger(run.epoch) &&
@@ -207,6 +268,12 @@ export function serializeJoyCodeSessionSupportReport(report: JoyCodeSessionSuppo
             ? { errorCode: run.errorCode }
             : {}),
           changeSetVersion: run.changeSetVersion,
+          ...(SAFE_RUN_PHASES.has(String(run.phase)) && safePhaseElapsedMs !== undefined
+            ? { phase: run.phase, phaseElapsedMs: safePhaseElapsedMs }
+            : {}),
+          ...(run.stage === 'interrupted' && run.recoveryOutcome === 'interrupted'
+            ? { recoveryOutcome: 'interrupted' }
+            : {}),
         }
       : undefined;
   return JSON.stringify(
@@ -224,7 +291,7 @@ export function serializeJoyCodeSessionSupportReport(report: JoyCodeSessionSuppo
       },
       ...(safeSession === undefined ? {} : { session: safeSession }),
       events,
-      ...(safeRun === undefined ? {} : { run: safeRun }),
+      ...(safeRunRecord === undefined ? {} : { run: safeRunRecord }),
     },
     null,
     2,
@@ -297,4 +364,17 @@ function isNonNegativeInteger(value: unknown): value is number {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function projectPhaseElapsedMs(startedAt: string, nowMs: number): number | undefined {
+  const startedAtMs = Date.parse(startedAt);
+  if (
+    !Number.isFinite(startedAtMs) ||
+    new Date(startedAtMs).toISOString() !== startedAt ||
+    !Number.isFinite(nowMs) ||
+    !Number.isSafeInteger(startedAtMs) ||
+    !Number.isSafeInteger(nowMs)
+  )
+    return undefined;
+  return Math.min(MAX_PHASE_ELAPSED_MS, Math.max(0, nowMs - startedAtMs));
 }

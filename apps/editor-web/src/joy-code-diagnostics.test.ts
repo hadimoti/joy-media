@@ -195,4 +195,163 @@ describe('Joy Code support diagnostics projection', () => {
     expect(serialized).not.toMatch(/provider key|private prompt|private path|secret/);
     expect(JSON.parse(serialized)).not.toHaveProperty('secret');
   });
+
+  it('reports only a matching current phase duration and an authoritative interrupted outcome', () => {
+    const contract = createJoyCodeSessionProject(
+      'project-safe',
+      'session-safe',
+      '2026-11-24T10:00:00.000Z',
+    );
+    const snapshot = {
+      version: 1,
+      projectId: 'project-safe',
+      conversationId: 'session-safe',
+      state: 'preparing',
+      run: {
+        scope: { projectId: 'project-safe', runId: 'run-safe', epoch: 1, seq: 2 },
+        state: 'preparing',
+        changeSetVersion: 0,
+        artifacts: [],
+        updatedAt: '2026-11-24T10:00:08.000Z',
+      },
+    };
+
+    const report = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      { runId: 'run-safe', phase: 'inspecting', phaseStartedAt: '2026-11-24T10:00:00.000Z' },
+      Date.parse('2026-11-24T10:00:08.750Z'),
+    );
+
+    expect(report.run).toMatchObject({
+      phase: 'inspecting',
+      phaseElapsedMs: 8_750,
+    });
+    expect(
+      serializeJoyCodeSessionSupportReport(report, Date.parse('2026-11-24T10:00:08.750Z')),
+    ).toContain('"phaseElapsedMs": 8750');
+
+    const interrupted = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      {
+        ...snapshot,
+        state: 'interrupted',
+        run: {
+          ...snapshot.run,
+          state: 'interrupted',
+          errorCode: 'JOY_AGENT_INTERRUPTED',
+          updatedAt: '2026-11-24T10:00:08.000Z',
+        },
+      },
+      undefined,
+      { runId: 'run-safe', phase: 'inspecting', phaseStartedAt: '2026-11-24T10:00:00.000Z' },
+      Date.parse('2026-11-24T10:00:08.750Z'),
+    );
+    expect(interrupted.run).toMatchObject({ recoveryOutcome: 'interrupted' });
+    expect(interrupted.run).not.toHaveProperty('phaseElapsedMs');
+  });
+
+  it('clamps elapsed time, omits invalid or mismatched phase data, and strips injected fields', () => {
+    const contract = createJoyCodeSessionProject(
+      'project-safe',
+      'session-safe',
+      '2026-11-24T10:00:00.000Z',
+    );
+    const snapshot = {
+      version: 1,
+      projectId: 'project-safe',
+      conversationId: 'session-safe',
+      state: 'preparing',
+      run: {
+        scope: { projectId: 'project-safe', runId: 'run-safe', epoch: 1, seq: 1 },
+        state: 'preparing',
+        changeSetVersion: 0,
+        artifacts: [],
+        updatedAt: '2026-11-24T10:00:00.000Z',
+      },
+    };
+    const clamped = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      { runId: 'run-safe', phase: 'planning', phaseStartedAt: '2026-11-23T00:00:00.000Z' },
+      Date.parse('2026-11-26T00:00:00.000Z'),
+    );
+    const missing = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      { runId: 'other-run', phase: 'planning', phaseStartedAt: 'not a date' },
+      Date.parse('2026-11-24T10:00:05.000Z'),
+    );
+    const invalidTimestamp = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      { runId: 'run-safe', phase: 'planning', phaseStartedAt: 'not a date' },
+      Date.parse('2026-11-24T10:00:05.000Z'),
+    );
+    const invalidClock = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      { runId: 'run-safe', phase: 'planning', phaseStartedAt: '2026-11-24T10:00:00.000Z' },
+      Number.POSITIVE_INFINITY,
+    );
+    const hostile = {
+      ...clamped,
+      run: {
+        ...clamped.run,
+        phaseElapsedMs: Number.POSITIVE_INFINITY,
+        phaseStartedAt: 'C:\\private\\project.json',
+        secret: 'raw token',
+        recoveryOutcome: 'interrupted',
+      },
+    } as unknown as JoyCodeSessionSupportReport;
+
+    expect(clamped.run?.phaseElapsedMs).toBe(86_400_000);
+    expect(missing.run).not.toHaveProperty('phaseElapsedMs');
+    expect(missing.run).not.toHaveProperty('phase');
+    expect(invalidTimestamp.run).not.toHaveProperty('phaseElapsedMs');
+    expect(invalidClock.run).not.toHaveProperty('phaseElapsedMs');
+    expect(
+      serializeJoyCodeSessionSupportReport(hostile, Date.parse('2026-11-26T00:00:00.000Z')),
+    ).not.toMatch(/Infinity|private|project\.json|raw token|phaseStartedAt|secret/);
+    expect(JSON.parse(serializeJoyCodeSessionSupportReport(hostile)).run).not.toHaveProperty(
+      'recoveryOutcome',
+    );
+  });
+
+  it('keeps exported lifecycle history within the established event cap', () => {
+    const projectId = 'project-safe';
+    const sessionId = 'session-safe';
+    let contract = createJoyCodeSessionProject(projectId, sessionId, '2026-11-24T10:00:00.000Z');
+    for (let sequence = 1; sequence <= 45; sequence += 1) {
+      contract = appendJoyCodeSessionEvent(contract, projectId, {
+        schemaVersion: 1,
+        id: `event-${sequence}`,
+        projectId,
+        sessionId,
+        sequence,
+        revision: sequence,
+        at: '2026-11-24T10:00:00.000Z',
+        kind: 'run.failed',
+        summaryCode: 'workflow-run',
+        runId: 'run-safe',
+        operationCount: 0,
+      });
+    }
+
+    const report = projectJoyCodeSessionSupportReport(contract, sessionId);
+
+    expect(report.events).toHaveLength(40);
+    expect(report.session).toMatchObject({ eventCount: 45, truncatedEventCount: 5 });
+  });
 });
