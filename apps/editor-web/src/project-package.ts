@@ -160,7 +160,10 @@ export async function createProjectPackageFromBundle(
     if (blob !== undefined && blob.size > 0) {
       if (embeddedBytes + blob.size > maxEmbeddedBytes) {
         missingReason = 'size-limit';
-      } else if (asset.sha256 !== undefined && (await sha256Hex(blob)) !== asset.sha256) {
+      } else if (
+        (asset.bytes !== undefined && blob.size !== asset.bytes) ||
+        (asset.sha256 !== undefined && (await sha256Hex(blob)) !== asset.sha256)
+      ) {
         missingReason = 'integrity-mismatch';
       } else {
         dataBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));

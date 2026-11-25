@@ -14,10 +14,12 @@ import {
 } from './project-catalog.js';
 import {
   createProjectPackage,
+  createProjectPackageFromBundle,
   importProjectPackage,
   parseProjectPackage,
   serializeProjectPackage,
 } from './project-package.js';
+import { readProjectBundle } from './project-lifecycle.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -58,6 +60,31 @@ function createEntry(storage: ReturnType<typeof memoryStorage>, id = 'source-pro
 }
 
 describe('portable project packages', () => {
+  it.each([false, true])(
+    'does not embed bytes that disagree with the declared size (hash present: %s)',
+    async (hasHash) => {
+      const storage = memoryStorage();
+      const entry = createEntry(storage);
+      const bundle = readProjectBundle(storage, entry);
+      const original = bundle.visual.assets['asset-original']!;
+      const { sha256, ...withoutHash } = original;
+      const asset = { ...withoutHash, bytes: 2, ...(hasHash ? { sha256 } : {}) };
+      const pkg = await createProjectPackageFromBundle(
+        entry,
+        {
+          ...bundle,
+          visual: { ...bundle.visual, assets: { 'asset-original': asset } },
+        },
+        { assetBlobLoader: async () => new Blob(['a'], { type: 'image/png' }) },
+      );
+      expect(pkg.media[0]).toMatchObject({
+        status: 'missing',
+        missingReason: 'integrity-mismatch',
+      });
+      expect(pkg.media[0]).not.toHaveProperty('dataBase64');
+    },
+  );
+
   it('embeds verified originals and round-trips the editable documents', async () => {
     const storage = memoryStorage();
     const entry = createEntry(storage);
