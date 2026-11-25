@@ -199,8 +199,15 @@ try {
   }
 
   if (-not $app.HasExited) {
-    [void]$app.CloseMainWindow()
-    if (-not $app.WaitForExit(15000)) { try { $app.Kill() } catch { }; Add-Step 'close-app' $false 'had to kill the app' } else { Add-Step 'close-app' $true "exit $($app.ExitCode)" }
+    # The loading window may have been replaced since the initial launch check.
+    $app.Refresh()
+    $closeSent = $app.CloseMainWindow()
+    if (-not $app.WaitForExit(15000)) {
+      try { $app.Kill() } catch { }
+      Add-Step 'close-app' $false "close sent=$closeSent; had to kill the app after 15 s"
+    } else {
+      Add-Step 'close-app' ($closeSent -and $app.ExitCode -eq 0) "close sent=$closeSent; exit $($app.ExitCode)"
+    }
   }
   Start-Sleep -Seconds 3
   $left = @(Get-Process -Name 'joy-media' -ErrorAction SilentlyContinue)
