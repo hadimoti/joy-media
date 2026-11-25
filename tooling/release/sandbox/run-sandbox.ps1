@@ -32,6 +32,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $V112SetupSha256 = '5d7264d543376c89c9eeaa6842003574ca7b110a060d13c6b16c7e8851cba00b'
 
+function Get-ReceiptTimestamp($Value) {
+    # Windows PowerShell returns JSON timestamps as strings. Newer PowerShell can parse Z into DateTime.
+    if ($Value -is [DateTime] -and $Value.Kind -eq [DateTimeKind]::Utc) {
+        return $Value.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    }
+    return [string]$Value
+}
+
 function Assert-StagedSha256([string]$Path, [string]$Expected, [string]$Label) {
     $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($actual -ne $Expected.ToLowerInvariant()) {
@@ -148,7 +156,7 @@ if ($DryRun) {
                 attempt = 1
                 artifactName = 'joy-media-setup.exe'
                 artifactSha256 = $fakeSha
-                builtAt = [string]$dryEvidence.startedAt
+                builtAt = Get-ReceiptTimestamp $dryEvidence.startedAt
             }
             $contextPath = Join-Path $dryOut 'offline-smoke-context.json'
             [IO.File]::WriteAllText(
@@ -231,7 +239,7 @@ if ($Kind -eq 'lifecycle') {
         attempt = 1
         artifactName = 'joy-media-setup.exe'
         artifactSha256 = $setupHash
-        builtAt = [string]$releaseManifest.builtAt
+        builtAt = Get-ReceiptTimestamp $releaseManifest.builtAt
     }
     $contextPath = Join-Path $out 'offline-smoke-context.json'
     [IO.File]::WriteAllText(
@@ -294,7 +302,7 @@ if ($Kind -eq 'lifecycle' -and $OfflineSmoke) {
         '--artifact', $context.artifactName,
         # The window opens at the build, as in write-offline-smoke-receipt.ts: builtAt precedes the Sandbox run.
         '--window-start', $context.builtAt,
-        '--window-end', $evidence.finishedAt
+        '--window-end', (Get-ReceiptTimestamp $evidence.finishedAt)
     )
     & node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types $checker @checkerArguments
     if ($LASTEXITCODE -ne 0) { throw "Offline-smoke receipt checker failed with exit $LASTEXITCODE." }
