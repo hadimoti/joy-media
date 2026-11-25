@@ -391,26 +391,13 @@ export async function handleStudioCommand(
           );
           continue;
         }
+        let applied;
         try {
-          const applied = unpackProjectPackageFile({
+          applied = unpackProjectPackageFile({
             ...unpackOptions,
             apply: true,
             expectedPackageDigest: prepared.contentDigest,
           });
-          const imported = readSavedProjectHead(database, targetProjectId);
-          if (
-            applied.kind !== 'project-package-unpacked' ||
-            imported === undefined ||
-            imported.revision !== applied.resultingRevision
-          ) {
-            say(
-              'The import result could not be verified in the saved project catalog. Reopen the Library and refresh before continuing.',
-            );
-            continue;
-          }
-          say(
-            `Imported editable package as new project ${targetProjectId}; saved revision ${imported.revision}.`,
-          );
         } catch (error) {
           const message =
             error instanceof ProjectPackageUnpackError ||
@@ -418,6 +405,33 @@ export async function handleStudioCommand(
               ? error.message
               : 'The package import could not be safely applied.';
           say(`Package import failed safely: ${message}`);
+          continue;
+        }
+        if (
+          applied.kind !== 'project-package-unpacked' ||
+          applied.resultingRevision === undefined
+        ) {
+          say('The package import did not return a saved project receipt.');
+          continue;
+        }
+        let currentRevision: string | undefined;
+        try {
+          currentRevision = readSavedProjectHead(database, targetProjectId)?.revision;
+        } catch {
+          // The durable import receipt remains authoritative if this optional readback fails.
+        }
+        if (currentRevision === undefined) {
+          say(
+            `Import receipt confirmed for ${targetProjectId} at saved revision ${applied.resultingRevision}; the current target revision could not be read back.`,
+          );
+        } else if (currentRevision !== applied.resultingRevision) {
+          say(
+            `Import receipt confirmed for ${targetProjectId} at saved revision ${applied.resultingRevision}; the target has since advanced to ${currentRevision}.`,
+          );
+        } else {
+          say(
+            `Imported editable package as new project ${targetProjectId}; saved revision ${applied.resultingRevision}.`,
+          );
         }
         continue;
       }

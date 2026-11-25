@@ -6,6 +6,7 @@ import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
+import * as desktopPersistence from '@joy-media/project-persistence/desktop';
 import {
   parseProjectPackage,
   serializeProjectPackage,
@@ -324,6 +325,113 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, targetId)?.bundle.visual.title).toBe(
       'Imported by Studio',
     );
+  });
+
+  it('treats an exact replay receipt as success when its target has since advanced', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-replay-'));
+    const database = join(profile, 'projects.sqlite3');
+    const original = bundle();
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-replay',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-replay',
+      bundle: original,
+    });
+    store.close();
+    const packagePath = join(profile, 'replay.joyproject.json');
+    writeFileSync(
+      packagePath,
+      serializeProjectPackage(studioPackage('replay-source', 'Replay fixture')),
+    );
+    const targetId = 'replay-copy';
+    const first = streams(
+      `unpack-package "${packagePath}"\n${targetId}\nreplay-request\napply\nquit\n`,
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), first), first.text()).toBe(0);
+    const initialHead = readSavedProjectHead(database, targetId)!;
+
+    const editStore = new SqliteProjectHeadStore(database);
+    editStore.commit({
+      projectId: targetId,
+      requestKey: 'later-target-edit',
+      expectedRevision: initialHead.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'later-target-edit',
+      bundle: {
+        ...initialHead.bundle,
+        visual: {
+          ...initialHead.bundle.visual,
+          title: 'Later target edit',
+          updatedAt: '2026-11-25T00:00:01.000Z',
+        },
+      },
+    });
+    editStore.close();
+    const advancedHead = readSavedProjectHead(database, targetId)!;
+    const retry = streams(
+      `title\nUndo local title\n0\n2\napply\nunpack-package "${packagePath}"\n${targetId}\nreplay-request\napply\nundo\nundo\nquit\n`,
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), retry), retry.text()).toBe(0);
+    const output = retry.text().replace(/\s+/gu, ' ');
+    const compactOutput = retry.text().replace(/\s+/gu, '');
+    expect(output).toContain(`Import receipt confirmed for ${targetId}`);
+    expect(compactOutput).toContain(initialHead.revision);
+    expect(compactOutput).toContain(advancedHead.revision);
+    expect(output).not.toContain('could not be verified');
+    expect(output).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(original);
+    expect(readSavedProjectHead(database, targetId)?.revision).toBe(advancedHead.revision);
+    expect(readSavedProjectHead(database, targetId)?.bundle.visual.title).toBe('Later target edit');
+  });
+
+  it('keeps a committed import successful when the supplementary target readback throws', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-unpack-readback-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-studio-unpack-readback',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-unpack-readback',
+      bundle: bundle(),
+    });
+    store.close();
+    const packagePath = join(profile, 'readback.joyproject.json');
+    writeFileSync(
+      packagePath,
+      serializeProjectPackage(studioPackage('readback-source', 'Readback fixture')),
+    );
+    const targetId = 'readback-copy';
+    const realRead = readSavedProjectHead;
+    const readSpy = vi
+      .spyOn(desktopPersistence, 'readSavedProjectHead')
+      .mockImplementation((path, id) => {
+        if (id === targetId) throw new Error('readback unavailable');
+        return realRead(path, id);
+      });
+    const io = streams(
+      `unpack-package "${packagePath}"\n${targetId}\nreadback-request\napply\nquit\n`,
+      true,
+    );
+
+    try {
+      expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    } finally {
+      readSpy.mockRestore();
+    }
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain(`Import receipt confirmed for ${targetId}`);
+    expect(output).toContain('current target revision could not be read back');
+    expect(output).not.toContain('Package import failed safely');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+    expect(readSavedProjectHead(database, targetId)?.bundle.visual.title).toBe('Readback fixture');
   });
 
   it('declines a prepared package without creating its target project', async () => {
