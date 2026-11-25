@@ -217,6 +217,12 @@ describe('transitions with a missing clip (T-R04)', () => {
     expect(activeTransitionAt(visual, 0.75 * SECOND_US, clipTimes)).toBe(transition);
   });
 
+  it.each(['clip-left', 'clip-right'])('skips a transition with hidden partner %s', (clipId) => {
+    expect(
+      activeTransitionAt(visual, 0.75 * SECOND_US, clipTimes, new Set([clipId])),
+    ).toBeUndefined();
+  });
+
   it('drops a transition whose partner clip is missing, and keeps the others', () => {
     const kept = transitionsWithoutMissingClips([transition], missingIds);
     const keptProject = { transitions: kept } as unknown as JoyProjectV1;

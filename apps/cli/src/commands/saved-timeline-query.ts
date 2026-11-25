@@ -116,6 +116,7 @@ export function handleSavedTimelineQuery(
           locked: track.locked === true,
           family: track.family ?? (track.kind === 'audio' ? 'audio' : 'visual'),
           muted: spike?.tracks.find(({ id }) => id === track.id)?.muted === true,
+          solo: track.solo ?? spike?.tracks.find(({ id }) => id === track.id)?.solo === true,
         },
       ]),
     );
@@ -129,10 +130,11 @@ export function handleSavedTimelineQuery(
         locked: track.locked === true,
         family: track.family ?? 'visual',
         muted: track.muted === true,
+        solo: track.solo === true,
       });
     }
     if (deck !== undefined) {
-      for (const { trackId, order, name, enabled, locked, family } of deck) {
+      for (const { trackId, order, name, enabled, locked, family, solo } of deck) {
         tracks.set(trackId, {
           id: trackId,
           order,
@@ -141,6 +143,7 @@ export function handleSavedTimelineQuery(
           locked,
           family,
           muted: spike?.tracks.find(({ id }) => id === trackId)?.muted === true,
+          solo: solo ?? tracks.get(trackId)?.solo ?? false,
         });
       }
     }

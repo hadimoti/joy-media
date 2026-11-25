@@ -446,6 +446,11 @@ import {
   withProjectAudio,
 } from './audio-session.js';
 import { AUDIO_LANE_MAX_VOICE_BYTES, AudioLaneMonitor } from './audio-lane-monitor.js';
+import {
+  audioConfigForOccurrence,
+  clipAudioAudibleBySolo,
+  hasEligibleAudioClipSolo,
+} from './audio-solo-eligibility.js';
 import type { AudioState } from '@joy-media/commands';
 import { renderOfflineAudio } from '@joy-media/audio-core/offline';
 import {
@@ -634,6 +639,8 @@ import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
 import {
   flattenRootTimelineVideoClips,
+  isPlayablePreviewVideo,
+  timelineClipOccurrencesAt,
   type RootTimelineVideoClip,
   withFlattenedRootTimeline,
 } from './timeline-nested-playback.js';
@@ -740,19 +747,13 @@ function activeVideoClipAt(
   creative?: JoyProjectV1,
 ) {
   const elementKinds = creative === undefined ? {} : readTimelineElementKindMap(creative);
-  const active = flattenRootTimelineVideoClips(project)
-    .filter((clip) => {
-      const kind = timelineElementKindForClip(clip, elementKinds);
-      const assetKind = creative?.assets[clip.assetId]?.kind;
-      return (
-        !isControlTimelineElement(kind) &&
-        kind !== 'html-scene' &&
-        kind !== 'audio' &&
-        (assetKind === undefined || assetKind === 'video') &&
+  const active = flattenRootTimelineVideoClips(project, undefined, creative)
+    .filter(
+      (clip) =>
+        isPlayablePreviewVideo(clip, elementKinds, creative?.assets) &&
         playheadUs >= clip.startUs &&
-        playheadUs < clip.startUs + clip.durationUs
-      );
-    })
+        playheadUs < clip.startUs + clip.durationUs,
+    )
     .sort((left, right) => {
       const leftKind = timelineElementKindForClip(left, elementKinds);
       const rightKind = timelineElementKindForClip(right, elementKinds);
@@ -2604,20 +2605,16 @@ function EditorWorkspace({
     const activeVideoClip = activeClip?.kind === 'video' ? activeClip : undefined;
     const clipConfig =
       activeVideoClip === undefined ? undefined : previewAudioState.clips[activeVideoClip.id];
-    const activeTrackMuted =
-      activeVideoClip !== undefined &&
-      Object.values(session.timelineProject.compositions).some((composition) =>
-        composition.tracks.some(
-          (track) =>
-            track.muted === true && track.clips.some((clip) => clip.id === activeVideoClip.id),
-        ),
-      );
+    const activeTrackMuted = activeVideoClip?.isTrackMuted === true;
     const master =
       previewAudioState.buses.find((bus) => bus.id === 'master') ?? previewAudioState.buses[0];
-    const hasSolo = Object.values(previewAudioState.clips).some((clip) => clip.solo);
+    const hasSolo = hasEligibleAudioClipSolo(
+      flattenRootTimelineVideoClips(session.timelineProject, undefined, session.visualProject),
+      session.visualProject.assets,
+      previewAudioState.clips,
+    );
     const clipAudible =
-      !activeTrackMuted &&
-      (clipConfig === undefined || (!clipConfig.mute && (!hasSolo || clipConfig.solo)));
+      !activeTrackMuted && clipConfig?.mute !== true && clipAudioAudibleBySolo(hasSolo, clipConfig);
     const gain =
       (master?.mute ? 0 : (master?.gain ?? 1)) * (clipAudible ? (clipConfig?.gain ?? 1) : 0);
     const pan = Math.max(-1, Math.min(1, (master?.pan ?? 0) + (clipConfig?.pan ?? 0)));
@@ -2983,6 +2980,7 @@ function EditorWorkspace({
     monitor.sync({
       projectId,
       timeline: session.timelineProject,
+      visual: session.visualProject,
       audio: previewAudioState,
       playheadUs: state.playheadUs,
       playing: state.playing,
@@ -3034,6 +3032,7 @@ function EditorWorkspace({
     previewAudioState,
     projectId,
     session.timelineProject,
+    session.visualProject,
     state.playheadUs,
     state.playing,
   ]);
@@ -3199,6 +3198,7 @@ function EditorWorkspace({
         session.visualProject,
         playheadUs,
         transitionClipTimes(session.timelineProject),
+        hiddenClipIds(session.timelineProject, session.visualProject),
       );
       if (transition === undefined) return;
       for (const clipId of [transition.leftClipId, transition.rightClipId]) {
@@ -3266,6 +3266,7 @@ function EditorWorkspace({
         session.visualProject,
         playheadUs,
         transitionClipTimes(session.timelineProject),
+        hiddenClipIds(session.timelineProject, session.visualProject),
       );
       const clip =
         activeVideoClipAt(
@@ -3567,7 +3568,7 @@ function EditorWorkspace({
       // first. Move the authoritative playhead before loading the next media
       // so the next frame cannot resolve the clip that just finished.
       const nextPlayheadUs = playbackTargetAfterClip(
-        withFlattenedRootTimeline(session.timelineProject),
+        withFlattenedRootTimeline(session.timelineProject, session.visualProject),
         clipEndUs,
       );
       if (nextPlayheadUs === undefined) {
@@ -3898,7 +3899,7 @@ function EditorWorkspace({
     ensurePreviewAudioGraph();
     void audioContextRef.current?.resume();
     const startUs = playbackStartAtOrAfter(
-      withFlattenedRootTimeline(session.timelineProject),
+      withFlattenedRootTimeline(session.timelineProject, session.visualProject),
       current.playheadUs,
     );
     if (startUs === undefined) {
@@ -5626,7 +5627,11 @@ function EditorWorkspace({
         await syncStickerBitmaps(exportVisualProject);
         const compositionTimeline =
           exportTimelineProject.compositions[exportTimelineProject.rootCompositionId];
-        const allTimelineClips = flattenRootTimelineVideoClips(exportTimelineProject);
+        const allTimelineClips = flattenRootTimelineVideoClips(
+          exportTimelineProject,
+          undefined,
+          exportVisualProject,
+        );
         // Missing visuals keep their place in the duration (they render black) but have no source.
         const sourcedTimelineClips = allTimelineClips.filter(
           (clip) => !missingVisualIds.has(clip.id),
@@ -5678,8 +5683,13 @@ function EditorWorkspace({
         const objectsById = exportVisualProject.visualObjects as Readonly<
           Record<string, VisualObjectV1>
         >;
-        const exportHiddenClipIds = hiddenClipIds(session.timelineProject);
+        const exportHiddenClipIds = hiddenClipIds(session.timelineProject, exportVisualProject);
         const buildFrame = (timeUs: number) => {
+          const occurrences = timelineClipOccurrencesAt(
+            exportTimelineProject,
+            timeUs,
+            exportVisualProject,
+          );
           const resolved: ResolvedObject[] = Object.values(exportVisualProject.visualObjects)
             .filter((object) =>
               isBoundObjectActive(
@@ -5688,6 +5698,7 @@ function EditorWorkspace({
                 timeUs,
                 exportHiddenClipIds,
                 session.timelineProject,
+                occurrences,
               ),
             )
             .map((object) => ({
@@ -5713,17 +5724,19 @@ function EditorWorkspace({
                 exportTimelineProject,
                 timeUs,
                 imageSizesFromCache(),
+                exportHiddenClipIds,
               ),
             ),
             exportVisualProject,
+            exportHiddenClipIds,
           );
         };
         const clipsByBoundary = playableTimelineClips;
         const transitionPartnerIds = new Set(
-          (exportVisualProject.transitions ?? []).flatMap((transition) => [
-            transition.leftClipId,
-            transition.rightClipId,
-          ]),
+          transitionsWithoutMissingClips(
+            exportVisualProject.transitions ?? [],
+            exportHiddenClipIds,
+          ).flatMap((transition) => [transition.leftClipId, transition.rightClipId]),
         );
         const transitionPartnerClips = allTimelineClips.filter((clip) =>
           transitionPartnerIds.has(clip.id),
@@ -5762,12 +5775,12 @@ function EditorWorkspace({
           exportVisualProject.assets,
           exportAudioState.clips,
         );
-        const preparationClips = [...exportClips, ...audioMixClips].filter(
-          (clip, index, clips) =>
-            clips.findIndex((candidate) => candidate.id === clip.id) === index,
-        );
+        // A reused compound can give one leaf ID multiple positions and mute states.
+        // Share the source lookup by ID while keeping each audio occurrence.
+        const visualClips = new Set(exportClips);
+        const audioClips = new Set(audioMixClips);
+        const preparationClips = new Set([...visualClips, ...audioClips]);
         const visualClipIds = new Set(exportClips.map((clip) => clip.id));
-        const audioClipIds = new Set(audioMixClips.map((clip) => clip.id));
         const defaultClipAudioConfig: {
           readonly gain: number;
           readonly pan: number;
@@ -5780,7 +5793,10 @@ function EditorWorkspace({
           mute: false,
           solo: false,
         };
-        const exportClipPreflight = preparationClips.map((clip) => {
+        const uniqueSourceClips = new Map(
+          [...preparationClips].map((clip) => [clip.id, clip] as const),
+        );
+        const exportClipPreflight = [...uniqueSourceClips.values()].map((clip) => {
           const clipAudioConfig = exportAudioState.clips[clip.id] ?? defaultClipAudioConfig;
           const visualAssetId = visualClipIds.has(clip.id)
             ? playbackAssetId(exportVisualProject, clip)
@@ -5883,7 +5899,7 @@ function EditorWorkspace({
           let stillFrame: ImageDataLike | undefined;
           let animatedFrameSource: AnimatedImageFrameSource | undefined;
           try {
-            if (visualClipIds.has(clip.id) && assetKind !== 'audio') {
+            if (visualClips.has(clip) && assetKind !== 'audio') {
               if (assetKind === 'image') {
                 abortController.signal.throwIfAborted();
                 const declaredAnimation =
@@ -5954,7 +5970,7 @@ function EditorWorkspace({
           // out of the mix, so it is silent without fetching or decoding anything.
           const clipTiming = { ...clip, playbackRate: normalizePlaybackRate(clip.playbackRate) };
           let channelData: readonly Float32Array[];
-          if (audioClipIds.has(clip.id) && clip.isTrackMuted !== true) {
+          if (audioClips.has(clip) && clip.isTrackMuted !== true) {
             try {
               // A Blob points at the file on disk; arrayBuffer() would copy all of it into memory.
               const authoredAudioBlob = await preloadStage(
@@ -6024,7 +6040,7 @@ function EditorWorkspace({
         }
         const mediaForClip = new Map(
           exportMedia
-            .filter((media) => visualClipIds.has(media.clip.id))
+            .filter((media) => visualClips.has(media.clip))
             .map((media) => [media.clip.id, media]),
         );
         // For a clip decoded forward-only whose source times went backwards: stop the forward
@@ -6052,23 +6068,20 @@ function EditorWorkspace({
         const audioSampleRate = audioContext.sampleRate;
         const offlineAudio = renderOfflineAudio(
           exportMedia
-            .filter((media) => audioClipIds.has(media.clip.id))
+            .filter((media) => audioClips.has(media.clip))
             .map((media) => ({
               clipId: media.clip.id,
               samples: media.audio.channelData[0]!,
               channelData: media.audio.channelData,
               startUs: media.clip.startUs,
-              config: {
+              config: audioConfigForOccurrence(media.clip, {
                 ...(exportAudioState.clips[media.clip.id] ?? {
                   gain: 1,
                   pan: 0,
                   mute: false,
                   solo: false,
                 }),
-                mute:
-                  media.clip.isTrackMuted === true ||
-                  (exportAudioState.clips[media.clip.id]?.mute ?? false),
-              },
+              }),
               effects: exportAudioState.effects
                 .filter((effect) => effect.targetId === media.clip.id)
                 .map((effect) => effect.effect),
@@ -6237,6 +6250,7 @@ function EditorWorkspace({
               exportVisualProject,
               timeUs,
               transitionClipTimes(exportTimelineProject),
+              exportHiddenClipIds,
             );
             const activeClips = activePreparedExportClipsAt(
               playableTimelineClips,
@@ -6342,7 +6356,13 @@ function EditorWorkspace({
             if (transition !== undefined) {
               for (const clipId of [transition.leftClipId, transition.rightClipId]) {
                 if (bitmaps.has(clipId)) continue;
-                const partner = findVideoClipById(exportTimelineProject, clipId);
+                const partner =
+                  allTimelineClips.find(
+                    (clip) => clip.id === clipId && clip.isTrackHidden !== true,
+                  ) ??
+                  allTimelineClips.find(
+                    (clip) => clip.compositionPath?.includes(clipId) && clip.isTrackHidden !== true,
+                  );
                 if (
                   partner !== undefined &&
                   hasRenderableExportMedia(mediaForClip.get(partner.id) ?? {})

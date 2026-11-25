@@ -1,9 +1,13 @@
 import type { AudioState } from '@joy-media/commands';
-import type { SpikeProject, VideoClip } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, VideoClip } from '@joy-media/project-schema';
 import {
   flattenRootTimelineVideoClips,
   type RootTimelineVideoClip,
 } from './timeline-nested-playback.js';
+import {
+  hasEligibleAudioClipSolo,
+  isSupportedAudioClip as isSupportedClip,
+} from './audio-solo-eligibility.js';
 
 export interface AudioLaneDecodedClip {
   readonly channels: readonly Float32Array[];
@@ -13,6 +17,7 @@ export interface AudioLaneDecodedClip {
 export interface AudioLaneMonitorInput {
   readonly projectId: string;
   readonly timeline: SpikeProject;
+  readonly visual?: JoyProjectV1;
   readonly audio: AudioState;
   readonly playheadUs: number;
   readonly playing: boolean;
@@ -67,10 +72,6 @@ function voiceKey(projectId: string, clip: VideoClip, assetId: string): string {
   ].join('\0');
 }
 
-function isSupportedClip(clip: VideoClip): boolean {
-  return clip.timeRemap === undefined && (clip.playbackRate ?? 1) !== 0;
-}
-
 /** A playback-clocked WebAudio lane for independently placed audio clips. */
 export class AudioLaneMonitor {
   readonly #active = new Map<string, ActiveVoice>();
@@ -79,7 +80,9 @@ export class AudioLaneMonitor {
   readonly #failed = new Set<string>();
   #cacheBytes = 0;
   #timeline: SpikeProject | undefined;
+  #visual: JoyProjectV1 | undefined;
   #leaves = new Map<string, RootTimelineVideoClip>();
+  #soloLeaves: readonly RootTimelineVideoClip[] = [];
   #input: AudioLaneMonitorInput | undefined;
   #lastTick:
     | {
@@ -125,17 +128,19 @@ export class AudioLaneMonitor {
     };
     if (!input.playing) return;
 
-    if (this.#timeline !== input.timeline) {
+    if (this.#timeline !== input.timeline || this.#visual !== input.visual) {
       this.#timeline = input.timeline;
+      this.#visual = input.visual;
       this.#leaves = new Map(
-        flattenRootTimelineVideoClips(input.timeline, 'audio').map((clip) => [
+        flattenRootTimelineVideoClips(input.timeline, 'audio', input.visual).map((clip) => [
           JSON.stringify(clip.compositionPath),
           clip,
         ]),
       );
+      this.#soloLeaves = flattenRootTimelineVideoClips(input.timeline, undefined, input.visual);
     }
     const activeIds = new Set<string>();
-    const hasSolo = Object.values(input.audio.clips).some((config) => config.solo);
+    const hasSolo = this.#hasEligibleSolo(input);
     const master = input.audio.buses.find((bus) => bus.id === 'master') ?? input.audio.buses[0];
 
     for (const [placementId, clip] of this.#leaves) {
@@ -196,7 +201,9 @@ export class AudioLaneMonitor {
     this.#failed.clear();
     this.#cacheBytes = 0;
     this.#timeline = undefined;
+    this.#visual = undefined;
     this.#leaves.clear();
+    this.#soloLeaves = [];
     this.#input = undefined;
     this.#lastTick = undefined;
     this.#epoch += 1;
@@ -274,7 +281,7 @@ export class AudioLaneMonitor {
         mute: false,
         solo: false,
       };
-      const currentHasSolo = Object.values(current.audio.clips).some((entry) => entry.solo);
+      const currentHasSolo = this.#hasEligibleSolo(current);
       const currentMaster =
         current.audio.buses.find((bus) => bus.id === 'master') ?? current.audio.buses[0];
       if (this.#active.size >= MAX_ACTIVE_VOICES) return;
@@ -328,6 +335,14 @@ export class AudioLaneMonitor {
       if (oldest === undefined) break;
       this.#failed.delete(oldest);
     }
+  }
+
+  #hasEligibleSolo(input: AudioLaneMonitorInput): boolean {
+    return hasEligibleAudioClipSolo(
+      this.#soloLeaves,
+      input.visual?.assets ?? {},
+      input.audio.clips,
+    );
   }
 
   #setMix(

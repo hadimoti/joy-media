@@ -54,6 +54,9 @@ export function buildActiveTimelineRenderPlan(
     };
 
   const minOrder = composition.tracks.reduce((min, track) => Math.min(min, track.order), 0);
+  const hasVisualSolo = composition.tracks.some(
+    (track) => track.family !== 'audio' && track.solo === true,
+  );
   const diagnostics: string[] = [];
   const items: ActiveTimelineRenderItem[] = [];
   for (const track of [...composition.tracks].sort(
@@ -62,7 +65,8 @@ export function buildActiveTimelineRenderPlan(
     // Audio belongs to the mixer, never the visual compositor.  Older projects
     // may not yet carry `family`, so the item-level explicit kind below remains
     // the compatibility fallback.
-    if (!track.enabled || track.family === 'audio') continue;
+    if (!track.enabled || track.family === 'audio' || (hasVisualSolo && track.solo !== true))
+      continue;
     const withinTrack = [...track.clips].sort(
       (a, b) => a.startUs - b.startUs || a.id.localeCompare(b.id),
     );
@@ -105,6 +109,28 @@ function buildV1Plan(
       diagnostics: [`Missing root composition ${project.rootCompositionId}`],
     };
   }
+  const trackRows = project.timelineTrackDeck?.rows ?? [];
+  const familyForTrack = (trackId: string) => {
+    const track = composition.tracks.find((candidate) => candidate.id === trackId);
+    const deckFamily = trackRows.find(
+      (row) => row.compositionId === composition.id && row.trackId === trackId,
+    )?.family;
+    return deckFamily ?? track?.family ?? (track?.kind === 'audio' ? 'audio' : 'visual');
+  };
+  const soloForTrack = (trackId: string) => {
+    const track = composition.tracks.find((candidate) => candidate.id === trackId);
+    const deckSolo = trackRows.find(
+      (row) => row.compositionId === composition.id && row.trackId === trackId,
+    )?.solo;
+    return deckSolo ?? track?.solo === true;
+  };
+  const authoritativeTrackIds = new Set([
+    ...composition.tracks.map((track) => track.id),
+    ...trackRows.filter((row) => row.compositionId === composition.id).map((row) => row.trackId),
+  ]);
+  const hasVisualSolo = [...authoritativeTrackIds].some(
+    (trackId) => familyForTrack(trackId) === 'visual' && soloForTrack(trackId),
+  );
   const normalized = normalizeUniversalTimeline(project);
   const diagnostics = normalized.diagnostics.map(
     (diagnostic) => `${diagnostic.code}: ${diagnostic.message}`,
@@ -120,8 +146,9 @@ function buildV1Plan(
     // resolved by their parent composition renderer and must not leak into
     // the root at their own local timestamps.
     if (item.compositionId !== composition.id) continue;
-    const track = composition.tracks.find((candidate) => candidate.id === item.trackId);
-    if (!item.trackEnabled || track?.family === 'audio' || track?.kind === 'audio') continue;
+    const family = familyForTrack(item.trackId);
+    if (!item.trackEnabled || family === 'audio' || (hasVisualSolo && !soloForTrack(item.trackId)))
+      continue;
     if (timeUs < item.startUs || timeUs >= item.startUs + item.durationUs) continue;
     const elementKind = options.elementKindByClipId?.[item.id] ?? item.elementKind;
     if (elementKind === 'audio') continue;

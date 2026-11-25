@@ -31,10 +31,74 @@ describe('isBoundObjectActive with hidden clips (the eye button on a track)', ()
     );
   });
 
+  it('allows an active creative-only binding beside an inactive Classic binding', () => {
+    const mixedProject = {
+      ...project,
+      pluginData: {
+        'joy.clipObjects': {
+          'classic-hidden': 'text-object',
+          'creative-only': 'text-object',
+        },
+      },
+      compositions: {
+        root: {
+          id: 'root',
+          tracks: [
+            {
+              id: 'creative-track',
+              clips: [{ id: 'creative-only', startUs: 1_000_000, durationUs: 2_000_000 }],
+            },
+          ],
+        },
+      },
+    } as unknown as JoyProjectV1;
+    expect(
+      isBoundObjectActive(
+        mixedProject,
+        'text-object',
+        2_000_000,
+        new Set(['classic-hidden']),
+        {
+          compositions: {
+            root: {
+              tracks: [
+                { clips: [{ id: 'classic-hidden', startUs: 1_000_000, durationUs: 2_000_000 }] },
+              ],
+            },
+          },
+        },
+        { knownClipIds: new Set(['classic-hidden']), visibleClipIds: new Set() },
+      ),
+    ).toBe(true);
+  });
+
   it('keeps an object that has no binding visible', () => {
     expect(isBoundObjectActive(project, 'free-object', 2_000_000, new Set(['text-clip']))).toBe(
       true,
     );
+  });
+
+  it('uses the current root-time placement when a nested clip ID is reused', () => {
+    const occurrences = {
+      knownClipIds: new Set(['text-clip']),
+      visibleClipIds: new Set(['text-clip']),
+    };
+    expect(
+      isBoundObjectActive(
+        project,
+        'text-object',
+        2_000_000,
+        new Set(['text-clip']),
+        undefined,
+        occurrences,
+      ),
+    ).toBe(true);
+    expect(
+      isBoundObjectActive(project, 'text-object', 2_000_000, new Set(), undefined, {
+        knownClipIds: new Set(['text-clip']),
+        visibleClipIds: new Set(),
+      }),
+    ).toBe(false);
   });
 });
 

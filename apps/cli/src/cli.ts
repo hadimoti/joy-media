@@ -592,6 +592,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'prepare timeline.setTrackMuted <audio-track-id> <bool>',
         'Prepare a durable audio mute change',
       ],
+      ['prepare timeline.setTrackSolo <track-id> <bool>', 'Prepare a durable track solo change'],
       ['prepare property.setTrackEnabled <track-id> <bool>', 'Prepare a track visibility change'],
       [
         'prepare timeline.reorderTracks <track-id>...',

@@ -21,6 +21,7 @@ export interface TimelineTrackDeckRow {
   readonly order: number;
   readonly enabled: boolean;
   readonly locked: boolean;
+  readonly solo?: boolean;
   readonly labelColor?: TimelineTrackLabelColor;
 }
 
@@ -102,6 +103,12 @@ export function validateTimelineTrackDeckDocument(
         code: 'TIMELINE_DECK_ORDER',
         message: 'order must be a non-negative safe integer',
         path: `${rowPath}.order`,
+      });
+    if (row.solo !== undefined && typeof row.solo !== 'boolean')
+      diagnostics.push({
+        code: 'TIMELINE_DECK_SOLO',
+        message: 'solo must be boolean when present',
+        path: `${rowPath}.solo`,
       });
     if (typeof row.enabled !== 'boolean')
       diagnostics.push({

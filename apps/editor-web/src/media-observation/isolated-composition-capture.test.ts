@@ -330,6 +330,21 @@ afterEach(() => {
 });
 
 describe('isolated composition capture', () => {
+  it('paints a normal v1 project with a creative-only caption track and no solo metadata', async () => {
+    const renderer = fakeRenderer();
+    const capture = createIsolatedCompositionCapture({
+      visualProject: visualProject(),
+      timelineProject: timelineProject(false),
+      loadProjectAssetBlob: async () => undefined,
+    });
+    try {
+      await expect(capture.paintFrame(0, new AbortController().signal)).resolves.toBeDefined();
+      expect(renderer.render).toHaveBeenCalledOnce();
+    } finally {
+      capture.release();
+    }
+  });
+
   it('refuses to paint or read pixels when the actual frame font request fails', async () => {
     const renderer = fakeRenderer();
     const capture = createIsolatedCompositionCapture({

@@ -55,7 +55,7 @@ export async function renderHeadlessMp4({
   if (missingColorLutExportDependencies(visual).length > 0)
     throw new Error('The project has a missing color LUT dependency.');
   const settings = resolveExportSettings(preset, root);
-  const clips = flattenRootTimelineVideoClips(timeline);
+  const clips = flattenRootTimelineVideoClips(timeline, undefined, visual);
   const elementKinds = readTimelineElementKindMap(visual);
   if (clips.some((clip) => timelineElementKindForClip(clip, elementKinds) === 'scene3d'))
     throw new Error('This offscreen renderer cannot yet encode 3D scene objects.');

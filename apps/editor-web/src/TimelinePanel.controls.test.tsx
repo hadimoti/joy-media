@@ -6,6 +6,7 @@ import type { CommandTransaction } from '@joy-media/commands';
 import { emptySpikeProject, makeVideoClip } from '@joy-media/test-fixtures';
 import { TimelinePanel } from './TimelinePanel.js';
 import { clearTimelineClipClipboard, copyTimelineClips } from './timeline-clip-clipboard.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -49,6 +50,7 @@ interface MountOptions {
   readonly customProject?: ComponentProps<typeof TimelinePanel>['project'];
   readonly activeCompositionId?: string;
   readonly dataLanes?: ComponentProps<typeof TimelinePanel>['dataLanes'];
+  readonly visualProject?: ComponentProps<typeof TimelinePanel>['visualProject'];
 }
 
 function project(locked = false, muted = false): ComponentProps<typeof TimelinePanel>['project'] {
@@ -105,6 +107,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
         selectedIds={options.selectedIds ?? ['clip-a']}
         {...(options.markers === undefined ? {} : { markers: options.markers })}
         {...(options.dataLanes === undefined ? {} : { dataLanes: options.dataLanes })}
+        {...(options.visualProject === undefined ? {} : { visualProject: options.visualProject })}
         viewport={{ originUs: 0, pixelsPerSecond: 20 }}
         onViewportChange={callbacks.viewportChange}
         autoFit={options.autoFit ?? false}
@@ -179,6 +182,60 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('shows effective Deck solo, including an explicit false over Creative and Classic', async () => {
+    const currentProject = project();
+    const trackId = currentProject.compositions.root!.tracks[0]!.id;
+    mounted = await mount({
+      customProject: {
+        ...currentProject,
+        compositions: {
+          ...currentProject.compositions,
+          root: {
+            ...currentProject.compositions.root!,
+            tracks: currentProject.compositions.root!.tracks.map((track) => ({
+              ...track,
+              solo: true,
+            })),
+          },
+        },
+      },
+      visualProject: {
+        ...INITIAL_EDITOR_PROJECT,
+        compositions: {
+          ...INITIAL_EDITOR_PROJECT.compositions,
+          root: {
+            ...INITIAL_EDITOR_PROJECT.compositions.root!,
+            tracks: [
+              { ...INITIAL_EDITOR_PROJECT.compositions.root!.tracks[0]!, id: trackId, solo: true },
+            ],
+          },
+        },
+        timelineTrackDeck: {
+          schemaVersion: 1,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId,
+              family: 'visual',
+              name: 'Visual',
+              order: 0,
+              enabled: true,
+              locked: false,
+              solo: false,
+            },
+          ],
+        },
+      } as ComponentProps<typeof TimelinePanel>['visualProject'],
+    });
+    const solo = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Solo V1"]');
+    expect(solo?.getAttribute('aria-pressed')).toBe('false');
+    await click(solo!);
+    expect(mounted.dispatch.mock.calls[0]?.[0].commands[0]).toMatchObject({
+      type: 'timeline.setTrackSolo',
+      payload: { trackId, solo: true },
+    });
+  });
+
   it('wires transport, marker, track-add, tool, and snapping toolbar actions', async () => {
     mounted = await mount({ markers: [] });
     const button = (label: string) =>
@@ -323,9 +380,10 @@ describe('TimelinePanel toolbar and track controls', () => {
     });
 
     await click(button('Solo V1'));
-    expect(button('Solo V1').getAttribute('aria-pressed')).toBe('true');
-    await click(button('Solo V1'));
-    expect(button('Solo V1').getAttribute('aria-pressed')).toBe('false');
+    expect(mounted.dispatch.mock.calls.at(-1)?.[0].commands[0]).toMatchObject({
+      type: 'timeline.setTrackSolo',
+      payload: { solo: true },
+    });
     await click(
       mounted.container.querySelector<HTMLButtonElement>(
         'button[aria-label^="Change label color for "]',

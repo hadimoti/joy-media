@@ -1,9 +1,17 @@
-import type { Track, TimelineTrackFamily } from '@joy-media/project-schema';
+import type { JoyProjectV1, Track, TrackV1, TimelineTrackFamily } from '@joy-media/project-schema';
 import type { CommandTransaction } from '@joy-media/commands';
 import type { TimelineElementKind, TimelineElementKindMap } from './timeline-element-kind.js';
 import { timelineElementKindForClip } from './timeline-element-kind.js';
 
 export type ProfessionalTrackFamily = TimelineTrackFamily;
+
+interface TimelinePlaybackTrack {
+  readonly classic: Track | undefined;
+  readonly creative: TrackV1 | undefined;
+  readonly family: TimelineTrackFamily;
+  readonly enabled: boolean;
+  readonly solo: boolean;
+}
 
 /** Audio is the only timeline family that cannot be visually composited. */
 export function trackFamilyForElement(kind: TimelineElementKind): ProfessionalTrackFamily {
@@ -24,6 +32,41 @@ export function timelineTrackFamily(
   return kinds.length > 0 && kinds.every((kind) => trackFamilyForElement(kind) === 'audio')
     ? 'audio'
     : 'visual';
+}
+
+/** Resolve playback state across the Deck, Creative and Classic track projections. */
+export function timelinePlaybackTracks(
+  compositionId: string,
+  classicTracks: readonly Track[],
+  authority?: JoyProjectV1,
+): readonly TimelinePlaybackTrack[] {
+  const classicById = new Map(classicTracks.map((track) => [track.id, track]));
+  const creativeById = new Map(
+    (authority?.compositions?.[compositionId]?.tracks ?? []).map((track) => [track.id, track]),
+  );
+  const deckById = new Map(
+    (authority?.timelineTrackDeck?.rows ?? [])
+      .filter((row) => row.compositionId === compositionId)
+      .map((row) => [row.trackId, row]),
+  );
+  const trackIds = new Set([...classicById.keys(), ...creativeById.keys(), ...deckById.keys()]);
+  return [...trackIds].map((id) => {
+    const classic = classicById.get(id);
+    const creative = creativeById.get(id);
+    const deck = deckById.get(id);
+    const family: TimelineTrackFamily =
+      deck?.family ??
+      creative?.family ??
+      (creative?.kind === 'audio' ? 'audio' : undefined) ??
+      (classic === undefined ? 'visual' : timelineTrackFamily(classic));
+    return {
+      classic,
+      creative,
+      family,
+      enabled: deck?.enabled ?? classic?.enabled ?? creative?.enabled ?? true,
+      solo: deck?.solo ?? creative?.solo ?? classic?.solo ?? false,
+    };
+  });
 }
 
 export function canPlaceTimelineElement(

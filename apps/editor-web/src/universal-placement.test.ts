@@ -8,6 +8,51 @@ import {
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 
 describe('universal placement binding', () => {
+  it('preserves Classic metadata when Solo first creates a Deck row', () => {
+    const timeline = buildReferenceSpikeProject();
+    const root = timeline.compositions.root!;
+    const audioTrack = {
+      ...root.tracks[0]!,
+      family: 'audio' as const,
+      enabled: false,
+      name: 'Legacy clip audio',
+      order: 7,
+      locked: true,
+      labelColor: 'forest' as const,
+    };
+    const project = {
+      ...timeline,
+      compositions: { ...timeline.compositions, root: { ...root, tracks: [audioTrack] } },
+    };
+    const next = updateUniversalTimelineForTransaction(
+      INITIAL_EDITOR_PROJECT,
+      {
+        label: 'Solo legacy audio track',
+        commands: [
+          {
+            type: 'timeline.setTrackSolo',
+            payload: { compositionId: 'root', trackId: audioTrack.id, solo: true },
+          },
+        ],
+      },
+      project,
+    );
+
+    expect(next.timelineTrackDeck?.rows).toContainEqual(
+      expect.objectContaining({
+        compositionId: 'root',
+        trackId: audioTrack.id,
+        family: 'audio',
+        enabled: false,
+        name: 'Legacy clip audio',
+        order: 7,
+        locked: true,
+        labelColor: 'forest',
+        solo: true,
+      }),
+    );
+  });
+
   it('copy-on-write preserves legacy items and adds an explicit binding', () => {
     const next = upsertUniversalTimelineBinding(INITIAL_EDITOR_PROJECT, {
       id: 'new-image',

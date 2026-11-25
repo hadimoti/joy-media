@@ -1,18 +1,35 @@
-import type { Composition } from '@joy-media/project-schema';
+import type { Composition, JoyProjectV1 } from '@joy-media/project-schema';
+import { timelinePlaybackTracks } from './timeline-track-family.js';
 
-/**
- * The ids of the clips that sit on a hidden track (the eye button sets the track's \`enabled\` to false). A text or
- * sticker is a visual object bound to such a clip, so the picture and the export use this set to leave it out.
- */
-export function hiddenClipIds(project: {
-  readonly compositions: Readonly<Record<string, Composition>>;
-}): ReadonlySet<string> {
+/** Clips omitted from picture output by track visibility or visual-family solo state. */
+export function hiddenClipIds(
+  project: {
+    readonly rootCompositionId: string;
+    readonly compositions: Readonly<Record<string, Composition>>;
+  },
+  authority?: JoyProjectV1,
+): ReadonlySet<string> {
   const ids = new Set<string>();
-  for (const composition of Object.values(project.compositions)) {
-    for (const track of composition.tracks) {
-      if (track.enabled !== false) continue;
-      for (const clip of track.clips) ids.add(clip.id);
+  const visitedHidden = new Set<string>();
+  const visitedVisible = new Set<string>();
+  const visit = (compositionId: string, inheritedHidden: boolean) => {
+    const visited = inheritedHidden ? visitedHidden : visitedVisible;
+    if (visited.has(compositionId)) return;
+    visited.add(compositionId);
+    const tracks = timelinePlaybackTracks(
+      compositionId,
+      project.compositions[compositionId]?.tracks ?? [],
+      authority,
+    );
+    const visualSolo = tracks.some((track) => track.family === 'visual' && track.solo);
+    for (const { classic, creative, family, enabled, solo } of tracks) {
+      const hidden = inheritedHidden || !enabled || (visualSolo && family === 'visual' && !solo);
+      for (const clip of [...(classic?.clips ?? []), ...(creative?.clips ?? [])]) {
+        if (hidden) ids.add(clip.id);
+        if (clip.kind === 'composition') visit(clip.compositionId, hidden);
+      }
     }
-  }
+  };
+  visit(project.rootCompositionId, false);
   return ids;
 }

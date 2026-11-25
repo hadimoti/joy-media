@@ -56,6 +56,7 @@ import { readImageMatteMap } from '../sticker-bindings.js';
 import { sourceTimeForTransitionSample } from '../transition-source-time.js';
 import {
   flattenRootTimelineVideoClips,
+  timelineClipOccurrencesAt,
   type RootTimelineVideoClip,
 } from '../timeline-nested-playback.js';
 import { releaseMediaObjectUrl, revokeDetachedObjectUrl } from '../media-object-url.js';
@@ -268,10 +269,11 @@ export function createIsolatedCompositionCapture(
   function buildFrame(timeUs: number, width: number, height: number): RenderFrameIR {
     const cameraId = visualProject.compositions[visualProject.rootCompositionId]?.activeCameraId;
     const objectsById = visualProject.visualObjects as Readonly<Record<string, VisualObjectV1>>;
-    const hidden = hiddenClipIds(timelineProject);
+    const hidden = hiddenClipIds(timelineProject, visualProject);
+    const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const resolved: ResolvedObject[] = Object.values(objectsById)
       .filter((object) =>
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject),
+        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
       )
       .map((object) => ({
         object,
@@ -291,19 +293,21 @@ export function createIsolatedCompositionCapture(
         width,
         height,
         resolved,
-        renderFrameOptions(visualProject, timelineProject, timeUs, objectSizes),
+        renderFrameOptions(visualProject, timelineProject, timeUs, objectSizes, hidden),
       ),
       visualProject,
+      hidden,
     );
   }
 
   async function prepareImages(timeUs: number, signal: AbortSignal): Promise<void> {
-    const hidden = hiddenClipIds(timelineProject);
+    const hidden = hiddenClipIds(timelineProject, visualProject);
+    const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const mattes = readImageMatteMap(visualProject);
     const images = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'image' &&
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject),
+        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
     );
     for (const object of images) {
       signal.throwIfAborted();
@@ -339,11 +343,19 @@ export function createIsolatedCompositionCapture(
     signal: AbortSignal,
   ) {
     const bitmaps = new Map<string, BrowserVideoFrameBitmap>();
-    const hidden = hiddenClipIds(timelineProject);
+    const hidden = hiddenClipIds(timelineProject, visualProject);
+    const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const activeObjectIds = new Set(
       Object.values(visualProject.visualObjects)
         .filter((object) =>
-          isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject),
+          isBoundObjectActive(
+            visualProject,
+            object.id,
+            timeUs,
+            hidden,
+            timelineProject,
+            occurrences,
+          ),
         )
         .map((object) => object.id),
     );
@@ -353,7 +365,7 @@ export function createIsolatedCompositionCapture(
     const scenes = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'html-scene' &&
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden),
+        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
     );
     if (scenes.length > 0) {
       const activeScenes = Object.fromEntries(scenes.map((object) => [object.id, object]));
@@ -373,7 +385,6 @@ export function createIsolatedCompositionCapture(
     const nodes = [];
     const clips = activeVideoClips(timelineProject, visualProject, timeUs);
     const transition = activeTransition(visualProject, timelineProject, timeUs);
-    const hidden = hiddenClipIds(timelineProject);
     const elementKinds = readTimelineElementKindMap(visualProject);
     const maskSources = readVideoMaskSourceMap(visualProject);
     const candidates = [...clips];
@@ -382,7 +393,7 @@ export function createIsolatedCompositionCapture(
       : [transition.leftClipId, transition.rightClipId]) {
       const clip =
         candidates.find((item) => item.id === id || item.compositionPath?.includes(id)) ??
-        flattenRootTimelineVideoClips(timelineProject).find(
+        flattenRootTimelineVideoClips(timelineProject, undefined, visualProject).find(
           (item) =>
             (item.id === id || item.compositionPath?.includes(id)) &&
             timeUs >= item.startUs - (transition?.durationUs ?? 0) &&
@@ -390,7 +401,7 @@ export function createIsolatedCompositionCapture(
         );
       if (
         clip !== undefined &&
-        !hidden.has(clip.id) &&
+        clip.isTrackHidden !== true &&
         isExportVisualTimelineClip(
           timelineElementKindForClip(clip, elementKinds),
           visualProject.assets[maskSources[clip.id] ?? clip.assetId]?.kind,
@@ -410,7 +421,7 @@ export function createIsolatedCompositionCapture(
         .filter((clip, index) => candidates.findIndex((item) => item.id === clip.id) !== index)
         .map((clip) => clip.id),
     );
-    for (const clip of flattenRootTimelineVideoClips(timelineProject)) {
+    for (const clip of flattenRootTimelineVideoClips(timelineProject, undefined, visualProject)) {
       const key = resourceKeyFor(clip);
       const transitionEndUs = Math.max(
         0,
@@ -710,7 +721,7 @@ export function createIsolatedCompositionCapture(
       const root = visualProject.compositions[visualProject.rootCompositionId];
       if (root === undefined) return (textBoxesCache = { boxes: [], notMeasured: true });
       const revision = visualProject.updatedAt || visualProject.id;
-      const hidden = hiddenClipIds(timelineProject);
+      const hidden = hiddenClipIds(timelineProject, visualProject);
       const bindingsByClip = readClipObjectIdsMap(visualProject);
       const timelineRoot = timelineProject.compositions[timelineProject.rootCompositionId];
       const timelineClips = timelineRoot?.tracks.flatMap((track) => track.clips) ?? [];
@@ -898,11 +909,10 @@ function activeVideoClips(
   project: JoyProjectV1,
   timeUs: number,
 ): RootTimelineVideoClip[] {
-  const hidden = hiddenClipIds(timeline);
   const kinds = readTimelineElementKindMap(project);
-  return flattenRootTimelineVideoClips(timeline).filter(
+  return flattenRootTimelineVideoClips(timeline, undefined, project).filter(
     (clip) =>
-      !hidden.has(clip.id) &&
+      clip.isTrackHidden !== true &&
       isExportVisualTimelineClip(
         timelineElementKindForClip(clip, kinds),
         project.assets[readVideoMaskSourceMap(project)[clip.id] ?? clip.assetId]?.kind,
@@ -924,7 +934,12 @@ function closeVideoResource(resources: Map<string, VideoResource>, key: string):
 }
 
 function activeTransition(project: JoyProjectV1, timeline: SpikeProject, timeUs: number) {
-  return activeTransitionAt(project, timeUs, transitionClipTimes(timeline));
+  return activeTransitionAt(
+    project,
+    timeUs,
+    transitionClipTimes(timeline),
+    hiddenClipIds(timeline, project),
+  );
 }
 
 function requiredFonts(project: JoyProjectV1): string[] {

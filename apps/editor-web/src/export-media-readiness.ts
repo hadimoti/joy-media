@@ -72,6 +72,7 @@ export interface ExportVisualClipLike {
   readonly id: string;
   readonly startUs: number;
   readonly durationUs: number;
+  readonly isTrackHidden?: true;
 }
 
 /**
@@ -101,6 +102,7 @@ export function activePreparedExportClipsAt<T extends ExportVisualClipLike>(
   return clips
     .filter(
       (clip) =>
+        clip.isTrackHidden !== true &&
         timeUs >= clip.startUs &&
         timeUs < clip.startUs + clip.durationUs &&
         hasRenderableExportMedia(mediaByClipId.get(clip.id) ?? {}),

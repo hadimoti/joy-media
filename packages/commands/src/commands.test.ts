@@ -90,6 +90,7 @@ describe('applyCommand', () => {
       'timeline.setTrackLabelColor',
       'timeline.setTrackLocked',
       'timeline.setTrackMuted',
+      'timeline.setTrackSolo',
       'timeline.splitClip',
       'timeline.toggleClipReverse',
       'timeline.trimClipEnd',
@@ -495,6 +496,44 @@ describe('applyCommand', () => {
       payload: { ...TARGET, muted: false },
     });
     expect(applyCommand(next, inverse).project).toEqual(project);
+  });
+
+  it('persists track solo and restores it exactly through undo', () => {
+    const project = baseProject();
+    const { project: next, inverse } = applyCommand(project, {
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: true },
+    });
+    expect(next.compositions.root!.tracks[0]!.solo).toBe(true);
+    expect(inverse).toEqual({
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: false },
+    });
+    expect(applyCommand(next, inverse).project).toEqual(project);
+  });
+
+  it('restores an explicitly false track solo through the generated inverse', () => {
+    const project = baseProject();
+    const comp = project.compositions.root!;
+    const explicitFalse = {
+      ...project,
+      compositions: {
+        ...project.compositions,
+        root: {
+          ...comp,
+          tracks: comp.tracks.map((track) =>
+            track.id === TARGET.trackId ? { ...track, solo: false } : track,
+          ),
+        },
+      },
+    };
+    const { project: next, inverse } = applyCommand(explicitFalse, {
+      type: 'timeline.setTrackSolo',
+      payload: { ...TARGET, solo: true },
+    });
+    expect(next.compositions.root!.tracks[0]!.solo).toBe(true);
+    const serializedInverse = JSON.parse(JSON.stringify(inverse)) as SpikeCommand;
+    expect(applyCommand(next, serializedInverse).project).toEqual(explicitFalse);
   });
 
   it('rejects unknown targets with a coded error and never mutates input', () => {

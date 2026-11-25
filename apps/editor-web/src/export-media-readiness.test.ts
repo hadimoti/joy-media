@@ -104,6 +104,19 @@ describe('activePreparedExportClipAt', () => {
     ]);
   });
 
+  it('omits hidden active clips while retaining visible transition partners', () => {
+    const clips = [
+      { id: 'hidden', startUs: 0, durationUs: 1_000_000, isTrackHidden: true as const },
+      { id: 'left-transition-partner', startUs: 0, durationUs: 1_000_000 },
+      { id: 'right-transition-partner', startUs: 0, durationUs: 1_000_000 },
+    ];
+    const media = new Map(clips.map((clip) => [clip.id, { video: {} }]));
+    expect(activePreparedExportClipsAt(clips, 500_000, media).map((clip) => clip.id)).toEqual([
+      'left-transition-partner',
+      'right-transition-partner',
+    ]);
+  });
+
   it('selects prepared animated-image media instead of requiring an HTML video', () => {
     const media = new Map([['animated-image', { animatedFrameSource: {} }]]);
     expect(activePreparedExportClipAt(clips, 250_000, media)?.id).toBe('animated-image');

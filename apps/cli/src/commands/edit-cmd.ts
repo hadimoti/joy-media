@@ -234,7 +234,7 @@ interface AddTrackOperation {
 
 interface TrackFlagOperation {
   readonly kind: 'track.setFlag';
-  readonly field: 'locked' | 'muted' | 'enabled';
+  readonly field: 'locked' | 'muted' | 'enabled' | 'solo';
   readonly compositionId: string;
   readonly trackId: string;
   readonly value: boolean;
@@ -1063,6 +1063,26 @@ function compileEdit(
     const targetTrack = head.bundle.timeline.compositions[operation.compositionId]?.tracks.find(
       (track) => track.id === operation.trackId,
     );
+    const deckRow = head.bundle.visual.timelineTrackDeck?.rows.find(
+      (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
+    );
+    const creativeTrack = head.bundle.visual.compositions[operation.compositionId]?.tracks.find(
+      (track) => track.id === operation.trackId,
+    );
+    if (targetTrack === undefined && operation.field === 'solo') {
+      if (deckRow === undefined && creativeTrack === undefined)
+        throw new CommandFailure('EDIT_TARGET_MISSING', 'The saved track is unavailable.', 2);
+      return {
+        ...head.bundle,
+        visual: updateTrackSoloMetadata(
+          head.bundle.visual,
+          head.bundle.timeline,
+          operation.compositionId,
+          operation.trackId,
+          operation.value,
+        ),
+      };
+    }
     if (operation.field === 'muted' && targetTrack?.family !== 'audio') {
       throw new CommandFailure(
         'EDIT_TRACK_FAMILY_MISMATCH',
@@ -1089,14 +1109,23 @@ function compileEdit(
                 muted: operation.value,
               },
             }
-          : {
-              type: 'property.setTrackEnabled',
-              payload: {
-                compositionId: operation.compositionId,
-                trackId: operation.trackId,
-                enabled: operation.value,
-              },
-            };
+          : operation.field === 'solo'
+            ? {
+                type: 'timeline.setTrackSolo',
+                payload: {
+                  compositionId: operation.compositionId,
+                  trackId: operation.trackId,
+                  solo: operation.value,
+                },
+              }
+            : {
+                type: 'property.setTrackEnabled',
+                payload: {
+                  compositionId: operation.compositionId,
+                  trackId: operation.trackId,
+                  enabled: operation.value,
+                },
+              };
     const timeline = applyEditTransaction(head, `Set ${operation.field} on ${operation.trackId}`, [
       command,
     ]);
@@ -1106,9 +1135,21 @@ function compileEdit(
       visual:
         operation.field === 'muted'
           ? head.bundle.visual
-          : updateTrackMetadata(head.bundle.visual, timeline, operation.compositionId, [
-              operation.trackId,
-            ]),
+          : operation.field === 'solo'
+            ? updateTrackSoloMetadata(
+                head.bundle.visual,
+                timeline,
+                operation.compositionId,
+                operation.trackId,
+                operation.value,
+              )
+            : updateTrackMetadata(
+                head.bundle.visual,
+                timeline,
+                operation.compositionId,
+                [operation.trackId],
+                [operation.field === 'locked' ? 'locked' : 'enabled'],
+              ),
     };
   }
 
@@ -1143,6 +1184,7 @@ function compileEdit(
         timeline,
         operation.compositionId,
         operation.trackIds,
+        ['order'],
       ),
     };
   }
@@ -4059,11 +4101,75 @@ function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperati
     },
   };
 }
+function updateTrackSoloMetadata(
+  visual: ProjectHead['bundle']['visual'],
+  timeline: ProjectHead['bundle']['timeline'],
+  compositionId: string,
+  trackId: string,
+  solo: boolean,
+) {
+  const track = timeline.compositions[compositionId]?.tracks.find(
+    (candidate) => candidate.id === trackId,
+  );
+  const deck = visual.timelineTrackDeck?.rows.find(
+    (row) => row.compositionId === compositionId && row.trackId === trackId,
+  );
+  const creativeComposition = visual.compositions[compositionId];
+  const creative = creativeComposition?.tracks.find((candidate) => candidate.id === trackId);
+  if (track === undefined && deck === undefined && creative === undefined)
+    throw new CommandFailure('EDIT_TARGET_MISSING', 'The saved track is unavailable.', 2);
+  const rows = [...(visual.timelineTrackDeck?.rows ?? [])];
+  const index = rows.findIndex(
+    (row) => row.compositionId === compositionId && row.trackId === trackId,
+  );
+  if (index < 0) {
+    const creativeAudio = creative?.kind === 'audio';
+    rows.push({
+      compositionId,
+      trackId,
+      family:
+        deck?.family ??
+        creative?.family ??
+        (creativeAudio ? 'audio' : track?.family === 'audio' ? 'audio' : 'visual'),
+      name: deck?.name ?? creative?.name ?? track?.name ?? trackId,
+      order: deck?.order ?? creative?.order ?? track?.order ?? 0,
+      enabled: deck?.enabled ?? track?.enabled ?? creative?.enabled ?? true,
+      locked:
+        deck?.locked ?? creative?.locked ?? ('locked' in (track ?? {}) && track?.locked === true),
+      solo,
+    });
+  } else {
+    rows[index] = { ...rows[index]!, solo };
+  }
+  const tracks = creativeComposition?.tracks.map((candidate) =>
+    candidate.id === trackId ? { ...candidate, solo } : candidate,
+  );
+  return {
+    ...visual,
+    timelineTrackDeck: { schemaVersion: 1 as const, rows },
+    ...(creativeComposition === undefined || tracks === undefined
+      ? {}
+      : {
+          compositions: {
+            ...visual.compositions,
+            [compositionId]: { ...creativeComposition, tracks },
+          },
+        }),
+  };
+}
+
 function updateTrackMetadata(
   visual: ProjectHead['bundle']['visual'],
   timeline: ProjectHead['bundle']['timeline'],
   compositionId: string,
   trackIds: readonly string[],
+  fields: readonly ('family' | 'name' | 'order' | 'enabled' | 'locked')[] = [
+    'family',
+    'name',
+    'order',
+    'enabled',
+    'locked',
+  ],
 ) {
   const composition = timeline.compositions[compositionId];
   if (composition === undefined) {
@@ -4076,29 +4182,45 @@ function updateTrackMetadata(
   );
   const rows = [...(visual.timelineTrackDeck?.rows ?? [])];
   for (const track of targets.values()) {
+    const creativeTrack = visual.compositions[compositionId]?.tracks.find(
+      (candidate) => candidate.id === track.id,
+    );
     const row = {
       compositionId,
       trackId: track.id,
-      family: track.family === 'audio' ? ('audio' as const) : ('visual' as const),
+      family:
+        creativeTrack?.family ??
+        (creativeTrack?.kind === 'audio' ? 'audio' : track.family === 'audio' ? 'audio' : 'visual'),
       name: track.name ?? track.id,
       order: track.order,
       enabled: track.enabled,
       locked: 'locked' in track && track.locked === true,
+      ...(creativeTrack?.solo === undefined && track.solo === undefined
+        ? {}
+        : { solo: creativeTrack?.solo ?? track.solo }),
     };
     const index = rows.findIndex(
       (candidate) => candidate.compositionId === compositionId && candidate.trackId === track.id,
     );
     if (index < 0) rows.push(row);
-    else rows[index] = { ...rows[index]!, ...row };
+    else {
+      const patch = Object.fromEntries(fields.map((field) => [field, row[field]]));
+      rows[index] = { ...rows[index]!, ...patch };
+    }
   }
   const projectComposition = visual.compositions[compositionId];
   const tracks = projectComposition?.tracks.map((track) => {
     const target = targets.get(track.id);
     if (target === undefined) return track;
+    const patch = {
+      ...(fields.includes('enabled') ? { enabled: target.enabled } : {}),
+      ...(fields.includes('locked')
+        ? { locked: 'locked' in target && target.locked === true }
+        : {}),
+    };
     return {
       ...track,
-      enabled: target.enabled,
-      locked: 'locked' in target && target.locked === true,
+      ...patch,
     };
   });
   return {
@@ -5136,6 +5258,7 @@ function parseOperation(
   if (
     kind === 'timeline.setTrackLocked' ||
     kind === 'timeline.setTrackMuted' ||
+    kind === 'timeline.setTrackSolo' ||
     kind === 'property.setTrackEnabled'
   ) {
     const trackId = args[2];
@@ -5149,13 +5272,22 @@ function parseOperation(
         ? 'locked'
         : kind === 'timeline.setTrackMuted'
           ? 'muted'
-          : 'enabled';
+          : kind === 'timeline.setTrackSolo'
+            ? 'solo'
+            : 'enabled';
     if (
       args.length === 4 &&
       isSafeIdentifier(trackId) &&
       enabled !== undefined &&
-      track !== undefined &&
-      (field !== 'muted' || track.family === 'audio')
+      (track !== undefined ||
+        (field === 'solo' &&
+          (head.bundle.visual.timelineTrackDeck?.rows.some(
+            (row) => row.compositionId === compositionId && row.trackId === trackId,
+          ) === true ||
+            head.bundle.visual.compositions[compositionId]?.tracks.some(
+              (row) => row.id === trackId,
+            ) === true))) &&
+      (field !== 'muted' || track?.family === 'audio')
     )
       return { kind: 'track.setFlag', field, compositionId, trackId, value: enabled };
     throw usageFailure(
@@ -5175,7 +5307,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -5643,7 +5775,10 @@ function operationFromPlan(
   if (
     Object.keys(value).length === 5 &&
     value.kind === 'track.setFlag' &&
-    (value.field === 'locked' || value.field === 'muted' || value.field === 'enabled') &&
+    (value.field === 'locked' ||
+      value.field === 'muted' ||
+      value.field === 'enabled' ||
+      value.field === 'solo') &&
     isSafeIdentifier(value.compositionId) &&
     isSafeIdentifier(value.trackId) &&
     typeof value.value === 'boolean'

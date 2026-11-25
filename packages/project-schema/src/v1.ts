@@ -271,6 +271,8 @@ export interface TrackV1 {
   readonly order: number;
   readonly enabled: boolean;
   readonly locked: boolean;
+  /** Durable solo selection; absent means not soloed. */
+  readonly solo?: boolean;
   readonly clips: readonly ClipV1[];
 }
 

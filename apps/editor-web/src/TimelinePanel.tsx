@@ -132,6 +132,7 @@ import { useTimelineMarkerSelection } from './useTimelineMarkerSelection.js';
 import type { ArtifactStore, ArtifactTransaction } from '@joy-media/commands';
 import type { DataLane } from './data-lanes.js';
 import { countLaneItems } from './data-lanes.js';
+import { effectiveTrackSolo } from './timeline-track-solo.js';
 import { DataLaneDrawer } from './DataLaneDrawer.js';
 import { clipNameFromMedia, clipNameWithoutExtension } from './media-label.js';
 import {
@@ -1325,6 +1326,12 @@ export function TimelinePanel({
     (track, index) => {
       const saved = trackFlags.find((item) => item.id === track.id);
       const family = timelineTrackFamily(track, elementKinds);
+      const deckTrack = visualProject?.timelineTrackDeck?.rows.find(
+        (row) => row.compositionId === composition.id && row.trackId === track.id,
+      );
+      const creativeTrack = visualProject?.compositions?.[composition.id]?.tracks.find(
+        (row) => row.id === track.id,
+      );
       familyIndexes[family] += 1;
       return {
         ...(saved ?? {
@@ -1337,6 +1344,7 @@ export function TimelinePanel({
         }),
         locked: track.locked ?? saved?.locked ?? false,
         muted: track.muted ?? saved?.muted ?? false,
+        solo: effectiveTrackSolo({ deck: deckTrack, creative: creativeTrack, classic: track }),
         // The schema command is the output source of truth; visibility in this
         // presentation model must follow it after undo/redo or another surface.
         visible: track.enabled ?? true,
@@ -1512,6 +1520,19 @@ export function TimelinePanel({
           {
             type: 'timeline.setTrackMuted',
             payload: { compositionId: composition.id, trackId: id, muted: !current },
+          },
+        ],
+      });
+      return;
+    }
+    if (flag === 'solo') {
+      const current = tracks.find((track) => track.id === id)?.solo === true;
+      onDispatch({
+        label: current ? `Unsolo ${shownTrack}` : `Solo ${shownTrack}`,
+        commands: [
+          {
+            type: 'timeline.setTrackSolo',
+            payload: { compositionId: composition.id, trackId: id, solo: !current },
           },
         ],
       });

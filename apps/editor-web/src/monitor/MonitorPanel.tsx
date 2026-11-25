@@ -50,6 +50,7 @@ import {
 } from '../preview-quality.js';
 import { timelineEffectiveDurationUs } from '../timeline-layout.js';
 import { hiddenClipIds } from '../timeline-hidden-clips.js';
+import { timelineClipOccurrencesAt } from '../timeline-nested-playback.js';
 import { COVER_MAX_SIDE, saveProjectCard } from '../project-card-save.js';
 import { AgentPreviewBadge } from '../AgentPreviewBadge.js';
 import { useAgentPreviewSnapshot } from '../agent-preview-store.js';
@@ -880,14 +881,17 @@ function MonitorPanelContent({
         : undefined;
     const objectsById = drawnProject.visualObjects as Readonly<Record<string, VisualObjectV1>>;
     // A text or sticker bound to a clip is drawn only while that clip plays.
+    const occurrences = timelineClipOccurrencesAt(timelineProject, state.playheadUs, drawnProject);
+    const hidden = hiddenClipIds(timelineProject, drawnProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
         isBoundObjectActive(
           drawnProject,
           object.id,
           state.playheadUs,
-          hiddenClipIds(timelineProject),
+          hidden,
           timelineProject,
+          occurrences,
         ),
       )
       .map((object) => ({
@@ -914,6 +918,7 @@ function MonitorPanelContent({
             timelineProject,
             state.playheadUs,
             imageSizesFromCache(state.playheadUs),
+            hidden,
           ),
           // Nothing drawn means transparent here, so the Monitor shows its checkerboard (or the black or
           // grey it was set to) instead of a solid colour. Export keeps its own solid background.
@@ -921,6 +926,7 @@ function MonitorPanelContent({
         },
       ),
       previewVisualProject,
+      hidden,
     );
     const frame =
       previewVideoFrame === undefined
@@ -957,7 +963,12 @@ function MonitorPanelContent({
     }
     applyClipGradesToTransitionBitmaps(
       gradedProject,
-      activeTransitionAt(gradedProject, state.playheadUs, transitionClipTimes(timelineProject)),
+      activeTransitionAt(
+        gradedProject,
+        state.playheadUs,
+        transitionClipTimes(timelineProject),
+        hidden,
+      ),
       state.playheadUs,
       videoBitmaps,
       (grade) => colorLutResolverRef.current?.resolveColorLut(grade),

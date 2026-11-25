@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   CAPTION_BURN_IN_KEY,
+  captionBurnInNodes,
   readCaptionBurnIn,
   withCaptionBurnIn,
   withCaptionBurnInNodes,
@@ -9,6 +10,17 @@ import {
 import type { RenderFrameIR } from '@joy-media/render-ir';
 
 describe('caption burn-in', () => {
+  it('omits captions on a visual row excluded by track visibility', () => {
+    const project = withCaptionBurnIn(INITIAL_EDITOR_PROJECT, true);
+    const captionTrack = project.compositions[project.rootCompositionId]!.tracks.find(
+      (track) => track.kind === 'caption',
+    )!;
+    expect(captionBurnInNodes(project, 2_100_000).length).toBeGreaterThan(0);
+    expect(
+      captionBurnInNodes(project, 2_100_000, new Set(captionTrack.clips.map((clip) => clip.id))),
+    ).toEqual([]);
+  });
+
   it('persists burn-in preference in pluginData', () => {
     expect(readCaptionBurnIn(INITIAL_EDITOR_PROJECT)).toBe(false);
     const enabled = withCaptionBurnIn(INITIAL_EDITOR_PROJECT, true);

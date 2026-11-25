@@ -288,9 +288,9 @@ function lanesToCanvasTracks(
         controls = {
           trackId: sourceTrackId,
           locked: saved?.locked ?? false,
-          // Time View mirrors the project track, while lock/solo stay ephemeral.
+          // Visibility mirrors the project; lock stays ephemeral and solo is durable.
           visible: enabled,
-          solo: saved?.solo ?? false,
+          solo: lane.trackSolo ?? saved?.solo ?? false,
           onToggle: (flag) => onToggleTrackFlag(sourceTrackId, flag, enabled),
         };
       }
@@ -376,36 +376,52 @@ function TimeProjection({
       flag: 'locked' | 'visible' | 'solo',
       enabledSeed: boolean,
     ) => {
-      const current = {
+      const lane = lanes.find((item) => item.sourceTrackId === trackId);
+      const currentTrack = {
         ...(trackFlags.find((item) => item.id === trackId) ?? {
           id: trackId,
           heightPx: 44,
           locked: false,
-          solo: false,
+          solo: lane?.trackSolo ?? false,
         }),
         // The lane projection is derived from the schema command result.
         visible: enabledSeed,
+        solo: lane?.trackSolo ?? trackFlags.find((item) => item.id === trackId)?.solo ?? false,
       };
       if (flag === 'visible') {
         // History names the track by its lane label (V1 Main Video), never by its id.
         const trackLabel = lanes.find((lane) => lane.sourceTrackId === trackId)?.label ?? 'track';
         onDispatch({
-          label: current.visible ? `Hide ${trackLabel}` : `Show ${trackLabel}`,
+          label: currentTrack.visible ? `Hide ${trackLabel}` : `Show ${trackLabel}`,
           commands: [
             {
               type: 'property.setTrackEnabled',
               payload: {
                 compositionId,
                 trackId,
-                enabled: !current.visible,
+                enabled: !currentTrack.visible,
               },
             },
           ],
         });
       }
+      if (flag === 'solo') {
+        const trackLabel = lanes.find((lane) => lane.sourceTrackId === trackId)?.label ?? 'track';
+        const current = currentTrack.solo === true;
+        onDispatch({
+          label: current ? `Unsolo ${trackLabel}` : `Solo ${trackLabel}`,
+          commands: [
+            {
+              type: 'timeline.setTrackSolo',
+              payload: { compositionId, trackId, solo: !current },
+            },
+          ],
+        });
+        return;
+      }
       onTrackFlagsChange([
         ...trackFlags.filter((item) => item.id !== trackId),
-        toggleTrackFlag(current, flag),
+        toggleTrackFlag(currentTrack, flag),
       ]);
     };
     return lanesToCanvasTracks(lanes, advancedOpen, trackFlags, onToggleTrackFlag);

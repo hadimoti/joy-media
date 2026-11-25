@@ -6,6 +6,57 @@ import type { HistoryEntry } from './editor-session.js';
 import { buildTimelineElementsShowcase } from './timeline-elements-showcase.js';
 
 describe('Dual Lens Creative Document projections', () => {
+  it('projects effective Deck solo over Creative and Classic lane values', () => {
+    const timeline = buildReferenceSpikeProject();
+    const root = timeline.compositions[timeline.rootCompositionId]!;
+    const track = root.tracks[0]!;
+    const classic = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [timeline.rootCompositionId]: {
+          ...root,
+          tracks: [{ ...track, solo: true }],
+        },
+      },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        [timeline.rootCompositionId]: {
+          ...INITIAL_EDITOR_PROJECT.compositions[timeline.rootCompositionId]!,
+          tracks: [
+            {
+              ...INITIAL_EDITOR_PROJECT.compositions.root!.tracks[0]!,
+              id: track.id,
+              solo: true,
+            },
+          ],
+        },
+      },
+      timelineTrackDeck: {
+        schemaVersion: 1 as const,
+        rows: [
+          {
+            compositionId: timeline.rootCompositionId,
+            trackId: track.id,
+            family: 'visual' as const,
+            name: 'Visual',
+            order: 0,
+            enabled: true,
+            locked: false,
+            solo: false,
+          },
+        ],
+      },
+    };
+
+    const projection = buildDualLensProjection(classic, visual, 0, []);
+
+    expect(projection.lanes.find((lane) => lane.sourceTrackId === track.id)?.trackSolo).toBe(false);
+  });
+
   it('projects the same complete element taxonomy into Dual Lens Time', () => {
     const { timeline, visual } = buildTimelineElementsShowcase();
     const projection = buildDualLensProjection(timeline, visual, 7_000_000, []);

@@ -7789,6 +7789,22 @@ describe('native edit command', () => {
       true,
     );
 
+    const solo = await invoke(['prepare', 'timeline.setTrackSolo', 'movie-track', 'true']);
+    expect(solo.code).toBe(0);
+    const soloBeforeApply = store.readHead(projectId)!;
+    writeFileSync(planFile, JSON.stringify(solo.value));
+    const soloApply = await invoke(['apply', planFile, '--apply']);
+    expect(soloApply.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.timeline.compositions.root?.tracks[0]?.solo).toBe(
+      true,
+    );
+    expect(store.readHead(projectId)?.bundle.visual.timelineTrackDeck?.rows).toEqual(
+      expect.arrayContaining([expect.objectContaining({ trackId: 'movie-track', solo: true })]),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(soloApply);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(soloBeforeApply.bundle);
+
     const reorder = await invoke([
       'prepare',
       'timeline.reorderTracks',
@@ -7830,6 +7846,296 @@ describe('native edit command', () => {
       code: 2,
       value: { type: 'error' },
     });
+  });
+
+  it('clears Deck-only solo and derives an opaque audio family from creative authority', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const root = visual.compositions.root!;
+    store.commit({
+      projectId,
+      requestKey: 'seed-deck-only-solo-and-opaque-audio',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-deck-only-solo-and-opaque-audio',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            root: {
+              ...root,
+              tracks: [
+                ...root.tracks,
+                {
+                  id: 'opaque-audio-row',
+                  kind: 'audio' as const,
+                  name: 'Opaque audio',
+                  order: 40,
+                  enabled: true,
+                  locked: false,
+                  clips: [],
+                },
+              ],
+            },
+          },
+          timelineTrackDeck: {
+            schemaVersion: 1 as const,
+            rows: [
+              ...(visual.timelineTrackDeck?.rows ?? []),
+              {
+                compositionId: 'root',
+                trackId: 'deck-only-row',
+                family: 'visual' as const,
+                name: 'Deck only',
+                order: 30,
+                enabled: true,
+                locked: false,
+                solo: true,
+              },
+            ],
+          },
+        },
+      },
+    });
+    const clearDeck = await invoke(['prepare', 'timeline.setTrackSolo', 'deck-only-row', 'false']);
+    expect(clearDeck.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(clearDeck.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.timelineTrackDeck?.rows).toContainEqual(
+      expect.objectContaining({ trackId: 'deck-only-row', solo: false }),
+    );
+
+    const soloAudio = await invoke([
+      'prepare',
+      'timeline.setTrackSolo',
+      'opaque-audio-row',
+      'true',
+    ]);
+    expect(soloAudio.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(soloAudio.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.timelineTrackDeck?.rows).toContainEqual(
+      expect.objectContaining({ trackId: 'opaque-audio-row', family: 'audio', solo: true }),
+    );
+  });
+
+  it('seeds a new Deck row from effective Classic enabled state and Creative family', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const creativeRoot = visual.compositions.root!;
+    const timelineRoot = before.bundle.timeline.compositions.root!;
+    const targetId = 'movie-track';
+    store.commit({
+      projectId,
+      requestKey: 'seed-legacy-solo-precedence',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-legacy-solo-precedence',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...timelineRoot,
+              tracks: timelineRoot.tracks.map((track) =>
+                track.id === targetId ? { ...track, enabled: false } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            root: {
+              ...creativeRoot,
+              tracks: creativeRoot.tracks.map((track) =>
+                track.id === targetId
+                  ? { ...track, enabled: true, family: 'audio' as const }
+                  : track,
+              ),
+            },
+          },
+          timelineTrackDeck: {
+            schemaVersion: 1 as const,
+            rows: (visual.timelineTrackDeck?.rows ?? []).filter(
+              (row) => !(row.compositionId === 'root' && row.trackId === targetId),
+            ),
+          },
+        },
+      },
+    });
+
+    const plan = await invoke(['prepare', 'timeline.setTrackSolo', targetId, 'true']);
+    expect(plan.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === targetId),
+    ).toMatchObject({ enabled: false, family: 'audio', solo: true });
+  });
+
+  it('seeds a missing Deck row from effective legacy metadata during a lock edit', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const creativeRoot = visual.compositions.root!;
+    const timelineRoot = before.bundle.timeline.compositions.root!;
+    const targetId = 'movie-track';
+    store.commit({
+      projectId,
+      requestKey: 'seed-legacy-track-metadata',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-legacy-track-metadata',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...timelineRoot,
+              tracks: timelineRoot.tracks.map((track) =>
+                track.id === targetId ? { ...track, enabled: false, solo: false } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            root: {
+              ...creativeRoot,
+              tracks: creativeRoot.tracks.map((track) =>
+                track.id === targetId
+                  ? { ...track, enabled: true, family: 'audio' as const, solo: true }
+                  : track,
+              ),
+            },
+          },
+          timelineTrackDeck: {
+            schemaVersion: 1 as const,
+            rows: (visual.timelineTrackDeck?.rows ?? []).filter(
+              (row) => !(row.compositionId === 'root' && row.trackId === targetId),
+            ),
+          },
+        },
+      },
+    });
+
+    const lock = await invoke(['prepare', 'timeline.setTrackLocked', targetId, 'true']);
+    expect(lock.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(lock.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === targetId),
+    ).toMatchObject({ enabled: false, family: 'audio', locked: true, solo: true });
+  });
+
+  it('preserves authoritative explicit false Solo metadata through lock, enable, and reorder edits', async () => {
+    const before = store.readHead(projectId)!;
+    const visual = before.bundle.visual;
+    const targetId = 'movie-track';
+    const creativeRoot = visual.compositions.root!;
+    const timelineRoot = before.bundle.timeline.compositions.root!;
+    store.commit({
+      projectId,
+      requestKey: 'seed-authoritative-false-solo',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-authoritative-false-solo',
+      bundle: {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...timelineRoot,
+              tracks: timelineRoot.tracks.map((track) =>
+                track.id === targetId ? { ...track, solo: true } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...visual,
+          compositions: {
+            ...visual.compositions,
+            root: {
+              ...creativeRoot,
+              tracks: creativeRoot.tracks.map((track) =>
+                track.id === targetId ? { ...track, solo: false } : track,
+              ),
+            },
+          },
+          timelineTrackDeck: {
+            schemaVersion: 1 as const,
+            rows: [
+              ...(visual.timelineTrackDeck?.rows ?? []).filter(
+                (row) => !(row.compositionId === 'root' && row.trackId === targetId),
+              ),
+              {
+                compositionId: 'root',
+                trackId: targetId,
+                family: 'audio' as const,
+                name: 'Deck-authored name',
+                order: 20,
+                enabled: true,
+                locked: false,
+                solo: false,
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    const plan = await invoke(['prepare', 'timeline.setTrackLocked', targetId, 'true']);
+    expect(plan.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    expect(
+      saved.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === targetId),
+    ).toMatchObject({ family: 'audio', name: 'Deck-authored name', order: 20, solo: false });
+    expect(
+      saved.bundle.visual.compositions.root?.tracks.find((track) => track.id === targetId)?.solo,
+    ).toBe(false);
+
+    const visibility = await invoke(['prepare', 'property.setTrackEnabled', targetId, 'false']);
+    expect(visibility.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(visibility.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const disabled = store.readHead(projectId)!;
+    expect(
+      disabled.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === targetId),
+    ).toMatchObject({ family: 'audio', name: 'Deck-authored name', order: 20, solo: false });
+    expect(
+      disabled.bundle.visual.compositions.root?.tracks.find((track) => track.id === targetId)?.solo,
+    ).toBe(false);
+
+    const reorder = await invoke(['prepare', 'timeline.reorderTracks', 'audio-track', targetId]);
+    expect(reorder.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(reorder.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const reordered = store.readHead(projectId)!;
+    expect(
+      reordered.bundle.visual.timelineTrackDeck?.rows.find((row) => row.trackId === targetId),
+    ).toMatchObject({ family: 'audio', name: 'Deck-authored name', order: 1, solo: false });
+    expect(
+      reordered.bundle.visual.compositions.root?.tracks.find((track) => track.id === targetId)
+        ?.solo,
+    ).toBe(false);
   });
 
   it('refuses a reorder that cannot cover all persisted deck rows', async () => {

@@ -118,6 +118,11 @@ export interface SetTrackLockedPayload extends TrackTarget {
 export interface SetTrackMutedPayload extends TrackTarget {
   readonly muted: boolean;
 }
+export interface SetTrackSoloPayload extends TrackTarget {
+  readonly solo: boolean;
+  /** Inverse-only marker for restoring a legacy explicit false instead of clearing it. */
+  readonly restoreExplicitFalse?: true;
+}
 export interface SetTrackLabelColorPayload extends TrackTarget {
   readonly labelColor?: TimelineTrackLabelColor;
 }
@@ -223,6 +228,7 @@ export type SpikeCommand =
   | { readonly type: 'timeline.setTrackFamily'; readonly payload: SetTrackFamilyPayload }
   | { readonly type: 'timeline.setTrackLocked'; readonly payload: SetTrackLockedPayload }
   | { readonly type: 'timeline.setTrackMuted'; readonly payload: SetTrackMutedPayload }
+  | { readonly type: 'timeline.setTrackSolo'; readonly payload: SetTrackSoloPayload }
   | { readonly type: 'timeline.setTrackLabelColor'; readonly payload: SetTrackLabelColorPayload }
   | { readonly type: 'property.setTrackEnabled'; readonly payload: SetTrackEnabledPayload };
 
@@ -286,6 +292,7 @@ export const COMMAND_REGISTRY: Readonly<
   },
   'timeline.setTrackLocked': { description: 'Set a durable track lock.' },
   'timeline.setTrackMuted': { description: 'Set a durable track mute.' },
+  'timeline.setTrackSolo': { description: 'Set a durable track solo.' },
   'timeline.setTrackLabelColor': { description: 'Set a persisted track label color.' },
   'property.setTrackEnabled': { description: 'Set a track enabled state.' },
 };
@@ -365,6 +372,8 @@ function applyCommandUnchecked(project: SpikeProject, command: SpikeCommand): Ap
       return applySetTrackLocked(project, command.payload);
     case 'timeline.setTrackMuted':
       return applySetTrackMuted(project, command.payload);
+    case 'timeline.setTrackSolo':
+      return applySetTrackSolo(project, command.payload);
     case 'timeline.setTrackLabelColor':
       return applySetTrackLabelColor(project, command.payload);
     case 'property.setTrackEnabled':
@@ -1750,6 +1759,38 @@ function applySetTrackMuted(project: SpikeProject, payload: SetTrackMutedPayload
     inverse: {
       type: 'timeline.setTrackMuted',
       payload: { ...payload, muted: track.muted === true },
+    },
+  };
+}
+
+function applySetTrackSolo(project: SpikeProject, payload: SetTrackSoloPayload): ApplyResult {
+  const track = getTrack(project, payload);
+  const comp = project.compositions[payload.compositionId]!;
+  const tracks = comp.tracks.map((item) => {
+    if (item.id !== track.id) return item;
+    if (payload.restoreExplicitFalse === true) {
+      return { ...item, solo: false };
+    }
+    if (!payload.solo) {
+      const next = { ...item };
+      Reflect.deleteProperty(next, 'solo');
+      return next;
+    }
+    return { ...item, solo: true };
+  });
+  return {
+    project: {
+      ...project,
+      compositions: { ...project.compositions, [comp.id]: { ...comp, tracks } },
+    },
+    inverse: {
+      type: 'timeline.setTrackSolo',
+      payload: {
+        compositionId: payload.compositionId,
+        trackId: payload.trackId,
+        solo: track.solo === true,
+        ...(track.solo === false ? { restoreExplicitFalse: true as const } : {}),
+      },
     },
   };
 }

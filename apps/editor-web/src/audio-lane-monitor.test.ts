@@ -5,7 +5,9 @@ import {
   makeVideoClip,
 } from '@joy-media/test-fixtures';
 import { EMPTY_AUDIO_STATE } from './audio-session.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { AudioLaneMonitor, type AudioLaneMonitorInput } from './audio-lane-monitor.js';
+import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 
 function setup() {
   const timeline = buildReferenceSpikeProject();
@@ -55,6 +57,7 @@ function setup() {
     };
     readonly buffer: { copyToChannel: ReturnType<typeof vi.fn> };
   }[] = [];
+  const startGainValues: number[] = [];
   let latestBuffer = { copyToChannel: vi.fn() };
   let latestNodes: (typeof nodes)[number] | undefined;
   const context = {
@@ -66,7 +69,14 @@ function setup() {
       return latestBuffer;
     }),
     createBufferSource: vi.fn(() => {
-      const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn() };
+      const source = {
+        start: vi.fn(() => {
+          if (latestNodes !== undefined) startGainValues.push(latestNodes.gain.gain.value);
+        }),
+        stop: vi.fn(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
       const gain = { gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() };
       const pan = { pan: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() };
       source.connect.mockReturnValue(gain);
@@ -99,7 +109,7 @@ function setup() {
     context,
     decode,
   };
-  return { input, nodes, decode, clip };
+  return { input, nodes, decode, clip, startGainValues };
 }
 
 describe('AudioLaneMonitor', () => {
@@ -163,6 +173,281 @@ describe('AudioLaneMonitor', () => {
     expect(nodes[0]!.gain.gain.value).toBeCloseTo(0.2);
     expect(nodes[0]!.pan.pan.value).toBeCloseTo(0.7);
     expect(decode).toHaveBeenCalledOnce();
+    monitor.dispose();
+  });
+
+  it('ignores clip Solo on occurrences excluded by a track Solo', async () => {
+    const { input, nodes, decode, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const audibleTrack = root.tracks.find((track) => track.id === 'A1')!;
+    const excludedClip = { ...clip, id: 'excluded-voice', assetId: 'excluded.wav' };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [
+            { ...audibleTrack, solo: true },
+            {
+              ...audibleTrack,
+              id: 'A2',
+              order: 1,
+              solo: false,
+              clips: [excludedClip],
+            },
+          ],
+        },
+      },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        'voice.wav': { kind: 'audio' },
+        'excluded.wav': { kind: 'audio' },
+      },
+    } as unknown as NonNullable<AudioLaneMonitorInput['visual']>;
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({
+      ...input,
+      timeline,
+      visual,
+      audio: {
+        ...input.audio,
+        clips: {
+          'voice-detached-audio': { gain: 1, pan: 0, mute: false, solo: false },
+          'excluded-voice': { gain: 1, pan: 0, mute: false, solo: true },
+        },
+      },
+    });
+
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(decode).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'voice-detached-audio' }),
+      'voice.wav',
+      48_000,
+      expect.any(AbortSignal),
+    );
+    monitor.dispose();
+  });
+
+  it('keeps a reused nested clip Solo eligible when another instance is track-muted', async () => {
+    const { input, nodes, decode, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const childTrack = {
+      ...root.tracks.find((track) => track.id === 'A1')!,
+      family: 'audio' as const,
+      clips: [clip],
+    };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        root: {
+          ...root,
+          tracks: [
+            {
+              ...root.tracks[0]!,
+              id: 'parent-audible',
+              family: 'audio' as const,
+              clips: [makeCompositionClip('compound-audible', 0, 3_000_000, 'child', 0)],
+            },
+            {
+              ...root.tracks[0]!,
+              id: 'parent-muted',
+              family: 'audio' as const,
+              muted: true,
+              clips: [makeCompositionClip('compound-muted', 0, 3_000_000, 'child', 0)],
+            },
+          ],
+        },
+        child: { ...root, id: 'child', tracks: [childTrack] },
+      },
+    };
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({ ...input, timeline, playheadUs: 1_500_000 });
+
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(decode).toHaveBeenCalledOnce();
+    expect(decode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: clip.id,
+        compositionPath: ['compound-audible', clip.id],
+      }),
+      'voice.wav',
+      48_000,
+      expect.any(AbortSignal),
+    );
+    monitor.dispose();
+  });
+
+  it('lets eligible embedded-video audio Solo suppress detached WAV preview', () => {
+    const { input, nodes, decode, clip } = setup();
+    const root = input.timeline.compositions.root!;
+    const embeddedClip = makeVideoClip('embedded-video', 1_000_000, 2_000_000, {
+      assetId: 'camera.mp4',
+    });
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [
+            ...root.tracks,
+            { ...root.tracks[0]!, id: 'V2', family: 'visual' as const, clips: [embeddedClip] },
+          ],
+        },
+      },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        'voice.wav': { kind: 'audio' },
+        'camera.mp4': { kind: 'video' },
+      },
+    } as unknown as NonNullable<AudioLaneMonitorInput['visual']>;
+    const monitor = new AudioLaneMonitor();
+    monitor.sync({
+      ...input,
+      timeline,
+      visual,
+      audio: {
+        ...input.audio,
+        clips: {
+          [clip.id]: { gain: 0.5, pan: 0, mute: false, solo: false },
+          [embeddedClip.id]: { gain: 1, pan: 0, mute: false, solo: true },
+        },
+      },
+    });
+
+    expect(decode).not.toHaveBeenCalled();
+    expect(nodes).toHaveLength(0);
+    monitor.dispose();
+  });
+
+  it('rechecks full-source Solo eligibility when a pending audio decode completes', async () => {
+    const { input, nodes, clip, startGainValues } = setup();
+    const root = input.timeline.compositions.root!;
+    const excludedClip = { ...clip, id: 'excluded-voice', assetId: 'excluded.wav' };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [
+            { ...root.tracks.find((track) => track.id === 'A1')!, solo: true },
+            {
+              ...root.tracks.find((track) => track.id === 'A1')!,
+              id: 'A2',
+              order: 1,
+              solo: false,
+              clips: [excludedClip],
+            },
+          ],
+        },
+      },
+    };
+    const visual = {
+      ...INITIAL_EDITOR_PROJECT,
+      assets: {
+        'voice.wav': { kind: 'audio' },
+        'excluded.wav': { kind: 'audio' },
+      },
+    } as unknown as NonNullable<AudioLaneMonitorInput['visual']>;
+    let finishDecode!: (value: { channels: Float32Array[]; sampleRate: number }) => void;
+    const decode: AudioLaneMonitorInput['decode'] = () =>
+      new Promise((resolve) => {
+        finishDecode = resolve;
+      });
+    const monitor = new AudioLaneMonitor();
+    const initial = {
+      ...input,
+      timeline,
+      visual,
+      decode,
+      audio: {
+        ...input.audio,
+        clips: {
+          [clip.id]: { gain: 0.5, pan: 0, mute: false, solo: false },
+          'excluded-voice': { gain: 1, pan: 0, mute: false, solo: false },
+        },
+      },
+    };
+    monitor.sync(initial);
+    expect(finishDecode).toBeTypeOf('function');
+    monitor.sync({
+      ...initial,
+      audio: {
+        ...initial.audio,
+        clips: {
+          ...initial.audio.clips,
+          'excluded-voice': { gain: 1, pan: 0, mute: false, solo: true },
+        },
+      },
+    });
+
+    finishDecode({ channels: [new Float32Array([0.25, -0.25])], sampleRate: 2 });
+    await vi.waitFor(() => expect(nodes).toHaveLength(1));
+    expect(startGainValues[0]).toBeCloseTo(0.4);
+    expect(nodes[0]!.gain.gain.value).toBeCloseTo(0.4);
+    monitor.dispose();
+  });
+
+  it('rebuilds audio occurrences when visual Deck solo changes on the same timeline object', async () => {
+    const { input, nodes } = setup();
+    const root = input.timeline.compositions.root!;
+    const firstTrack = root.tracks.find((track) => track.id === 'A1')!;
+    const secondClip = { ...firstTrack.clips[0]!, id: 'second-voice', assetId: 'second.wav' };
+    const timeline = {
+      ...input.timeline,
+      compositions: {
+        ...input.timeline.compositions,
+        root: {
+          ...root,
+          tracks: [...root.tracks, { ...firstTrack, id: 'A2', order: 1, clips: [secondClip] }],
+        },
+      },
+    };
+    const monitor = new AudioLaneMonitor();
+    const initial = { ...input, timeline, audio: { ...input.audio, clips: {} } };
+    monitor.sync(initial);
+    await vi.waitFor(() => expect(nodes).toHaveLength(2));
+
+    const visual = {
+      timelineTrackDeck: {
+        schemaVersion: 1,
+        rows: [
+          {
+            compositionId: root.id,
+            trackId: 'A1',
+            family: 'audio',
+            order: 0,
+            enabled: true,
+            locked: false,
+            solo: true,
+          },
+          {
+            compositionId: root.id,
+            trackId: 'A2',
+            family: 'audio',
+            order: 1,
+            enabled: true,
+            locked: false,
+            solo: false,
+          },
+        ],
+      },
+    } as unknown as NonNullable<AudioLaneMonitorInput['visual']>;
+    expect(
+      flattenRootTimelineVideoClips(timeline, 'audio', visual).filter((clip) => clip.isTrackMuted),
+    ).toHaveLength(1);
+    monitor.sync({
+      ...initial,
+      visual,
+    });
+
+    expect(nodes.map((node) => node.gain.gain.value)).toContain(0);
     monitor.dispose();
   });
 

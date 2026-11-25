@@ -632,6 +632,10 @@ export function isBoundObjectActive(
    * project's own composition may not list, so the clip's time range is read from both.
    */
   timeline?: { readonly compositions: Readonly<Record<string, BoundClipComposition>> },
+  timelineOccurrences?: {
+    readonly knownClipIds: ReadonlySet<string>;
+    readonly visibleClipIds: ReadonlySet<string>;
+  },
 ): boolean {
   const raw = project.pluginData?.['joy.clipObjects'];
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return true;
@@ -639,11 +643,18 @@ export function isBoundObjectActive(
     .filter(([, candidate]) => candidate === objectId)
     .map(([clipId]) => clipId);
   if (boundClipIds.length === 0) return true;
+  let fallbackBoundClipIds = boundClipIds;
+  if (timelineOccurrences !== undefined) {
+    const rootBoundClipIds = boundClipIds.filter((id) => timelineOccurrences.knownClipIds.has(id));
+    if (rootBoundClipIds.some((id) => timelineOccurrences.visibleClipIds.has(id))) return true;
+    fallbackBoundClipIds = boundClipIds.filter((id) => !timelineOccurrences.knownClipIds.has(id));
+    if (fallbackBoundClipIds.length === 0 && rootBoundClipIds.length > 0) return false;
+  }
   const plays = (candidate: BoundClipComposition): boolean =>
     candidate.tracks.some((track) =>
       track.clips.some(
         (clip) =>
-          boundClipIds.includes(clip.id) &&
+          fallbackBoundClipIds.includes(clip.id) &&
           !hiddenClipIds.has(clip.id) &&
           timeUs >= clip.startUs &&
           timeUs < clip.startUs + clip.durationUs,

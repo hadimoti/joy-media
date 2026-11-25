@@ -22,7 +22,6 @@ import {
 import { effectsByObjectIdAt } from './adjustment-render.js';
 import { stickerImageCache } from './editor-runtime-singletons.js';
 import { readClipObjectMap } from './sticker-bindings.js';
-import { hiddenClipIds } from './timeline-hidden-clips.js';
 import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
 
 /**
@@ -38,6 +37,7 @@ export function renderFrameOptions(
   imageSizesByObjectId?: Readonly<
     Record<string, { readonly width: number; readonly height: number }>
   >,
+  hiddenClipIds?: ReadonlySet<string>,
 ): BuildRenderFrameOptions {
   const outputGrade =
     project.colorGrade !== undefined &&
@@ -55,7 +55,13 @@ export function renderFrameOptions(
     clipGradesByImageId: clipGradesByImageIdAt(project, timeline, timeUs),
     propertyAnimations: project.propertyAnimations,
     ...(outputGrade !== undefined ? { colorGrade: outputGrade } : {}),
-    ...(project.transitions !== undefined ? { transitions: project.transitions } : {}),
+    ...(project.transitions !== undefined
+      ? {
+          transitions: project.transitions.filter((transition) =>
+            hasVisiblePartners(transition, hiddenClipIds),
+          ),
+        }
+      : {}),
     clipTimes: transitionClipTimes(timeline),
     ...(imageSizesByObjectId !== undefined ? { imageSizesByObjectId } : {}),
     zIndexByObjectId: trackLayerOrder(project, timeline, timeUs),
@@ -69,10 +75,13 @@ function clipGradesByImageIdAt(
 ): Readonly<Record<string, ColorGradeIR>> {
   if (Object.keys(project.clipColorGrades ?? {}).length === 0) return {};
   const bindings = readClipObjectMap(project);
-  const hidden = hiddenClipIds(timeline);
   const activeClipsByImage = new Map<string, VideoClip | undefined>();
-  for (const clip of flattenRootTimelineVideoClips(timeline, 'visual')) {
-    if (hidden.has(clip.id) || timeUs < clip.startUs || timeUs >= clip.startUs + clip.durationUs)
+  for (const clip of flattenRootTimelineVideoClips(timeline, 'visual', project)) {
+    if (
+      clip.isTrackHidden === true ||
+      timeUs < clip.startUs ||
+      timeUs >= clip.startUs + clip.durationUs
+    )
       continue;
     const imageId = bindings[clip.id];
     const object = imageId === undefined ? undefined : project.visualObjects[imageId];
@@ -176,10 +185,19 @@ export function activeTransitionAt(
   project: JoyProjectV1,
   playheadUs: number,
   clipTimes: ClipTimingLookup,
+  hiddenClipIds?: ReadonlySet<string>,
 ): TransitionV1 | undefined {
   if (project.transitions === undefined) return undefined;
-  return project.transitions.find((transition) =>
-    isTransitionActive(transition, playheadUs, clipTimes),
+  return project.transitions.find(
+    (transition) =>
+      hasVisiblePartners(transition, hiddenClipIds) &&
+      isTransitionActive(transition, playheadUs, clipTimes),
+  );
+}
+
+function hasVisiblePartners(transition: TransitionV1, hidden?: ReadonlySet<string>): boolean {
+  return (
+    hidden?.has(transition.leftClipId) !== true && hidden?.has(transition.rightClipId) !== true
   );
 }
 

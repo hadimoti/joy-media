@@ -231,4 +231,111 @@ describe('saved timeline CLI queries', () => {
       store.close();
     }
   });
+
+  it('falls back to Classic solo only when a matching creative row omits solo', async () => {
+    const database = sandbox.path('solo authority.sqlite3');
+    const db = ['--sqlite-path', database];
+    const created = await sandbox.run([
+      'project',
+      'create',
+      'Solo fallback',
+      '--native',
+      '--json',
+      ...db,
+    ]);
+    expect(created.code, created.all).toBe(0);
+    const { projectId } = created.json<{ projectId: string }>();
+    const head = readSavedProjectHead(database, projectId)!;
+    const timeline = head.bundle.timeline;
+    const visual = head.bundle.visual;
+    const creativeRoot = visual.compositions[visual.rootCompositionId]!;
+    const classicRoot = timeline.compositions[visual.rootCompositionId]!;
+    const targetId = classicRoot.tracks[0]!.id;
+    const matchingCreative = {
+      ...creativeRoot.tracks[0]!,
+      id: targetId,
+      kind: 'video' as const,
+      family: 'visual' as const,
+    };
+    const store = new SqliteProjectHeadStore(database);
+    try {
+      const seed = (creativeSolo: boolean | undefined) =>
+        store.commit({
+          projectId,
+          requestKey: `seed-solo-${String(creativeSolo)}`,
+          expectedRevision: readSavedProjectHead(database, projectId)!.revision,
+          policyDigest: 'synthetic-test',
+          operationDigest: `solo-fallback-${String(creativeSolo)}`,
+          bundle: {
+            ...head.bundle,
+            timeline: {
+              ...timeline,
+              compositions: {
+                ...timeline.compositions,
+                [visual.rootCompositionId]: {
+                  ...classicRoot,
+                  tracks: classicRoot.tracks.map((track) =>
+                    track.id === targetId ? { ...track, solo: true } : track,
+                  ),
+                },
+              },
+            },
+            visual: {
+              ...visual,
+              ...(visual.timelineTrackDeck === undefined
+                ? {}
+                : {
+                    timelineTrackDeck: {
+                      ...visual.timelineTrackDeck,
+                      rows: visual.timelineTrackDeck.rows.filter((row) => row.trackId !== targetId),
+                    },
+                  }),
+              compositions: {
+                ...visual.compositions,
+                [visual.rootCompositionId]: {
+                  ...creativeRoot,
+                  tracks: [
+                    ...creativeRoot.tracks.filter((track) => track.id !== targetId),
+                    (() => {
+                      const updated = { ...matchingCreative };
+                      delete updated.solo;
+                      if (creativeSolo !== undefined) updated.solo = creativeSolo;
+                      return updated;
+                    })(),
+                  ],
+                },
+              },
+            },
+          },
+        });
+      seed(undefined);
+      const fallback = await sandbox.run([
+        'track',
+        'list',
+        '--project',
+        projectId,
+        '--json',
+        ...db,
+      ]);
+      expect(fallback.code, fallback.all).toBe(0);
+      expect(fallback.json<{ items: Array<{ id: string; solo: boolean }> }>().items).toContainEqual(
+        expect.objectContaining({ id: targetId, solo: true }),
+      );
+      seed(false);
+      const explicitFalse = await sandbox.run([
+        'track',
+        'list',
+        '--project',
+        projectId,
+        '--json',
+        ...db,
+      ]);
+      expect(explicitFalse.code, explicitFalse.all).toBe(0);
+      expect(
+        explicitFalse.json<{ items: Array<{ id: string; solo: boolean }> }>().items,
+      ).toContainEqual(expect.objectContaining({ id: targetId, solo: false }));
+    } finally {
+      store.close();
+    }
+  });
 });

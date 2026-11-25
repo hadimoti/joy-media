@@ -26,7 +26,11 @@ export function withCaptionBurnIn(project: JoyProjectV1, enabled: boolean): JoyP
   };
 }
 
-export function captionBurnInNodes(project: JoyProjectV1, timeUs: number): readonly TextNode[] {
+export function captionBurnInNodes(
+  project: JoyProjectV1,
+  timeUs: number,
+  hiddenClipIds?: ReadonlySet<string>,
+): readonly TextNode[] {
   if (!readCaptionBurnIn(project)) return [];
   const composition = project.compositions[project.rootCompositionId];
   if (composition === undefined) return [];
@@ -36,15 +40,21 @@ export function captionBurnInNodes(project: JoyProjectV1, timeUs: number): reado
     timeUs,
     project.propertyAnimations,
   );
-  return layoutTemplatedCaptionNodes(cues, {
+  const visible =
+    hiddenClipIds === undefined ? cues : cues.filter((cue) => !hiddenClipIds.has(cue.clipId));
+  return layoutTemplatedCaptionNodes(visible, {
     viewportWidth: composition.width,
     viewportHeight: composition.height,
   }) as readonly TextNode[];
 }
 
 /** Append burn-in caption nodes onto a frame (zIndex above content). */
-export function withCaptionBurnInNodes(frame: RenderFrameIR, project: JoyProjectV1): RenderFrameIR {
-  const captions = captionBurnInNodes(project, frame.timeUs);
+export function withCaptionBurnInNodes(
+  frame: RenderFrameIR,
+  project: JoyProjectV1,
+  hiddenClipIds?: ReadonlySet<string>,
+): RenderFrameIR {
+  const captions = captionBurnInNodes(project, frame.timeUs, hiddenClipIds);
   if (captions.length === 0) return frame;
   const nodes: RenderNode[] = [
     ...frame.nodes,

@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import {
+  audioConfigForOccurrence,
+  clipAudioAudibleBySolo,
+  hasEligibleAudioClipSolo,
+  hasEligibleClipSolo,
+} from './audio-solo-eligibility.js';
+
+describe('audio clip Solo eligibility', () => {
+  it('ignores a soloed clip when every occurrence is track-muted', () => {
+    expect(
+      hasEligibleClipSolo([{ id: 'voice', isTrackMuted: true }], {
+        voice: { solo: true },
+      }),
+    ).toBe(false);
+  });
+
+  it('keeps a reused clip Solo eligible when one occurrence remains audible', () => {
+    expect(
+      hasEligibleClipSolo([{ id: 'voice', isTrackMuted: true }, { id: 'voice' }], {
+        voice: { solo: true },
+      }),
+    ).toBe(true);
+  });
+
+  it('retains track mute while removing only its occurrence from Solo selection', () => {
+    expect(
+      audioConfigForOccurrence(
+        { id: 'voice', isTrackMuted: true },
+        { gain: 0.5, pan: -0.2, mute: false, solo: true },
+      ),
+    ).toEqual({ gain: 0.5, pan: -0.2, mute: true, solo: false });
+  });
+
+  it('preserves clip-only Solo and clip mute on an audible occurrence', () => {
+    const config = { gain: 0.5, pan: 0.2, mute: true, solo: true };
+    expect(audioConfigForOccurrence({ id: 'voice' }, config)).toBe(config);
+    expect(hasEligibleClipSolo([{ id: 'voice' }], { voice: config })).toBe(true);
+  });
+
+  it('does not let an unsupported clip enter Solo selection', () => {
+    expect(
+      hasEligibleClipSolo([{ id: 'voice', playbackRate: 0 }], {
+        voice: { solo: true },
+      }),
+    ).toBe(false);
+  });
+
+  it('lets embedded video audio enter the same clip-Solo group as detached audio', () => {
+    expect(
+      hasEligibleAudioClipSolo(
+        [{ id: 'embedded-video', assetId: 'camera.mp4' }],
+        { 'camera.mp4': { kind: 'video' } },
+        { 'embedded-video': { solo: true } },
+      ),
+    ).toBe(true);
+  });
+
+  it('requires an audio source or replacement before an unconfigured clip joins the Solo group', () => {
+    expect(
+      hasEligibleAudioClipSolo(
+        [{ id: 'still', assetId: 'poster.png' }],
+        { 'poster.png': { kind: 'image' } },
+        {},
+      ),
+    ).toBe(false);
+    expect(clipAudioAudibleBySolo(true, undefined)).toBe(false);
+  });
+
+  it('includes an image clip when it has a configured audio replacement', () => {
+    expect(
+      hasEligibleAudioClipSolo(
+        [{ id: 'still', assetId: 'poster.png' }],
+        { 'poster.png': { kind: 'image' } },
+        { still: { solo: true, sourceAssetId: 'voice.wav' } },
+      ),
+    ).toBe(true);
+  });
+
+  it('preserves offline Solo on a source that interactive preview does not support', () => {
+    const config = { gain: 1, pan: 0, mute: false, solo: true };
+    expect(audioConfigForOccurrence({ id: 'frozen', playbackRate: 0 }, config)).toBe(config);
+  });
+});

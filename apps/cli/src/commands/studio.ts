@@ -1062,6 +1062,7 @@ function showSavedQuery(
         item.enabled === true ? 'enabled' : 'disabled',
         item.locked === true ? 'locked' : 'unlocked',
         item.muted === true ? 'muted' : 'unmuted',
+        ...(item.solo === true ? ['solo'] : []),
       ].join(' · ');
       say(
         `${String(item.order)}. ${String(item.name)} (${String(item.id)}; ${String(item.family)}; ${status})`,

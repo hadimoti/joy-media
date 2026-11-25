@@ -489,7 +489,8 @@ export function updateUniversalTimelineForTransaction(
         break;
       }
       case 'timeline.setTrackFamily':
-      case 'timeline.setTrackLocked': {
+      case 'timeline.setTrackLocked':
+      case 'timeline.setTrackSolo': {
         const composition = project.compositions[command.payload.compositionId];
         if (composition === undefined) break;
         project = {
@@ -506,7 +507,9 @@ export function updateUniversalTimelineForTransaction(
                   else next.family = command.payload.family;
                   return next;
                 }
-                return { ...track, locked: command.payload.locked };
+                if (command.type === 'timeline.setTrackLocked')
+                  return { ...track, locked: command.payload.locked };
+                return { ...track, solo: command.payload.solo };
               }),
             },
           },
@@ -526,7 +529,7 @@ export function updateUniversalTimelineForTransaction(
   }
   if (!changed) return project;
   items = reindexUniversalItems(items);
-  const deckProject = syncTrackDeckMetadata(project, transaction);
+  const deckProject = syncTrackDeckMetadata(project, transaction, timeline);
   return {
     ...deckProject,
     universalTimeline: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
@@ -640,6 +643,7 @@ function adaptSpikeTrack(track: {
 function syncTrackDeckMetadata(
   project: JoyProjectV1,
   transaction: CommandTransaction,
+  timeline?: SpikeProject,
 ): JoyProjectV1 {
   const rows = [...(project.timelineTrackDeck?.rows ?? [])];
   const rowIndex = (compositionId: string, trackId: string) =>
@@ -653,17 +657,25 @@ function syncTrackDeckMetadata(
     const creative = project.compositions[compositionId]?.tracks.find(
       (track) => track.id === trackId,
     );
+    const classic = timeline?.compositions[compositionId]?.tracks.find(
+      (track) => track.id === trackId,
+    );
     const base =
       index >= 0
         ? rows[index]!
         : {
             compositionId,
             trackId,
-            family: creative?.family === 'audio' ? ('audio' as const) : ('visual' as const),
-            name: creative?.name ?? trackId,
-            order: creative?.order ?? 0,
-            enabled: creative?.enabled ?? true,
-            locked: creative?.locked ?? false,
+            family:
+              creative?.family ??
+              (creative?.kind === 'audio' ? 'audio' : undefined) ??
+              classic?.family ??
+              'visual',
+            name: creative?.name ?? classic?.name ?? trackId,
+            order: creative?.order ?? classic?.order ?? 0,
+            enabled: classic?.enabled ?? creative?.enabled ?? true,
+            locked: creative?.locked ?? classic?.locked ?? false,
+            ...(classic?.labelColor === undefined ? {} : { labelColor: classic.labelColor }),
           };
     const next = { ...base, ...patch };
     if (index >= 0) rows[index] = next;
@@ -688,6 +700,10 @@ function syncTrackDeckMetadata(
     } else if (command.type === 'timeline.setTrackLocked')
       upsert(command.payload.compositionId, command.payload.trackId, {
         locked: command.payload.locked,
+      });
+    else if (command.type === 'timeline.setTrackSolo')
+      upsert(command.payload.compositionId, command.payload.trackId, {
+        solo: command.payload.solo,
       });
     else if (command.type === 'timeline.setTrackFamily' && command.payload.family !== undefined)
       upsert(command.payload.compositionId, command.payload.trackId, {

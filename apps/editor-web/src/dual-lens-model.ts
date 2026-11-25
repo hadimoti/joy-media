@@ -11,6 +11,7 @@ import {
 } from './timeline-track-kind.js';
 import { formatTime } from './format-time.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
+import { effectiveTrackSolo } from './timeline-track-solo.js';
 import {
   readTimelineElementKindMap,
   timelineElementKindForClip,
@@ -77,6 +78,8 @@ export interface DualLensLane {
   readonly sourceTrackId?: string;
   /** Seed for mute when track flags have not been toggled yet. */
   readonly trackEnabled?: boolean;
+  /** Effective Deck/Creative/Classic solo value for this source track. */
+  readonly trackSolo?: boolean;
 }
 
 export interface DualLensProjection {
@@ -347,6 +350,15 @@ function buildLanes(
       header: { kind, code, name },
       sourceTrackId: track.id,
       trackEnabled: track.enabled ?? true,
+      trackSolo: effectiveTrackSolo({
+        deck: creative.timelineTrackDeck?.rows.find(
+          (row) => row.compositionId === timeline.rootCompositionId && row.trackId === track.id,
+        ),
+        creative: creative.compositions?.[timeline.rootCompositionId]?.tracks.find(
+          (row) => row.id === track.id,
+        ),
+        classic: track,
+      }),
       items: track.clips.map((clip, clipIndex) => ({
         id: clip.id,
         label: clipDisplayName(creative, clip, `Clip ${clipIndex + 1}`),

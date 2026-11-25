@@ -53,6 +53,30 @@ describe('applyTransaction', () => {
 });
 
 describe('ProjectHistory', () => {
+  it('undoes and redoes a track Solo command without losing explicit false', () => {
+    const initial = emptySpikeProject();
+    const comp = initial.compositions.root!;
+    const explicitFalse = {
+      ...initial,
+      compositions: {
+        ...initial.compositions,
+        root: {
+          ...comp,
+          tracks: comp.tracks.map((track) =>
+            track.id === TARGET.trackId ? { ...track, solo: false } : track,
+          ),
+        },
+      },
+    };
+    const history = new ProjectHistory(explicitFalse);
+    history.apply({
+      label: 'Solo track',
+      commands: [{ type: 'timeline.setTrackSolo', payload: { ...TARGET, solo: true } }],
+    });
+    expect(history.undo()).toEqual(explicitFalse);
+    expect(history.redo()?.compositions.root?.tracks[0]?.solo).toBe(true);
+  });
+
   it('undo/redo walk the transaction stack; labels explain what will be undone', () => {
     const history = new ProjectHistory(emptySpikeProject());
     const initial = history.present;

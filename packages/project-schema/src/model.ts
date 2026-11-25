@@ -70,6 +70,8 @@ export interface Track {
   readonly locked?: boolean;
   /** Durable audio mute for every clip on this row. Missing means unmuted. */
   readonly muted?: boolean;
+  /** Durable solo selection; absent means not soloed. */
+  readonly solo?: boolean;
   /** Optional persisted presentation token; omitted means the neutral theme. */
   readonly labelColor?: TimelineTrackLabelColor;
   readonly clips: readonly Clip[];
@@ -268,6 +270,13 @@ export function validateSpikeProject(project: SpikeProject): ProjectDiagnostic[]
           code: 'PROJECT_SCHEMA_BAD_TRACK_MUTE',
           message: 'track muted flag must be boolean',
           path: `compositions.${compId}.tracks.${track.id}.muted`,
+        });
+      }
+      if (track.solo !== undefined && typeof track.solo !== 'boolean') {
+        diagnostics.push({
+          code: 'PROJECT_SCHEMA_BAD_TRACK_SOLO',
+          message: 'track solo flag must be boolean',
+          path: `compositions.${compId}.tracks.${track.id}.solo`,
         });
       }
       if (track.labelColor !== undefined && !isTimelineTrackLabelColor(track.labelColor)) {
