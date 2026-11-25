@@ -634,7 +634,11 @@ import {
   silentExportAudioChannels,
 } from './export-audio.js';
 import { PlaybackOperationGate, playMediaWhenCurrent } from './playback-operation.js';
-import { seekPreviewMedia as seekDetachedVideo } from './preview-media-seek.js';
+import { resolveOptionalPlaybackSource } from './optional-playback-source.js';
+import {
+  seekAndWaitForPreviewMediaFrame,
+  seekPreviewMedia as seekDetachedVideo,
+} from './preview-media-seek.js';
 import { playbackStartAtOrAfter, playbackTargetAfterClip } from './timeline-playback.js';
 import { timelineEffectiveDurationUs } from './timeline-layout.js';
 import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-ramp.js';
@@ -3126,6 +3130,11 @@ function EditorWorkspace({
   const playbackTickRef = useRef<(() => void) | undefined>(undefined);
   const playbackFrameRef = useRef<number | undefined>(undefined);
   const playbackOperationRef = useRef(new PlaybackOperationGate());
+  const pausedPreviewFrameWaitRef = useRef<AbortController | null>(null);
+  const abortPausedPreviewFrameWait = useCallback(() => {
+    pausedPreviewFrameWaitRef.current?.abort();
+    pausedPreviewFrameWaitRef.current = null;
+  }, []);
 
   const rememberClipFrame = useCallback((clipId: string, bitmap: ImageDataLike) => {
     const cache = clipFrameCacheRef.current;
@@ -3261,6 +3270,7 @@ function EditorWorkspace({
       const clock = clockRef.current;
       const decoder = decoderRef.current;
       const operation = playbackOperationRef.current;
+      abortPausedPreviewFrameWait();
       const composition =
         session.timelineProject.compositions[session.timelineProject.rootCompositionId];
       const transition = activeTransitionAt(
@@ -3310,32 +3320,35 @@ function EditorWorkspace({
         clipAudioConfig.sourceAssetId !== clip.assetId
           ? clipAudioConfig.sourceAssetId
           : undefined;
-      const replacementSource =
-        replacementAssetId === undefined
-          ? undefined
-          : await mediaResolver.resolve(replacementAssetId);
+      const replacementSource = await resolveOptionalPlaybackSource(
+        play,
+        replacementAssetId,
+        (assetId) => mediaResolver.resolve(assetId),
+      );
       if (!operation.isCurrent(epoch)) return false;
       playbackDiagnostics.current.start(clip.id, 'full');
       const sourceUrl = new URL(source.url, window.location.href).href;
       if (video.src !== sourceUrl) {
         setHtmlMediaSource(video, sourceUrl);
-        await new Promise<void>((resolve, reject) => {
-          const cleanup = () => {
-            video.removeEventListener('loadeddata', onLoaded);
-            video.removeEventListener('error', onError);
-          };
-          const onLoaded = () => {
-            cleanup();
-            resolve();
-          };
-          const onError = () => {
-            cleanup();
-            reject(new Error(`Unable to load ${clip.assetId} for live playback`));
-          };
-          video.addEventListener('loadeddata', onLoaded, { once: true });
-          video.addEventListener('error', onError, { once: true });
-        });
-        if (!operation.isCurrent(epoch)) return false;
+        if (play) {
+          await new Promise<void>((resolve, reject) => {
+            const cleanup = () => {
+              video.removeEventListener('loadeddata', onLoaded);
+              video.removeEventListener('error', onError);
+            };
+            const onLoaded = () => {
+              cleanup();
+              resolve();
+            };
+            const onError = () => {
+              cleanup();
+              reject(new Error(`Unable to load ${clip.assetId} for live playback`));
+            };
+            video.addEventListener('loadeddata', onLoaded, { once: true });
+            video.addEventListener('error', onError, { once: true });
+          });
+          if (!operation.isCurrent(epoch)) return false;
+        }
       }
       if (replacementSource === undefined) {
         replacementAudio.pause();
@@ -3345,7 +3358,7 @@ function EditorWorkspace({
         }
       } else {
         const replacementUrl = new URL(replacementSource.url, window.location.href).href;
-        if (replacementAudio.src !== replacementUrl) {
+        if (replacementAudio.src !== replacementUrl && play) {
           replacementAudio.src = replacementUrl;
           await new Promise<void>((resolve, reject) => {
             const cleanup = () => {
@@ -3368,10 +3381,10 @@ function EditorWorkspace({
       }
       const rate = normalizePlaybackRate(clip.playbackRate);
       const sourceTimeUs = sourceTimeForTransitionSample(clip, playheadUs, transition);
-      video.currentTime = sourceTimeUs / 1_000_000;
+      if (play) video.currentTime = sourceTimeUs / 1_000_000;
       video.playbackRate = rate === 0 ? 1 : rate;
       if (replacementSource !== undefined) {
-        replacementAudio.currentTime = sourceTimeUs / 1_000_000;
+        if (play) replacementAudio.currentTime = sourceTimeUs / 1_000_000;
         replacementAudio.playbackRate = rate === 0 ? 1 : rate;
       }
       scheduler.current.seek(sourceTimeUs);
@@ -3426,11 +3439,33 @@ function EditorWorkspace({
         reverseWallStartRef.current = undefined;
         video.pause();
         replacementAudio.pause();
-        await seekDetachedVideo(video, sourceTimeUs);
+        const frameWaitController = new AbortController();
+        pausedPreviewFrameWaitRef.current = frameWaitController;
+        try {
+          await seekAndWaitForPreviewMediaFrame(video, {
+            signal: frameWaitController.signal,
+            sourceUrl,
+            expectedTimeSeconds: sourceTimeUs / 1_000_000,
+          });
+        } catch (reason) {
+          if (
+            frameWaitController.signal.aborted ||
+            !operation.isCurrent(epoch) ||
+            (reason instanceof Error && reason.name === 'AbortError')
+          ) {
+            return false;
+          }
+          throw reason;
+        } finally {
+          if (pausedPreviewFrameWaitRef.current === frameWaitController) {
+            pausedPreviewFrameWaitRef.current = null;
+          }
+        }
         if (
           !operation.isCurrent(epoch) ||
           videoRef.current !== video ||
-          decoderRef.current !== decoder
+          decoderRef.current !== decoder ||
+          video.src !== sourceUrl
         )
           return false;
         if (decoder !== null) {
@@ -3461,7 +3496,14 @@ function EditorWorkspace({
       }
       return true;
     },
-    [audioState.clips, captureTransitionPartnerFrames, mediaResolver, rememberClipFrame, session],
+    [
+      abortPausedPreviewFrameWait,
+      audioState.clips,
+      captureTransitionPartnerFrames,
+      mediaResolver,
+      rememberClipFrame,
+      session,
+    ],
   );
 
   const seek = useCallback(
@@ -3869,6 +3911,7 @@ function EditorWorkspace({
         setState((active) => ({ ...active, playing: false }));
       });
     return () => {
+      abortPausedPreviewFrameWait();
       playbackOperation.begin(false);
       video.pause();
       replacementAudio?.pause();
@@ -3882,8 +3925,9 @@ function EditorWorkspace({
       captureCanvas.height = 0;
       recordPreviewResourceReleased('primary-decoder', decoderResourceToken);
     };
-  }, [handleMediaReady, mediaResolver, session, syncMediaToPlayhead]);
+  }, [abortPausedPreviewFrameWait, handleMediaReady, mediaResolver, session, syncMediaToPlayhead]);
   const togglePlayback = useCallback(() => {
+    abortPausedPreviewFrameWait();
     const current = stateRef.current;
     const operation = playbackOperationRef.current;
     if (operation.intendsToPlay) {
@@ -3930,7 +3974,7 @@ function EditorWorkspace({
         stateRef.current = { ...stateRef.current, playing: false };
         setState((active) => ({ ...active, playing: false }));
       });
-  }, [ensurePreviewAudioGraph, session, syncMediaToPlayhead]);
+  }, [abortPausedPreviewFrameWait, ensurePreviewAudioGraph, session, syncMediaToPlayhead]);
   // Monitor transport (T-M10): one frame step, J K L, in and out, loop, timecode.
   const monitorRootComposition =
     session.timelineProject.compositions[session.timelineProject.rootCompositionId];

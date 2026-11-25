@@ -26,3 +26,104 @@ export function seekPreviewMedia(video: HTMLVideoElement, timeUs: number): Promi
     if (!alreadyAtTarget) video.currentTime = seconds;
   });
 }
+
+export const PREVIEW_MEDIA_FRAME_TIMEOUT_MS = 10_000;
+
+export interface PreviewMediaFrameOptions {
+  readonly signal?: AbortSignal;
+  readonly sourceUrl: string;
+  readonly expectedTimeSeconds: number;
+  readonly timeoutMs?: number;
+}
+
+/** Apply the target when metadata is ready, then wait boundedly for its decoded frame. */
+export function seekAndWaitForPreviewMediaFrame(
+  video: HTMLVideoElement,
+  options: PreviewMediaFrameOptions,
+): Promise<void> {
+  if (options.signal?.aborted || !hasExpectedSource(video, options)) {
+    return Promise.reject(previewAbortError());
+  }
+  if (hasExpectedFrame(video, options)) return Promise.resolve();
+  if (video.error !== null && video.error !== undefined) {
+    return Promise.reject(new Error('Unable to load preview media'));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let targetApplied = false;
+    const cleanup = () => {
+      clearTimeout(timeout);
+      video.removeEventListener('loadedmetadata', onReady);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('seeked', onReady);
+      video.removeEventListener('error', onError);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    const onReady = () => {
+      if (!hasExpectedSource(video, options)) {
+        finish(previewAbortError());
+        return;
+      }
+      if (!targetApplied && video.readyState >= 1) {
+        if (Math.abs(video.currentTime - options.expectedTimeSeconds) < 0.001) {
+          targetApplied = true;
+        } else {
+          try {
+            video.currentTime = options.expectedTimeSeconds;
+            targetApplied = true;
+          } catch (reason) {
+            finish(
+              reason instanceof Error
+                ? reason
+                : new Error(`Unable to seek preview media to ${options.expectedTimeSeconds}s`),
+            );
+            return;
+          }
+        }
+      }
+      if (targetApplied && hasExpectedFrame(video, options)) finish();
+    };
+    const onError = () => finish(new Error('Unable to load preview media'));
+    const onAbort = () => finish(previewAbortError());
+    const timeout = setTimeout(
+      () => finish(new Error('Timed out waiting for preview media to decode a frame')),
+      options.timeoutMs ?? PREVIEW_MEDIA_FRAME_TIMEOUT_MS,
+    );
+    video.addEventListener('loadedmetadata', onReady);
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('seeked', onReady);
+    video.addEventListener('error', onError);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    onReady();
+  });
+}
+
+function hasExpectedFrame(video: HTMLVideoElement, options: PreviewMediaFrameOptions): boolean {
+  return (
+    video.readyState >= 2 &&
+    video.videoWidth > 0 &&
+    video.videoHeight > 0 &&
+    !video.seeking &&
+    Math.abs(video.currentTime - options.expectedTimeSeconds) < 0.001
+  );
+}
+
+function hasExpectedSource(video: HTMLVideoElement, options: PreviewMediaFrameOptions): boolean {
+  return video.src === options.sourceUrl;
+}
+
+function previewAbortError(): Error {
+  const error = new Error('Preview media operation was replaced');
+  error.name = 'AbortError';
+  return error;
+}
