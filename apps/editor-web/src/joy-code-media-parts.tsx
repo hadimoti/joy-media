@@ -430,7 +430,7 @@ export function JoyCodeMediaParts({
         switch (part.kind) {
           case 'text':
             return (
-              <p key={key} className="joy-code-part-text">
+              <p key={key} className="joy-code-part-text" dir="auto">
                 {part.text}
               </p>
             );

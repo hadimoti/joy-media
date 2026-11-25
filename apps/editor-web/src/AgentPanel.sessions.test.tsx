@@ -15,6 +15,7 @@ import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import {
+  addJoyCodeConversationMessage,
   createJoyCodeConversation,
   joyCodeConversationKey,
   saveJoyCodeConversation,
@@ -108,6 +109,31 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('lets each conversation message determine its own text direction', () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const at = '2026-11-24T10:00:00.000Z';
+    let conversation = createJoyCodeConversation('rtl-test', at);
+    conversation = addJoyCodeConversationMessage(conversation, {
+      id: 'persian',
+      role: 'user',
+      body: 'سلام، متن فارسی',
+      createdAt: at,
+    });
+    conversation = addJoyCodeConversationMessage(conversation, {
+      id: 'english',
+      role: 'assistant',
+      body: 'English reply',
+      createdAt: at,
+    });
+    saveJoyCodeConversation(storage, projectId, conversation);
+    mount(storage);
+    const paragraphs = container?.querySelectorAll<HTMLParagraphElement>(
+      'article.joy-code-message p',
+    );
+    expect([...paragraphs!].map((paragraph) => paragraph.dir)).toEqual(['auto', 'auto']);
+  });
+
   it('uses the draft text to determine composer direction', () => {
     mount(memoryStorage());
     typeDraft('سلام، متن فارسی برای ویرایش');

@@ -5699,6 +5699,7 @@ export function AgentPanel({
                         {message.body.length > 0 &&
                           !message.parts.some((part) => part.kind === 'text') && (
                             <p
+                              dir="auto"
                               lang={
                                 message.role === 'assistant' && /[؀-ۿ]/u.test(message.body)
                                   ? 'fa'
@@ -5722,6 +5723,7 @@ export function AgentPanel({
                       </>
                     ) : (
                       <p
+                        dir="auto"
                         lang={
                           message.role === 'assistant' && /[\u0600-\u06ff]/u.test(message.body)
                             ? 'fa'

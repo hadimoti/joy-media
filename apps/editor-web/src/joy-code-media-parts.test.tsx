@@ -80,6 +80,7 @@ describe('Joy Code picture, video and job parts', () => {
       expect(rendered.querySelector('.joy-code-part-text')!.textContent).toBe(
         'Here is your picture',
       );
+      expect(rendered.querySelector('.joy-code-part-text')?.getAttribute('dir')).toBe('auto');
     });
   });
 
