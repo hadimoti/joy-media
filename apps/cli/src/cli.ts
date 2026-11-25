@@ -291,6 +291,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'package inspect <file.joyproject.json>',
         'Read-only validate package documents and embedded media; does not import',
       ],
+      [
+        'package unpack <file.joyproject.json>',
+        'Review, then copy a portable package to a new native project ID with --apply',
+      ],
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],

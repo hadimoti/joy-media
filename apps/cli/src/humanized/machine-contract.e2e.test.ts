@@ -7,8 +7,17 @@ import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
-import { parseProjectPackage } from '@joy-media/project-persistence';
-import { canonicalBindingKey, monitorVisualLayerOrder } from '@joy-media/project-schema';
+import {
+  parseProjectPackage,
+  serializeProjectPackage,
+  type PortableProjectPackageV1,
+} from '@joy-media/project-persistence';
+import {
+  canonicalBindingKey,
+  createEmptyEditorProject,
+  emptyLookInstancesDocument,
+  monitorVisualLayerOrder,
+} from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
@@ -202,6 +211,408 @@ describe('versioned machine interface at the normal process entry point', () => 
         (name) => name.includes('stale.joyproject.json.') && name.endsWith('.tmp'),
       ),
     ).toEqual([]);
+  });
+
+  it('unpacks a validated package only after approval and supports exact replay and repack', async () => {
+    const source = createEmptyEditorProject({
+      projectId: 'portable-source',
+      title: 'Portable source title',
+      now: '2026-11-25T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    const mediaBytes = Buffer.from('synthetic embedded image bytes');
+    const mediaHash = createHash('sha256').update(mediaBytes).digest('hex');
+    const documentAsset = {
+      id: 'portable-source-image',
+      kind: 'image' as const,
+      displayName: 'cover.png',
+    };
+    const asset = {
+      id: 'portable-source-image',
+      kind: 'image' as const,
+      displayName: 'cover.png',
+      bytes: mediaBytes.byteLength,
+      sha256: mediaHash,
+      descriptor: { mimeType: 'image/png' },
+    };
+    const missingAsset = {
+      id: 'portable-source-missing-video',
+      kind: 'video' as const,
+      displayName: 'offline.mp4',
+    };
+    const pkg: PortableProjectPackageV1 = {
+      format: 'joy-media-project',
+      schemaVersion: 1,
+      app: 'JOY Media',
+      exportedAt: '2026-11-25T00:00:00.000Z',
+      source: {
+        id: 'portable-source',
+        title: 'Portable source title',
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      },
+      documents: {
+        visual: {
+          ...source.visual,
+          assets: { [documentAsset.id]: documentAsset, [missingAsset.id]: missingAsset },
+        },
+        timeline: source.timeline,
+        lookInstances: emptyLookInstancesDocument('portable-source'),
+      },
+      media: [
+        { asset, status: 'embedded', dataBase64: mediaBytes.toString('base64') },
+        { asset: missingAsset, status: 'missing', missingReason: 'unavailable' },
+      ],
+    };
+    const packagePath = sandbox.path('portable-source.joyproject.json');
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const sqlitePath = sandbox.path('unpacked-profile', 'joy-media.sqlite3');
+    const targetProjectId = 'portable-copy-1';
+    const baseArgs = [
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      targetProjectId,
+      '--idempotency-key',
+      'unpack-request-1',
+      '--sqlite-path',
+      sqlitePath,
+    ];
+
+    const dryRun = await sandbox.run([...baseArgs, '--format=json']);
+    expect(dryRun.code, dryRun.all).toBe(0);
+    expect(dryRun.json()).toMatchObject({
+      command: 'project package',
+      ok: true,
+      result: {
+        kind: 'project-package-unpack-prepared',
+        projectId: targetProjectId,
+        media: { embedded: 1, missing: 1, verifiedBytes: mediaBytes.byteLength },
+      },
+    });
+    expect(existsSync(sqlitePath)).toBe(false);
+
+    const invalidPath = sandbox.path('invalid.joyproject.json');
+    writeFileSync(invalidPath, '{"format":"invalid"}');
+    const invalid = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      invalidPath,
+      '--project',
+      'invalid-copy',
+      '--idempotency-key',
+      'invalid-request',
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(invalid.code).toBe(1);
+    expect(invalid.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_INVALID' },
+    });
+    expect(existsSync(sqlitePath)).toBe(false);
+
+    const applied = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    expect(applied.code, applied.all).toBe(0);
+    expect(applied.stderr).toBe('');
+    const appliedResult = applied.json<{ result: { resultingRevision: string } }>().result;
+    expect(applied.json()).toMatchObject({
+      command: 'project package',
+      ok: true,
+      result: {
+        kind: 'project-package-unpacked',
+        projectId: targetProjectId,
+        baseRevision: null,
+        media: { embedded: 1, missing: 1, verifiedBytes: mediaBytes.byteLength },
+      },
+    });
+    const importedHead = readSavedProjectHead(sqlitePath, targetProjectId)!;
+    expect(importedHead.bundle.visual.title).toBe('Portable source title');
+    expect(importedHead.bundle.lookInstances.id).toBe(targetProjectId);
+    const importedAsset = Object.values(importedHead.bundle.visual.assets)[0]!;
+    expect(importedAsset).toMatchObject({
+      bytes: mediaBytes.byteLength,
+      sha256: mediaHash,
+      descriptor: { mimeType: 'image/png' },
+    });
+    expect(Object.values(importedHead.bundle.visual.assets)).toHaveLength(2);
+    const importedDatabase = new DatabaseSync(sqlitePath, { readOnly: true });
+    try {
+      expect(
+        importedDatabase
+          .prepare('SELECT kind, sha256, bytes, stored_path, internal FROM local_assets')
+          .get(),
+      ).toMatchObject({
+        kind: 'image',
+        sha256: mediaHash,
+        bytes: mediaBytes.byteLength,
+        stored_path: sandbox.path('unpacked-profile', 'media', 'originals', `${mediaHash}.bin`),
+        internal: 1,
+      });
+      expect(
+        importedDatabase
+          .prepare('SELECT COUNT(*) AS count FROM local_assets WHERE internal = 0')
+          .get(),
+      ).toMatchObject({ count: 0 });
+    } finally {
+      importedDatabase.close();
+    }
+
+    const replay = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    expect(replay.code, replay.all).toBe(0);
+    expect(replay.json()).toMatchObject({
+      result: {
+        kind: 'project-package-unpacked',
+        resultingRevision: appliedResult.resultingRevision,
+      },
+    });
+
+    const changedPackage = { ...pkg, exportedAt: '2026-11-25T00:00:01.000Z' };
+    writeFileSync(packagePath, serializeProjectPackage(changedPackage));
+    const changedDigest = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    expect(changedDigest.code).toBe(1);
+    expect(changedDigest.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_HEAD_REQUEST_CONFLICT' },
+    });
+    expect(readSavedProjectHead(sqlitePath, targetProjectId)?.revision).toBe(
+      appliedResult.resultingRevision,
+    );
+    const occupied = await sandbox.run([
+      ...baseArgs.slice(0, 6),
+      '--idempotency-key',
+      'different-request-for-existing-id',
+      ...baseArgs.slice(8),
+      '--apply',
+      '--format=json',
+    ]);
+    expect(occupied.code).toBe(1);
+    expect(occupied.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT' },
+    });
+    expect(readSavedProjectHead(sqlitePath, targetProjectId)?.revision).toBe(
+      appliedResult.resultingRevision,
+    );
+
+    const repackedPath = sandbox.path('repacked.joyproject.json');
+    const repacked = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      targetProjectId,
+      '--output',
+      repackedPath,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(repacked.code, repacked.all).toBe(0);
+    const repackedPackage = parseProjectPackage(JSON.parse(readFileSync(repackedPath, 'utf8')));
+    expect(repackedPackage.documents).toEqual(importedHead.bundle);
+    expect(repackedPackage.media).toHaveLength(2);
+    expect(repackedPackage.media.filter((entry) => entry.status === 'missing')).toHaveLength(1);
+    const repackedEmbedded = repackedPackage.media.find((entry) => entry.status === 'embedded')!;
+    expect(Buffer.from(repackedEmbedded.dataBase64!, 'base64')).toEqual(mediaBytes);
+    expect(readdirSync(sandbox.path('unpacked-profile', 'media', 'originals'))).toEqual([
+      `${mediaHash}.bin`,
+    ]);
+
+    const rollbackDatabasePath = sandbox.path('rollback-profile', 'joy-media.sqlite3');
+    mkdirSync(dirname(rollbackDatabasePath), { recursive: true });
+    const rollbackTargetId = 'asset-conflict-copy';
+    const conflictingAssetId = `asset-${createHash('sha256')
+      .update(JSON.stringify([rollbackTargetId, asset.id]), 'utf8')
+      .digest('hex')}`;
+    const rollbackDatabase = new DatabaseSync(rollbackDatabasePath);
+    rollbackDatabase.exec(`CREATE TABLE local_assets (
+      asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL,
+      sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, created_at TEXT NOT NULL,
+      descriptor_json TEXT, internal INTEGER NOT NULL DEFAULT 0
+    )`);
+    rollbackDatabase
+      .prepare(
+        'INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, internal) VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
+      )
+      .run(
+        conflictingAssetId,
+        'image',
+        'existing private asset',
+        mediaHash,
+        mediaBytes.byteLength,
+        null,
+        '2026-11-25T00:00:00.000Z',
+      );
+    rollbackDatabase.close();
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const failedCommit = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      rollbackTargetId,
+      '--idempotency-key',
+      'rollback-import',
+      '--sqlite-path',
+      rollbackDatabasePath,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(failedCommit.code).toBe(1);
+    expect(failedCommit.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_IMPORT_ASSET_CONFLICT' },
+    });
+    expect(readSavedProjectHead(rollbackDatabasePath, rollbackTargetId)).toBeUndefined();
+    const rolledBackDatabase = new DatabaseSync(rollbackDatabasePath, { readOnly: true });
+    try {
+      expect(
+        rolledBackDatabase.prepare('SELECT COUNT(*) AS count FROM project_head_receipts').get(),
+      ).toMatchObject({ count: 0 });
+      expect(
+        rolledBackDatabase.prepare('SELECT COUNT(*) AS count FROM local_assets').get(),
+      ).toMatchObject({ count: 1 });
+    } finally {
+      rolledBackDatabase.close();
+    }
+    expect(
+      readFileSync(sandbox.path('rollback-profile', 'media', 'originals', `${mediaHash}.bin`)),
+    ).toEqual(mediaBytes);
+  });
+
+  it('returns a prepared human summary without approval and a success summary after commit', async () => {
+    const source = createEmptyEditorProject({
+      projectId: 'human-source',
+      title: 'Human package fixture',
+      now: '2026-11-25T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    const pkg: PortableProjectPackageV1 = {
+      format: 'joy-media-project',
+      schemaVersion: 1,
+      app: 'JOY Media',
+      exportedAt: '2026-11-25T00:00:00.000Z',
+      source: {
+        id: 'human-source',
+        title: 'Human package fixture',
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      },
+      documents: {
+        visual: source.visual,
+        timeline: source.timeline,
+        lookInstances: emptyLookInstancesDocument('human-source'),
+      },
+      media: [],
+    };
+    const packagePath = sandbox.path('human-source.joyproject.json');
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const sqlitePath = sandbox.path('human-profile', 'joy-media.sqlite3');
+    const baseArgs = [
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      'human-copy',
+      '--idempotency-key',
+      'human-copy-request',
+      '--sqlite-path',
+      sqlitePath,
+    ];
+
+    const prepared = await sandbox.run(baseArgs);
+    expect(prepared.code, prepared.all).toBe(0);
+    expect(prepared.all).toContain('Review the package import');
+    expect(existsSync(sqlitePath)).toBe(false);
+
+    const applied = await sandbox.run(baseArgs.concat('--apply'));
+    expect(applied.code, applied.all).toBe(0);
+    expect(applied.stderr).toBe('');
+    expect(applied.all).toContain('Imported editable package into a new saved project');
+    expect(readSavedProjectHead(sqlitePath, 'human-copy')).toBeDefined();
+  });
+
+  it('round-trips a saved native project through package pack, fresh-profile unpack, and repack', async () => {
+    const sourceSqlitePath = sandbox.path('roundtrip-source', 'joy-media.sqlite3');
+    mkdirSync(dirname(sourceSqlitePath), { recursive: true });
+    const sourceHead = await makeProject(sourceSqlitePath);
+    const sourceSaved = readSavedProjectHead(sourceSqlitePath, sourceHead.projectId)!;
+    const packagePath = sandbox.path('roundtrip.joyproject.json');
+    const packed = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      sourceHead.projectId,
+      '--output',
+      packagePath,
+      '--sqlite-path',
+      sourceSqlitePath,
+      '--format=json',
+    ]);
+    expect(packed.code, packed.all).toBe(0);
+
+    const freshSqlitePath = sandbox.path('roundtrip-fresh-profile', 'joy-media.sqlite3');
+    const targetProjectId = 'roundtrip-copy';
+    const unpacked = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      targetProjectId,
+      '--idempotency-key',
+      'roundtrip-import',
+      '--sqlite-path',
+      freshSqlitePath,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(unpacked.code, unpacked.all).toBe(0);
+    expect(readSavedProjectHead(freshSqlitePath, targetProjectId)).toBeDefined();
+
+    const repackedPath = sandbox.path('roundtrip-repacked.joyproject.json');
+    const repacked = await sandbox.run([
+      'project',
+      'package',
+      'pack',
+      targetProjectId,
+      '--output',
+      repackedPath,
+      '--sqlite-path',
+      freshSqlitePath,
+      '--format=json',
+    ]);
+    expect(repacked.code, repacked.all).toBe(0);
+    const roundTrip = parseProjectPackage(JSON.parse(readFileSync(repackedPath, 'utf8')));
+    const sourceComposition = Object.values(sourceSaved.bundle.timeline.compositions)[0]!;
+    const roundTripComposition = Object.values(roundTrip.documents.timeline.compositions)[0]!;
+    expect(roundTripComposition).toMatchObject({
+      name: sourceComposition.name,
+      width: sourceComposition.width,
+      height: sourceComposition.height,
+      frameRate: sourceComposition.frameRate,
+      durationUs: sourceComposition.durationUs,
+      tracks: sourceComposition.tracks,
+    });
+    expect(roundTrip.documents.visual.title).toBe(sourceSaved.bundle.visual.title);
+    expect(roundTrip.documents.visual.id).toBe(targetProjectId);
+    expect(roundTrip.documents.lookInstances?.id).toBe(targetProjectId);
+    expect(roundTrip.media).toEqual([]);
   });
 
   it('inspects a real 4 MiB WAV emitted by native package packing through the normal process', async () => {

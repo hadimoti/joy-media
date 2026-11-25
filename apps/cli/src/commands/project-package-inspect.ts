@@ -9,7 +9,7 @@ import {
   type PortableProjectPackageV1,
 } from '@joy-media/project-persistence';
 import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
-import { emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { emptyLookInstancesDocument, type AssetRecordV1 } from '@joy-media/project-schema';
 
 export const MAX_PROJECT_PACKAGE_FILE_BYTES = 224 * 1024 * 1024;
 export const MAX_PROJECT_PACKAGE_MEDIA_BYTES = 128 * 1024 * 1024;
@@ -33,6 +33,18 @@ export interface ProjectPackageInspection {
   };
 }
 
+export interface VerifiedProjectPackageMedia {
+  readonly asset: AssetRecordV1;
+  readonly bytes: Buffer;
+}
+
+export interface VerifiedProjectPackageFile {
+  readonly pkg: PortableProjectPackageV1;
+  readonly contentDigest: string;
+  readonly media: readonly VerifiedProjectPackageMedia[];
+  readonly inspection: ProjectPackageInspection;
+}
+
 export class ProjectPackageInspectionError extends Error {
   constructor(
     readonly code:
@@ -50,6 +62,11 @@ export class ProjectPackageInspectionError extends Error {
 
 /** Validate package structure, Desktop document schemas, and embedded media without writing. */
 export function inspectProjectPackageFile(inputPath: string): ProjectPackageInspection {
+  return readVerifiedProjectPackageFile(inputPath).inspection;
+}
+
+/** Read, validate and verify an editable package for a later explicit import. */
+export function readVerifiedProjectPackageFile(inputPath: string): VerifiedProjectPackageFile {
   const bytes = readBoundedPackageFile(inputPath);
   let pkg: PortableProjectPackageV1;
   try {
@@ -63,11 +80,11 @@ export function inspectProjectPackageFile(inputPath: string): ProjectPackageInsp
   }
 
   validatePackageDocuments(pkg);
-  const media = verifyPackageMedia(pkg);
+  const verified = verifyPackageMedia(pkg);
   const visual = pkg.documents.visual;
   const compositions = isRecord(visual.compositions) ? visual.compositions : {};
   const assets = isRecord(visual.assets) ? visual.assets : {};
-  return {
+  const inspection: ProjectPackageInspection = {
     kind: 'project-package-inspected',
     readOnly: true,
     app: pkg.app,
@@ -79,7 +96,13 @@ export function inspectProjectPackageFile(inputPath: string): ProjectPackageInsp
       graph: pkg.documents.graph !== undefined,
       artifacts: pkg.documents.artifacts !== undefined,
     },
-    media,
+    media: verified.summary,
+  };
+  return {
+    pkg,
+    contentDigest: createHash('sha256').update(bytes).digest('hex'),
+    media: verified.embedded,
+    inspection,
   };
 }
 
@@ -192,7 +215,10 @@ function isValidTimestamp(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && Number.isFinite(Date.parse(value));
 }
 
-function verifyPackageMedia(pkg: PortableProjectPackageV1): ProjectPackageInspection['media'] {
+function verifyPackageMedia(pkg: PortableProjectPackageV1): {
+  readonly summary: ProjectPackageInspection['media'];
+  readonly embedded: readonly VerifiedProjectPackageMedia[];
+} {
   const visualAssets = pkg.documents.visual.assets;
   if (!isRecord(visualAssets) || pkg.media.length !== Object.keys(visualAssets).length)
     throw invalidPackage();
@@ -210,6 +236,7 @@ function verifyPackageMedia(pkg: PortableProjectPackageV1): ProjectPackageInspec
   let embedded = 0;
   let missing = 0;
   let verifiedBytes = 0;
+  const verifiedMedia: VerifiedProjectPackageMedia[] = [];
   for (const [id, rawAsset] of Object.entries(visualAssets)) {
     if (!isRecord(rawAsset)) throw invalidPackage();
     const entry = byId.get(id);
@@ -271,8 +298,19 @@ function verifyPackageMedia(pkg: PortableProjectPackageV1): ProjectPackageInspec
     }
     verifiedBytes += bytes.byteLength;
     embedded += 1;
+    verifiedMedia.push({
+      asset: {
+        ...entry.asset,
+        bytes: bytes.byteLength,
+        sha256: actualHash,
+      },
+      bytes,
+    });
   }
-  return { embedded, missing, verifiedBytes };
+  return {
+    summary: { embedded, missing, verifiedBytes },
+    embedded: verifiedMedia,
+  };
 }
 
 function sameProjectAsset(

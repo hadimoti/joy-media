@@ -59,6 +59,7 @@ import {
   inspectProjectPackageFile,
   ProjectPackageInspectionError,
 } from './project-package-inspect.js';
+import { ProjectPackageUnpackError, unpackProjectPackageFile } from './project-package-unpack.js';
 
 export interface ProjectCommandFlags {
   width?: number | undefined;
@@ -173,6 +174,7 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
       throw error;
     }
   }
+  if (args[1] === 'unpack') return runPackageUnpack(args, flags, json);
   if (args[1] !== 'pack' || args.length !== 3 || flags.output === undefined) {
     throw usageFailure(usage);
   }
@@ -204,6 +206,54 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
     if (error instanceof ProjectPackagePackError) {
       throw new CommandFailure(error.code, error.message);
     }
+    throw error;
+  }
+}
+
+function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): number {
+  const usage =
+    'Usage: joy-media project package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key> [--apply] [--sqlite-path <path>] [--format=json].';
+  if (
+    args.length !== 3 ||
+    args[2] === undefined ||
+    flags.project === undefined ||
+    flags.idempotencyKey === undefined ||
+    flags.output !== undefined ||
+    flags.expectedRevision !== undefined ||
+    flags.expectedGeneration !== undefined
+  )
+    throw usageFailure(usage);
+  try {
+    flags.machine?.signal.throwIfAborted();
+    const result = unpackProjectPackageFile({
+      packagePath: args[2],
+      projectId: flags.project,
+      requestKey: flags.idempotencyKey,
+      apply: Boolean(flags.apply),
+      databasePath: flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
+    });
+    if (json) emitJson(result);
+    else if (result.kind === 'project-package-unpack-prepared') {
+      logStep(
+        'Package import',
+        `Ready to create new project ${result.projectId} (${result.media.embedded} embedded, ${result.media.missing} missing media).`,
+      );
+      logWarn(
+        'Review the package import, then pass --apply to save it. No project data was changed.',
+      );
+    } else {
+      logSuccess(`Imported editable package into a new saved project (${result.projectId}).`);
+      logStep(
+        'Package contents',
+        `${result.documents.compositions} compositions, ${result.documents.assets} assets, ${result.media.embedded} embedded and ${result.media.missing} missing media.`,
+      );
+    }
+    return 0;
+  } catch (error) {
+    if (error instanceof ProjectPackageUnpackError)
+      throw new CommandFailure(error.code, error.message);
+    if (error instanceof ProjectPackageInspectionError)
+      throw new CommandFailure(error.code, error.message);
     throw error;
   }
 }
