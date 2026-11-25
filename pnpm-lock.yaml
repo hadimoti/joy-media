@@ -95,12 +95,12 @@ importers:
       '@joy-media/captions-core':
         specifier: workspace:*
         version: link:../../packages/captions-core
-      '@joy-media/expression-core':
-        specifier: workspace:*
-        version: link:../../packages/expression-core
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../../packages/commands
+      '@joy-media/expression-core':
+        specifier: workspace:*
+        version: link:../../packages/expression-core
       '@joy-media/joy-agent-engine':
         specifier: workspace:*
         version: link:../../packages/joy-agent-engine
@@ -128,6 +128,9 @@ importers:
       '@joy-media/worker':
         specifier: workspace:*
         version: link:../worker
+      '@joy-media/workflow-engine':
+        specifier: workspace:*
+        version: link:../../packages/workflow-engine
       ai:
         specifier: 7.0.92
         version: 7.0.92(zod@4.6.6)

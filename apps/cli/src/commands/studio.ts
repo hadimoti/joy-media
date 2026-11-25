@@ -16,6 +16,11 @@ import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
 import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
+import {
+  FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
+  inspectFirstPartyWorkflowInfo,
+  listFirstPartyWorkflowInfo,
+} from './workflow-cmd.js';
 
 const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const MEDIA_LABELS = { audio: 'Audio', image: 'Image', video: 'Video' } as const;
@@ -31,6 +36,7 @@ const ACTIONS = [
   'timeline',
   'tracks',
   'graph',
+  'workflow',
   'cues',
   'keyframes',
   'effects',
@@ -209,7 +215,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -397,6 +403,46 @@ export async function handleStudioCommand(
         );
         if (result.output) for (const line of result.output.split('\n')) say(line);
         else if (result.code !== 0) say('Could not inspect the saved workflow graph.');
+        continue;
+      }
+      if (action === 'workflow') {
+        const tokens = studioEditTokens(value);
+        if (tokens === undefined || tokens[0] !== 'workflow') {
+          say('Use workflow list or workflow inspect <first-party-workflow-id>.');
+          continue;
+        }
+        if (tokens.length === 2 && tokens[1] === 'list') {
+          say('Bundled first-party workflow definitions · inspection only.');
+          for (const workflow of listFirstPartyWorkflowInfo()) {
+            say(
+              `${workflow.id} · ${workflow.name} · v${workflow.definitionVersion} · ${workflow.nodeCount} nodes · ${workflow.approvalRequirements.length} approval points`,
+            );
+          }
+          say(FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION);
+          continue;
+        }
+        if (tokens.length === 3 && tokens[1] === 'inspect') {
+          const workflow = inspectFirstPartyWorkflowInfo(tokens[2]!);
+          if (workflow === undefined) {
+            say(`No bundled first-party workflow matches “${tokens[2]}”.`);
+            continue;
+          }
+          say(`${workflow.id} · ${workflow.name}`);
+          say(
+            `Definition version ${workflow.definitionVersion} · format ${workflow.formatVersion}`,
+          );
+          say(`Node order: ${workflow.nodeOrder.join(' → ')}`);
+          say(`Node kinds: ${workflow.nodeKinds.join(', ')}`);
+          say(
+            `Approval points: ${workflow.approvalRequirements.map(({ nodeId, kind }) => `${nodeId}${kind === undefined ? '' : ` (${kind})`}`).join(', ') || 'none'}`,
+          );
+          say(
+            `Runtime permissions: ${workflow.runtimeRequirements.permissions.join(', ') || 'none'}`,
+          );
+          say(FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION);
+          continue;
+        }
+        say('Use workflow list or workflow inspect <first-party-workflow-id>.');
         continue;
       }
       if (action === 'timeline') {
@@ -895,6 +941,7 @@ function resolveAction(
   if (/^edit\s/u.test(normalized)) return 'edit';
   if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';
+  if (/^workflow(?:\s|$)/u.test(normalized)) return 'workflow';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (/^keyframes(?:\s|$)/u.test(normalized)) return 'keyframes';
   if (normalized === '/history') {

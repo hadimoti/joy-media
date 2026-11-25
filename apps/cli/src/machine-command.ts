@@ -38,6 +38,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
+  workflow: ['list', 'inspect'],
   edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'],
   operations: [''],
   capabilities: ['list', 'show'],
@@ -57,6 +58,7 @@ const DEFAULT_ACTION: Readonly<Record<string, string>> = {
   project: 'list',
   assets: 'list',
   render: 'plan',
+  workflow: 'list',
 };
 
 type MachineError = {
@@ -95,6 +97,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'The command is unknown.',
     retryable: false,
     remediation: 'Use --help --format json to inspect available commands.',
+  },
+  workflow_not_found: {
+    code: 'WORKFLOW_NOT_FOUND',
+    message: 'The bundled first-party workflow was not found.',
+    retryable: false,
+    remediation: 'Use workflow list to inspect the available bundled first-party workflows.',
   },
   approval_required: {
     code: 'APPROVAL_REQUIRED',

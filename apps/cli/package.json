@@ -21,6 +21,7 @@
     "@joy-media/project-persistence": "workspace:*",
     "@joy-media/commands": "workspace:*",
     "@joy-media/agent-tools": "workspace:*",
+    "@joy-media/workflow-engine": "workspace:*",
     "@joy-media/captions-core": "workspace:*",
     "@joy-media/expression-core": "workspace:*",
     "@joy-media/motion-core": "workspace:*",

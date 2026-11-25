@@ -21,6 +21,7 @@ import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
 import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
+import { handleWorkflowCommand } from './commands/workflow-cmd.js';
 import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
 import {
   type CliOptionSpec,
@@ -217,6 +218,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['title', 'Prepare, review, and explicitly apply a clean title'],
       ['graph [cursor]', 'Inspect saved workflow topology'],
+      ['workflow list / inspect <id>', 'Inspect bundled first-party workflow definitions'],
       ['undo', 'Undo the last Studio edit'],
       ['encode', 'Encode a verified local MP4'],
       ['/help, /search, /history, quit', 'Browse actions and session history'],
@@ -308,6 +310,21 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--limit <1-200>', 'Maximum topology rows per page'],
       ['--cursor <token>', 'Continue the same saved revision'],
       ['--format json|ndjson', 'Versioned machine output'],
+    ],
+  },
+  workflow: {
+    summary: 'Inspect bundled first-party workflow definitions',
+    usage: 'joy-media workflow list | inspect <workflow-id> [--json]',
+    subcommands: [
+      ['list', 'List bundled first-party definitions'],
+      [
+        'inspect <workflow-id>',
+        'Inspect definition version, node order, approvals and runtime requirements',
+      ],
+    ],
+    options: [['--format json|ndjson', 'Versioned machine output']],
+    notes: [
+      'Inspection is limited to bundled first-party definitions and never runs them. The separate joy-workflow runner has no JOY Desktop/provider ports; port-backed nodes can report capability errors and approval nodes wait for human input.',
     ],
   },
   timeline: {
@@ -623,6 +640,7 @@ export function printHelp(): void {
   console.log(
     `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
     `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
+    `    ${c('workflow', 'cyan')} list | inspect <workflow-id>       Inspect bundled first-party workflows`,
   );
   console.log(
     `    ${c('agent', 'cyan')} [chat|run|probe|config|provider|model]  Full-power Joy Agent AI editing commands`,
@@ -1030,6 +1048,8 @@ async function dispatchParsed(
         return await handleProjectCommand(subArgs, flags);
       case 'graph':
         return handleSavedGraphCommand(subArgs, flags);
+      case 'workflow':
+        return handleWorkflowCommand(subArgs, flags);
       case 'timeline':
         if (subArgs[0] === 'query')
           return handleSavedTimelineQuery('timeline', subArgs.slice(1), flags);

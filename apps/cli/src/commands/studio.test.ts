@@ -211,6 +211,33 @@ describe('joy-media studio', () => {
     expect(before.revision).toBe(seeded.resultingRevision);
   });
 
+  it('lists and inspects bundled first-party workflows directly without editing the project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-workflows-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const initial = store.commit({
+      projectId,
+      requestKey: 'seed-workflows',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-workflows',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(
+      'workflow list\nworkflow inspect joy.first-party.multilingual-promo\nquit\n',
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('joy.first-party.long-video-draft-reels');
+    expect(io.text()).toContain('joy.first-party.multilingual-promo');
+    expect(io.text()).toContain('Definition version 1.0.0');
+    expect(io.text()).toContain('approve-copy');
+    expect(io.text()).toContain('Inspection only');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(initial.resultingRevision);
+  });
+
   it('lists stable caption cue IDs and relative timing through the cues query', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-cues-'));
     const database = join(profile, 'projects.sqlite3');

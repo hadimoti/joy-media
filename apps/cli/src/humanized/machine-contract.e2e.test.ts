@@ -211,6 +211,127 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(readdirSync(sandbox.home).sort()).toEqual(before);
   });
 
+  it('lists and inspects only bundled first-party workflows without creating a profile', async () => {
+    const before = readdirSync(sandbox.home).sort();
+    const list = await sandbox.run(['workflow', 'list', '--format=json']);
+    expect(list.code, list.all).toBe(0);
+    expect(list.stderr).toBe('');
+    expect(list.stdout.trim().split(/\r?\n/u)).toHaveLength(1);
+    expect(list.json()).toMatchObject({
+      command: 'workflow list',
+      ok: true,
+      result: {
+        schemaVersion: 1,
+        kind: 'workflow-list',
+        scope: 'bundled-first-party',
+        workflows: expect.arrayContaining([
+          expect.objectContaining({
+            id: 'joy.first-party.long-video-draft-reels',
+            definitionVersion: '1.0.0',
+          }),
+        ]),
+      },
+    });
+    const listDocument = list.json<{
+      result: {
+        workflows: readonly unknown[];
+        execution: { inspectionOnly: boolean; limitation: string };
+      };
+    }>();
+    expect(listDocument.result.workflows).toHaveLength(3);
+    expect(listDocument.result.execution).toMatchObject({
+      inspectionOnly: true,
+      limitation: expect.stringContaining('port-backed nodes'),
+    });
+
+    const defaultList = await sandbox.run(['workflow', '--format=json']);
+    expect(defaultList.code, defaultList.all).toBe(0);
+    expect(defaultList.json()).toMatchObject({
+      command: 'workflow list',
+      ok: true,
+      result: { kind: 'workflow-list', scope: 'bundled-first-party' },
+    });
+
+    const inspect = await sandbox.run([
+      'workflow',
+      'inspect',
+      'joy.first-party.long-video-draft-reels',
+      '--format=json',
+    ]);
+    expect(inspect.code, inspect.all).toBe(0);
+    expect(inspect.stderr).toBe('');
+    expect(inspect.json()).toMatchObject({
+      command: 'workflow inspect',
+      result: {
+        kind: 'workflow-inspect',
+        scope: 'bundled-first-party',
+        workflow: {
+          id: 'joy.first-party.long-video-draft-reels',
+          nodeOrder: expect.arrayContaining(['ingest', 'approve-candidates', 'final-reels']),
+          nodeKinds: expect.arrayContaining(['input.item', 'decision.approval', 'render.final']),
+          approvalRequirements: expect.arrayContaining([
+            expect.objectContaining({ nodeId: 'approve-candidates', kind: 'choose-candidates' }),
+          ]),
+          runtimeRequirements: expect.objectContaining({
+            permissions: expect.arrayContaining(['provider.transcribe', 'render.final']),
+          }),
+        },
+        execution: expect.objectContaining({ inspectionOnly: true }),
+      },
+    });
+
+    const invalid = await sandbox.run(['workflow', 'inspect', '--format=json']);
+    expect(invalid.code).toBe(2);
+    expect(invalid.json()).toMatchObject({ command: 'workflow inspect', error: { code: 'USAGE' } });
+
+    const unknown = await sandbox.run([
+      'workflow',
+      'inspect',
+      'joy.first-party.unknown',
+      '--format=json',
+    ]);
+    expect(unknown.code).toBe(1);
+    expect(unknown.json()).toMatchObject({
+      command: 'workflow inspect',
+      error: {
+        code: 'WORKFLOW_NOT_FOUND',
+        message: 'The bundled first-party workflow was not found.',
+      },
+    });
+
+    const unknownText = await sandbox.run(['workflow', 'inspect', 'joy.first-party.unknown']);
+    expect(unknownText.code).toBe(1);
+    expect(unknownText.stdout).toBe('');
+    expect(unknownText.stderr).toContain('bundled first-party workflow was not found');
+
+    const unknownNdjson = await sandbox.run([
+      'workflow',
+      'inspect',
+      'joy.first-party.unknown',
+      '--format=ndjson',
+    ]);
+    expect(unknownNdjson.code).toBe(1);
+    expect(unknownNdjson.stderr).toBe('');
+    const unknownEvents = unknownNdjson.stdout
+      .trim()
+      .split(/\r?\n/u)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(unknownEvents.at(-1)).toMatchObject({
+      command: 'workflow inspect',
+      type: 'failed',
+      ok: false,
+      error: {
+        code: 'WORKFLOW_NOT_FOUND',
+        message: 'The bundled first-party workflow was not found.',
+      },
+    });
+
+    const legacy = await sandbox.run(['workflow', 'list']);
+    expect(legacy.code, legacy.all).toBe(0);
+    expect(legacy.stdout).toContain('joy.first-party.long-video-draft-reels');
+    expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
+
   it('returns the audio mix range code through the real machine process route', async () => {
     const sqlitePath = sandbox.path('audio-mix.sqlite3');
     const { projectId } = await makeProject(sqlitePath);
@@ -1575,7 +1696,10 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         machine: {
           schemaVersion: 1,
-          routes: { edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'] },
+          routes: {
+            edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'],
+            workflow: ['list', 'inspect'],
+          },
         },
       },
     });

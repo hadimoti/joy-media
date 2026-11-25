@@ -19,6 +19,7 @@
     { "path": "../../packages/provider-sdk" },
     { "path": "../../packages/provider-oauth" },
     { "path": "../../packages/visual-effects" },
+    { "path": "../../packages/workflow-engine" },
     { "path": "../worker" }
   ]
 }
