@@ -20325,6 +20325,7 @@ body:not([data-editor-pointer-dragging])
 /* One tidy line per file: name and kind on the left, Relink on the right. */
 .missing-media-row-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
@@ -20341,6 +20342,16 @@ body:not([data-editor-pointer-dragging])
   flex: none;
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
+}
+.missing-media-row-line > .missing-media-relink {
+  order: 1;
+}
+.missing-media-state {
+  order: 2;
+  flex: 1 0 100%;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  line-height: 1.35;
 }
 /* T-R03: a clip whose file is missing is neutral grey and hatched, with a "!" badge that opens the relink
    step. No filter: the accent selection outline and the badge keep their own colours. */
