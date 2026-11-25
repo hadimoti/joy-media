@@ -20,6 +20,7 @@ import { handleRenderJobCommand } from './commands/render-jobs.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
 import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
 import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
+import { handleSceneCommand } from './commands/scene-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
 import { handleWorkflowCommand } from './commands/workflow-cmd.js';
 import { handleVerifyExportCommand } from './commands/verify-export-cmd.js';
@@ -218,6 +219,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['title', 'Prepare, review, and explicitly apply a clean title'],
       ['graph [cursor]', 'Inspect saved workflow topology'],
+      ['scene inspect [id]', 'Inspect a saved 3D scene'],
       ['workflow list / inspect <id>', 'Inspect bundled first-party workflow definitions'],
       ['undo', 'Undo the last Studio edit'],
       ['encode', 'Encode a verified local MP4'],
@@ -310,6 +312,20 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--limit <1-200>', 'Maximum topology rows per page'],
       ['--cursor <token>', 'Continue the same saved revision'],
       ['--format json|ndjson', 'Versioned machine output'],
+    ],
+  },
+  scene: {
+    summary: 'Inspect saved 3D scene and preview limits',
+    usage: 'joy-media scene inspect --project <catalog-id> [scene-id]',
+    subcommands: [['inspect [id]', 'Inspect one saved scene, camera and project render layers']],
+    options: [
+      ['--project <catalog-id>', 'Saved native project (required)'],
+      ['--sqlite-path <path>', 'Project database'],
+      ['--expected-revision <id>', 'Require this exact saved project revision'],
+      ['--format json|ndjson', 'Versioned machine output'],
+    ],
+    notes: [
+      'Scene coordinates have no saved physical unit. Inspection reads saved metadata only; it does not load source files, invoke WebGL, or claim rendered-pixel fidelity. Offscreen MP4 encoding currently refuses 3D scene objects.',
     ],
   },
   workflow: {
@@ -640,6 +656,7 @@ export function printHelp(): void {
   console.log(
     `    ${c('studio', 'cyan')} --project <catalog-id>              Model-free interactive local editor`,
     `    ${c('graph', 'cyan')} inspect --project <catalog-id>       Inspect saved workflow topology`,
+    `    ${c('scene', 'cyan')} inspect --project <catalog-id>      Inspect a saved 3D scene`,
     `    ${c('workflow', 'cyan')} list | inspect <workflow-id>       Inspect bundled first-party workflows`,
   );
   console.log(
@@ -1048,6 +1065,8 @@ async function dispatchParsed(
         return await handleProjectCommand(subArgs, flags);
       case 'graph':
         return handleSavedGraphCommand(subArgs, flags);
+      case 'scene':
+        return handleSceneCommand(subArgs, flags);
       case 'workflow':
         return handleWorkflowCommand(subArgs, flags);
       case 'timeline':

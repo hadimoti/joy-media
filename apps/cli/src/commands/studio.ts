@@ -16,6 +16,7 @@ import { handleMonitorFrameCommand } from './monitor-frame.js';
 import { handleRenderEncodeCommand } from './render-encode.js';
 import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
+import { inspectSavedScene, sceneInspectionLines } from './scene-cmd.js';
 import {
   FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
   inspectFirstPartyWorkflowInfo,
@@ -36,6 +37,7 @@ const ACTIONS = [
   'timeline',
   'tracks',
   'graph',
+  'scene',
   'workflow',
   'cues',
   'keyframes',
@@ -215,7 +217,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -403,6 +405,25 @@ export async function handleStudioCommand(
         );
         if (result.output) for (const line of result.output.split('\n')) say(line);
         else if (result.code !== 0) say('Could not inspect the saved workflow graph.');
+        continue;
+      }
+      if (action === 'scene') {
+        const tokens = studioEditTokens(value);
+        if (
+          tokens === undefined ||
+          tokens[0] !== 'scene' ||
+          (tokens[1] !== undefined && tokens[1] !== 'inspect') ||
+          tokens.length > 3
+        ) {
+          say('Use scene inspect [saved-scene-id].');
+          continue;
+        }
+        try {
+          const result = inspectSavedScene(projectId!, tokens[2], database, undefined);
+          for (const line of sceneInspectionLines(result)) say(line);
+        } catch (error) {
+          say(error instanceof Error ? error.message : 'The saved scene could not be inspected.');
+        }
         continue;
       }
       if (action === 'workflow') {
@@ -941,6 +962,7 @@ function resolveAction(
   if (/^edit\s/u.test(normalized)) return 'edit';
   if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';
+  if (/^scene(?:\s|$)/u.test(normalized)) return 'scene';
   if (/^workflow(?:\s|$)/u.test(normalized)) return 'workflow';
   if (/^cues(?:\s|$)/u.test(normalized)) return 'cues';
   if (/^keyframes(?:\s|$)/u.test(normalized)) return 'keyframes';

@@ -3,7 +3,10 @@ import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import {
+  SqliteProjectHeadStore,
+  readSavedProjectHead,
+} from '@joy-media/project-persistence/desktop';
 import { canonicalBindingKey } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
@@ -209,6 +212,352 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(schema.code, schema.all).toBe(0);
     expect(schema.json()).toMatchObject({ command: 'schema', result: expected });
     expect(readdirSync(sandbox.home).sort()).toEqual(before);
+  });
+
+  it('inspects one exact saved 3D scene and refuses missing, ambiguous and malformed state', async () => {
+    const sqlitePath = sandbox.path('scene-inspect.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const initial = readSavedProjectHead(sqlitePath, projectId)!;
+    const scene = (sceneId: string) => ({
+      version: 1,
+      sceneId,
+      sourceRefs: ['C:\\private\\scene-input.glb'],
+      camera: { position: [3, 2, 5], target: [0, 0, 0] },
+      model: { position: [0, 0.5, 0], rotation: [0, 0.25, 0], scale: [1, 1, 1] },
+      light: { intensity: 1.2, color: '#ffffff', path: 'C:\\private\\scene-light-canary' },
+      material: { colors: ['#112233', '#aabbcc'] },
+    });
+    const unsafeRootId = 'C:\\private\\scene-root-id-canary';
+    const unsafeCameraId = 'C:\\private\\scene-camera-id-canary';
+    const unsafeLayerId = 'scene3d-C:\\private\\scene-render-layer-canary';
+    const baseVisual = initial.bundle.visual;
+    const root = baseVisual.compositions[baseVisual.rootCompositionId]!;
+    const generatedLayers = Object.fromEntries(
+      Array.from({ length: 64 }, (_, index) => {
+        const id = `scene3d-layer-${String(index).padStart(3, '0')}`;
+        return [
+          id,
+          {
+            id,
+            kind: 'image' as const,
+            transform: {
+              x: 0,
+              y: 0,
+              scaleX: 1,
+              scaleY: 1,
+              rotationDeg: 0,
+              opacity: 1,
+              crop: { left: 0, top: 0, right: 0, bottom: 0 },
+            },
+          },
+        ];
+      }),
+    );
+    const sceneVisual = {
+      ...baseVisual,
+      rootCompositionId: unsafeRootId,
+      compositions: {
+        ...baseVisual.compositions,
+        [unsafeRootId]: {
+          ...root,
+          id: unsafeRootId,
+          pixelAspectRatio: {
+            ...root.pixelAspectRatio,
+            path: 'C:\\private\\pixel-aspect-canary',
+          } as typeof root.pixelAspectRatio,
+          activeCameraId: unsafeCameraId,
+        },
+      },
+      visualObjects: {
+        ...baseVisual.visualObjects,
+        ...generatedLayers,
+        [unsafeCameraId]: {
+          id: unsafeCameraId,
+          kind: 'camera' as const,
+          camera: { fieldOfViewDeg: 52 },
+          transform: {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+        [unsafeLayerId]: {
+          id: unsafeLayerId,
+          kind: 'image' as const,
+          transform: {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
+        },
+      },
+    };
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'scene-inspect-seed',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'scene-inspect-seed',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...sceneVisual,
+          pluginData: {
+            ...sceneVisual.pluginData,
+            'joy.3d.v1': { 'scene-primary': scene('scene-primary') },
+          },
+        },
+      },
+    });
+    store.close();
+    const before = readdirSync(sandbox.home).sort();
+    const inspected = await sandbox.run([
+      'scene',
+      'inspect',
+      'scene-primary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+    ]);
+    expect(inspected.code, inspected.all).toBe(0);
+    expect(inspected.stderr).toBe('');
+    expect(inspected.json()).toMatchObject({
+      command: 'scene inspect',
+      ok: true,
+      result: {
+        kind: 'scene-inspect',
+        projectId,
+        baseRevision: seeded.resultingRevision,
+        scene: {
+          sceneId: 'scene-primary',
+          sourceReferenceCount: 1,
+          coordinateUnits: expect.stringContaining('no physical unit is saved'),
+          camera: {
+            position: [3, 2, 5],
+            target: [0, 0, 0],
+            fieldOfViewDegrees: 50,
+          },
+          model: { rotationRadians: [0, 0.25, 0] },
+          materials: { colorCount: 2, colors: ['#112233', '#aabbcc'] },
+        },
+        composition: {
+          id: '[redacted]',
+          widthPixels: 640,
+          heightPixels: 360,
+          pixelAspectRatio: { num: 1, den: 1 },
+          activeCameraId: '[redacted]',
+        },
+        layers: {
+          count: 65,
+          displayedCount: 64,
+          ids: expect.arrayContaining(['[redacted]', 'scene3d-layer-000']),
+          redactedIdCount: 1,
+          truncatedCount: 1,
+          sourceNamesOmitted: true,
+        },
+        renderLimits: {
+          previewBackend: 'Three.js WebGL',
+          previewDprPolicy: 'min(window.devicePixelRatio, 2)',
+          previewMaximumDevicePixelRatio: 2,
+          offscreenMp4EncodingSupported: false,
+          renderedDuringInspection: false,
+        },
+      },
+    });
+    for (const canary of [
+      'scene-light-canary',
+      'pixel-aspect-canary',
+      'scene-root-id-canary',
+      'scene-camera-id-canary',
+      'scene-render-layer-canary',
+      'C:\\private\\scene-input.glb',
+    ]) {
+      expect(inspected.stdout).not.toContain(canary);
+    }
+
+    const ndjson = await sandbox.run([
+      'scene',
+      'inspect',
+      'scene-primary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=ndjson',
+    ]);
+    expect(ndjson.code, ndjson.all).toBe(0);
+    expect(ndjson.stderr).toBe('');
+    expect(ndjson.stdout).not.toContain('canary');
+    const terminal = JSON.parse(ndjson.stdout.trim().split(/\r?\n/u).at(-1)!) as {
+      result: {
+        composition: { id: string; activeCameraId: string | null };
+        layers: { redactedIdCount: number };
+      };
+    };
+    expect(terminal.result).toMatchObject({
+      composition: { id: '[redacted]', activeCameraId: '[redacted]' },
+      layers: { redactedIdCount: 1 },
+    });
+
+    const human = await sandbox.run([
+      'scene',
+      'inspect',
+      'scene-primary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+    ]);
+    expect(human.code, human.all).toBe(0);
+    expect(human.stdout).toContain('Composition [redacted]');
+    expect(human.stdout).not.toContain('canary');
+
+    const invalidId = await sandbox.run([
+      'scene',
+      'inspect',
+      'C:\\private\\invalid-scene-id-canary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(invalidId.code).toBe(2);
+    expect(invalidId.all).not.toContain('invalid-scene-id-canary');
+
+    const invalidIdNdjson = await sandbox.run([
+      'scene',
+      'inspect',
+      'C:\\private\\invalid-scene-id-canary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=ndjson',
+    ]);
+    expect(invalidIdNdjson.code).toBe(2);
+    expect(invalidIdNdjson.all).not.toContain('invalid-scene-id-canary');
+
+    const invalidIdHuman = await sandbox.run([
+      'scene',
+      'inspect',
+      'C:\\private\\invalid-scene-id-canary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+    ]);
+    expect(invalidIdHuman.code).toBe(2);
+    expect(invalidIdHuman.all).not.toContain('invalid-scene-id-canary');
+
+    const missing = await sandbox.run([
+      'scene',
+      'inspect',
+      'missing-scene',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(missing.code).toBe(1);
+    expect(missing.json()).toMatchObject({
+      command: 'scene inspect',
+      error: { code: 'SCENE_NOT_FOUND' },
+    });
+
+    const ambiguousStore = new SqliteProjectHeadStore(sqlitePath);
+    const current = readSavedProjectHead(sqlitePath, projectId)!;
+    const ambiguousRevision = ambiguousStore.commit({
+      projectId,
+      requestKey: 'scene-inspect-ambiguous',
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'scene-inspect-ambiguous',
+      bundle: {
+        ...current.bundle,
+        visual: {
+          ...current.bundle.visual,
+          pluginData: {
+            ...current.bundle.visual.pluginData,
+            'joy.3d.v1': {
+              'scene-primary': scene('scene-primary'),
+              'scene-secondary': scene('scene-secondary'),
+            },
+          },
+        },
+      },
+    });
+    ambiguousStore.close();
+    const ambiguous = await sandbox.run([
+      'scene',
+      'inspect',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(ambiguous.code).toBe(1);
+    expect(ambiguous.json()).toMatchObject({
+      command: 'scene inspect',
+      error: { code: 'SCENE_AMBIGUOUS' },
+    });
+
+    const malformedStore = new SqliteProjectHeadStore(sqlitePath);
+    const latest = readSavedProjectHead(sqlitePath, projectId)!;
+    const malformedRevision = malformedStore.commit({
+      projectId,
+      requestKey: 'scene-inspect-malformed',
+      expectedRevision: latest.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'scene-inspect-malformed',
+      bundle: {
+        ...latest.bundle,
+        visual: {
+          ...latest.bundle.visual,
+          pluginData: {
+            ...latest.bundle.visual.pluginData,
+            'joy.3d.v1': { 'scene-primary': { version: 2, sceneId: 'scene-primary' } },
+          },
+        },
+      },
+    });
+    malformedStore.close();
+    const malformed = await sandbox.run([
+      'scene',
+      'inspect',
+      'scene-primary',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(malformed.code).toBe(1);
+    expect(malformed.json()).toMatchObject({
+      command: 'scene inspect',
+      error: { code: 'SCENE_DATA_INVALID' },
+    });
+    expect(readdirSync(sandbox.home).sort()).toEqual(before);
+    expect(readSavedProjectHead(sqlitePath, projectId)?.revision).toBe(
+      malformedRevision.resultingRevision,
+    );
   });
 
   it('lists and inspects only bundled first-party workflows without creating a profile', async () => {
@@ -1698,6 +2047,7 @@ describe('versioned machine interface at the normal process entry point', () => 
           schemaVersion: 1,
           routes: {
             edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'],
+            scene: ['inspect'],
             workflow: ['list', 'inspect'],
           },
         },

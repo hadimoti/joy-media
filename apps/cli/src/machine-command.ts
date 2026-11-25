@@ -38,6 +38,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   ],
   assets: ['list', 'show', 'path', 'import', 'inspect', 'relink'],
   graph: ['inspect'],
+  scene: ['inspect'],
   workflow: ['list', 'inspect'],
   edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'],
   operations: [''],
@@ -238,6 +239,10 @@ const SPECIFIC_FAILURES = new Set([
   'ASSET_ORIGINAL_UNAVAILABLE',
   'ASSET_ORIGINAL_CORRUPT',
   'GRAPH_DOCUMENT_UNAVAILABLE',
+  'SCENE_NOT_FOUND',
+  'SCENE_AMBIGUOUS',
+  'SCENE_DATA_INVALID',
+  'PROJECT_HEAD_STALE',
   'GRAPH_EDGE_EXISTS',
   'GRAPH_EDGE_ALREADY_CONNECTED',
   'GRAPH_NODE_MISSING',
@@ -516,6 +521,7 @@ export async function runMachineCommand(
     }
     const timelineRead = command === 'timeline query' || command === 'track list';
     const graphRead = command === 'graph inspect';
+    const sceneRead = command === 'scene inspect';
     const pagedRead =
       timelineRead ||
       graphRead ||
@@ -538,6 +544,7 @@ export async function runMachineCommand(
       ((entry !== 'edit' &&
         !timelineRead &&
         !graphRead &&
+        !sceneRead &&
         !assetRevision &&
         entry !== 'caption' &&
         command !== 'project rename' &&

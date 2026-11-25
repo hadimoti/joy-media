@@ -411,6 +411,131 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(before.bundle);
   });
 
+  it('inspects the selected project 3D scene in Studio without changing its saved revision', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-scene-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const baseVisual = bundle().visual;
+    const baseRoot = baseVisual.compositions[baseVisual.rootCompositionId]!;
+    const unsafeRootId = 'C:\\private\\studio-root-id-canary';
+    const unsafeCameraId = 'C:\\private\\studio-camera-id-canary';
+    const unsafeLayerId = 'scene3d-C:\\private\\studio-layer-id-canary';
+    const initial = store.commit({
+      projectId,
+      requestKey: 'seed-scene',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-scene',
+      bundle: {
+        ...bundle(),
+        visual: {
+          ...baseVisual,
+          rootCompositionId: unsafeRootId,
+          compositions: {
+            ...baseVisual.compositions,
+            [unsafeRootId]: {
+              ...baseRoot,
+              id: unsafeRootId,
+              pixelAspectRatio: {
+                ...baseRoot.pixelAspectRatio,
+                path: 'C:\\private\\studio-pixel-aspect-canary',
+              } as typeof baseRoot.pixelAspectRatio,
+              activeCameraId: unsafeCameraId,
+            },
+          },
+          visualObjects: {
+            ...baseVisual.visualObjects,
+            [unsafeCameraId]: {
+              id: unsafeCameraId,
+              kind: 'camera',
+              camera: { fieldOfViewDeg: 52 },
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+            'scene3d-safe-layer': {
+              id: 'scene3d-safe-layer',
+              kind: 'image',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+            [unsafeLayerId]: {
+              id: unsafeLayerId,
+              kind: 'image',
+              transform: {
+                x: 0,
+                y: 0,
+                scaleX: 1,
+                scaleY: 1,
+                rotationDeg: 0,
+                opacity: 1,
+                crop: { left: 0, top: 0, right: 0, bottom: 0 },
+              },
+            },
+          },
+          pluginData: {
+            ...baseVisual.pluginData,
+            'joy.3d.v1': {
+              'scene-studio': {
+                version: 1,
+                sceneId: 'scene-studio',
+                sourceRefs: ['C:\\private\\scene-input.glb'],
+                camera: { position: [3, 2, 5], target: [0, 0, 0] },
+                model: { position: [0, 0, 0], rotation: [0, 0.5, 0], scale: [1, 1, 1] },
+                light: {
+                  intensity: 1,
+                  color: '#ffffff',
+                  path: 'C:\\private\\studio-scene-light-canary',
+                },
+                material: { colors: ['#112233'] },
+              },
+            },
+          },
+        },
+      },
+    });
+    store.close();
+    const io = streams('scene inspect scene-studio\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('Scene scene-studio');
+    expect(io.text()).toContain(initial.resultingRevision.slice(0, 12));
+    expect(io.text()).toContain('Three.js WebGL');
+    expect(io.text()).toContain('DPR');
+    expect(io.text()).toContain('no render performed');
+    expect(io.text()).toContain('offscreen MP4 3D');
+    expect(io.text()).toContain('window.devicePixelRatio');
+    expect(io.text()).toContain('no physical unit is saved');
+    expect(io.text()).toContain('Composition [redacted]');
+    expect(io.text().replace(/\s+/gu, ' ')).toContain(
+      'project-wide 3D render layers 2; showing 2, redacted IDs 1, omitted by cap 0',
+    );
+    for (const canary of [
+      'studio-root-id-canary',
+      'studio-camera-id-canary',
+      'studio-layer-id-canary',
+      'studio-pixel-aspect-canary',
+      'studio-scene-light-canary',
+      'C:\\private\\scene-input.glb',
+    ]) {
+      expect(io.text()).not.toContain(canary);
+    }
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(initial.resultingRevision);
+  });
+
   it('discovers a prepared native edit, shows the quoted Unicode intent and uses exact Apply and Undo', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-prepared-'));
     const database = join(profile, 'projects.sqlite3');
