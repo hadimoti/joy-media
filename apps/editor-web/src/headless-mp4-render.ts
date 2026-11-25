@@ -34,7 +34,7 @@ interface HeadlessRenderInput {
 }
 
 const SECOND_US = 1_000_000;
-const MAX_SECONDS = 60;
+const MAX_SECONDS = 600;
 const MAX_PIXELS = 1920 * 1080;
 const DEFAULT_AUDIO_CONFIG = { gain: 1, pan: 0, mute: false, solo: false } as const;
 
@@ -81,7 +81,7 @@ export async function renderHeadlessMp4({
     throw new Error('The project has no playable media or visible objects.');
   const durationUs = contentEndUs || root.durationUs;
   if (durationUs <= 0 || durationUs > MAX_SECONDS * SECOND_US)
-    throw new Error('The offscreen renderer supports programs up to 60 seconds.');
+    throw new Error(`The offscreen renderer supports programs up to ${MAX_SECONDS} seconds.`);
   const frameCount = Math.max(1, Math.round((durationUs / SECOND_US) * settings.frameRate));
   const manifest = { ...settings, durationUs };
   const capability = await detectOfflineMp4Capability({
