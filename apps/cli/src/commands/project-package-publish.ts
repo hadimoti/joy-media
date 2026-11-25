@@ -15,7 +15,7 @@ import {
   writeFileSync,
   type Stats,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 
 export const MAX_PROJECT_PACKAGE_PUBLISH_MEDIA_BYTES = 128 * 1024 * 1024;
@@ -54,6 +54,46 @@ export class ProjectPackageOriginalPublishError extends Error {
   ) {
     super(message);
     this.name = 'ProjectPackageOriginalPublishError';
+  }
+}
+
+/** Resolve the native DB target without opening it writable or creating its parent. */
+export function canonicalizeNativeProjectDatabasePath(databasePath: string): string {
+  if (typeof databasePath !== 'string' || databasePath.length === 0 || databasePath === ':memory:')
+    throw invalidOriginalDirectory();
+  try {
+    const requestedPath = resolve(databasePath);
+    const entry = lstatSync(requestedPath, { throwIfNoEntry: false });
+    if (entry !== undefined) {
+      if (entry.isSymbolicLink() || !entry.isFile()) throw invalidOriginalDirectory();
+      const canonicalPath = realpathSync(requestedPath);
+      const canonicalStats = statSync(canonicalPath);
+      if (!canonicalStats.isFile() || !sameFile(entry, canonicalStats))
+        throw invalidOriginalDirectory();
+      return canonicalPath;
+    }
+
+    const suffix = [basename(requestedPath)];
+    let parent = dirname(requestedPath);
+    for (;;) {
+      const parentEntry = lstatSync(parent, { throwIfNoEntry: false });
+      if (parentEntry !== undefined) {
+        if (parentEntry.isSymbolicLink() || !parentEntry.isDirectory())
+          throw invalidOriginalDirectory();
+        const canonicalParent = realpathSync(parent);
+        const canonicalStats = statSync(canonicalParent);
+        if (!canonicalStats.isDirectory() || !samePath(canonicalParent, parent))
+          throw invalidOriginalDirectory();
+        return resolve(canonicalParent, ...suffix);
+      }
+      const nextParent = dirname(parent);
+      if (nextParent === parent) throw invalidOriginalDirectory();
+      suffix.unshift(basename(parent));
+      parent = nextParent;
+    }
+  } catch (error) {
+    if (error instanceof ProjectPackageOriginalPublishError) throw error;
+    throw invalidOriginalDirectory();
   }
 }
 

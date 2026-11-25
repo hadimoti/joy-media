@@ -1120,6 +1120,92 @@ export function readSavedProjectOperationReceipt(
   }
 }
 
+export type SavedProjectPackageImportPreflight =
+  | { readonly kind: 'available' }
+  | { readonly kind: 'project-conflict' }
+  | { readonly kind: 'replay'; readonly receipt: ProjectHeadReceipt };
+
+/** Atomically distinguish an exact import replay from an occupied new-project target. */
+export function readSavedProjectPackageImportPreflight(
+  filePath: string,
+  request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+): SavedProjectPackageImportPreflight {
+  validateRequestIdentity(request);
+  if (statSync(filePath, { throwIfNoEntry: false }) === undefined) return { kind: 'available' };
+  const db = new DatabaseSync(filePath, { readOnly: true });
+  let transactionStarted = false;
+  try {
+    db.exec('PRAGMA busy_timeout = 5000');
+    db.exec('BEGIN');
+    transactionStarted = true;
+    const table = (name: string): boolean =>
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'").get(name) !==
+      undefined;
+
+    if (table('project_head_retired_requests')) {
+      const retired = db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest,
+                  policy_digest_hash, operation_digest_hash
+           FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as
+        RetiredRequestRow | undefined;
+      if (retired !== undefined) {
+        if (
+          retired.project_id !== request.projectId ||
+          retired.request_key_digest !== hash(request.requestKey)
+        )
+          throw new ProjectHeadRequestConflictError();
+        assertRetiredIdentityMatches(retired, request);
+        throw new ProjectHeadRequestRetiredError();
+      }
+    }
+
+    if (table('project_head_receipts')) {
+      const row = db
+        .prepare(
+          `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash,
+                  operation_digest_hash, resulting_revision
+           FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+        )
+        .get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+      if (row !== undefined) {
+        if (
+          row.project_id !== request.projectId ||
+          row.request_key_digest !== hash(request.requestKey) ||
+          row.base_revision !== request.expectedRevision ||
+          row.policy_digest_hash !== hash(request.policyDigest) ||
+          row.operation_digest_hash !== hash(request.operationDigest) ||
+          !isStoredRevision(row.resulting_revision)
+        )
+          throw new ProjectHeadRequestConflictError();
+        return { kind: 'replay', receipt: receiptFromRow(row) };
+      }
+    }
+
+    if (
+      (table('project_heads') &&
+        db.prepare('SELECT 1 FROM project_heads WHERE project_id = ?').get(request.projectId) !==
+          undefined) ||
+      (table('project_head_tombstones') &&
+        db
+          .prepare('SELECT 1 FROM project_head_tombstones WHERE project_id = ?')
+          .get(request.projectId) !== undefined) ||
+      (table('snapshots') &&
+        db
+          .prepare('SELECT 1 FROM snapshots WHERE project_id = ? LIMIT 1')
+          .get(request.projectId) !== undefined)
+    ) {
+      return { kind: 'project-conflict' };
+    }
+    return { kind: 'available' };
+  } finally {
+    if (transactionStarted) db.exec('ROLLBACK');
+    db.close();
+  }
+}
+
 export interface SavedProjectHeadSummary {
   readonly projectId: string;
   readonly title: string;

@@ -25,6 +25,7 @@ export {
   readSavedProjectLifecycle,
   readSavedProjectHead,
   readSavedProjectOperationReceipt,
+  readSavedProjectPackageImportPreflight,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
@@ -43,6 +44,7 @@ export type {
   ProjectLifecycleState,
   SavedProjectLifecycle,
   ProjectHeadRequestLookup,
+  SavedProjectPackageImportPreflight,
   ProjectHeadRetirementResult,
   SavedProjectHeadSummary,
 } from './project-head-store.js';

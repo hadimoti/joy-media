@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import {
   InvalidProjectHeadInputError,
   ProjectPackageImportAssetConflictError,
@@ -9,8 +8,7 @@ import {
   ProjectHeadRequestRetiredError,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
-  readSavedProjectHead,
-  readSavedProjectOperationReceipt,
+  readSavedProjectPackageImportPreflight,
 } from '@joy-media/project-persistence/desktop';
 import { emptyLookInstancesDocument, type AssetRecordV1 } from '@joy-media/project-schema';
 import {
@@ -19,6 +17,7 @@ import {
 } from '@joy-media/project-persistence';
 import {
   ProjectPackageOriginalPublishError,
+  canonicalizeNativeProjectDatabasePath,
   publishVerifiedPackageMedia,
 } from './project-package-publish.js';
 import {
@@ -34,6 +33,7 @@ export interface ProjectPackageUnpackOptions {
   readonly projectId: string;
   readonly requestKey: string;
   readonly apply: boolean;
+  readonly expectedPackageDigest?: string | undefined;
 }
 
 export interface ProjectPackageUnpackResult {
@@ -63,6 +63,9 @@ export class ProjectPackageUnpackError extends Error {
     readonly code:
       | 'PROJECT_PACKAGE_IMPORT_ID_INVALID'
       | 'PROJECT_PACKAGE_IMPORT_REQUEST_INVALID'
+      | 'PROJECT_PACKAGE_DIGEST_REQUIRED'
+      | 'PROJECT_PACKAGE_DIGEST_INVALID'
+      | 'PROJECT_PACKAGE_DIGEST_MISMATCH'
       | 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT'
       | 'PROJECT_PACKAGE_IMPORT_REQUEST_RETIRED'
       | 'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED'
@@ -83,6 +86,14 @@ export function unpackProjectPackageFile(
 ): ProjectPackageUnpackResult {
   validateOptions(options);
   const verified = readVerifiedProjectPackageFile(options.packagePath);
+  if (
+    options.expectedPackageDigest !== undefined &&
+    options.expectedPackageDigest !== verified.contentDigest
+  )
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_DIGEST_MISMATCH',
+      'The package bytes changed after preparation. Review the package again before applying.',
+    );
   const packagePlan = prepareImportPlan(verified, options.projectId);
   const base = {
     version: 1 as const,
@@ -99,7 +110,14 @@ export function unpackProjectPackageFile(
     return { ...base, kind: 'project-package-unpack-prepared', approvalRequired: true };
   }
 
-  const databasePath = resolve(options.databasePath);
+  let databasePath: string;
+  try {
+    databasePath = canonicalizeNativeProjectDatabasePath(options.databasePath);
+  } catch (error) {
+    if (error instanceof ProjectPackageOriginalPublishError)
+      throw new ProjectPackageUnpackError(error.code, error.message);
+    throw error;
+  }
   const commitIdentity = {
     projectId: options.projectId,
     requestKey: options.requestKey,
@@ -108,19 +126,16 @@ export function unpackProjectPackageFile(
     operationDigest: packageImportOperationDigest(verified.contentDigest, packagePlan.assetIds),
   };
   try {
-    const prior = readSavedProjectOperationReceipt(databasePath, commitIdentity);
-    if (prior !== undefined) {
+    const preflight = readSavedProjectPackageImportPreflight(databasePath, commitIdentity);
+    if (preflight.kind === 'replay') {
       return {
         ...base,
         kind: 'project-package-unpacked',
         baseRevision: null,
-        resultingRevision: prior.resultingRevision,
+        resultingRevision: preflight.receipt.resultingRevision,
       };
     }
-    if (
-      readSavedProjectHead(databasePath, options.projectId) !== undefined ||
-      hasLegacySnapshot(databasePath, options.projectId)
-    ) {
+    if (preflight.kind === 'project-conflict') {
       throw new ProjectPackageUnpackError(
         'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT',
         'The requested new project ID is already in use. Choose a different ID.',
@@ -225,6 +240,19 @@ function validateOptions(options: ProjectPackageUnpackOptions): void {
       'PROJECT_PACKAGE_IMPORT_REQUEST_INVALID',
       'A non-empty idempotency key of at most 256 characters is required.',
     );
+  if (options.apply && options.expectedPackageDigest === undefined)
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_DIGEST_REQUIRED',
+      'Prepare and review this package, then pass its digest with --expected-package-digest.',
+    );
+  if (
+    options.expectedPackageDigest !== undefined &&
+    !/^[a-f0-9]{64}$/u.test(options.expectedPackageDigest)
+  )
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_DIGEST_INVALID',
+      'The reviewed package digest must be a SHA-256 value.',
+    );
 }
 
 function prepareImportPlan(
@@ -299,34 +327,4 @@ function packageImportOperationDigest(contentDigest: string, assetIds: readonly 
   return createHash('sha256')
     .update(JSON.stringify({ version: 1, contentDigest, assetIds: [...assetIds].sort() }), 'utf8')
     .digest('hex');
-}
-
-function hasLegacySnapshot(databasePath: string, projectId: string): boolean {
-  if (!existsSync(databasePath)) return false;
-  let database: DatabaseSync;
-  try {
-    database = new DatabaseSync(databasePath, { readOnly: true });
-  } catch {
-    throw new ProjectPackageUnpackError(
-      'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
-      'The saved project database could not be safely inspected.',
-    );
-  }
-  try {
-    const table = database
-      .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'snapshots'")
-      .get();
-    return (
-      table !== undefined &&
-      database.prepare('SELECT 1 FROM snapshots WHERE project_id = ? LIMIT 1').get(projectId) !==
-        undefined
-    );
-  } catch {
-    throw new ProjectPackageUnpackError(
-      'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
-      'The saved project database could not be safely inspected.',
-    );
-  } finally {
-    database.close();
-  }
 }

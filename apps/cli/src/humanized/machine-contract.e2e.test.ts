@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   SqliteProjectHeadStore,
@@ -294,6 +302,17 @@ describe('versioned machine interface at the normal process entry point', () => 
         media: { embedded: 1, missing: 1, verifiedBytes: mediaBytes.byteLength },
       },
     });
+    const preparedDigest = dryRun.json<{ result: { contentDigest: string } }>().result
+      .contentDigest;
+    expect(existsSync(sqlitePath)).toBe(false);
+
+    const missingDigestApproval = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    expect(missingDigestApproval.code).toBe(1);
+    expect(missingDigestApproval.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_DIGEST_REQUIRED' },
+    });
     expect(existsSync(sqlitePath)).toBe(false);
 
     const invalidPath = sandbox.path('invalid.joyproject.json');
@@ -310,6 +329,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       '--sqlite-path',
       sqlitePath,
       '--apply',
+      '--expected-package-digest',
+      createHash('sha256').update(readFileSync(invalidPath)).digest('hex'),
       '--format=json',
     ]);
     expect(invalid.code).toBe(1);
@@ -320,7 +341,14 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
     expect(existsSync(sqlitePath)).toBe(false);
 
-    const applied = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    const approvedArgs = [
+      ...baseArgs,
+      '--expected-package-digest',
+      preparedDigest,
+      '--apply',
+      '--format=json',
+    ];
+    const applied = await sandbox.run(approvedArgs);
     expect(applied.code, applied.all).toBe(0);
     expect(applied.stderr).toBe('');
     const appliedResult = applied.json<{ result: { resultingRevision: string } }>().result;
@@ -366,7 +394,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       importedDatabase.close();
     }
 
-    const replay = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    const replay = await sandbox.run(approvedArgs);
     expect(replay.code, replay.all).toBe(0);
     expect(replay.json()).toMatchObject({
       result: {
@@ -377,7 +405,24 @@ describe('versioned machine interface at the normal process entry point', () => 
 
     const changedPackage = { ...pkg, exportedAt: '2026-11-25T00:00:01.000Z' };
     writeFileSync(packagePath, serializeProjectPackage(changedPackage));
-    const changedDigest = await sandbox.run([...baseArgs, '--apply', '--format=json']);
+    const staleApproval = await sandbox.run(approvedArgs);
+    expect(staleApproval.code).toBe(1);
+    expect(staleApproval.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_DIGEST_MISMATCH' },
+    });
+    expect(readdirSync(sandbox.path('unpacked-profile', 'media', 'originals'))).toEqual([
+      `${mediaHash}.bin`,
+    ]);
+    const changedDigestValue = createHash('sha256').update(readFileSync(packagePath)).digest('hex');
+    const changedDigest = await sandbox.run([
+      ...baseArgs,
+      '--expected-package-digest',
+      changedDigestValue,
+      '--apply',
+      '--format=json',
+    ]);
     expect(changedDigest.code).toBe(1);
     expect(changedDigest.json()).toMatchObject({
       command: 'project package',
@@ -392,6 +437,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       '--idempotency-key',
       'different-request-for-existing-id',
       ...baseArgs.slice(8),
+      '--expected-package-digest',
+      changedDigestValue,
       '--apply',
       '--format=json',
     ]);
@@ -466,6 +513,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       'rollback-import',
       '--sqlite-path',
       rollbackDatabasePath,
+      '--expected-package-digest',
+      createHash('sha256').update(readFileSync(packagePath)).digest('hex'),
       '--apply',
       '--format=json',
     ]);
@@ -490,6 +539,37 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(
       readFileSync(sandbox.path('rollback-profile', 'media', 'originals', `${mediaHash}.bin`)),
     ).toEqual(mediaBytes);
+
+    const concurrentProjectId = 'concurrent-replay-copy';
+    const concurrentArgs = [
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      concurrentProjectId,
+      '--idempotency-key',
+      'concurrent-replay-key',
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-package-digest',
+      createHash('sha256').update(readFileSync(packagePath)).digest('hex'),
+      '--apply',
+      '--format=json',
+    ];
+    const [firstImport, concurrentReplay] = await Promise.all([
+      sandbox.run(concurrentArgs),
+      sandbox.run(concurrentArgs),
+    ]);
+    expect(firstImport.code, firstImport.all).toBe(0);
+    expect(concurrentReplay.code, concurrentReplay.all).toBe(0);
+    expect(concurrentReplay.json()).toMatchObject({
+      result: {
+        kind: 'project-package-unpacked',
+        resultingRevision: firstImport.json<{ result: { resultingRevision: string } }>().result
+          .resultingRevision,
+      },
+    });
   });
 
   it('returns a prepared human summary without approval and a success summary after commit', async () => {
@@ -538,13 +618,95 @@ describe('versioned machine interface at the normal process entry point', () => 
     const prepared = await sandbox.run(baseArgs);
     expect(prepared.code, prepared.all).toBe(0);
     expect(prepared.all).toContain('Review the package import');
+    const digest = createHash('sha256').update(readFileSync(packagePath)).digest('hex');
+    expect(prepared.all).toContain(digest);
     expect(existsSync(sqlitePath)).toBe(false);
 
-    const applied = await sandbox.run(baseArgs.concat('--apply'));
+    const applied = await sandbox.run([
+      ...baseArgs,
+      '--expected-package-digest',
+      digest,
+      '--apply',
+    ]);
     expect(applied.code, applied.all).toBe(0);
     expect(applied.stderr).toBe('');
     expect(applied.all).toContain('Imported editable package into a new saved project');
     expect(readSavedProjectHead(sqlitePath, 'human-copy')).toBeDefined();
+  });
+
+  it('refuses a final SQLite symlink before opening the native store writable', async () => {
+    const source = createEmptyEditorProject({
+      projectId: 'alias-source',
+      title: 'Alias source',
+      now: '2026-11-25T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+    });
+    const pkg: PortableProjectPackageV1 = {
+      format: 'joy-media-project',
+      schemaVersion: 1,
+      app: 'JOY Media',
+      exportedAt: '2026-11-25T00:00:00.000Z',
+      source: {
+        id: 'alias-source',
+        title: 'Alias source',
+        createdAt: '2026-11-25T00:00:00.000Z',
+        updatedAt: '2026-11-25T00:00:00.000Z',
+      },
+      documents: {
+        visual: source.visual,
+        timeline: source.timeline,
+        lookInstances: emptyLookInstancesDocument('alias-source'),
+      },
+      media: [],
+    };
+    const packagePath = sandbox.path('alias-source.joyproject.json');
+    writeFileSync(packagePath, serializeProjectPackage(pkg));
+    const outsideDatabasePath = sandbox.path('outside.sqlite3');
+    const outsideDatabase = new DatabaseSync(outsideDatabasePath);
+    outsideDatabase.exec('CREATE TABLE preserved_sentinel (value TEXT NOT NULL)');
+    outsideDatabase.prepare('INSERT INTO preserved_sentinel (value) VALUES (?)').run('unchanged');
+    outsideDatabase.close();
+    const aliasPath = sandbox.path('alias.sqlite3');
+    symlinkSync(outsideDatabasePath, aliasPath, 'file');
+
+    const response = await sandbox.run([
+      'project',
+      'package',
+      'unpack',
+      packagePath,
+      '--project',
+      'alias-target',
+      '--idempotency-key',
+      'alias-target-request',
+      '--sqlite-path',
+      aliasPath,
+      '--expected-package-digest',
+      createHash('sha256').update(readFileSync(packagePath)).digest('hex'),
+      '--apply',
+      '--format=json',
+    ]);
+    expect(response.code).toBe(1);
+    expect(response.json()).toMatchObject({
+      command: 'project package',
+      ok: false,
+      error: { code: 'PROJECT_PACKAGE_ORIGINAL_DIRECTORY_INVALID' },
+    });
+    expect(lstatSync(aliasPath).isSymbolicLink()).toBe(true);
+    const unchanged = new DatabaseSync(outsideDatabasePath, { readOnly: true });
+    try {
+      expect(unchanged.prepare('SELECT value FROM preserved_sentinel').get()).toMatchObject({
+        value: 'unchanged',
+      });
+      expect(
+        unchanged
+          .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_heads'")
+          .get(),
+      ).toBeUndefined();
+    } finally {
+      unchanged.close();
+    }
   });
 
   it('round-trips a saved native project through package pack, fresh-profile unpack, and repack', async () => {
@@ -579,6 +741,8 @@ describe('versioned machine interface at the normal process entry point', () => 
       'roundtrip-import',
       '--sqlite-path',
       freshSqlitePath,
+      '--expected-package-digest',
+      createHash('sha256').update(readFileSync(packagePath)).digest('hex'),
       '--apply',
       '--format=json',
     ]);

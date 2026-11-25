@@ -61,6 +61,7 @@ export interface CliFlags {
     readonly claimPublication?: () => boolean;
   };
   expectedRevision?: string | undefined;
+  expectedPackageDigest?: string | undefined;
   expectedGeneration?: number | undefined;
   dryRun?: boolean | undefined;
   replace?: boolean | undefined;
@@ -141,6 +142,7 @@ export const CLI_OPTIONS = {
   'timeout-ms': { type: 'string', numeric: true },
   input: { type: 'string' },
   'expected-revision': { type: 'string' },
+  'expected-package-digest': { type: 'string' },
   'expected-generation': { type: 'string', numeric: true },
   'dry-run': { type: 'boolean' },
   project: { type: 'string', short: 'p' },
@@ -306,6 +308,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Export or package destination (new .joyproject.json path for package pack)',
       ],
       ['--expected-revision <revision>', 'Required saved revision for native project changes'],
+      ['--expected-package-digest <sha256>', 'Require the reviewed package bytes before import'],
       ['--expected-generation <n>', 'Required lifecycle generation for trash and restore'],
       ['--idempotency-key <key> --apply', 'Approve and identify one native project request'],
       [
@@ -794,6 +797,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     typeof v[key] === 'string' ? (v[key] as string) : undefined;
   return {
     expectedRevision: str('expected-revision'),
+    expectedPackageDigest: str('expected-package-digest'),
     expectedGeneration: parseIntFlag('expected-generation', v['expected-generation'], {
       min: 0,
       max: Number.MAX_SAFE_INTEGER,

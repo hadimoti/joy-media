@@ -25,6 +25,7 @@ import {
   SqliteProjectHeadStore,
   StaleProjectHeadError,
   listSavedProjectHeads,
+  readSavedProjectPackageImportPreflight,
 } from './project-head-store.js';
 import type { ProjectDocumentBundle } from './project-package.js';
 
@@ -256,6 +257,48 @@ describe('SQLite portable project package import boundary', () => {
     } finally {
       database.close();
     }
+  });
+
+  it('reads exact replay and occupied target from one SQLite snapshot', () => {
+    const isolated = profile();
+    const store = storeAt(isolated.databasePath);
+    const request = importRequest(
+      isolated.databasePath,
+      'package-import-preflight',
+      'package-import-preflight-key',
+      Buffer.from('preflight bytes'),
+    );
+    const operationDigest = createHash('sha256')
+      .update(
+        JSON.stringify({
+          version: 1,
+          contentDigest: request.contentDigest,
+          assetIds: request.assetIds,
+        }),
+      )
+      .digest('hex');
+    const identity = {
+      projectId: request.projectId,
+      requestKey: request.requestKey,
+      expectedRevision: null,
+      policyDigest: 'project-package-import-v1',
+      operationDigest,
+    };
+
+    expect(readSavedProjectPackageImportPreflight(isolated.databasePath, identity)).toEqual({
+      kind: 'available',
+    });
+    const imported = store.commitPackageImport(request);
+    expect(readSavedProjectPackageImportPreflight(isolated.databasePath, identity)).toEqual({
+      kind: 'replay',
+      receipt: expect.objectContaining({ resultingRevision: imported.resultingRevision }),
+    });
+    expect(
+      readSavedProjectPackageImportPreflight(isolated.databasePath, {
+        ...identity,
+        requestKey: 'different-package-import-key',
+      }),
+    ).toEqual({ kind: 'project-conflict' });
   });
 
   it('rolls back private registrations and the head receipt when native head insertion fails', () => {

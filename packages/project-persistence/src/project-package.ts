@@ -72,28 +72,183 @@ export function remapPortableProjectDocuments(
 ): PortableProjectDocumentBundle {
   const { timeline, visual, graph, artifacts, lookInstances } = pkg.documents;
   const { projectId, title, timestamp, assetIdMap } = target;
-  const replacements = {
-    [pkg.source.id]: projectId,
-    [timeline.id]: projectId,
-    [visual.id]: projectId,
-    ...assetIdMap,
+  const remapAssetId = (id: string) => (Object.hasOwn(assetIdMap, id) ? assetIdMap[id]! : id);
+  const remappedTimeline: SpikeProject = {
+    ...timeline,
+    id: projectId,
+    compositions: Object.fromEntries(
+      Object.entries(timeline.compositions).map(([compositionKey, composition]) => [
+        compositionKey,
+        {
+          ...composition,
+          tracks: composition.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.kind === 'video' ? { ...clip, assetId: remapAssetId(clip.assetId) } : clip,
+            ),
+          })),
+        },
+      ]),
+    ),
   };
-  const replace = (id: string) => (Object.hasOwn(replacements, id) ? replacements[id]! : id);
-  return {
-    timeline: { ...remapJson(timeline, replace), id: projectId },
-    visual: {
-      ...remapJson(visual, replace),
-      id: projectId,
-      title,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    },
-    ...(graph === undefined ? {} : { graph: remapJson(graph, replace) }),
-    ...(artifacts === undefined ? {} : { artifacts: remapJson(artifacts, replace) }),
-    ...(lookInstances === undefined || Object.keys(lookInstances.instances).length === 0
+  const remappedVisualAssets = Object.fromEntries(
+    Object.entries(visual.assets).map(([assetKey, asset]) => {
+      const id = remapAssetId(asset.id);
+      return [
+        Object.hasOwn(assetIdMap, assetKey) ? remapAssetId(assetKey) : assetKey,
+        {
+          ...asset,
+          id,
+          ...(asset.generationProvenance === undefined
+            ? {}
+            : {
+                generationProvenance: {
+                  ...asset.generationProvenance,
+                  generatedAssetId: remapAssetId(asset.generationProvenance.generatedAssetId),
+                },
+              }),
+        },
+      ];
+    }),
+  );
+  const remappedVisualCompositions = Object.fromEntries(
+    Object.entries(visual.compositions).map(([compositionKey, composition]) => [
+      compositionKey,
+      {
+        ...composition,
+        tracks: composition.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) =>
+            clip.kind === 'video' ? { ...clip, assetId: remapAssetId(clip.assetId) } : clip,
+          ),
+        })),
+      },
+    ]),
+  );
+  const remappedVisualObjects = Object.fromEntries(
+    Object.entries(visual.visualObjects).map(([objectKey, object]) => [
+      objectKey,
+      object.assetId === undefined ? object : { ...object, assetId: remapAssetId(object.assetId) },
+    ]),
+  );
+  const remappedAudio =
+    visual.audio === undefined
+      ? undefined
+      : {
+          ...visual.audio,
+          clips: Object.fromEntries(
+            Object.entries(visual.audio.clips).map(([clipKey, clip]) => [
+              clipKey,
+              clip.sourceAssetId === undefined
+                ? clip
+                : { ...clip, sourceAssetId: remapAssetId(clip.sourceAssetId) },
+            ]),
+          ),
+        };
+  const remappedUniversalTimeline =
+    visual.universalTimeline === undefined
+      ? undefined
+      : {
+          ...visual.universalTimeline,
+          items: visual.universalTimeline.items.map((item) => ({
+            ...item,
+            source:
+              item.source.kind === 'asset'
+                ? { ...item.source, id: remapAssetId(item.source.id) }
+                : item.source,
+          })),
+        };
+  const remappedVisual: JoyProjectV1 = {
+    ...visual,
+    id: projectId,
+    title,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    assets: remappedVisualAssets,
+    compositions: remappedVisualCompositions,
+    ...(visual.colorGrade === undefined
       ? {}
-      : { lookInstances: { ...remapJson(lookInstances, replace), id: projectId } }),
+      : { colorGrade: remapColorGradeLut(visual.colorGrade, remapAssetId) }),
+    ...(visual.clipColorGrades === undefined
+      ? {}
+      : {
+          clipColorGrades: Object.fromEntries(
+            Object.entries(visual.clipColorGrades).map(([clipId, grade]) => [
+              clipId,
+              remapColorGradeLut(grade, remapAssetId),
+            ]),
+          ),
+        }),
+    visualObjects: remappedVisualObjects,
+    ...(remappedAudio === undefined ? {} : { audio: remappedAudio }),
+    ...(remappedUniversalTimeline === undefined
+      ? {}
+      : { universalTimeline: remappedUniversalTimeline }),
   };
+  const remappedArtifacts =
+    artifacts === undefined
+      ? undefined
+      : {
+          artifacts: Object.fromEntries(
+            Object.entries(artifacts.artifacts).map(([artifactKey, artifact]) => [
+              artifactKey,
+              artifact.contentRef.type === 'asset'
+                ? {
+                    ...artifact,
+                    contentRef: {
+                      ...artifact.contentRef,
+                      assetId: remapAssetId(artifact.contentRef.assetId),
+                    },
+                  }
+                : artifact,
+            ]),
+          ),
+          versions: Object.fromEntries(
+            Object.entries(artifacts.versions).map(([artifactKey, versions]) => [
+              artifactKey,
+              versions.map((version) =>
+                version.contentRef.type === 'asset'
+                  ? {
+                      ...version,
+                      contentRef: {
+                        ...version.contentRef,
+                        assetId: remapAssetId(version.contentRef.assetId),
+                      },
+                    }
+                  : version,
+              ),
+            ]),
+          ),
+        };
+  const remappedLookInstances =
+    lookInstances === undefined ? undefined : { ...lookInstances, id: projectId };
+  return {
+    timeline: remappedTimeline,
+    visual: remappedVisual,
+    ...(graph === undefined ? {} : { graph }),
+    ...(remappedArtifacts === undefined ? {} : { artifacts: remappedArtifacts }),
+    ...(remappedLookInstances === undefined ||
+    Object.keys(remappedLookInstances.instances).length === 0
+      ? {}
+      : { lookInstances: remappedLookInstances }),
+  };
+}
+
+function remapColorGradeLut<T extends JoyProjectV1['colorGrade']>(
+  grade: T,
+  remapAssetId: (id: string) => string,
+): T {
+  if (
+    grade === undefined ||
+    !('version' in grade) ||
+    grade.version !== 2 ||
+    grade.lut?.assetId === undefined
+  )
+    return grade;
+  return {
+    ...grade,
+    lut: { ...grade.lut, assetId: remapAssetId(grade.lut.assetId) },
+  } as T;
 }
 
 export function parseProjectPackage(value: unknown): PortableProjectPackageV1 {
@@ -126,15 +281,4 @@ export function parseProjectPackage(value: unknown): PortableProjectPackageV1 {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function remapJson<T>(value: T, replace: (id: string) => string): T {
-  if (typeof value === 'string') return replace(value) as T;
-  if (Array.isArray(value)) return value.map((item) => remapJson(item, replace)) as T;
-  if (isRecord(value)) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [replace(key), remapJson(item, replace)]),
-    ) as T;
-  }
-  return value;
 }

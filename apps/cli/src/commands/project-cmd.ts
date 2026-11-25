@@ -149,6 +149,7 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
       flags.output !== undefined ||
       flags.project !== undefined ||
       flags.expectedRevision !== undefined ||
+      flags.expectedPackageDigest !== undefined ||
       flags.apply ||
       flags.idempotencyKey !== undefined
     ) {
@@ -175,7 +176,12 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
     }
   }
   if (args[1] === 'unpack') return runPackageUnpack(args, flags, json);
-  if (args[1] !== 'pack' || args.length !== 3 || flags.output === undefined) {
+  if (
+    args[1] !== 'pack' ||
+    args.length !== 3 ||
+    flags.output === undefined ||
+    flags.expectedPackageDigest !== undefined
+  ) {
     throw usageFailure(usage);
   }
   try {
@@ -212,7 +218,7 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
 
 function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): number {
   const usage =
-    'Usage: joy-media project package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key> [--apply] [--sqlite-path <path>] [--format=json].';
+    'Usage: joy-media project package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key> [--apply --expected-package-digest <sha256>] [--sqlite-path <path>] [--format=json].';
   if (
     args.length !== 3 ||
     args[2] === undefined ||
@@ -230,6 +236,7 @@ function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): numbe
       projectId: flags.project,
       requestKey: flags.idempotencyKey,
       apply: Boolean(flags.apply),
+      expectedPackageDigest: flags.expectedPackageDigest,
       databasePath: flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
     });
     if (json) emitJson(result);
@@ -241,6 +248,7 @@ function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): numbe
       logWarn(
         'Review the package import, then pass --apply to save it. No project data was changed.',
       );
+      logStep('Reviewed package digest', result.contentDigest);
     } else {
       logSuccess(`Imported editable package into a new saved project (${result.projectId}).`);
       logStep(
