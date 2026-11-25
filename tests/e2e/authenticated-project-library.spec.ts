@@ -9,6 +9,18 @@ test.describe('WP-29 authenticated project lifecycle', () => {
     }, E2E_TOKEN);
   });
 
+  test('keeps keyboard focus on export after an empty project is refused', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await page.getByPlaceholder('Project name').fill('Keyboard export');
+    await page.getByRole('button', { name: 'Create project' }).click();
+    const exportButton = page.getByRole('button', { name: 'Export MP4', exact: true });
+    await exportButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByText(/Export failed: No playable visual clips/)).toBeVisible();
+    await expect(exportButton).toBeFocused();
+  });
+
   test('creates, renames, duplicates, trashes, restores, and purges one project', async ({
     page,
   }) => {

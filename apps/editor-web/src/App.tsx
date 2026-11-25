@@ -9064,8 +9064,10 @@ function EditorWorkspace({
               <button
                 type="button"
                 className="header-export-btn"
-                onClick={() => void handleExport()}
-                disabled={exporting}
+                onClick={() => {
+                  if (!exporting) void handleExport();
+                }}
+                aria-disabled={exporting}
                 aria-label={
                   exporting
                     ? 'Exporting…'

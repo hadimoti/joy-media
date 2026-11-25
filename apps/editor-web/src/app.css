@@ -917,10 +917,10 @@ main {
     box-shadow 0.18s ease,
     filter 0.18s ease;
 }
-.header-export-btn:hover:not(:disabled) {
+.header-export-btn:hover:not([aria-disabled='true']) {
   filter: brightness(1.06);
 }
-.header-export-btn:disabled {
+.header-export-btn[aria-disabled='true'] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -1022,7 +1022,7 @@ main {
   font-weight: 700;
   line-height: 1;
 }
-.header-export-btn[data-guide]:hover:not(:disabled)::after {
+.header-export-btn[data-guide]:hover:not([aria-disabled='true'])::after {
   content: attr(data-guide);
   position: absolute;
   left: 50%;
