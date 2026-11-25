@@ -1,5 +1,5 @@
 import { sha256OfBlob } from './blob-sha256.js';
-import type { RelinkCache } from './media-relink.js';
+import type { OriginalAssetDescriptor } from './opfs-original-asset-cache.js';
 
 /**
  * The sample media the app ships (T-R01). Each file is the original of one sample asset id, so a sample
@@ -21,7 +21,10 @@ export const SAMPLE_MEDIA: readonly {
 export const SAMPLE_MEDIA_BASE_URL = '/media/reference';
 
 export interface SampleMediaOptions {
-  readonly cache: RelinkCache;
+  readonly cache: {
+    get(assetId: string): Promise<Blob | undefined>;
+    putIfAbsent?(descriptor: OriginalAssetDescriptor, file: Blob): Promise<boolean>;
+  };
   /** Fetches one sample file. Injected so the copy is tested without a server. */
   readonly fetchFile: (url: string) => Promise<Blob>;
   readonly baseUrl?: string;
@@ -39,18 +42,18 @@ export async function registerSampleMedia(
   const wanted = new Set(projectAssetIds);
   const baseUrl = options.baseUrl ?? SAMPLE_MEDIA_BASE_URL;
   const copied: string[] = [];
+  // An unlocked check followed by put can overwrite a concurrent relink.
+  if (options.cache.putIfAbsent === undefined) return copied;
   for (const sample of SAMPLE_MEDIA) {
     if (!wanted.has(sample.assetId)) continue;
     if ((await options.cache.get(sample.assetId)) !== undefined) continue;
     const file = await options.fetchFile(`${baseUrl}/${encodeURIComponent(sample.fileName)}`);
     const sha256 = await sha256OfBlob(file);
-    // The check above came before the fetch: a relink made meanwhile wins, so the copy is not written over it.
-    if ((await options.cache.get(sample.assetId)) !== undefined) continue;
-    await options.cache.put(
+    const inserted = await options.cache.putIfAbsent(
       { assetId: sample.assetId, sha256, bytes: file.size, mimeType: sample.mimeType },
       file,
     );
-    copied.push(sample.assetId);
+    if (inserted) copied.push(sample.assetId);
   }
   return copied;
 }

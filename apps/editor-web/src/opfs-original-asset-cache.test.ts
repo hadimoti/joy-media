@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { openOpfsOriginalAssetCache, OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
 import type { OpfsDirectoryHandle, WritableOpfsFile } from './opfs-asset-cache.js';
 
+const immediateLocks = { request: async <T>(_name: string, action: () => Promise<T>) => action() };
+
 function makeCacheRoot() {
   const files = new Map<string, Blob>();
   let currentName = '';
@@ -23,8 +25,12 @@ function makeCacheRoot() {
   };
   const directory: OpfsDirectoryHandle = {
     getDirectoryHandle: async () => directory,
-    getFileHandle: async (name: string) => {
+    getFileHandle: async (name: string, options) => {
       currentName = name;
+      if (!files.has(name)) {
+        if (!options?.create) throw new DOMException('missing', 'NotFoundError');
+        files.set(name, new Blob());
+      }
       return fileHandle;
     },
     removeEntry: vi.fn(async (name: string) => {
@@ -147,12 +153,11 @@ describe('OPFS original asset cache', () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     const file = new Blob([bytes], { type: 'video/mp4' });
     const writeError = new Error('quota exceeded');
-    files.set('asset-1.bin', new Blob(['partial']));
     vi.mocked(writable.write).mockRejectedValueOnce(writeError);
 
-    await expect(new OpfsOriginalAssetCache(root).put(descriptor(bytes), file)).rejects.toBe(
-      writeError,
-    );
+    await expect(
+      new OpfsOriginalAssetCache(root, immediateLocks).put(descriptor(bytes), file),
+    ).rejects.toBe(writeError);
 
     expect(writable.abort).toHaveBeenCalledOnce();
     expect(writable.close).not.toHaveBeenCalled();
@@ -169,7 +174,7 @@ describe('OPFS original asset cache', () => {
     vi.mocked(removeEntry).mockRejectedValueOnce(cleanupError);
 
     await expect(
-      new OpfsOriginalAssetCache(root).put(
+      new OpfsOriginalAssetCache(root, immediateLocks).put(
         descriptor(bytes),
         new Blob([bytes], { type: 'video/mp4' }),
       ),

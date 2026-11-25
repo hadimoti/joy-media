@@ -11,11 +11,19 @@ import type { OriginalAssetDescriptor } from './opfs-original-asset-cache.js';
 function memoryCache(seed: readonly string[] = []) {
   const files = new Map<string, Blob>(seed.map((id) => [id, new Blob(['cached'])]));
   const puts: { descriptor: OriginalAssetDescriptor; file: Blob }[] = [];
-  const cache: RelinkCache = {
+  const cache: RelinkCache & {
+    putIfAbsent(descriptor: OriginalAssetDescriptor, file: Blob): Promise<boolean>;
+  } = {
     get: async (assetId) => files.get(assetId),
     put: async (descriptor, file) => {
       puts.push({ descriptor, file });
       files.set(descriptor.assetId, file);
+    },
+    putIfAbsent: async (descriptor, file) => {
+      if (files.has(descriptor.assetId)) return false;
+      puts.push({ descriptor, file });
+      files.set(descriptor.assetId, file);
+      return true;
     },
   };
   return { cache, puts };
@@ -95,6 +103,53 @@ describe('sample media on first open (T-R01)', () => {
     expect(puts.map((put) => put.file)).toEqual([relinked]);
   });
 
+  it('does not overwrite a relink that completes after the sample write begins', async () => {
+    const files = new Map<string, Blob>();
+    const sample = new Blob(['sample bytes']);
+    const relinked = new Blob(['user original']);
+    let startSample!: () => void;
+    let releaseSample!: () => void;
+    const sampleStarted = new Promise<void>((resolve) => {
+      startSample = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseSample = resolve;
+    });
+    const cache: RelinkCache & {
+      putIfAbsent(descriptor: OriginalAssetDescriptor, file: Blob): Promise<boolean>;
+    } = {
+      get: async (id) => files.get(id),
+      put: async (descriptor, file) => {
+        if (file === sample) {
+          startSample();
+          await gate;
+        }
+        files.set(descriptor.assetId, file);
+      },
+      putIfAbsent: async (descriptor, file) => {
+        startSample();
+        await gate;
+        if (files.has(descriptor.assetId)) return false;
+        files.set(descriptor.assetId, file);
+        return true;
+      },
+    };
+    const copying = registerSampleMedia(['asset-intro'], { cache, fetchFile: async () => sample });
+    await sampleStarted;
+    await cache.put(
+      {
+        assetId: 'asset-intro',
+        sha256: 'b'.repeat(64),
+        bytes: relinked.size,
+        mimeType: 'video/mp4',
+      },
+      relinked,
+    );
+    releaseSample();
+    await copying;
+    expect(files.get('asset-intro')).toBe(relinked);
+  });
+
   it('a project with no sample assets copies nothing', async () => {
     const { cache, puts } = memoryCache();
     const { fetchFile } = fakeFetch();
@@ -102,6 +157,15 @@ describe('sample media on first open (T-R01)', () => {
     expect(await registerSampleMedia(['joy-user-clip-1'], { cache, fetchFile })).toEqual([]);
     expect(fetchFile).not.toHaveBeenCalled();
     expect(puts).toEqual([]);
+  });
+
+  it('does not write or fetch samples through a cache without atomic insertion', async () => {
+    const put = vi.fn();
+    const fetchFile = vi.fn();
+    const cache = { get: async () => undefined, put };
+    expect(await registerSampleMedia(['asset-intro'], { cache, fetchFile })).toEqual([]);
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
   });
 
   it('covers every sample asset the two sample projects reference', () => {
