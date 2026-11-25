@@ -6163,6 +6163,7 @@ export function AgentPanel({
                 <textarea
                   rows={3}
                   value={draft}
+                  dir="auto"
                   aria-label="Message Joy Code"
                   placeholder="Describe the timeline edit you want…"
                   readOnly={sessionTransition}

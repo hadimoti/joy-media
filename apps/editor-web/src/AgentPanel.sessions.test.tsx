@@ -108,6 +108,13 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('uses the draft text to determine composer direction', () => {
+    mount(memoryStorage());
+    typeDraft('سلام، متن فارسی برای ویرایش');
+    expect(messageBox().dir).toBe('auto');
+    expect(messageBox().value).toBe('سلام، متن فارسی برای ویرایش');
+  });
+
   it('opens a selected-session support report without exposing the composer draft', async () => {
     const storage = memoryStorage();
     mount(storage);
