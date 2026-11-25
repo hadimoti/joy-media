@@ -8,7 +8,7 @@ import {
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
 import { parseProjectPackage } from '@joy-media/project-persistence';
-import { canonicalBindingKey } from '@joy-media/project-schema';
+import { canonicalBindingKey, monitorVisualLayerOrder } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSandbox, REPO_ROOT, type Sandbox } from './harness.js';
 import { spawnCli } from './cli-helpers.js';
@@ -443,6 +443,660 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(human.code, human.all).toBe(0);
     expect(human.all).not.toContain(unsafeId);
     expect(human.all).toContain('redacted-asset-id');
+  });
+
+  it('moves one overlapping root visual layer through the real CLI process and restores the exact receipt', async () => {
+    const sqlitePath = sandbox.path('layer-order.sqlite3');
+    const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const initial = store.readHead(projectId)!;
+    const root = initial.bundle.timeline.compositions.root!;
+    const track = root.tracks.find((row) => (row.family ?? 'visual') === 'visual')!;
+    const clipA = {
+      id: 'layer-clip-a',
+      kind: 'video' as const,
+      assetId: 'asset-a',
+      startUs: 0,
+      durationUs: 3_000_000,
+      sourceInUs: 0,
+    };
+    const clipB = {
+      id: 'layer-clip-b',
+      kind: 'video' as const,
+      assetId: 'asset-b',
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 0,
+    };
+    const makeObject = (id: string, text: string) => ({
+      id,
+      kind: 'text' as const,
+      text,
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    });
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'seed-layer-order',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-layer-order',
+      bundle: {
+        ...initial.bundle,
+        timeline: {
+          ...initial.bundle.timeline,
+          compositions: {
+            ...initial.bundle.timeline.compositions,
+            root: {
+              ...root,
+              tracks: root.tracks.map((row) =>
+                row.id === track.id ? { ...row, clips: [clipA, clipB] } : row,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...initial.bundle.visual,
+          universalTimeline: {
+            ...initial.bundle.visual.universalTimeline!,
+            schemaVersion: 1,
+            items: [
+              {
+                id: 'layer-clip-a',
+                compositionId: 'root',
+                trackId: track.id,
+                elementKind: 'text' as const,
+                startUs: clipA.startUs,
+                durationUs: clipA.durationUs,
+                source: { kind: 'object' as const, id: 'layer-a' },
+                withinTrackOrder: 0,
+              },
+              {
+                id: 'layer-clip-b',
+                compositionId: 'root',
+                trackId: track.id,
+                elementKind: 'text' as const,
+                startUs: clipB.startUs,
+                durationUs: clipB.durationUs,
+                source: { kind: 'object' as const, id: 'layer-b' },
+                withinTrackOrder: 1,
+              },
+            ],
+          },
+          compositions: {
+            ...initial.bundle.visual.compositions,
+            root: {
+              ...initial.bundle.visual.compositions.root!,
+              tracks: [
+                ...initial.bundle.visual.compositions.root!.tracks.filter(
+                  (row) => row.id !== track.id,
+                ),
+                {
+                  id: track.id,
+                  kind: 'video' as const,
+                  family: 'visual' as const,
+                  name: track.name ?? track.id,
+                  order: track.order,
+                  enabled: track.enabled,
+                  locked: track.locked ?? false,
+                  clips: [clipA, clipB],
+                },
+              ],
+            },
+          },
+          visualObjects: {
+            ...initial.bundle.visual.visualObjects,
+            'layer-a': makeObject('layer-a', 'A'),
+            'layer-b': makeObject('layer-b', 'B'),
+          },
+          pluginData: {
+            ...initial.bundle.visual.pluginData,
+            'joy.clipObjects': { 'layer-clip-a': 'layer-a', 'layer-clip-b': 'layer-b' },
+            'joy.monitor.layerOrder': {
+              version: 1,
+              tracks: { [track.id]: ['layer-a', 'layer-b'], untouched: ['keep'] },
+            },
+          },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const prepare = await run([
+      'edit',
+      'prepare',
+      'monitor.moveVisualLayer',
+      'forward',
+      '--clip',
+      'layer-clip-a',
+      '--object',
+      'layer-a',
+      '--track',
+      track.id,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--expected-revision',
+      seeded.resultingRevision,
+    ]);
+    expect(prepare.code, prepare.all).toBe(0);
+    expect(prepare.stderr).toBe('');
+    const response = prepare.json<{
+      result: {
+        operation: { kind: string };
+        requestKey: string;
+        operationDigest: string;
+        baseRevision: string;
+      };
+    }>();
+    const plan = response.result;
+    expect(plan.operation.kind).toBe('monitor.moveVisualLayer');
+    expect(store.readHead(projectId)).toEqual(before);
+    const planPath = sandbox.path('layer-order-plan.json');
+    writeFileSync(planPath, prepare.stdout);
+    const applied = await run([
+      'edit',
+      'apply',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--expected-revision',
+      plan.baseRevision,
+      '--format=json',
+    ]);
+    expect(applied.code, applied.all).toBe(0);
+    expect(applied.stderr).toBe('');
+    const afterApply = store.readHead(projectId)!;
+    expect(afterApply.bundle.visual.pluginData['joy.monitor.layerOrder']).toEqual({
+      version: 1,
+      tracks: { [track.id]: ['layer-b', 'layer-a'], untouched: ['keep'] },
+    });
+    expect(
+      afterApply.bundle.timeline.compositions.root!.tracks.find((row) => row.id === track.id)!
+        .clips,
+    ).toEqual([clipA, clipB]);
+    const replay = await run([
+      'edit',
+      'apply',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(replay.code, replay.all).toBe(0);
+    expect(replay.json<{ result: unknown }>().result).toEqual(
+      applied.json<{ result: unknown }>().result,
+    );
+    const undo = await run([
+      'edit',
+      'undo',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--expected-revision',
+      afterApply.revision,
+      '--format=json',
+    ]);
+    expect(undo.code, undo.all).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+    const afterUndo = store.readHead(projectId)!;
+    const boundary = await run([
+      'edit',
+      'prepare',
+      'monitor.moveVisualLayer',
+      'backward',
+      '--clip',
+      'layer-clip-a',
+      '--object',
+      'layer-a',
+      '--track',
+      track.id,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--expected-revision',
+      afterUndo.revision,
+    ]);
+    expect(boundary.code, boundary.all).toBe(2);
+    expect(boundary.json()).toMatchObject({ error: { code: 'EDIT_LAYER_ORDER_BOUNDARY' } });
+    const opaqueBundle = {
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        pluginData: {
+          ...before.bundle.visual.pluginData,
+          'joy.monitor.layerOrder': {
+            version: 2,
+            tracks: { [track.id]: ['layer-a', 'layer-b'], untouched: ['keep'] },
+          } as never,
+        },
+      },
+    };
+    const opaqueReceipt = store.commit({
+      projectId,
+      requestKey: 'seed-layer-order-opaque',
+      expectedRevision: afterUndo.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-layer-order-opaque',
+      bundle: opaqueBundle,
+    });
+    const opaqueBefore = store.readHead(projectId)!;
+    const opaque = await run([
+      'edit',
+      'prepare',
+      'monitor.moveVisualLayer',
+      'forward',
+      '--clip',
+      'layer-clip-a',
+      '--object',
+      'layer-a',
+      '--track',
+      track.id,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--expected-revision',
+      opaqueReceipt.resultingRevision,
+    ]);
+    expect(opaque.code, opaque.all).toBe(2);
+    expect(opaque.json()).toMatchObject({ error: { code: 'EDIT_LAYER_ORDER_OPAQUE' } });
+    expect(store.readHead(projectId)).toEqual(opaqueBefore);
+
+    const malformedReceipt = store.commit({
+      projectId,
+      requestKey: 'seed-layer-order-malformed',
+      expectedRevision: opaqueBefore.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-layer-order-malformed',
+      bundle: {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            'joy.monitor.layerOrder': {
+              version: 1,
+              tracks: { [track.id]: ['layer-a', 42, 'layer-b'] },
+            } as never,
+          },
+        },
+      },
+    });
+    const malformedBefore = store.readHead(projectId)!;
+    const malformed = await run([
+      'edit',
+      'prepare',
+      'monitor.moveVisualLayer',
+      'forward',
+      '--clip',
+      'layer-clip-a',
+      '--object',
+      'layer-a',
+      '--track',
+      track.id,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--expected-revision',
+      malformedReceipt.resultingRevision,
+    ]);
+    expect(malformed.code, malformed.all).toBe(2);
+    expect(malformed.json()).toMatchObject({ error: { code: 'EDIT_LAYER_ORDER_MALFORMED' } });
+    expect(store.readHead(projectId)).toEqual(malformedBefore);
+    store.close();
+  });
+
+  it('orders PNG controllers created by the normal prepared asset insert process', async () => {
+    const sqlitePath = sandbox.path('inserted-png-layer-order.sqlite3');
+    const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      const initial = store.readHead(projectId)!;
+      const track = initial.bundle.timeline.compositions.root!.tracks.find(
+        (row) => (row.family ?? 'visual') === 'visual',
+      )!;
+      const seeded = store.commit({
+        projectId,
+        expectedRevision: initial.revision,
+        requestKey: 'seed-inserted-png-asset',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-inserted-png-asset',
+        bundle: {
+          ...initial.bundle,
+          visual: {
+            ...initial.bundle.visual,
+            assets: {
+              ...initial.bundle.visual.assets,
+              'still-source': {
+                id: 'still-source',
+                kind: 'image',
+                displayName: 'Synthetic PNG',
+                descriptor: { mimeType: 'image/png', width: 640, height: 360 },
+              },
+            },
+          },
+        },
+      });
+
+      const prepared = await run([
+        'edit',
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        'still-source',
+        '--track',
+        track.id,
+        '--start',
+        '2',
+        '--duration',
+        '1',
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--format=json',
+      ]);
+      expect(prepared.code, prepared.all).toBe(0);
+      expect(prepared.stderr).toBe('');
+      const insertPlan = prepared.json<{
+        result: {
+          baseRevision: string;
+          operation: { clipId: string; controllerIntentVersion?: number };
+        };
+      }>().result;
+      expect(insertPlan.operation.controllerIntentVersion).toBe(1);
+      const insertPlanPath = sandbox.path('insert-png.json');
+      writeFileSync(insertPlanPath, prepared.stdout);
+      const insertApplied = await run([
+        'edit',
+        'apply',
+        '--input',
+        insertPlanPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--apply',
+        '--expected-revision',
+        insertPlan.baseRevision,
+        '--format=json',
+      ]);
+      expect(insertApplied.code, insertApplied.all).toBe(0);
+      expect(insertApplied.stderr).toBe('');
+
+      const pngClipId = insertPlan.operation.clipId;
+      const pngControllerId = `media-controller-${pngClipId}`;
+      const afterInsert = store.readHead(projectId)!;
+      expect(afterInsert.revision).not.toBe(seeded.resultingRevision);
+      expect(afterInsert.bundle.visual.universalTimeline?.items).toContainEqual(
+        expect.objectContaining({
+          id: pngClipId,
+          elementKind: 'image',
+          source: { kind: 'asset', id: 'still-source' },
+        }),
+      );
+      expect(afterInsert.bundle.visual.visualObjects[pngControllerId]).toMatchObject({
+        id: pngControllerId,
+        kind: 'image',
+        assetId: 'still-source',
+      });
+
+      const neighborClip = {
+        id: 'layer-order-neighbor-clip',
+        kind: 'video' as const,
+        assetId: 'still-source',
+        startUs: 2_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 0,
+      };
+      const neighborObject = {
+        id: 'layer-order-neighbor-object',
+        kind: 'text' as const,
+        text: 'Neighbor',
+        transform: {
+          x: 0,
+          y: 0,
+          scaleX: 1,
+          scaleY: 1,
+          rotationDeg: 0,
+          opacity: 1,
+          crop: { left: 0, top: 0, right: 0, bottom: 0 },
+        },
+      };
+      store.commit({
+        projectId,
+        expectedRevision: afterInsert.revision,
+        requestKey: 'seed-inserted-png-layer-neighbor',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-inserted-png-layer-neighbor',
+        bundle: {
+          ...afterInsert.bundle,
+          timeline: {
+            ...afterInsert.bundle.timeline,
+            compositions: {
+              ...afterInsert.bundle.timeline.compositions,
+              root: {
+                ...afterInsert.bundle.timeline.compositions.root!,
+                tracks: afterInsert.bundle.timeline.compositions.root!.tracks.map((row) =>
+                  row.id === track.id ? { ...row, clips: [...row.clips, neighborClip] } : row,
+                ),
+              },
+            },
+          },
+          visual: {
+            ...afterInsert.bundle.visual,
+            compositions: {
+              ...afterInsert.bundle.visual.compositions,
+              root: {
+                ...afterInsert.bundle.visual.compositions.root!,
+                tracks: afterInsert.bundle.visual.compositions.root!.tracks.map((row) =>
+                  row.id === track.id ? { ...row, clips: [...row.clips, neighborClip] } : row,
+                ),
+              },
+            },
+            visualObjects: {
+              ...afterInsert.bundle.visual.visualObjects,
+              [neighborObject.id]: neighborObject,
+            },
+            pluginData: {
+              ...afterInsert.bundle.visual.pluginData,
+              'joy.clipObjects': {
+                ...(afterInsert.bundle.visual.pluginData['joy.clipObjects'] as Record<
+                  string,
+                  string
+                >),
+                [neighborClip.id]: neighborObject.id,
+              },
+              'joy.monitor.layerOrder': {
+                version: 1,
+                tracks: { [track.id]: [pngControllerId, neighborObject.id] },
+              },
+            },
+            universalTimeline: {
+              ...afterInsert.bundle.visual.universalTimeline!,
+              items: [
+                ...afterInsert.bundle.visual.universalTimeline!.items,
+                {
+                  id: neighborClip.id,
+                  compositionId: 'root',
+                  trackId: track.id,
+                  elementKind: 'text' as const,
+                  startUs: neighborClip.startUs,
+                  durationUs: neighborClip.durationUs,
+                  source: { kind: 'object' as const, id: neighborObject.id },
+                  withinTrackOrder: 100,
+                },
+              ],
+            },
+          },
+        },
+      });
+      const beforeMove = store.readHead(projectId)!;
+      expect(
+        monitorVisualLayerOrder(
+          beforeMove.bundle.visual,
+          beforeMove.bundle.timeline,
+          pngClipId,
+          pngControllerId,
+        ),
+      ).toEqual([pngControllerId, neighborObject.id]);
+
+      const mismatchedCreative = store.commit({
+        projectId,
+        expectedRevision: beforeMove.revision,
+        requestKey: 'seed-png-creative-asset-mismatch',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-png-creative-asset-mismatch',
+        bundle: {
+          ...beforeMove.bundle,
+          visual: {
+            ...beforeMove.bundle.visual,
+            assets: {
+              ...beforeMove.bundle.visual.assets,
+              'other-png': {
+                id: 'other-png',
+                kind: 'image',
+                displayName: 'Different PNG',
+                descriptor: { mimeType: 'image/png', width: 640, height: 360 },
+              },
+            },
+            compositions: {
+              ...beforeMove.bundle.visual.compositions,
+              root: {
+                ...beforeMove.bundle.visual.compositions.root!,
+                tracks: beforeMove.bundle.visual.compositions.root!.tracks.map((row) =>
+                  row.id === track.id
+                    ? {
+                        ...row,
+                        clips: row.clips.map((clip) =>
+                          clip.id === pngClipId ? { ...clip, assetId: 'other-png' } : clip,
+                        ),
+                      }
+                    : row,
+                ),
+              },
+            },
+          },
+        },
+      });
+      const mismatchedBefore = store.readHead(projectId)!;
+      const refused = await run([
+        'edit',
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        pngClipId,
+        '--object',
+        pngControllerId,
+        '--track',
+        track.id,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--format=json',
+        '--expected-revision',
+        mismatchedCreative.resultingRevision,
+      ]);
+      expect(refused.code, refused.all).toBe(2);
+      expect(refused.json()).toMatchObject({ error: { code: 'EDIT_LAYER_SCOPE_MISMATCH' } });
+      expect(store.readHead(projectId)).toEqual(mismatchedBefore);
+      store.commit({
+        projectId,
+        expectedRevision: mismatchedBefore.revision,
+        requestKey: 'restore-png-creative-asset',
+        policyDigest: 'fixture',
+        operationDigest: 'restore-png-creative-asset',
+        bundle: beforeMove.bundle,
+      });
+
+      const orderPrepared = await run([
+        'edit',
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        pngClipId,
+        '--object',
+        pngControllerId,
+        '--track',
+        track.id,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--format=json',
+      ]);
+      expect(orderPrepared.code, orderPrepared.all).toBe(0);
+      expect(orderPrepared.stderr).toBe('');
+      const orderPlan = orderPrepared.json<{
+        result: { baseRevision: string; operation: unknown };
+      }>().result;
+      expect(orderPlan.operation).toMatchObject({
+        kind: 'monitor.moveVisualLayer',
+        clipId: pngClipId,
+        objectId: pngControllerId,
+        direction: 'forward',
+      });
+      const orderPlanPath = sandbox.path('inserted-png-layer-plan.json');
+      writeFileSync(orderPlanPath, orderPrepared.stdout);
+      const orderApplied = await run([
+        'edit',
+        'apply',
+        '--input',
+        orderPlanPath,
+        '--project',
+        projectId,
+        '--sqlite-path',
+        sqlitePath,
+        '--apply',
+        '--expected-revision',
+        orderPlan.baseRevision,
+        '--format=json',
+      ]);
+      expect(orderApplied.code, orderApplied.all).toBe(0);
+      expect(orderApplied.stderr).toBe('');
+      const afterMove = store.readHead(projectId)!;
+      expect(
+        monitorVisualLayerOrder(
+          afterMove.bundle.visual,
+          afterMove.bundle.timeline,
+          pngClipId,
+          pngControllerId,
+        ),
+      ).toEqual([neighborObject.id, pngControllerId]);
+    } finally {
+      store.close();
+    }
   });
 
   it('creates a native project at the explicit duration and keeps the default for existing scripts', async () => {

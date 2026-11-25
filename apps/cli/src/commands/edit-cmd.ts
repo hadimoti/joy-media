@@ -40,6 +40,10 @@ import type {
 } from '@joy-media/project-schema';
 import {
   DEFAULT_TEXT_STYLE_V1,
+  hasMalformedMonitorVisualLayerOrder,
+  hasOpaqueMonitorVisualLayerOrder,
+  moveMonitorVisualLayer,
+  monitorVisualLayerOrder,
   createIdentityColorGrade,
   normalizeUniversalTimeline,
   canonicalBindingKey,
@@ -267,6 +271,15 @@ interface ReorderTracksOperation {
   readonly trackIds: readonly string[];
 }
 
+interface MoveVisualLayerOperation {
+  readonly kind: 'monitor.moveVisualLayer';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly objectId: string;
+  readonly direction: 'forward' | 'backward';
+}
+
 interface CaptionTextOperation {
   readonly kind: 'caption.setSegmentText';
   readonly captionClipId: string;
@@ -366,6 +379,7 @@ type EditOperation =
   | AddTrackOperation
   | TrackFlagOperation
   | ReorderTracksOperation
+  | MoveVisualLayerOperation
   | CaptionTextOperation
   | CaptionTimingOperation
   | CaptionSplitCueOperation
@@ -716,12 +730,392 @@ function readHead(database: string, projectId: string): ProjectHead {
   }
 }
 
+interface EditableMonitorLayer {
+  readonly clip: { readonly id: string; readonly startUs: number; readonly durationUs: number };
+  readonly classicTrack: Track;
+  readonly creativeTrack?: TrackV1;
+  readonly deckRow?: { readonly locked: boolean; readonly enabled: boolean };
+}
+
+function resolveEditableMonitorLayer(
+  head: ProjectHead,
+  trackId: string,
+  requestedClipId: string | undefined,
+  objectId: string,
+): EditableMonitorLayer {
+  const { timeline, visual } = head.bundle;
+  const rootId = timeline.rootCompositionId;
+  const nativeRoot = timeline.compositions[rootId];
+  const visualRoot = visual.compositions[rootId];
+  const bindingsValue = visual.pluginData['joy.clipObjects'];
+  if (
+    visual.rootCompositionId !== rootId ||
+    nativeRoot === undefined ||
+    visualRoot === undefined ||
+    bindingsValue === null ||
+    typeof bindingsValue !== 'object' ||
+    Array.isArray(bindingsValue)
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The saved root visual bindings are unavailable or opaque.',
+      2,
+    );
+  const bindings = bindingsValue as Record<string, unknown>;
+  const owners = Object.entries(bindings).filter(([, candidate]) => candidate === objectId);
+  if (owners.length !== 1 || (requestedClipId !== undefined && owners[0]?.[0] !== requestedClipId))
+    throw new CommandFailure(
+      'EDIT_LAYER_AMBIGUOUS',
+      'The visual object is shared by multiple or different saved clip bindings.',
+      2,
+    );
+  const clipId = owners[0]?.[0];
+  if (clipId === undefined)
+    throw new CommandFailure('EDIT_LAYER_SCOPE_MISMATCH', 'The clip binding is missing.', 2);
+
+  const nativeMatches = Object.values(timeline.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((clip) => clip.id === clipId)
+        .map((clip) => ({ composition, track, clip })),
+    ),
+  );
+  const [native] = nativeMatches;
+  if (
+    nativeMatches.length !== 1 ||
+    native?.composition.id !== rootId ||
+    native.track.id !== trackId ||
+    native.clip.kind !== 'video' ||
+    (native.track.family ?? 'visual') !== 'visual'
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The clip must be one exact root visual asset binding, not a nested or repeated occurrence.',
+      2,
+    );
+  const clipEndUs = native.clip.startUs + native.clip.durationUs;
+  const nativeDurationUs = native.composition.durationUs;
+  const visualDurationUs = visualRoot.durationUs;
+  if (
+    !Number.isSafeInteger(native.clip.startUs) ||
+    !Number.isSafeInteger(native.clip.durationUs) ||
+    !Number.isSafeInteger(clipEndUs) ||
+    !Number.isSafeInteger(nativeDurationUs) ||
+    !Number.isSafeInteger(visualDurationUs) ||
+    native.clip.startUs < 0 ||
+    native.clip.durationUs <= 0 ||
+    nativeDurationUs <= 0 ||
+    visualDurationUs <= 0 ||
+    clipEndUs > nativeDurationUs ||
+    clipEndUs > visualDurationUs
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+      'The visual layer clip falls outside a saved root composition duration.',
+      2,
+    );
+
+  const targetObject = visual.visualObjects[objectId];
+  const visibleKinds = new Set(['image', 'text', 'shape', 'html-scene']);
+  if (
+    targetObject === undefined ||
+    !visibleKinds.has(targetObject.kind) ||
+    targetObject.parentId !== undefined
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+      'Only top-level visible image, text, shape, and HTML scene objects have editable monitor order.',
+      2,
+    );
+  if (
+    targetObject.kind === 'image' &&
+    (targetObject.assetId !== native.clip.assetId ||
+      visual.assets[native.clip.assetId]?.kind !== 'image' ||
+      visual.assets[native.clip.assetId]?.descriptor?.mimeType !== 'image/png' ||
+      objectId !== `media-controller-${clipId}`)
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+      'An image layer must use the root clip’s registered PNG controller asset.',
+      2,
+    );
+  const descendants = new Set([objectId]);
+  let added = true;
+  while (added) {
+    added = false;
+    for (const candidate of Object.values(visual.visualObjects)) {
+      if (candidate.parentId !== undefined && descendants.has(candidate.parentId)) {
+        if (!descendants.has(candidate.id)) {
+          descendants.add(candidate.id);
+          added = true;
+        }
+      }
+    }
+  }
+  if (descendants.size > 1)
+    throw new CommandFailure(
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+      'Objects with nested visual children cannot be reordered independently.',
+      2,
+    );
+
+  const normalized = normalizeUniversalTimeline(visual);
+  const clipItems = normalized.document.items.filter((item) => item.id === clipId);
+  const legacyControllerItems = normalized.document.items.filter(
+    (item) => item.id === `${clipId}:object:${objectId}`,
+  );
+  const expectedKind = targetObject.kind;
+  const exactClipItem = clipItems.filter(
+    (item) =>
+      item.compositionId === rootId &&
+      item.trackId === trackId &&
+      item.startUs === native.clip.startUs &&
+      item.durationUs === native.clip.durationUs,
+  );
+  if (clipItems.length !== 1)
+    throw new CommandFailure(
+      'EDIT_LAYER_AMBIGUOUS',
+      'The Universal Timeline contains multiple or missing placements for the selected clip.',
+      2,
+    );
+  const clipItem = exactClipItem[0];
+  const directController =
+    clipItem?.source.kind === 'object' &&
+    clipItem.source.id === objectId &&
+    clipItem.elementKind === expectedKind;
+  const assetBackedPngController =
+    targetObject.kind === 'image' &&
+    clipItem?.source.kind === 'asset' &&
+    clipItem.source.id === native.clip.assetId &&
+    clipItem.elementKind === 'image' &&
+    objectId === `media-controller-${clipId}`;
+  const legacyAssetClip =
+    targetObject.kind !== 'image' &&
+    clipItem?.source.kind === 'asset' &&
+    clipItem.source.id === native.clip.assetId &&
+    clipItem.elementKind === 'video';
+  const legacyControllerItem = legacyControllerItems[0];
+  const legacyController =
+    legacyControllerItem !== undefined &&
+    legacyControllerItems.length === 1 &&
+    legacyControllerItem.compositionId === rootId &&
+    legacyControllerItem.trackId === trackId &&
+    legacyControllerItem.startUs === native.clip.startUs &&
+    legacyControllerItem.durationUs === native.clip.durationUs &&
+    legacyControllerItem.elementKind === expectedKind &&
+    legacyControllerItem.source.kind === 'object' &&
+    legacyControllerItem.source.id === objectId;
+  const controllerReferences = normalized.document.items.filter(
+    (item) =>
+      (item.source.kind === 'object' || item.source.kind === 'controller') &&
+      item.source.id === objectId,
+  );
+  const expectedControllerReferenceCount = (directController ? 1 : 0) + (legacyController ? 1 : 0);
+  if (
+    exactClipItem.length !== 1 ||
+    (!directController && !assetBackedPngController && !(legacyAssetClip && legacyController)) ||
+    (legacyControllerItems.length > 0 && !legacyController) ||
+    controllerReferences.length !== expectedControllerReferenceCount ||
+    controllerReferences.some(
+      (item) =>
+        (item.id !== clipId || !directController) &&
+        (item.id !== `${clipId}:object:${objectId}` || !legacyController),
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The Universal Timeline does not bind the selected clip to its exact visible controller.',
+      2,
+    );
+  if (
+    normalized.diagnostics.some((diagnostic) =>
+      [clipId, objectId, trackId].some((id) => diagnostic.path.includes(id)),
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The Universal Timeline contains a diagnostic for this visual placement.',
+      2,
+    );
+
+  const creativeMatches = Object.values(visual.compositions).flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips
+        .filter((clip) => clip.id === clipId)
+        .map((clip) => ({ composition, track, clip })),
+    ),
+  );
+  const [creativePlacement] = creativeMatches;
+  if (
+    creativeMatches.length > 1 ||
+    (creativePlacement !== undefined &&
+      (creativePlacement.composition.id !== rootId ||
+        creativePlacement.track.id !== trackId ||
+        creativePlacement.clip.startUs !== native.clip.startUs ||
+        creativePlacement.clip.durationUs !== native.clip.durationUs ||
+        creativePlacement.clip.kind !== 'video' ||
+        creativePlacement.clip.assetId !== native.clip.assetId))
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The Creative timeline places this clip on a different row or time.',
+      2,
+    );
+  const creativeRows = visualRoot.tracks.filter((track) => track.id === trackId);
+  if (creativeRows.length > 1)
+    throw new CommandFailure(
+      'EDIT_LAYER_AMBIGUOUS',
+      'The Creative timeline contains multiple rows for the target track.',
+      2,
+    );
+  const creativeTrack = creativePlacement?.track ?? creativeRows[0];
+  if (
+    creativeTrack !== undefined &&
+    ((creativeTrack.family ?? (creativeTrack.kind === 'audio' ? 'audio' : 'visual')) !== 'visual' ||
+      creativeTrack.order !== native.track.order)
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_SCOPE_MISMATCH',
+      'The Creative timeline track disagrees with the root visual track.',
+      2,
+    );
+
+  let deckRow: { readonly locked: boolean; readonly enabled: boolean } | undefined;
+  if (visual.timelineTrackDeck !== undefined) {
+    const rows = visual.timelineTrackDeck.rows.filter(
+      (row) => row.compositionId === rootId && row.trackId === trackId,
+    );
+    if (rows.length !== 1 || rows[0]?.family !== 'visual' || rows[0]?.order !== native.track.order)
+      throw new CommandFailure(
+        'EDIT_LAYER_SCOPE_MISMATCH',
+        'The editor Deck does not contain one matching visual track row.',
+        2,
+      );
+    deckRow = rows[0];
+  }
+  if (
+    native.track.enabled === false ||
+    creativeTrack?.enabled === false ||
+    deckRow?.enabled === false
+  )
+    throw new CommandFailure(
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+      'Disabled visual tracks have no effective monitor layer order.',
+      2,
+    );
+  return {
+    clip: native.clip,
+    classicTrack: native.track,
+    ...(creativeTrack === undefined ? {} : { creativeTrack }),
+    ...(deckRow === undefined ? {} : { deckRow }),
+  };
+}
+
 function compileEdit(
   head: ProjectHead,
   operation: EditOperation,
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
+  if (operation.kind === 'monitor.moveVisualLayer') {
+    const { visual, timeline } = head.bundle;
+    const rootId = timeline.rootCompositionId;
+    const root = timeline.compositions[rootId];
+    if (
+      operation.compositionId !== rootId ||
+      visual.rootCompositionId !== rootId ||
+      root === undefined
+    )
+      throw new CommandFailure(
+        'EDIT_LAYER_SCOPE_MISMATCH',
+        'The saved root, visual track, clip, and object do not identify one layer.',
+        2,
+      );
+    if (hasOpaqueMonitorVisualLayerOrder(visual))
+      throw new CommandFailure(
+        'EDIT_LAYER_ORDER_OPAQUE',
+        'The saved monitor layer-order document uses an unsupported version or shape.',
+        2,
+      );
+    if (hasMalformedMonitorVisualLayerOrder(visual, timeline, operation.clipId))
+      throw new CommandFailure(
+        'EDIT_LAYER_ORDER_MALFORMED',
+        'The saved monitor layer-order row contains malformed entries.',
+        2,
+      );
+    const currentOrder = monitorVisualLayerOrder(
+      visual,
+      timeline,
+      operation.clipId,
+      operation.objectId,
+    );
+    const currentIndex = currentOrder.indexOf(operation.objectId);
+    const neighborIndex = currentIndex + (operation.direction === 'forward' ? 1 : -1);
+    if (currentIndex < 0)
+      throw new CommandFailure(
+        'EDIT_LAYER_SCOPE_MISMATCH',
+        'The selected object is not a saved member of the requested root track.',
+        2,
+      );
+    if (neighborIndex < 0 || neighborIndex >= currentOrder.length)
+      throw new CommandFailure(
+        'EDIT_LAYER_ORDER_BOUNDARY',
+        'The selected layer is already at that end of its track order.',
+        2,
+      );
+    const neighborObjectId = currentOrder[neighborIndex]!;
+    const target = resolveEditableMonitorLayer(
+      head,
+      operation.trackId,
+      operation.clipId,
+      operation.objectId,
+    );
+    const neighbor = resolveEditableMonitorLayer(
+      head,
+      operation.trackId,
+      undefined,
+      neighborObjectId,
+    );
+    if (
+      Math.max(target.clip.startUs, neighbor.clip.startUs) >=
+      Math.min(
+        target.clip.startUs + target.clip.durationUs,
+        neighbor.clip.startUs + neighbor.clip.durationUs,
+      )
+    )
+      throw new CommandFailure(
+        'EDIT_LAYER_ORDER_UNSUPPORTED',
+        'A visual layer step is supported only between overlapping visible layers.',
+        2,
+      );
+    for (const layer of [target, neighbor]) {
+      if (
+        layer.classicTrack.locked === true ||
+        layer.creativeTrack?.locked === true ||
+        layer.deckRow?.locked === true
+      )
+        throw new CommandFailure(
+          'EDIT_TRACK_LOCKED',
+          `Unlock track "${operation.trackId}" before changing its visual order.`,
+          2,
+        );
+    }
+    const next = moveMonitorVisualLayer(
+      visual,
+      timeline,
+      operation.clipId,
+      operation.objectId,
+      operation.direction,
+    );
+    if (next === undefined)
+      throw new CommandFailure(
+        'EDIT_LAYER_ORDER_BOUNDARY',
+        'The selected layer is already at that end of its track order.',
+        2,
+      );
+    return { ...head.bundle, visual: next };
+  }
+
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
   if (operation.kind === 'effect.setClipAmount' || operation.kind === 'effect.removeClip')
     return compileClipEffectMutation(head, operation);
@@ -5063,6 +5457,27 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'monitor.moveVisualLayer') {
+    const direction = args[2];
+    if (
+      args.length === 3 &&
+      (direction === 'forward' || direction === 'backward') &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.object) &&
+      isSafeIdentifier(flags.track)
+    )
+      return {
+        kind,
+        compositionId: head.bundle.timeline.rootCompositionId,
+        trackId: flags.track,
+        clipId: flags.clip,
+        objectId: flags.object,
+        direction,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare monitor.moveVisualLayer <forward|backward> --clip <clip-id> --object <object-id> --track <visual-track-id> --project <catalog-id>.',
+    );
+  }
   if (kind === 'transform.setCrop') {
     const [left, top, right, bottom] = args
       .slice(2)
@@ -6145,6 +6560,24 @@ function operationFromPlan(
       kind: 'track.reorder',
       compositionId: value.compositionId,
       trackIds: value.trackIds,
+    };
+
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'monitor.moveVisualLayer' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.objectId) &&
+    (value.direction === 'forward' || value.direction === 'backward')
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      objectId: value.objectId,
+      direction: value.direction,
     };
   return undefined;
 }

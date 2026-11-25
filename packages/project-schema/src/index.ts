@@ -54,6 +54,13 @@ export {
 
 export type { TimelineTrackDeckRow, TimelineTrackDeckDocument } from './timeline-track-deck.js';
 export { validateTimelineTrackDeckDocument } from './timeline-track-deck.js';
+export {
+  moveMonitorVisualLayer,
+  hasMalformedMonitorVisualLayerOrder,
+  hasOpaqueMonitorVisualLayerOrder,
+  monitorVisualLayerFractions,
+  monitorVisualLayerOrder,
+} from './monitor-layer-order.js';
 
 export type {
   JoyProjectV1,

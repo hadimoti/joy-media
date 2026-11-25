@@ -16,6 +16,7 @@ import {
   normalizeUniversalTimeline,
   canonicalBindingKey,
   normalizePropertyAnimations,
+  monitorVisualLayerOrder,
 } from '@joy-media/project-schema';
 import type { JoyProjectV1, ProjectAudioV1 } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -759,6 +760,779 @@ describe('native edit command', () => {
     });
     expect(JSON.stringify(listed.value)).not.toContain('CONTROL_TEXT_CANARY');
     expect(JSON.stringify(listed.value)).not.toContain('IMPOSSIBLE/ID_CANARY');
+  });
+
+  it('moves one overlapping root layer by one step with exact receipt replay and undo', async () => {
+    const initial = store.readHead(projectId)!;
+    const base = initial.bundle;
+    const overlayClip = {
+      id: 'overlay-clip',
+      kind: 'video' as const,
+      assetId: 'movie-source',
+      startUs: 2_500_000,
+      durationUs: 2_000_000,
+      sourceInUs: 0,
+      playbackRate: 1,
+    };
+    const timelineRoot = base.timeline.compositions.root!;
+    const visualRoot = base.visual.compositions.root!;
+    const overlay = {
+      id: 'overlay-object',
+      kind: 'text' as const,
+      text: 'Overlay',
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-layer-order',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-layer-order',
+      bundle: {
+        ...base,
+        timeline: {
+          ...base.timeline,
+          compositions: {
+            ...base.timeline.compositions,
+            root: {
+              ...timelineRoot,
+              tracks: timelineRoot.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? { ...track, clips: [...track.clips, overlayClip] }
+                  : track,
+              ),
+            },
+            other: {
+              ...base.timeline.compositions.other!,
+              tracks: base.timeline.compositions.other!.tracks.map((track) => ({
+                ...track,
+                clips: track.clips.filter((clip) => clip.id !== 'movie'),
+              })),
+            },
+          },
+        },
+        visual: {
+          ...base.visual,
+          universalTimeline: {
+            ...base.visual.universalTimeline!,
+            schemaVersion: 1,
+            items: [
+              ...base.visual.universalTimeline!.items.filter(
+                (item) => !(item.compositionId === 'root' && item.id === 'movie'),
+              ),
+              {
+                id: 'movie',
+                compositionId: 'root',
+                trackId: 'movie-track',
+                elementKind: 'text' as const,
+                startUs: 2_000_000,
+                durationUs: 3_000_000,
+                source: { kind: 'object' as const, id: 'title' },
+                withinTrackOrder: 0,
+              },
+              {
+                id: 'overlay-clip',
+                compositionId: 'root',
+                trackId: 'movie-track',
+                elementKind: 'text' as const,
+                startUs: overlayClip.startUs,
+                durationUs: overlayClip.durationUs,
+                source: { kind: 'object' as const, id: 'overlay-object' },
+                withinTrackOrder: 1,
+              },
+            ],
+          },
+          compositions: {
+            ...base.visual.compositions,
+            root: {
+              ...visualRoot,
+              tracks: visualRoot.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? { ...track, clips: [...track.clips, overlayClip] }
+                  : track,
+              ),
+            },
+            other: {
+              ...base.visual.compositions.other!,
+              tracks: base.visual.compositions.other!.tracks.map((track) => ({
+                ...track,
+                clips: track.clips.filter((clip) => clip.id !== 'movie'),
+              })),
+            },
+          },
+          visualObjects: { ...base.visual.visualObjects, 'overlay-object': overlay },
+          pluginData: {
+            ...base.visual.pluginData,
+            'joy.clipObjects': { movie: 'title', 'overlay-clip': 'overlay-object' },
+            'joy.monitor.layerOrder': {
+              version: 1,
+              tracks: { 'movie-track': ['title', 'overlay-object'], untouched: ['keep'] },
+            },
+          },
+        },
+      },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+    const beforeOrder = monitorVisualLayerOrder(
+      before.bundle.visual,
+      before.bundle.timeline,
+      'movie',
+      'title',
+    );
+    expect(beforeOrder).toEqual(['title', 'overlay-object']);
+    const prepared = await invoke([
+      'prepare',
+      'monitor.moveVisualLayer',
+      'forward',
+      '--clip',
+      'movie',
+      '--object',
+      'title',
+      '--track',
+      'movie-track',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value.operation).toMatchObject({
+      kind: 'monitor.moveVisualLayer',
+      compositionId: 'root',
+      trackId: 'movie-track',
+      clipId: 'movie',
+      objectId: 'title',
+      direction: 'forward',
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const after = store.readHead(projectId)!;
+    expect(
+      monitorVisualLayerOrder(after.bundle.visual, after.bundle.timeline, 'movie', 'title'),
+    ).toEqual(['overlay-object', 'title']);
+    expect(after.bundle.visual.pluginData['joy.monitor.layerOrder']).toEqual({
+      version: 1,
+      tracks: { 'movie-track': ['overlay-object', 'title'], untouched: ['keep'] },
+    });
+    expect(after.bundle.timeline).toEqual(before.bundle.timeline);
+    expect(after.bundle.visual.visualObjects).toEqual(before.bundle.visual.visualObjects);
+    expect(after.bundle.visual.pluginData['joy.clipObjects']).toEqual(
+      before.bundle.visual.pluginData['joy.clipObjects'],
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+    expect(
+      await invoke([
+        'prepare',
+        'monitor.moveVisualLayer',
+        'backward',
+        '--clip',
+        'movie',
+        '--object',
+        'title',
+        '--track',
+        'movie-track',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_LAYER_ORDER_BOUNDARY' } });
+    for (const lockSource of ['classic', 'creative', 'deck'] as const) {
+      const current = store.readHead(projectId)!;
+      const bundle = before.bundle;
+      const timelineRoot = bundle.timeline.compositions.root!;
+      const visualRoot = bundle.visual.compositions.root!;
+      const deckRows = (bundle.visual.timelineTrackDeck?.rows ?? []).filter(
+        (row) => row.compositionId !== 'root' || row.trackId !== 'movie-track',
+      );
+      const lockedBundle = {
+        ...bundle,
+        timeline: {
+          ...bundle.timeline,
+          compositions: {
+            ...bundle.timeline.compositions,
+            root: {
+              ...timelineRoot,
+              tracks: timelineRoot.tracks.map((track) =>
+                track.id === 'movie-track' && lockSource === 'classic'
+                  ? { ...track, locked: true }
+                  : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...bundle.visual,
+          compositions: {
+            ...bundle.visual.compositions,
+            root: {
+              ...visualRoot,
+              tracks: visualRoot.tracks.map((track) =>
+                track.id === 'movie-track' && lockSource === 'creative'
+                  ? { ...track, locked: true }
+                  : track,
+              ),
+            },
+          },
+          ...(lockSource === 'deck'
+            ? {
+                timelineTrackDeck: {
+                  schemaVersion: 1 as const,
+                  rows: [
+                    ...deckRows,
+                    {
+                      compositionId: 'root',
+                      trackId: 'movie-track',
+                      family: 'visual' as const,
+                      name: 'Movie',
+                      order: 0,
+                      enabled: true,
+                      locked: true,
+                    },
+                  ],
+                },
+              }
+            : {}),
+        },
+      };
+      baseRevision = store.commit({
+        projectId,
+        requestKey: `seed-layer-order-lock-${lockSource}`,
+        expectedRevision: current.revision,
+        policyDigest: 'fixture',
+        operationDigest: `seed-layer-order-lock-${lockSource}`,
+        bundle: lockedBundle,
+      }).resultingRevision;
+      const refusal = await invoke([
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        'movie',
+        '--object',
+        'title',
+        '--track',
+        'movie-track',
+      ]);
+      expect(refusal).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+      expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    }
+
+    const refuseFixture = async (label: string, bundle: ProjectDocumentBundle, code: string) => {
+      const current = store.readHead(projectId)!;
+      const receipt = store.commit({
+        projectId,
+        requestKey: `seed-layer-order-${label}`,
+        expectedRevision: current.revision,
+        policyDigest: 'fixture',
+        operationDigest: `seed-layer-order-${label}`,
+        bundle,
+      });
+      baseRevision = receipt.resultingRevision;
+      const untouched = store.readHead(projectId)!;
+      const refusal = await invoke([
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        'movie',
+        '--object',
+        'title',
+        '--track',
+        'movie-track',
+      ]);
+      expect(refusal).toMatchObject({ code: 2, value: { code } });
+      expect(store.readHead(projectId)).toEqual(untouched);
+    };
+    await refuseFixture(
+      'duplicate-owner',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            'joy.clipObjects': {
+              movie: 'title',
+              'overlay-clip': 'overlay-object',
+              duplicate: 'title',
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_AMBIGUOUS',
+    );
+    await refuseFixture(
+      'nested-child',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            child: {
+              id: 'child',
+              kind: 'shape',
+              parentId: 'title',
+              transform: before.bundle.visual.visualObjects.title!.transform,
+              shape: 'rectangle',
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+    );
+    await refuseFixture(
+      'null-neighbor',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          universalTimeline: {
+            ...before.bundle.visual.universalTimeline!,
+            items: before.bundle.visual.universalTimeline!.items.map((item) =>
+              item.id === 'overlay-clip'
+                ? {
+                    ...item,
+                    elementKind: 'controller' as const,
+                    source: { kind: 'controller' as const, id: 'overlay-object' },
+                  }
+                : item,
+            ),
+          },
+          visualObjects: {
+            ...before.bundle.visual.visualObjects,
+            'overlay-object': {
+              id: 'overlay-object',
+              kind: 'null',
+              transform: before.bundle.visual.visualObjects['overlay-object']!.transform,
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+    );
+    await refuseFixture(
+      'universal-mismatch',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          universalTimeline: {
+            ...before.bundle.visual.universalTimeline!,
+            items: before.bundle.visual.universalTimeline!.items.map((item) =>
+              item.id === 'movie' ? { ...item, trackId: 'audio-track' } : item,
+            ),
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    await refuseFixture(
+      'universal-coordinate-substitute',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          universalTimeline: {
+            ...before.bundle.visual.universalTimeline!,
+            items: [
+              ...before.bundle.visual.universalTimeline!.items.map((item) =>
+                item.id === 'movie'
+                  ? {
+                      ...item,
+                      source: { kind: 'asset' as const, id: 'movie-source' },
+                    }
+                  : item,
+              ),
+              {
+                id: 'unrelated-same-coordinate-object',
+                compositionId: 'root',
+                trackId: 'movie-track',
+                elementKind: 'text' as const,
+                startUs: 2_000_000,
+                durationUs: 3_000_000,
+                source: { kind: 'object' as const, id: 'title' },
+                withinTrackOrder: 9,
+              },
+            ],
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    await refuseFixture(
+      'universal-conflicting-controller-twin',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          universalTimeline: {
+            ...before.bundle.visual.universalTimeline!,
+            items: [
+              ...before.bundle.visual.universalTimeline!.items,
+              {
+                id: 'movie:object:title',
+                compositionId: 'root',
+                trackId: 'movie-track',
+                elementKind: 'text' as const,
+                startUs: 1_999_000,
+                durationUs: 3_000_000,
+                source: { kind: 'object' as const, id: 'title' },
+                withinTrackOrder: 9,
+              },
+            ],
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    await refuseFixture(
+      'creative-other-row',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          compositions: {
+            ...before.bundle.visual.compositions,
+            other: {
+              ...before.bundle.visual.compositions.other!,
+              tracks: before.bundle.visual.compositions.other!.tracks.map((track) =>
+                track.id === 'other-movie-track'
+                  ? {
+                      ...track,
+                      locked: true,
+                      clips: [
+                        ...track.clips,
+                        {
+                          ...timelineRoot.tracks.find((track) => track.id === 'movie-track')!
+                            .clips[0]!,
+                          id: 'movie',
+                        },
+                      ],
+                    }
+                  : track,
+              ),
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    await refuseFixture(
+      'creative-still-asset-mismatch',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          assets: {
+            ...before.bundle.visual.assets,
+            'creative-other-still': {
+              id: 'creative-other-still',
+              kind: 'image',
+              displayName: 'Different still',
+              descriptor: { mimeType: 'image/png' },
+            },
+          },
+          compositions: {
+            ...before.bundle.visual.compositions,
+            root: {
+              ...before.bundle.visual.compositions.root!,
+              tracks: before.bundle.visual.compositions.root!.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? {
+                      ...track,
+                      clips: track.clips.map((clip) =>
+                        clip.id === 'movie' ? { ...clip, assetId: 'creative-other-still' } : clip,
+                      ),
+                    }
+                  : track,
+              ),
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    await refuseFixture(
+      'creative-legacy-audio-kind',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          compositions: {
+            ...before.bundle.visual.compositions,
+            root: {
+              ...before.bundle.visual.compositions.root!,
+              tracks: before.bundle.visual.compositions.root!.tracks.map((track) => {
+                if (track.id !== 'movie-track') return track;
+                const audioTrack = { ...track, kind: 'audio' as const };
+                delete audioTrack.family;
+                return audioTrack;
+              }),
+            },
+          },
+        },
+      },
+      'EDIT_LAYER_SCOPE_MISMATCH',
+    );
+    const outsideStartUs =
+      Math.max(
+        before.bundle.timeline.compositions.root!.durationUs,
+        before.bundle.visual.compositions.root!.durationUs,
+      ) + 1_000_000;
+    const outsideDurationUs = 1_000_000;
+    await refuseFixture(
+      'outside-composition-duration',
+      {
+        ...before.bundle,
+        timeline: {
+          ...before.bundle.timeline,
+          compositions: {
+            ...before.bundle.timeline.compositions,
+            root: {
+              ...before.bundle.timeline.compositions.root!,
+              tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? {
+                      ...track,
+                      clips: track.clips.map((clip) =>
+                        clip.id === 'movie' || clip.id === 'overlay-clip'
+                          ? { ...clip, startUs: outsideStartUs, durationUs: outsideDurationUs }
+                          : clip,
+                      ),
+                    }
+                  : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...before.bundle.visual,
+          compositions: {
+            ...before.bundle.visual.compositions,
+            root: {
+              ...before.bundle.visual.compositions.root!,
+              tracks: before.bundle.visual.compositions.root!.tracks.map((track) =>
+                track.id === 'movie-track'
+                  ? {
+                      ...track,
+                      clips: track.clips.map((clip) =>
+                        clip.id === 'movie' || clip.id === 'overlay-clip'
+                          ? { ...clip, startUs: outsideStartUs, durationUs: outsideDurationUs }
+                          : clip,
+                      ),
+                    }
+                  : track,
+              ),
+            },
+          },
+          universalTimeline: {
+            ...before.bundle.visual.universalTimeline!,
+            items: before.bundle.visual.universalTimeline!.items.map((item) =>
+              item.id === 'movie' || item.id === 'overlay-clip'
+                ? { ...item, startUs: outsideStartUs, durationUs: outsideDurationUs }
+                : item,
+            ),
+          },
+        },
+      },
+      'EDIT_LAYER_ORDER_UNSUPPORTED',
+    );
+    await refuseFixture(
+      'opaque-order',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            'joy.monitor.layerOrder': {
+              version: 2,
+              tracks: { 'movie-track': ['title', 'overlay-object'], untouched: ['keep'] },
+            } as never,
+          },
+        },
+      },
+      'EDIT_LAYER_ORDER_OPAQUE',
+    );
+    await refuseFixture(
+      'malformed-order',
+      {
+        ...before.bundle,
+        visual: {
+          ...before.bundle.visual,
+          pluginData: {
+            ...before.bundle.visual.pluginData,
+            'joy.monitor.layerOrder': {
+              version: 1,
+              tracks: { 'movie-track': ['title', 42, 'overlay-object'], untouched: ['keep'] },
+            } as never,
+          },
+        },
+      },
+      'EDIT_LAYER_ORDER_MALFORMED',
+    );
+
+    const stillControllerId = 'media-controller-overlay-clip';
+    const stillBundle: ProjectDocumentBundle = {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: {
+            ...before.bundle.timeline.compositions.root!,
+            tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) =>
+                      clip.id === 'overlay-clip' ? { ...clip, assetId: 'overlay-still' } : clip,
+                    ),
+                  }
+                : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...before.bundle.visual,
+        compositions: {
+          ...before.bundle.visual.compositions,
+          root: {
+            ...before.bundle.visual.compositions.root!,
+            tracks: before.bundle.visual.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) =>
+                      clip.id === 'overlay-clip' ? { ...clip, assetId: 'overlay-still' } : clip,
+                    ),
+                  }
+                : track,
+            ),
+          },
+        },
+        assets: {
+          ...before.bundle.visual.assets,
+          'overlay-still': {
+            id: 'overlay-still',
+            kind: 'image',
+            displayName: 'Overlay still',
+            descriptor: { mimeType: 'image/png' },
+          },
+        },
+        visualObjects: {
+          ...before.bundle.visual.visualObjects,
+          [stillControllerId]: {
+            id: stillControllerId,
+            kind: 'image',
+            assetId: 'overlay-still',
+            transform: overlay.transform,
+          },
+        },
+        pluginData: {
+          ...before.bundle.visual.pluginData,
+          'joy.clipObjects': { movie: 'title', 'overlay-clip': stillControllerId },
+          'joy.monitor.layerOrder': {
+            version: 1,
+            tracks: { 'movie-track': [stillControllerId, 'title'], untouched: ['keep'] },
+          },
+        },
+        universalTimeline: {
+          ...before.bundle.visual.universalTimeline!,
+          items: before.bundle.visual.universalTimeline!.items.map((item) =>
+            item.id === 'overlay-clip'
+              ? {
+                  ...item,
+                  elementKind: 'image' as const,
+                  source: { kind: 'object' as const, id: stillControllerId },
+                }
+              : item,
+          ),
+        },
+      },
+    };
+    const stillSeed = store.commit({
+      projectId,
+      requestKey: 'seed-png-image-controller-layer-order',
+      expectedRevision: store.readHead(projectId)!.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-png-image-controller-layer-order',
+      bundle: stillBundle,
+    });
+    baseRevision = stillSeed.resultingRevision;
+    expect(
+      await invoke([
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        'overlay-clip',
+        '--object',
+        stillControllerId,
+        '--track',
+        'movie-track',
+      ]),
+    ).toMatchObject({ code: 0, value: { operation: { kind: 'monitor.moveVisualLayer' } } });
+
+    const legacyTwinBundle: ProjectDocumentBundle = {
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        universalTimeline: {
+          ...before.bundle.visual.universalTimeline!,
+          items: [
+            ...before.bundle.visual.universalTimeline!.items.map((item) =>
+              item.id === 'movie'
+                ? {
+                    ...item,
+                    elementKind: 'video' as const,
+                    source: { kind: 'asset' as const, id: 'movie-source' },
+                  }
+                : item,
+            ),
+            {
+              id: 'movie:object:title',
+              compositionId: 'root',
+              trackId: 'movie-track',
+              elementKind: 'text' as const,
+              startUs: 2_000_000,
+              durationUs: 3_000_000,
+              source: { kind: 'object' as const, id: 'title' },
+              withinTrackOrder: 8,
+            },
+          ],
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      requestKey: 'seed-legacy-synth-layer-order',
+      expectedRevision: store.readHead(projectId)!.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-legacy-synth-layer-order',
+      bundle: legacyTwinBundle,
+    });
+    expect(
+      await invoke([
+        'prepare',
+        'monitor.moveVisualLayer',
+        'forward',
+        '--clip',
+        'movie',
+        '--object',
+        'title',
+        '--track',
+        'movie-track',
+      ]),
+    ).toMatchObject({ code: 0, value: { operation: { kind: 'monitor.moveVisualLayer' } } });
   });
 
   it('prepares and applies an exact root-track dissolve and supports receipt replay and undo', async () => {

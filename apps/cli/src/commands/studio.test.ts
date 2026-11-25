@@ -643,6 +643,142 @@ describe('joy-media studio', () => {
     expect(io.text()).not.toContain('STUDIO_IMPOSSIBLE/ID_CANARY');
   });
 
+  it('reviews and applies one exact overlapping visual-layer step through Studio', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-layer-order-'));
+    const database = join(profile, 'projects.sqlite3');
+    const saved = bundle();
+    const clipA = {
+      id: 'layer-clip-a',
+      kind: 'video' as const,
+      assetId: 'a',
+      startUs: 0,
+      durationUs: 3_000_000,
+      sourceInUs: 0,
+      playbackRate: 1,
+    };
+    const clipB = {
+      id: 'layer-clip-b',
+      kind: 'video' as const,
+      assetId: 'b',
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 0,
+      playbackRate: 1,
+    };
+    const rootTrack = saved.timeline.compositions.root!.tracks.find(
+      (track) => track.id === 'visual-track',
+    )!;
+    const visualRoot = saved.visual.compositions.root!;
+    const object = (id: string, text: string) => ({
+      id,
+      kind: 'text' as const,
+      text,
+      transform: {
+        x: 0,
+        y: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        opacity: 1,
+        crop: { left: 0, top: 0, right: 0, bottom: 0 },
+      },
+    });
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-layer-order',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-layer-order',
+      bundle: {
+        ...saved,
+        timeline: {
+          ...saved.timeline,
+          compositions: {
+            ...saved.timeline.compositions,
+            root: {
+              ...saved.timeline.compositions.root!,
+              tracks: saved.timeline.compositions.root!.tracks.map((track) =>
+                track.id === 'visual-track' ? { ...track, clips: [clipA, clipB] } : track,
+              ),
+            },
+          },
+        },
+        visual: {
+          ...saved.visual,
+          universalTimeline: {
+            ...saved.visual.universalTimeline!,
+            schemaVersion: 1,
+            items: [
+              {
+                id: 'layer-clip-a',
+                compositionId: 'root',
+                trackId: 'visual-track',
+                elementKind: 'text' as const,
+                startUs: clipA.startUs,
+                durationUs: clipA.durationUs,
+                source: { kind: 'object' as const, id: 'layer-a' },
+                withinTrackOrder: 0,
+              },
+              {
+                id: 'layer-clip-b',
+                compositionId: 'root',
+                trackId: 'visual-track',
+                elementKind: 'text' as const,
+                startUs: clipB.startUs,
+                durationUs: clipB.durationUs,
+                source: { kind: 'object' as const, id: 'layer-b' },
+                withinTrackOrder: 1,
+              },
+            ],
+          },
+          compositions: {
+            ...saved.visual.compositions,
+            root: {
+              ...visualRoot,
+              tracks: [
+                ...visualRoot.tracks.filter((track) => track.id !== 'visual-track'),
+                {
+                  ...rootTrack,
+                  name: rootTrack.name ?? 'Video',
+                  locked: rootTrack.locked ?? false,
+                  family: 'visual' as const,
+                  clips: [clipA, clipB],
+                },
+              ],
+            },
+          },
+          visualObjects: {
+            ...saved.visual.visualObjects,
+            'layer-a': object('layer-a', 'A'),
+            'layer-b': object('layer-b', 'B'),
+          },
+          pluginData: {
+            ...saved.visual.pluginData,
+            'joy.clipObjects': { 'layer-clip-a': 'layer-a', 'layer-clip-b': 'layer-b' },
+            'joy.monitor.layerOrder': {
+              version: 1,
+              tracks: { 'visual-track': ['layer-a', 'layer-b'], unrelated: ['preserve'] },
+            },
+          },
+        },
+      },
+    });
+    const before = readSavedProjectHead(database, projectId)!;
+    store.close();
+    const io = streams(
+      'edit monitor.moveVisualLayer forward --clip layer-clip-a --object layer-a --track visual-track\napply\napply\nundo\nundo\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    const after = readSavedProjectHead(database, projectId)!;
+    expect(after.bundle).toEqual(before.bundle);
+    expect(io.text()).toContain('monitor.moveVisualLayer');
+    expect(io.text()).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(before.bundle);
+    expect(before.revision).toBe(seeded.resultingRevision);
+  });
+
   it('reports a saved timeline query failure interactively without changing the project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-failure-'));
     const database = join(profile, 'projects.sqlite3');

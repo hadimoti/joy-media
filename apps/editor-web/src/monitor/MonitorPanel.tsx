@@ -139,7 +139,12 @@ import type { CropInsets } from '../media-fit-transform.js';
 import { textObjectWithDraftText } from '../TextPanel.js';
 import { MonitorCropBox } from './MonitorCropBox.js';
 import { MonitorTextInlineEditor } from './MonitorTextInlineEditor.js';
-import { monitorVisualLayerOrder, moveMonitorVisualLayer } from './monitor-layer-order.js';
+import {
+  hasMalformedMonitorVisualLayerOrder,
+  hasOpaqueMonitorVisualLayerOrder,
+  monitorVisualLayerOrder,
+  moveMonitorVisualLayer,
+} from './monitor-layer-order.js';
 import { monitorPixelScale } from './monitor-pixel-scale.js';
 import { createProjectColorLutResolver } from '../project-color-luts.js';
 import {
@@ -683,6 +688,9 @@ function MonitorPanelContent({
       onRelinkMissing !== undefined;
     const layerOrder = monitorVisualLayerOrder(visualProject, timelineProject, clipId, object.id);
     const layerIndex = layerOrder.indexOf(object.id);
+    const layerOrderSupported =
+      !hasOpaqueMonitorVisualLayerOrder(visualProject) &&
+      !hasMalformedMonitorVisualLayerOrder(visualProject, timelineProject, clipId);
     const transformDisabledReason =
       transformState?.disabledReason ??
       (transformableVisual && transformState === undefined
@@ -708,9 +716,9 @@ function MonitorPanelContent({
             alreadyCentred: transformState.alreadyCentred,
             alreadyReset: transformState.alreadyReset,
           }),
-      showLayerActions: true,
-      canBringForward: layerIndex >= 0 && layerIndex < layerOrder.length - 1,
-      canSendBackward: layerIndex > 0,
+      showLayerActions: layerOrderSupported,
+      canBringForward: layerOrderSupported && layerIndex >= 0 && layerIndex < layerOrder.length - 1,
+      canSendBackward: layerOrderSupported && layerIndex > 0,
       onAction: (action: MonitorContextAction, targetId: string) => {
         if (action === 'bring-forward' || action === 'send-backward') {
           const direction = action === 'bring-forward' ? 'forward' : 'backward';

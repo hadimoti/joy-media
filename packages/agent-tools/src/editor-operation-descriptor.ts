@@ -241,6 +241,11 @@ function preparedCliRoute(
 
 const NATIVE_ONLY_CLI = [
   [
+    'monitor.moveVisualLayer',
+    '<forward|backward> --clip <clip-id> --object <root-object-id> --track <visual-track-id>',
+    'Move one exact top-level visible root object by one adjacent step within an overlapping same-track pair; shared, nested, or unsupported bindings are refused.',
+  ],
+  [
     'graph.edge.connect',
     '<from-node-id> <from-port-id> <to-node-id> <to-port-id>',
     'Connect compatible saved workflow ports without executing the graph.',

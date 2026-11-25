@@ -93,6 +93,22 @@ describe('JOY editor operation discovery descriptor', () => {
     );
   });
 
+  it('discovers the prepared model-free monitor layer-order route', () => {
+    const route = createJoyEditorOperationDescriptor().nativeOnlyCli.find(
+      ({ id }) => id === 'monitor.moveVisualLayer',
+    );
+    expect(route).toMatchObject({
+      id: 'monitor.moveVisualLayer',
+      description: expect.stringContaining('one adjacent step'),
+      preparedCli: {
+        planVersion: 1,
+        prepare: expect.stringContaining('edit prepare monitor.moveVisualLayer'),
+        apply: expect.stringContaining('edit apply <plan.json>'),
+        undo: expect.stringContaining('edit undo <plan.json>'),
+      },
+    });
+  });
+
   it('reports timing units and source-backed title/timeline examples without inventing operations', () => {
     const descriptor = createJoyEditorOperationDescriptor();
     const trim = descriptor.operations.find((operation) => operation.id === 'timeline.trimClip');
