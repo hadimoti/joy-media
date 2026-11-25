@@ -2,7 +2,6 @@ import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   openSync,
@@ -12,7 +11,6 @@ import {
   statSync,
 } from 'node:fs';
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -20,6 +18,7 @@ import {
   resolveNativeProjectOriginal,
 } from '@joy-media/project-persistence/desktop';
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
+import { localMediaResponse } from './local-media-response.js';
 
 export const HEADLESS_RENDER_ARGUMENT = '--joy-media-render-request=';
 const RENDER_PAGE = PACKAGED_RENDERER_ORIGIN + '/headless-render.html';
@@ -363,10 +362,11 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           url.pathname === '/headless-input.mp4' &&
           (request.kind === 'verify-export' || request.kind === 'probe-video')
         )
-          return headlessInputResponse(
+          return localMediaResponse(
             request.inputPath,
+            'video/mp4',
             input.method,
-            input.headers.get('range') ?? undefined,
+            input.headers.get('range'),
           );
         if (
           url.pathname !== '/headless-render.html' &&
@@ -571,43 +571,4 @@ function checkedImportedVideo(value: unknown): {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function headlessInputResponse(
-  path: string,
-  method: string,
-  rangeHeader: string | undefined,
-): Response {
-  const size = statSync(path).size;
-  const baseHeaders = {
-    'content-type': 'video/mp4',
-    'accept-ranges': 'bytes',
-    'cache-control': 'no-store',
-  };
-  if (method === 'HEAD')
-    return new Response(null, {
-      status: 200,
-      headers: { ...baseHeaders, 'content-length': String(size) },
-    });
-  if (method !== 'GET') return new Response(null, { status: 405 });
-  let start = 0;
-  let end = size - 1;
-  let status = 200;
-  if (rangeHeader !== undefined) {
-    const match = /^bytes=(\d+)-(\d*)$/u.exec(rangeHeader);
-    if (match === null)
-      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
-    start = Number(match[1]);
-    end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end || start >= size)
-      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
-    status = 206;
-  }
-  const headers = {
-    ...baseHeaders,
-    'content-length': String(end - start + 1),
-    ...(status === 206 ? { 'content-range': `bytes ${start}-${end}/${size}` } : {}),
-  };
-  const stream = createReadStream(path, { start, end });
-  return new Response(Readable.toWeb(stream) as ReadableStream, { status, headers });
 }

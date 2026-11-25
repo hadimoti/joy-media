@@ -31,6 +31,7 @@ import { createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
 import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
 import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
+import { localMediaResponse } from './local-media-response.js';
 import { createIpcHandlers, dispatchIpcRequest } from './ipc-handlers.js';
 import { createStorageFlushController } from './storage-flush.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
@@ -568,6 +569,17 @@ if (renderArgument !== undefined) {
         const url = new URL(request.url);
         const rendererRoot = join(__dirname, '..', '..', 'renderer');
         const filePath = join(rendererRoot, url.pathname === '/' ? 'index.html' : url.pathname);
+        if (
+          url.hostname === 'renderer' &&
+          /^\/media\/reference\/[\w-]+\.(mp4|m4a)$/u.test(url.pathname)
+        ) {
+          return localMediaResponse(
+            filePath,
+            url.pathname.endsWith('.m4a') ? 'audio/mp4' : 'video/mp4',
+            request.method,
+            request.headers.get('range'),
+          );
+        }
         // The global `fetch` (Node/undici) this used to call has no `file:` scheme support and
         // always rejects with "not implemented... yet..." — Electron's own `net.fetch` is the
         // documented way to serve a local file from `protocol.handle`, and the only one of the
