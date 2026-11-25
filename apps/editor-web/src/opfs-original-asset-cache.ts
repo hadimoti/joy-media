@@ -1,5 +1,6 @@
 import type { OpfsDirectoryHandle, WritableOpfsFile } from './opfs-asset-cache.js';
 import { sha256OfBlob } from './blob-sha256.js';
+import type { PutIfAbsentOptions } from './media-relink.js';
 
 export interface OriginalAssetDescriptor {
   readonly assetId: string;
@@ -44,18 +45,47 @@ export class OpfsOriginalAssetCache {
     });
   }
 
-  /** Optional sample insertion is refused without a lock shared across windows. */
-  async putIfAbsent(descriptor: OriginalAssetDescriptor, file: Blob): Promise<boolean> {
+  /** True when writes can take a lock shared across windows; `putIfAbsent` refuses without one. */
+  hasSharedLock(): boolean {
+    return this.locks !== null;
+  }
+
+  /**
+   * True when `putIfAbsent` can write conditionally and atomically: a Web Lock shared across
+   * windows serialises every writer of an id, and the OPFS writable stream stages its data until
+   * `close()` commits it (an aborted stream commits nothing). A guarded relink needs both.
+   */
+  supportsGuardedWrite(): boolean {
+    return this.root !== undefined && this.locks !== null;
+  }
+
+  /**
+   * Writes only when no file is stored under the id, under the id's lock. With `stillWanted`, the
+   * write is fenced inside that same lock: checked before anything is created, again at the commit
+   * point (just before `close()`), and again after it. Once false, this call discards only what it
+   * created while holding the lock (the staged data, and the empty entry it made), and returns
+   * false. Nothing is ever removed after the lock is released, so a writer queued behind this one
+   * (a user's put of the same id) can never lose its bytes to this call's cleanup.
+   */
+  async putIfAbsent(
+    descriptor: OriginalAssetDescriptor,
+    file: Blob,
+    options: PutIfAbsentOptions = {},
+  ): Promise<boolean> {
     validate(descriptor, file);
     if (this.root === undefined) throw new Error('OPFS is unavailable in this browser');
     if (this.locks === null) return false;
     if ((await sha256OfBlob(file)) !== descriptor.sha256)
       throw new Error('selected asset changed while registering');
+    const stillWanted = options.stillWanted ?? (() => true);
     return this.mutate(descriptor.assetId, async () => {
+      // Under the lock, before anything is created.
+      if (!stillWanted()) return false;
       const directory = await this.root!.getDirectoryHandle('joy-media-assets', { create: true });
       if (await hasOriginal(directory, descriptor.assetId)) return false;
-      await writeOriginal(directory, descriptor.assetId, file, false, true, true);
-      return true;
+      // The id was empty when this lock hold began, and every writer of the id takes this lock,
+      // so until it is released the entry created here is this call's alone.
+      return writeOriginal(directory, descriptor.assetId, file, false, true, true, stillWanted);
     });
   }
 
@@ -152,9 +182,19 @@ async function writeOriginal(
   existed: boolean,
   chunked: boolean,
   cleanupUnderLock: boolean,
-): Promise<void> {
+  /** The commit fence of a conditional write (see putIfAbsent); only for an id that was empty. */
+  stillWanted?: () => boolean,
+): Promise<boolean> {
   let writable: WritableOpfsFile | undefined;
   let acquiredHandle = false;
+  /** Removes the entry this call created; only ever called while the caller holds the id's lock. */
+  const discardCreatedEntry = async () => {
+    try {
+      await directory.removeEntry(`${assetId}.bin`);
+    } catch (error) {
+      if (!isNotFoundError(error)) throw error;
+    }
+  };
   try {
     const handle = await directory.getFileHandle(`${assetId}.bin`, { create: true });
     acquiredHandle = true;
@@ -166,7 +206,23 @@ async function writeOriginal(
     } else {
       await writable.write(file);
     }
+    // The commit fence: the staged data is not visible until close() commits it.
+    if (stillWanted !== undefined && !existed && !stillWanted()) {
+      const staged = writable;
+      writable = undefined;
+      if (staged.abort !== undefined) await staged.abort();
+      else await staged.close();
+      await discardCreatedEntry();
+      return false;
+    }
     await writable.close();
+    writable = undefined;
+    // After the commit, still under the lock: the file is this call's own, so it can be removed.
+    if (stillWanted !== undefined && !existed && !stillWanted()) {
+      await discardCreatedEntry();
+      return false;
+    }
+    return true;
   } catch (error) {
     await writable?.abort?.().catch(() => undefined);
     if (!existed && acquiredHandle && cleanupUnderLock) {

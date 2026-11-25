@@ -77,9 +77,10 @@ describe('portable project packages', () => {
         },
         { assetBlobLoader: async () => new Blob(['a'], { type: 'image/png' }) },
       );
+      // Without a checksum the record cannot name its bytes, so they are not read at all.
       expect(pkg.media[0]).toMatchObject({
         status: 'missing',
-        missingReason: 'integrity-mismatch',
+        missingReason: hasHash ? 'integrity-mismatch' : 'unavailable',
       });
       expect(pkg.media[0]).not.toHaveProperty('dataBase64');
     },

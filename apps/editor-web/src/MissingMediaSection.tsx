@@ -3,7 +3,23 @@ import { createPortal } from 'react-dom';
 import { CloseIcon } from './icons.js';
 import type { MissingMediaEntry } from './missing-media.js';
 import { RELINK_REFUSAL_MESSAGES } from './media-relink.js';
-import type { MissingMediaHost } from './missing-media-host.js';
+import type {
+  MissingMediaHost,
+  UseDifferentFileOutcome,
+  UseDifferentFileRefusal,
+} from './missing-media-host.js';
+import { SHIPPED_SAMPLES } from './shipped-samples.js';
+
+/** Why a row is listed, when it is more than a file that is not stored here. */
+const STATE_TEXT: Readonly<Record<NonNullable<MissingMediaEntry['state']>, string>> = {
+  unverified: 'A stored file exists but cannot be verified as this media; it is kept unused.',
+  undeclared: 'The project has no record of this file, so no stored file is trusted for it.',
+  copying: 'The sample copy is still in progress.',
+};
+
+/** Why a row the records alone would show is listed: the catalog was not read in time. */
+const CATALOG_UNCHECKED_TEXT =
+  'The media catalog did not answer in time, so this media could not be verified.';
 
 /**
  * Banners hidden with their close control, keyed by the project and the missing set they were hidden
@@ -111,32 +127,43 @@ export function MissingMediaSection({
       ...previous,
       [entry.assetId]: `${RELINK_REFUSAL_MESSAGES[verdict.reason]} The original is unchanged.`,
     }));
+    // A row that no longer matches the project is listed again from the current documents.
+    if (
+      verdict.reason === 'stale-entry' ||
+      verdict.reason === 'stale' ||
+      verdict.reason === 'stale-kept'
+    )
+      await reload();
   };
 
-  const overrideWithFile = async (entry: MissingMediaEntry, file: File | undefined) => {
-    if (file === undefined) return;
-    let outcome: Awaited<ReturnType<typeof host.useDifferentFile>>;
+  const override = async (
+    entry: MissingMediaEntry,
+    name: string,
+    run: () => Promise<UseDifferentFileOutcome>,
+  ) => {
+    let outcome: UseDifferentFileOutcome;
     try {
-      outcome = await host.useDifferentFile(entry, file);
+      outcome = await run();
     } catch (error) {
       // A file of another kind (a picture for a missing video) or an unreadable file is refused with a reason,
       // never silently.
       const reason = error instanceof Error && error.message !== '' ? ` ${error.message}.` : '';
-      setMessage(
-        `${file.name || 'The chosen file'} was not used.${reason} The original is unchanged.`,
-      );
+      setMessage(`${name} was not used.${reason} The original is unchanged.`);
       return;
     }
     if (!outcome.ok) {
-      setMessage('The chosen file is empty and was not used.');
+      setMessage(refusalText(name, outcome.reason, outcome.uses));
       return;
     }
     setWarnings((previous) => omit(previous, entry.assetId));
-    setMessage(
-      `${file.name || 'The chosen file'} is now a separate asset; ${outcome.clipCount} clip(s) use it. The original is unchanged. Undo reverses this.`,
-    );
+    setMessage(recoveredText(name, outcome.repointed, outcome.leftUnchanged));
     await reload();
     onChanged?.();
+  };
+
+  const overrideWithFile = async (entry: MissingMediaEntry, file: File | undefined) => {
+    if (file === undefined) return;
+    await override(entry, file.name || 'The chosen file', () => host.useDifferentFile(entry, file));
   };
 
   const matchMany = async (files: readonly File[]) => {
@@ -144,16 +171,27 @@ export function MissingMediaSection({
     const result = await host.matchFiles(files.map((file) => ({ file, fileName: file.name })));
     const unmatchedFileNames = [...result.unmatchedFileNames];
     let relinked = 0;
+    let outdated = 0;
     for (const match of result.matches) {
       try {
         const verdict = await host.relink(match.entry, match.file);
         if (verdict.ok) relinked += 1;
+        else if (
+          verdict.reason === 'stale-entry' ||
+          verdict.reason === 'stale' ||
+          verdict.reason === 'stale-kept'
+        )
+          outdated += 1;
       } catch {
         // A file can become unreadable after batch matching; keep later files moving.
         unmatchedFileNames.push(match.fileName);
       }
     }
     const parts = [`Relinked ${relinked} of ${result.matches.length} matched file(s).`];
+    if (outdated > 0)
+      parts.push(
+        `${outdated} not relinked because the project changed while matching; check those again.`,
+      );
     if (unmatchedFileNames.length > 0)
       parts.push(`No missing media matches: ${unmatchedFileNames.join(', ')}.`);
     setMessage(parts.join(' '));
@@ -268,12 +306,39 @@ export function MissingMediaSection({
                         {entry.record.displayName}
                       </span>
                       <span className="missing-media-kind">{entry.record.kind}</span>
+                      {entry.state !== undefined && (
+                        <span className="missing-media-state" data-missing-state={entry.state}>
+                          {entry.reason === 'catalog-unchecked'
+                            ? CATALOG_UNCHECKED_TEXT
+                            : STATE_TEXT[entry.state]}
+                        </span>
+                      )}
+                      {entry.kindConflicts !== undefined && (
+                        <span className="missing-media-state" data-missing-kind-conflicts="">
+                          {`Cannot be recovered as ${entry.record.kind}: ${entry.kindConflicts.join(', ')} need another kind.`}
+                        </span>
+                      )}
+                      {entry.unsupportedUses !== undefined && (
+                        <span className="missing-media-state" data-missing-unsupported-uses="">
+                          {`Recovery will not re-point: ${entry.unsupportedUses.join(', ')} (they keep naming the original).`}
+                        </span>
+                      )}
                       <label className="missing-media-relink">
                         Relink
                         <input
                           type="file"
                           className="sr-only"
                           aria-label={`Relink ${entry.record.displayName}`}
+                          onClick={(event) => {
+                            // A row listed before the project changed opens no picker.
+                            if (host.isEntryCurrent(entry)) return;
+                            event.preventDefault();
+                            setWarnings((previous) => ({
+                              ...previous,
+                              [entry.assetId]: RELINK_REFUSAL_MESSAGES['stale-entry'],
+                            }));
+                            void reload();
+                          }}
                           onChange={(event) => {
                             const file = event.currentTarget.files?.[0];
                             event.currentTarget.value = '';
@@ -282,15 +347,52 @@ export function MissingMediaSection({
                         />
                       </label>
                     </div>
-                    {warnings[entry.assetId] !== undefined && (
+                    {(warnings[entry.assetId] !== undefined ||
+                      entry.state === 'unverified' ||
+                      entry.state === 'undeclared') && (
                       <div className="missing-media-warning" role="alert">
-                        <span>{warnings[entry.assetId]}</span>
+                        {warnings[entry.assetId] !== undefined && (
+                          <span>{warnings[entry.assetId]}</span>
+                        )}
+                        {SHIPPED_SAMPLES.has(entry.assetId) && (
+                          <button
+                            type="button"
+                            className="missing-media-relink"
+                            onClick={() =>
+                              void override(entry, 'The shipped sample', () =>
+                                host.useShippedSample(entry),
+                              )
+                            }
+                          >
+                            Use shipped sample
+                          </button>
+                        )}
+                        {entry.state === 'unverified' && (
+                          <button
+                            type="button"
+                            className="missing-media-relink"
+                            onClick={() =>
+                              void override(entry, 'The stored file', () =>
+                                host.useCachedFile(entry),
+                              )
+                            }
+                          >
+                            Use stored file
+                          </button>
+                        )}
                         <label className="missing-media-relink">
                           Use different file
                           <input
                             type="file"
                             className="sr-only"
                             aria-label={`Use a different file for ${entry.record.displayName}`}
+                            onClick={(event) => {
+                              // A row listed before the project changed opens no picker.
+                              if (host.isEntryCurrent(entry)) return;
+                              event.preventDefault();
+                              setMessage(refusalText(entry.record.displayName, 'stale-entry'));
+                              void reload();
+                            }}
                             onChange={(event) => {
                               const file = event.currentTarget.files?.[0];
                               event.currentTarget.value = '';
@@ -317,6 +419,52 @@ export function MissingMediaSection({
       {dialog}
     </>
   );
+}
+
+/** The message for a recovery that changed nothing, by its reason. */
+function refusalText(
+  name: string,
+  reason: UseDifferentFileRefusal,
+  uses: readonly string[] = [],
+): string {
+  switch (reason) {
+    case 'empty-file':
+      return 'The chosen file is empty and was not used.';
+    case 'no-file':
+      return `${name} is not available and was not used.`;
+    case 'legacy-audio-source':
+      return `${name} was not used: this media is an audio source in the project's older audio settings, which recovery cannot change. Nothing was changed.`;
+    case 'kind-conflict':
+      return `${name} was not used: ${uses.join(', ')} cannot show media of this kind. Nothing was changed.`;
+    case 'stale-entry':
+      return `${name} was not used: this row is out of date (the project changed after it was listed). Nothing was changed; review the list again.`;
+    case 'stale':
+      return `${name} was not used: the project changed while the file was being prepared. Nothing was changed; try again.`;
+    case 'no-shared-lock':
+      return `${name} was not used: this browser cannot lock its media storage across windows, so nothing was stored. Nothing was changed.`;
+    case 'cache-occupied':
+      return `${name} was not used: a different file is already stored under the new media id and was kept. Nothing was changed; try again.`;
+    case 'read-failed':
+      return `${name} could not be read and was not used. Nothing was changed.`;
+    case 'write-failed':
+      return `${name} could not be stored and was not used. Nothing was changed.`;
+  }
+}
+
+/** The message for a recovery that applied: exactly what moved and what still names the original. */
+function recoveredText(
+  name: string,
+  repointed: readonly string[],
+  leftUnchanged: readonly string[],
+): string {
+  const kept = leftUnchanged.filter((label) => !label.startsWith('asset-record:'));
+  return [
+    `${name} is now a separate asset. Re-pointed (${repointed.length}): ${repointed.join(', ') || 'none'}.`,
+    kept.length === 0
+      ? 'The original record is unchanged.'
+      : `Still naming the original, not re-pointed: ${kept.join(', ')}. The original record is unchanged.`,
+    'Undo reverses this.',
+  ].join(' ');
 }
 
 function omit(record: Readonly<Record<string, string>>, key: string): Record<string, string> {

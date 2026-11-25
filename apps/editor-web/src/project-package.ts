@@ -30,6 +30,7 @@ import {
   VISUAL_LOG_KEY,
 } from './project-catalog.js';
 import { readProjectBundle } from './project-lifecycle.js';
+import { recordedIntegrity } from './media-relink.js';
 import {
   PROJECT_PACKAGE_APP,
   PROJECT_PACKAGE_FORMAT,
@@ -149,6 +150,13 @@ export async function createProjectPackageFromBundle(
   documents: ProjectDocumentBundle,
   options: CreateProjectPackageOptions = {},
 ): Promise<EmittedProjectPackageV1> {
+  // A record the project schema rejects makes the importer reject the whole package, embedded or
+  // not, so the export is refused with the asset named rather than writing an unreadable file.
+  const invalid = Object.values(documents.visual.assets).flatMap(invalidAssetMetadata);
+  if (invalid.length > 0)
+    throw new Error(
+      `This project cannot be packaged, because a package with this media metadata could not be imported: ${invalid.join('; ')}.`,
+    );
   const maxEmbeddedBytes = options.maxEmbeddedBytes ?? DEFAULT_MAX_EMBEDDED_BYTES;
   let embeddedBytes = 0;
   const media: PortableMediaEntry[] = [];
@@ -156,13 +164,18 @@ export async function createProjectPackageFromBundle(
     let status: PortableMediaEntry['status'] = 'missing';
     let dataBase64: string | undefined;
     let missingReason: PortableMediaEntry['missingReason'] = 'unavailable';
-    const blob = await options.assetBlobLoader?.(asset.id);
-    if (blob !== undefined && blob.size > 0) {
+    // Bytes are embedded only for a record that names them by a valid checksum (and by size,
+    // when it states one). A record without a checksum cannot tell its original from another file
+    // stored under the same id, so its bytes are not read, and no checksum is ever written from
+    // the bytes themselves.
+    const recorded = recordedIntegrity(asset);
+    const blob = recorded === undefined ? undefined : await options.assetBlobLoader?.(asset.id);
+    if (recorded !== undefined && blob !== undefined && blob.size > 0) {
       if (embeddedBytes + blob.size > maxEmbeddedBytes) {
         missingReason = 'size-limit';
       } else if (
-        (asset.bytes !== undefined && blob.size !== asset.bytes) ||
-        (asset.sha256 !== undefined && (await sha256Hex(blob)) !== asset.sha256)
+        (recorded.bytes !== undefined && blob.size !== recorded.bytes) ||
+        (await sha256Hex(blob)) !== recorded.sha256
       ) {
         missingReason = 'integrity-mismatch';
       } else {
@@ -173,13 +186,8 @@ export async function createProjectPackageFromBundle(
       }
     }
     const exportedAsset =
-      status === 'embedded' && blob !== undefined
-        ? {
-            ...asset,
-            bytes: asset.bytes ?? blob.size,
-            sha256: asset.sha256 ?? (await sha256Hex(blob)),
-            descriptor: asset.descriptor ?? { mimeType: blob.type || 'application/octet-stream' },
-          }
+      status === 'embedded' && blob !== undefined && asset.descriptor === undefined
+        ? { ...asset, descriptor: { mimeType: blob.type || 'application/octet-stream' } }
         : asset;
     media.push({
       asset: exportedAsset,
@@ -202,6 +210,27 @@ export async function createProjectPackageFromBundle(
     documents,
     media,
   };
+}
+
+/**
+ * What in an asset record the project schema rejects (and so the package importer would), as
+ * user-facing text naming the asset: a stated size that is not a whole number of bytes, at least 1,
+ * or a stated checksum that is not 64 lowercase hex digits.
+ */
+export function invalidAssetMetadata(asset: AssetRecordV1): string[] {
+  const name = `media “${asset.displayName}” (${asset.id})`;
+  return [
+    ...(asset.bytes !== undefined && (!Number.isSafeInteger(asset.bytes) || asset.bytes < 1)
+      ? [
+          `${name} records an invalid size of ${String(asset.bytes)} bytes (a size must be a whole number of bytes, at least 1)`,
+        ]
+      : []),
+    ...(asset.sha256 !== undefined && !/^[a-f0-9]{64}$/.test(String(asset.sha256))
+      ? [
+          `${name} records a malformed checksum “${String(asset.sha256)}” (it must be 64 lowercase hex digits)`,
+        ]
+      : []),
+  ];
 }
 
 export async function importProjectPackage(

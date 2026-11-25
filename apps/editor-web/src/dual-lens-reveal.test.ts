@@ -104,7 +104,12 @@ describe('Dual Lens reveal bridge', () => {
 
   describe('provenance ribbon', () => {
     it('reads from source through the layer it drives to Program Output', () => {
-      const steps = provenanceRibbon(projection(), 'intro');
+      // A clip whose media has no record (a document saved before the sample records were declared).
+      const { 'asset-intro': _intro, ...undeclared } = INITIAL_EDITOR_PROJECT.assets;
+      const steps = provenanceRibbon(
+        projection({ ...INITIAL_EDITOR_PROJECT, assets: undeclared }),
+        'intro',
+      );
 
       expect(steps.map((step) => step.nodeId)).toEqual([
         'asset:asset-intro',
@@ -114,6 +119,10 @@ describe('Dual Lens reveal bridge', () => {
       ]);
       // Neither the source nor the clip shows its id: no media name → "Source media", "Clip 1".
       expect(formatProvenanceRibbon(steps)).toBe('Source media → Clip 1 → JOY → Program Output');
+      // The sample's own record names the media, so a new document shows that name.
+      expect(formatProvenanceRibbon(provenanceRibbon(projection(), 'intro'))).toBe(
+        'Sample Intro → Sample intro → JOY → Program Output',
+      );
     });
 
     it('places a generative provider before the asset it produced, not beside it', () => {

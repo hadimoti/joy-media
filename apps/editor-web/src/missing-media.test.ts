@@ -47,15 +47,17 @@ function recordOf(
   }));
 }
 
+/** A cache holding the given ids; an id in `contents` holds those bytes, any other `cached`. */
 function cacheWith(
   cachedIds: readonly string[],
+  contents: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {},
 ): RelinkCache & { writes: OriginalAssetDescriptor[] } {
   const stored = new Set(cachedIds);
   const writes: OriginalAssetDescriptor[] = [];
   return {
     writes,
     async get(assetId) {
-      return stored.has(assetId) ? new Blob(['cached']) : undefined;
+      return stored.has(assetId) ? new Blob([contents[assetId] ?? 'cached']) : undefined;
     },
     async put(descriptor) {
       writes.push(descriptor);
@@ -73,7 +75,10 @@ describe('deriveMissingMedia', () => {
       'asset-a': await recordOf('asset-a', encode('a')),
       'asset-b': await recordOf('asset-b', encode('b')),
     };
-    const missing = await deriveMissingMedia(assets, cacheWith(['asset-a']));
+    const missing = await deriveMissingMedia(
+      assets,
+      cacheWith(['asset-a'], { 'asset-a': encode('a') }),
+    );
     expect(missing.map((entry) => entry.assetId)).toEqual(['asset-b']);
   });
 
@@ -327,7 +332,10 @@ describe('missing clips on the timeline (T-R03)', () => {
       'asset-missing': await recordOf('asset-missing', encode('missing')),
     };
     const missingIds = missingAssetIdSet(
-      await deriveMissingMedia(assets, cacheWith(['asset-present'])),
+      await deriveMissingMedia(
+        assets,
+        cacheWith(['asset-present'], { 'asset-present': encode('present') }),
+      ),
     );
     const marked = Object.values(project.compositions)
       .flatMap((composition) => composition.tracks.flatMap((track) => track.clips))

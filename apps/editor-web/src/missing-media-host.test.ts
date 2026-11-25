@@ -31,25 +31,36 @@ async function recordFor(id: string, bytes: Uint8Array<ArrayBuffer>): Promise<As
   };
 }
 
-function memoryCache(cached: readonly string[]): RelinkCache & {
+/**
+ * A cache holding the given ids. A file put into it is returned as written; a pre-filled id holds
+ * its bytes from `contents`, or `cached`.
+ */
+function memoryCache(
+  cached: readonly string[],
+  contents: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {},
+): RelinkCache & {
   readonly stored: Set<string>;
   readonly removed: string[];
   remove(assetId: string): Promise<void>;
 } {
   const stored = new Set(cached);
+  const written = new Map<string, Blob>();
   const removed: string[] = [];
   return {
     stored,
     removed,
     async get(assetId) {
-      return stored.has(assetId) ? new Blob(['cached']) : undefined;
+      if (!stored.has(assetId)) return undefined;
+      return written.get(assetId) ?? new Blob([contents[assetId] ?? 'cached']);
     },
-    async put(descriptor: OriginalAssetDescriptor) {
+    async put(descriptor: OriginalAssetDescriptor, file: Blob) {
       stored.add(descriptor.assetId);
+      written.set(descriptor.assetId, file);
     },
     async remove(assetId) {
       removed.push(assetId);
       stored.delete(assetId);
+      written.delete(assetId);
     },
   };
 }
@@ -270,7 +281,8 @@ describe('missing media host', () => {
     expect(await host.list()).toEqual([]);
   });
 
-  it('relinks an exact match: the cache gains the original and the entry leaves the list', async () => {
+  // A guarded relink needs a lock and a staged commit (see media-identity-recovery for the real cache).
+  it('refuses an exact match on a cache that cannot write conditionally and atomically', async () => {
     const bytes = encode('exact clip');
     const record = await recordFor('asset-1', bytes);
     const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
@@ -280,9 +292,12 @@ describe('missing media host', () => {
     const session = fakeSession(timeline, { 'asset-1': record });
     const host = createMissingMediaHost(session, async () => cache);
     const [entry] = await host.list();
-    expect(await host.relink(entry!, new Blob([bytes]))).toEqual({ ok: true });
-    expect(cache.stored.has('asset-1')).toBe(true);
-    expect(await host.list()).toEqual([]);
+    expect(await host.relink(entry!, new Blob([bytes]))).toEqual({
+      ok: false,
+      reason: 'no-atomic-write',
+    });
+    expect(cache.stored.has('asset-1')).toBe(false);
+    expect(await host.list()).toHaveLength(1);
   });
 
   it('refuses a mismatched file and leaves the cache untouched', async () => {
@@ -364,7 +379,7 @@ describe('missing media host', () => {
         effects: [],
       },
     };
-    const cache = memoryCache(['asset-video']);
+    const cache = memoryCache(['asset-video'], { 'asset-video': encode('video') });
     const host = createMissingMediaHost(session, async () => cache);
     const [missingAudio] = await host.list();
     expect(missingAudio?.assetId).toBe('asset-audio');
@@ -395,14 +410,14 @@ describe('missing media host', () => {
 
     await expect(
       host.useDifferentFile(entry!, new Blob([encode('a different file')])),
-    ).rejects.toBe(putError);
+    ).resolves.toEqual({ ok: false, reason: 'write-failed' });
 
     expect(partialIds).toHaveLength(1);
     expect(cache.removed).toEqual(partialIds);
     expect(cache.stored.size).toBe(0);
   });
 
-  it('preserves the cache write error if removing its partial replacement also fails', async () => {
+  it('reports the write failure even if removing its partial replacement also fails', async () => {
     const original = await recordFor('asset-1', encode('original clip'));
     const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
       makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1' }),
@@ -423,11 +438,11 @@ describe('missing media host', () => {
 
     await expect(
       host.useDifferentFile(entry!, new Blob([encode('a different file')])),
-    ).rejects.toBe(putError);
+    ).resolves.toEqual({ ok: false, reason: 'write-failed' });
     expect(cache.removed).toHaveLength(1);
   });
 
-  describe('the replacement copy in the original cache follows the Undo history', () => {
+  describe('the replacement copy in the original cache is kept', () => {
     async function withReplacement() {
       const original = await recordFor('asset-1', encode('original clip'));
       const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
@@ -461,55 +476,15 @@ describe('missing media host', () => {
       expect(cache.removed).toEqual([]);
     });
 
-    it('removes the copy once the undone edit can no longer be redone', async () => {
+    it('keeps the copy even once the undone edit can no longer be redone (another project may use it)', async () => {
       const { cache, session, host, replacementId } = await withReplacement();
       session.undo();
       session.unrelatedEdit();
       await host.list();
-      expect(cache.removed).toEqual([replacementId]);
-      expect(cache.stored.has(replacementId)).toBe(false);
-      // A second list does not remove it again.
       await host.list();
-      expect(cache.removed).toEqual([replacementId]);
-    });
-
-    it('continues cleaning other orphans and retries a removal that failed', async () => {
-      const originalA = await recordFor('asset-a', encode('original a'));
-      const originalB = await recordFor('asset-b', encode('original b'));
-      const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
-        makeVideoClip('clip-a', 0, SECOND_US, { assetId: 'asset-a' }),
-        makeVideoClip('clip-b', SECOND_US, SECOND_US, { assetId: 'asset-b' }),
-      ]);
-      const cache = memoryCache([]);
-      const session = fakeSession(timeline, { 'asset-a': originalA, 'asset-b': originalB });
-      const host = createMissingMediaHost(session, async () => cache);
-      const [entryA, entryB] = await host.list();
-      const outcomeA = await host.useDifferentFile(entryA!, new Blob([encode('replacement a')]));
-      const outcomeB = await host.useDifferentFile(entryB!, new Blob([encode('replacement b')]));
-      const replacementA = (outcomeA as { replacementId: string }).replacementId;
-      const replacementB = (outcomeB as { replacementId: string }).replacementId;
-      session.undo();
-      session.undo();
-      session.unrelatedEdit();
-
-      const remove = cache.remove.bind(cache);
-      const firstError = new Error('disk refused first removal');
-      const attempts: string[] = [];
-      cache.remove = async (assetId) => {
-        attempts.push(assetId);
-        if (attempts.length === 1) throw firstError;
-        await remove(assetId);
-      };
-
-      await expect(host.list()).rejects.toBe(firstError);
-      expect(attempts).toEqual([replacementA, replacementB]);
-      expect(cache.stored.has(replacementA)).toBe(true);
-      expect(cache.stored.has(replacementB)).toBe(false);
-
-      cache.remove = remove;
-      await host.list();
-      expect(cache.stored.has(replacementA)).toBe(false);
-      expect(cache.removed).toEqual([replacementB, replacementA]);
+      // One session's history cannot prove that no duplicate still names this asset id.
+      expect(cache.removed).toEqual([]);
+      expect(cache.stored.has(replacementId)).toBe(true);
     });
 
     it('keeps the copy after later edits when the edit is still in the Undo history', async () => {

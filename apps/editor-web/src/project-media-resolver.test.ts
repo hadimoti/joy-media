@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { BrowserAsset } from './control-plane-client.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { clearMediaSource } from './media-object-url.js';
@@ -32,6 +33,23 @@ function catalogAsset(sha256: string, bytes: number): BrowserAsset {
   };
 }
 
+/** A project whose own record names `media-1` by the checksum and size of `text`. */
+function projectNaming(text: string, assetId = 'media-1'): JoyProjectV1 {
+  const bytes = new TextEncoder().encode(text);
+  return {
+    assets: {
+      [assetId]: {
+        id: assetId,
+        kind: 'video',
+        displayName: 'clip.mp4',
+        sha256: sha256Hex(bytes),
+        bytes: bytes.byteLength,
+        descriptor: { mimeType: 'video/mp4' },
+      },
+    },
+  } as unknown as JoyProjectV1;
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -54,6 +72,7 @@ describe('ProjectMediaResolver', () => {
     const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stale');
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('fresh'),
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),
@@ -97,6 +116,7 @@ describe('ProjectMediaResolver', () => {
     });
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('preview'),
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),
@@ -119,6 +139,7 @@ describe('ProjectMediaResolver', () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('current'),
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),
@@ -153,6 +174,7 @@ describe('ProjectMediaResolver', () => {
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('local'),
       client: {
         assets: vi.fn(async () => []),
       },
@@ -247,6 +269,7 @@ describe('ProjectMediaResolver', () => {
     const blob = new Blob(['local-observation'], { type: 'video/mp4' });
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('local-observation'),
       client: {
         assets: vi.fn(async () => []),
       },
@@ -261,9 +284,20 @@ describe('ProjectMediaResolver', () => {
     resolver.clear();
   });
 
-  it('does not reinterpret an allowlisted reference URL as local user observation bytes', async () => {
+  it('does not reinterpret a shipped sample URL as local user observation bytes', async () => {
     const resolver = new ProjectMediaResolver({
       projectId: 'signed-out-project',
+      project: {
+        assets: {
+          'asset-intro': {
+            id: 'asset-intro',
+            kind: 'video',
+            displayName: 'Intro',
+            sha256: '251bfbd224c94447c39fbd8f5d58b58130e9c773e6a304a3de6e74f5325b66a7',
+            bytes: 466_206,
+          },
+        },
+      } as unknown as JoyProjectV1,
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),
@@ -280,6 +314,7 @@ describe('ProjectMediaResolver', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:owned-url');
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('data'),
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),
@@ -348,6 +383,7 @@ describe('ProjectMediaResolver', () => {
 
     const resolver = new ProjectMediaResolver({
       projectId: 'project-1',
+      project: projectNaming('data'),
       controlPlaneReady: false,
       client: {
         assets: vi.fn(async () => []),

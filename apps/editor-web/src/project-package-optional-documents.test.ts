@@ -605,6 +605,9 @@ it('rechecks import identity after media staging so same-id concurrent imports c
         id: 'race-asset',
         kind: 'image',
         displayName: 'race.png',
+        // The checksum and size of the bytes below: the exporter embeds only bytes a record names.
+        sha256: 'de7030234493a8bea844dbe1d8676e68a2c1a4b014c721f0425a22b6df66faec',
+        bytes: 11,
         descriptor: { mimeType: 'image/png', width: 1, height: 1 },
       },
     },

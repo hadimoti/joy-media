@@ -347,18 +347,27 @@ export function buildTimelineElementsShowcase(
         id: 'asset-intro',
         kind: 'video',
         displayName: 'Intro',
+        // The shipped file's checksum and size (public/media/reference), so it plays by content.
+        sha256: '251bfbd224c94447c39fbd8f5d58b58130e9c773e6a304a3de6e74f5325b66a7',
+        bytes: 466_206,
         descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000, width: 1080, height: 1920 },
       },
       'asset-product': {
         id: 'asset-product',
         kind: 'video',
         displayName: 'Product',
+        // The shipped file's checksum and size (public/media/reference), so it plays by content.
+        sha256: '908ad9eaf7bb739fab7565b77126816c333e8d952df0abca08f837b455868484',
+        bytes: 474_001,
         descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000, width: 1080, height: 1920 },
       },
       'asset-outro': {
         id: 'asset-outro',
         kind: 'video',
         displayName: 'Outro',
+        // The shipped file's checksum and size (public/media/reference), so it plays by content.
+        sha256: '6f2f49088596919d2b406d994e54b896b416a89ed3ffd21d573feedc7bcf20d8',
+        bytes: 439_333,
         descriptor: { mimeType: 'video/mp4', durationUs: 30_000_000, width: 1080, height: 1920 },
       },
       'showcase-overlay-asset': {
@@ -399,6 +408,8 @@ export function buildTimelineElementsShowcase(
         displayName: 'Audio',
         // The shipped file is AAC in an M4A container (tooling/qa/fixtures/make-sample-media.ps1).
         descriptor: { mimeType: 'audio/mp4', durationUs: 30_000_000 },
+        sha256: '82e5a58fa07ee030185b67c14d24c9ca14c0919c48be0df92f135c3c0b5ee852',
+        bytes: 184_994,
       },
     },
     variables: {},

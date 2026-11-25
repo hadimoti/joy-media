@@ -11,6 +11,28 @@ import {
   type MediaObjectUrlConsumer,
 } from './media-object-url.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
+import { Blob as NodeBlob } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import type { JoyProjectV1 } from '@joy-media/project-schema';
+
+/** Bytes the resolver can hash: jsdom's Blob has no sliced arrayBuffer read. */
+function hashableBlob(text: string): Blob {
+  return new NodeBlob([text], { type: 'video/mp4' }) as unknown as Blob;
+}
+
+/** A project whose own records name each id by the checksum and size of `text`. */
+function projectNaming(text: string, assetIds: readonly string[]): JoyProjectV1 {
+  const bytes = new TextEncoder().encode(text);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  return {
+    assets: Object.fromEntries(
+      assetIds.map((id) => [
+        id,
+        { id, kind: 'video', displayName: id, sha256, bytes: bytes.byteLength },
+      ]),
+    ),
+  } as unknown as JoyProjectV1;
+}
 import {
   previewResourceAuditSnapshot,
   recordPreviewResourceCreated,
@@ -235,11 +257,12 @@ describe('useReleasableObjectUrl React lifecycle', () => {
       new ProjectMediaResolver({
         projectId: id,
         controlPlaneReady: false,
+        project: projectNaming('video-bytes', ['asset-1', 'asset-2', 'export-clip-1']),
         client: {
           assets: vi.fn(async () => []),
         },
         originalCache: {
-          get: vi.fn(async () => new Blob(['video-bytes'], { type: 'video/mp4' })),
+          get: vi.fn(async () => hashableBlob('video-bytes')),
         },
       });
 
@@ -318,11 +341,12 @@ describe('useReleasableObjectUrl React lifecycle', () => {
       new ProjectMediaResolver({
         projectId: id,
         controlPlaneReady: false,
+        project: projectNaming('video-bytes', ['asset-1', 'asset-2', 'export-clip-1']),
         client: {
           assets: vi.fn(async () => []),
         },
         originalCache: {
-          get: vi.fn(async () => new Blob(['video-bytes'], { type: 'video/mp4' })),
+          get: vi.fn(async () => hashableBlob('video-bytes')),
         },
       });
 
@@ -387,11 +411,12 @@ describe('useReleasableObjectUrl React lifecycle', () => {
       new ProjectMediaResolver({
         projectId: id,
         controlPlaneReady: false,
+        project: projectNaming('partner-bytes', ['partner-clip']),
         client: {
           assets: vi.fn(async () => []),
         },
         originalCache: {
-          get: vi.fn(async () => new Blob(['partner-bytes'], { type: 'video/mp4' })),
+          get: vi.fn(async () => hashableBlob('partner-bytes')),
         },
       });
 

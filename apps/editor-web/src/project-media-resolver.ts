@@ -1,9 +1,15 @@
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { BrowserAsset, BrowserControlPlaneClient } from './control-plane-client.js';
 import type { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
-import { sha256OfBlob } from './blob-sha256.js';
 import { isDesktopHost, resolveDesktopAssetUrl } from './desktop-client.js';
 import { MediaUnavailableError } from './media-unavailable-error.js';
+import {
+  catalogIntegrityClaim,
+  integrityClaims,
+  provenByClaims,
+  shippedSampleFor,
+  type IntegrityClaim,
+} from './media-identity.js';
 import {
   clearMediaSource,
   revokeDetachedObjectUrl,
@@ -36,8 +42,6 @@ export interface ProjectMediaResolverOptions {
   readonly originalCache: Pick<OpfsOriginalAssetCache, 'get'>;
 }
 
-const REFERENCE_ASSET_IDS = new Set(['asset-intro', 'asset-product', 'asset-outro']);
-
 function mediaMimeType(asset: BrowserAsset | undefined, blob: Blob): string {
   const blobType = blob.type.trim().toLowerCase();
   const expectedPrefix = asset === undefined ? undefined : `${asset.kind}/`;
@@ -48,7 +52,9 @@ function mediaMimeType(asset: BrowserAsset | undefined, blob: Blob): string {
 /**
  * Resolves project media without exposing storage locations to creative data.
  * OPFS is preferred for offline-first playback; an owner-authorized API read is
- * the durable fallback. Reference files are intentionally allowlisted.
+ * the durable fallback. A cached file is used only when a record states its checksum and size and
+ * no record contradicts them; a shipped sample file only when the project's own record names it
+ * by checksum and size. An id alone never selects bytes.
  */
 export class ProjectMediaResolver {
   readonly #options: ProjectMediaResolverOptions;
@@ -139,9 +145,11 @@ export class ProjectMediaResolver {
   async #resolve(assetId: string, epoch: number): Promise<ProjectMediaSource> {
     const descriptor = await this.#descriptor(assetId);
     this.#assertEpoch(epoch);
+    const own = this.#options.project?.assets[assetId];
+    const claims = integrityClaims(own, descriptor);
     const local = await this.#options.originalCache.get(assetId);
     this.#assertEpoch(epoch);
-    if (local !== undefined && (await matchesDescriptor(local, descriptor))) {
+    if (local !== undefined && (await provenByClaims(local, claims))) {
       const source = this.#remember(
         assetId,
         {
@@ -157,18 +165,12 @@ export class ProjectMediaResolver {
     this.#assertEpoch(epoch);
 
     // The local build has no owner storage to fall back to: a media file that is not in the
-    // local cache is unavailable, and only the bundled reference clips resolve without it.
-    if (
-      REFERENCE_ASSET_IDS.has(assetId) &&
-      (descriptor === undefined || !/^[a-f0-9]{64}$/.test(descriptor.sha256))
-    ) {
+    // local cache is unavailable, and only a shipped sample that the record names resolves without it.
+    const sample = shippedSampleFor(own, claims);
+    if (sample !== undefined) {
       return this.#remember(
         assetId,
-        {
-          url: `/media/reference/${encodeURIComponent(assetId)}.mp4`,
-          mimeType: 'video/mp4',
-          source: 'reference',
-        },
+        { url: sample.url, mimeType: sample.mimeType, source: 'reference' },
         epoch,
       );
     }
@@ -187,6 +189,37 @@ export class ProjectMediaResolver {
     throw new MediaUnavailableError(
       `Media ${descriptor?.displayName ?? assetId} is unavailable in the local cache`,
     );
+  }
+
+  /**
+   * What the project's own record and the catalog say about the asset's original, for the
+   * missing-media list, so it lists exactly what this resolver will not serve.
+   */
+  async integrityClaimsFor(assetId: string): Promise<readonly IntegrityClaim[]> {
+    const descriptor = await this.#descriptor(assetId);
+    return integrityClaims(
+      this.#options.project?.assets[assetId],
+      descriptor === undefined
+        ? undefined
+        : catalogIntegrityClaim(descriptor.sha256, descriptor.bytes),
+    );
+  }
+
+  /**
+   * The catalog's claims for every asset, read once, for a whole missing-media list: the same
+   * catalog #descriptor consults per asset. Undefined when no catalog applies or it cannot be read,
+   * which is when #descriptor falls back to the project's own record. The caller bounds the wait.
+   */
+  async catalogClaims(): Promise<ReadonlyMap<string, IntegrityClaim> | undefined> {
+    if (this.#options.controlPlaneReady === false) return undefined;
+    try {
+      const assets = await this.#options.client.assets(this.#options.projectId);
+      return new Map(
+        assets.map((asset) => [asset.id, catalogIntegrityClaim(asset.sha256, asset.bytes)]),
+      );
+    } catch {
+      return undefined;
+    }
   }
 
   async #descriptor(assetId: string): Promise<BrowserAsset | undefined> {
@@ -264,16 +297,4 @@ function projectAssetDescriptor(
     createdAt: Date.now(),
     cloudBacked: false,
   };
-}
-
-async function matchesDescriptor(
-  blob: Blob,
-  descriptor: BrowserAsset | undefined,
-): Promise<boolean> {
-  if (descriptor?.bytes !== undefined && descriptor.bytes > 0 && blob.size !== descriptor.bytes)
-    return false;
-  const expected = descriptor?.sha256?.toLowerCase();
-  if (expected === undefined || !/^[a-f0-9]{64}$/.test(expected)) return true;
-  const actual = await sha256OfBlob(blob);
-  return actual === expected;
 }

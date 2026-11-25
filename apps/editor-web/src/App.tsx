@@ -323,6 +323,7 @@ import { waitForContentFonts } from './font-readiness.js';
 import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './editor-state.js';
 import { EditorSession } from './editor-session.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
+import { usePublishedValue } from './published-resolver.js';
 import {
   createMissingClipLookup,
   missingAssetIdSet,
@@ -723,8 +724,10 @@ import { createDesktopGenerationHost } from './joy-agent/desktop-generation-host
 const originalAssetCachePromise = openOpfsOriginalAssetCache();
 // One missing-media host per editor session, so the panel's list and operations share state.
 const missingMediaHosts = new WeakMap<EditorSession, MissingMediaHost>();
-// The sample media copy of each sample session (T-R01); the missing-media list waits for it.
+// The sample media copy of each sample session (T-R01); the missing-media list waits for it briefly.
 const sampleMediaCopies = new WeakMap<EditorSession, Promise<unknown>>();
+// The media resolver of each session's workspace, whose claims the missing-media list checks.
+const missingMediaResolvers = new WeakMap<EditorSession, ProjectMediaResolver>();
 function missingMediaHostFor(session: EditorSession): MissingMediaHost {
   let host = missingMediaHosts.get(session);
   if (host === undefined) {
@@ -732,6 +735,11 @@ function missingMediaHostFor(session: EditorSession): MissingMediaHost {
       session,
       () => originalAssetCachePromise,
       sampleMediaCopies.get(session),
+      {
+        // One bounded read of the catalog the session's resolver checks, per list, so the list shows
+        // exactly what the resolver will not serve. No published resolver: only the records apply.
+        catalogSnapshot: async () => missingMediaResolvers.get(session)?.catalogClaims(),
+      },
     );
     missingMediaHosts.set(session, host);
   }
@@ -2510,6 +2518,18 @@ function EditorWorkspace({
       current = false;
     };
   }, [session, session.projectRevisionId, missingMediaTick]);
+  // A recovery still in flight when its session is closed or replaced aborts before it dispatches.
+  useEffect(() => () => missingMediaHostFor(session).retire(), [session]);
+  // The list waits for the sample copy only briefly, so it lists again once the copy settles.
+  useEffect(() => {
+    let current = true;
+    void sampleMediaCopies.get(session)?.finally(() => {
+      if (current) setMissingMediaTick((tick) => tick + 1);
+    });
+    return () => {
+      current = false;
+    };
+  }, [session]);
   const missingAssetIds = useMemo(
     () => missingAssetIdSet(missingMediaEntries),
     [missingMediaEntries],
@@ -2892,6 +2912,9 @@ function EditorWorkspace({
   // to the decoder; no URL, path, or Blob crosses the model RPC seam.
   const mediaResolverRef = useRef(mediaResolver);
   mediaResolverRef.current = mediaResolver;
+  // Published from a layout effect (never during render), and the missing-media list reloads with it.
+  const refreshMissingMedia = useCallback(() => setMissingMediaTick((tick) => tick + 1), []);
+  usePublishedValue(missingMediaResolvers, session, mediaResolver, refreshMissingMedia);
   const observationWorkerRef = useRef<ObservationWorkerClient | undefined>(undefined);
   const getObservationWorker = useCallback((): ObservationWorkerClient => {
     const existing = observationWorkerRef.current;
@@ -8606,7 +8629,7 @@ function EditorWorkspace({
           onOpenAssetSettings={() => setAssetLibrarySettingsOpen(true)}
           missingMedia={{
             host: missingMediaHostFor(session),
-            revision: session.projectRevisionId,
+            revision: `${session.projectRevisionId}:${missingMediaTick}`,
             onChanged: () => {
               resyncTimelineMedia();
               setAudioStateRaw(readProjectAudio());

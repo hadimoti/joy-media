@@ -47,8 +47,43 @@ export const INITIAL_EDITOR_PROJECT: JoyProjectV1 = {
       ],
     },
   },
+  // Each sample record names its shipped file (public/media/reference) by checksum and size, so a
+  // new document plays them by content. The three clips are used by the sample timeline document.
+  // Documents saved before these declarations keep their own records and recover through the
+  // missing-media panel.
   assets: {
-    'product-still': { id: 'product-still', kind: 'image', displayName: 'Product still' },
+    'product-still': {
+      id: 'product-still',
+      kind: 'image',
+      displayName: 'Product still',
+      sha256: 'e3f47c0d0af75949845023a11f1275f4356e4c924ab63aaaa19ca47bf97bf12a',
+      bytes: 110_238,
+      descriptor: { mimeType: 'image/png' },
+    },
+    'asset-intro': {
+      id: 'asset-intro',
+      kind: 'video',
+      displayName: 'Sample intro',
+      sha256: '251bfbd224c94447c39fbd8f5d58b58130e9c773e6a304a3de6e74f5325b66a7',
+      bytes: 466_206,
+      descriptor: { mimeType: 'video/mp4' },
+    },
+    'asset-product': {
+      id: 'asset-product',
+      kind: 'video',
+      displayName: 'Sample product',
+      sha256: '908ad9eaf7bb739fab7565b77126816c333e8d952df0abca08f837b455868484',
+      bytes: 474_001,
+      descriptor: { mimeType: 'video/mp4' },
+    },
+    'asset-outro': {
+      id: 'asset-outro',
+      kind: 'video',
+      displayName: 'Sample outro',
+      sha256: '6f2f49088596919d2b406d994e54b896b416a89ed3ffd21d573feedc7bcf20d8',
+      bytes: 439_333,
+      descriptor: { mimeType: 'video/mp4' },
+    },
   },
   variables: {},
   markers: [],

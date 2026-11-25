@@ -1,16 +1,41 @@
-import type { AssetRecordV1, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
-import type { CommandTransaction } from '@joy-media/commands';
+import type {
+  AssetRecordV1,
+  JoyProjectV1,
+  SpikeProject,
+  WorkflowGraphV2,
+} from '@joy-media/project-schema';
+import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
+import { SHIPPED_SAMPLES } from './shipped-samples.js';
+import { integrityClaims, type IntegrityClaim } from './media-identity.js';
 import {
   deriveMissingMedia,
   matchReplacementFiles,
   type BatchMatchResult,
   type MissingMediaEntry,
 } from './missing-media.js';
-import { relinkMissingMedia, type RelinkCache, type ReplacementVerdict } from './media-relink.js';
+import {
+  recordedIntegrity,
+  relinkMissingMedia,
+  verifyReplacementMedia,
+  type RelinkCache,
+  type ReplacementVerdict,
+} from './media-relink.js';
 import { assetMediaMimeType } from './asset-mime-type.js';
-import { buildReplacementAsset, repointClipsTransaction } from './media-replacement.js';
-import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import {
+  buildReplacementAsset,
+  repointClipsTransaction,
+  repointVisualDocument,
+} from './media-replacement.js';
+import {
+  collectAssetUses,
+  kindConflicts,
+  kindForUses,
+  repointableUseLabels,
+  unsupportedUseLabels,
+  useLabel,
+  type AssetUse,
+} from './asset-uses.js';
 import type { ExportAudioClipSources } from './export-missing-media.js';
 
 /** The editor session surface that missing-media operations need. */
@@ -21,47 +46,148 @@ export interface MissingMediaSession {
   readonly historyEntries: readonly { readonly sequence: number }[];
   /** Sequence of the newest applied history entry (0 when there is none). */
   readonly historyCursorSequence: number;
+  /** The artifact store and workflow graph, read only to report uses recovery does not re-point. */
+  readonly artifacts?: ArtifactStore;
+  readonly workflowGraph?: WorkflowGraphV2;
   dispatchCompound(
     label: string,
     parts: { readonly document?: JoyProjectV1; readonly timeline?: CommandTransaction },
   ): void;
 }
 
+/** Why a recovery did not change the project. Nothing is written to the project in any of these. */
+export type UseDifferentFileRefusal =
+  | 'empty-file'
+  | 'no-file'
+  | 'legacy-audio-source'
+  /** A use cannot show an asset of this kind (an image object on a video asset, say). */
+  | 'kind-conflict'
+  /** The project, the session or this entry changed while the file was hashed or stored. */
+  | 'stale'
+  /**
+   * The row was already out of date when it was used: the record or uses it was listed with (or
+   * its undeclared state) no longer match the project, before anything was hashed or written.
+   */
+  | 'stale-entry'
+  /** No lock shared across windows exists, so nothing could be stored safely. */
+  | 'no-shared-lock'
+  /** A file is already stored under the new id; it is kept (practically only an id collision). */
+  | 'cache-occupied'
+  /** The chosen, shipped or stored file could not be read. */
+  | 'read-failed'
+  /** The media storage could not be written. */
+  | 'write-failed';
+
 export type UseDifferentFileOutcome =
-  | { readonly ok: true; readonly replacementId: string; readonly clipCount: number }
-  | { readonly ok: false; readonly reason: 'empty-file' };
+  | {
+      readonly ok: true;
+      readonly replacementId: string;
+      readonly clipCount: number;
+      /** Exactly the places that now name the new asset. */
+      readonly repointed: readonly string[];
+      /**
+       * Exactly the places still naming the original: its own asset record (and the generation
+       * provenance on it), plus any LUT, artifact or graph use, which recovery does not re-point.
+       */
+      readonly leftUnchanged: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly reason: UseDifferentFileRefusal;
+      /** For `kind-conflict`: the uses that cannot show the asset. */
+      readonly uses?: readonly string[];
+    };
 
 export interface MissingMediaHost {
   /** Missing assets that a timeline clip still references. */
   list(audioClipSources?: ExportAudioClipSources): Promise<readonly MissingMediaEntry[]>;
-  /** Exact-match relink: the file must match the recorded hash and length. */
+  /** Exact-match relink: the file must match the recorded hash (and length, when recorded). */
   relink(entry: MissingMediaEntry, file: Blob): Promise<ReplacementVerdict>;
   /**
    * Explicit override: stores the file as a new asset with its own metadata and
    * repoints every clip that used the missing asset. The original record and
    * any cached original are left unchanged. Undo removes the repoint and the
-   * new asset record together. The new file's copy in the original cache stays while Undo or Redo
-   * can still reach the edit, and is removed by the next `list()` once the edit has left the history.
+   * new asset record together. The new file's copy in the original cache is never removed later:
+   * one session's history cannot prove that no other project (a duplicate keeps asset ids) uses it.
+   * An asset that a legacy audio sidecar uses is refused, since only documents are re-pointed.
+   * If the session, project or entry changes while the file is hashed or stored, nothing is
+   * dispatched and the new file is removed again (it was stored only under its new id).
    */
   useDifferentFile(entry: MissingMediaEntry, file: Blob): Promise<UseDifferentFileOutcome>;
+  /**
+   * The same override with the shipped sample file of the entry's sample id, checked against the
+   * file's known checksum and size first. Only the fixed sample ids have one.
+   */
+  useShippedSample(entry: MissingMediaEntry): Promise<UseDifferentFileOutcome>;
+  /**
+   * The same override with the file this profile already stores under the entry's id, after the
+   * user chose it. The stored file is copied to the new asset and is itself left unchanged.
+   */
+  useCachedFile(entry: MissingMediaEntry): Promise<UseDifferentFileOutcome>;
   /** Matches chosen files to the current missing list by content. Writes nothing. */
   matchFiles(
     files: readonly { readonly file: Blob; readonly fileName: string }[],
   ): Promise<BatchMatchResult>;
+  /**
+   * True while the project still has the record and uses the entry was listed with. The panel asks
+   * before it opens a file picker; every recovery checks again when it starts.
+   */
+  isEntryCurrent(entry: MissingMediaEntry): boolean;
+  /**
+   * Ends this host's current generation (its session was closed or replaced): a recovery still in
+   * flight then aborts before it dispatches. Later calls start a new generation.
+   */
+  retire(): void;
 }
 
-/** Asset ids used by enabled clips reachable from the root timeline, including configured audio. */
+/**
+ * Asset ids used as media anywhere the list looks (see collectAssetUses): enabled clips reachable
+ * from the root timeline and their audio sources, and, when the visual document is given, its
+ * objects, visual composition clips and universal-timeline asset items.
+ */
 export function referencedAssetIds(
   project: SpikeProject,
   audioClipSources: Readonly<Record<string, { readonly sourceAssetId?: string } | undefined>> = {},
+  visual?: JoyProjectV1,
 ): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const clip of flattenRootTimelineVideoClips(project)) {
-    ids.add(clip.assetId);
-    const audioAssetId = audioClipSources[clip.id]?.sourceAssetId;
-    if (audioAssetId !== undefined) ids.add(audioAssetId);
+  return new Set(collectAssetUses(project, audioClipSources, visual).keys());
+}
+
+/** How long the list waits for the sample media copy before it lists what it can (T-R01). */
+export const SAMPLE_COPY_LIST_WAIT_MS = 1_500;
+/** How many times a list starts again when the documents change while it waits. */
+export const LIST_ATTEMPTS = 3;
+/** How long the list waits for its one catalog read before it lists entries as unverified. */
+export const CATALOG_LIST_WAIT_MS = 2_000;
+
+type Settled<T> =
+  | { readonly settled: true; readonly value: T }
+  | { readonly settled: true; readonly failed: true }
+  | { readonly settled: false };
+
+/** How the promise settled within the wait, if it did. The timer never outlives the call. */
+async function settleWithin<T>(promise: Promise<T>, waitMs: number): Promise<Settled<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race<Settled<T>>([
+      promise.then(
+        (value) => ({ settled: true, value }),
+        () => ({ settled: true, failed: true }),
+      ),
+      new Promise<Settled<T>>((resolve) => {
+        timer = setTimeout(() => resolve({ settled: false }), waitMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-  return ids;
+}
+
+async function fetchShippedFile(url: string): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(`The shipped sample could not be loaded (HTTP ${response.status}).`);
+  return response.blob();
 }
 
 function randomId(): string {
@@ -70,145 +196,473 @@ function randomId(): string {
   return `replacement-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** What a recovery checks again after each wait: the same host generation, project and entry. */
+interface RecoveryFence {
+  readonly generation: number;
+  readonly visualProjectId: string | undefined;
+  readonly timelineProjectId: string | undefined;
+  /** The entry's asset record (or its absence) as the recovery found it, by reference. */
+  readonly record: AssetRecordV1 | undefined;
+  /** Every place that names the entry's id, as the recovery found them. */
+  readonly uses: string;
+}
+
 export function createMissingMediaHost(
   session: MissingMediaSession,
   cache: () => Promise<RelinkCache>,
-  /** Settles when the session's sample media copy has finished (T-R01); the list waits for it. */
-  sampleMediaCopy?: Promise<unknown>,
-): MissingMediaHost {
   /**
-   * The replacement files this session wrote into the original cache, with the history entry of the
-   * edit that uses each. A file is added only once its edit is on the history, so a list that runs
-   * while the file is still being written cannot take it away.
+   * Settles when the session's sample media copy has finished (T-R01). The list waits for it only
+   * up to `sampleCopyWaitMs`; until it settles, a sample entry is listed as `copying`.
    */
-  const replacementEntries = new Map<string, number>();
+  sampleMediaCopy?: Promise<unknown>,
+  options: {
+    readonly sampleCopyWaitMs?: number;
+    readonly fetchShippedSample?: (url: string) => Promise<Blob>;
+    /**
+     * One read of the catalog's claims for the whole list (the resolver's catalogClaims), taken
+     * once per list call and bounded by `catalogWaitMs`. Undefined means no catalog applies (the
+     * resolver then checks only the record); a read that fails is treated the same way, as the
+     * resolver does; a read that does not answer in time lists served assets as unverified.
+     */
+    readonly catalogSnapshot?: () => Promise<ReadonlyMap<string, IntegrityClaim> | undefined>;
+    readonly catalogWaitMs?: number;
+    /** Per-asset claims, for callers without a catalog snapshot (see media-identity). */
+    readonly claimsFor?: (
+      assetId: string,
+      record: AssetRecordV1,
+    ) => Promise<readonly IntegrityClaim[]>;
+  } = {},
+): MissingMediaHost {
+  let sampleCopySettled = sampleMediaCopy === undefined;
+  void sampleMediaCopy?.then(
+    () => (sampleCopySettled = true),
+    () => (sampleCopySettled = true),
+  );
+  /**
+   * The legacy audio sources (the project-local audio sidecar of a project with no embedded audio
+   * graph) that the last list was given. Recovery re-points documents only, so an asset one of
+   * these uses is refused rather than re-pointed in part.
+   */
+  let legacyAudioSources: ExportAudioClipSources | undefined;
+  let generation = 0;
+
+  const usesFor = (assetId: string): readonly AssetUse[] => {
+    const visual = session.visualProject;
+    return (
+      collectAssetUses(
+        session.timelineProject,
+        legacyAudioSources !== undefined && visual.audio === undefined
+          ? legacyAudioSources
+          : visual.audio?.clips,
+        visual,
+      ).get(assetId) ?? []
+    );
+  };
+
+  const fenceFor = (entry: MissingMediaEntry): RecoveryFence => ({
+    generation,
+    visualProjectId: session.visualProject.id,
+    timelineProjectId: session.timelineProject.id,
+    record: session.visualProject.assets[entry.assetId],
+    uses: JSON.stringify(
+      repointableUseLabels(session.timelineProject, session.visualProject, entry.assetId),
+    ),
+  });
 
   /**
-   * Removes the cached copy of a replacement whose edit has left the history. An edit leaves the
-   * history only when a new edit discards the redo entries after an Undo; while it is applied, or
-   * undone and still redoable, its copy stays, so Redo finds its file.
+   * What a row was listed with: the open project, the asset's record (or its absence, for an
+   * undeclared use) and every place that names the id. Compared by value, so a row kept across
+   * renders still matches while nothing it shows has changed.
    */
-  const removeDiscardedReplacements = async (store: RelinkCache): Promise<void> => {
-    if (replacementEntries.size === 0) return;
-    const onHistory = new Set(session.historyEntries.map((entry) => entry.sequence));
-    let firstRemovalError: unknown;
-    let hadRemovalError = false;
-    for (const [replacementId, sequence] of [...replacementEntries]) {
-      if (onHistory.has(sequence) || session.visualProject.assets[replacementId] !== undefined)
-        continue;
-      if (store.remove === undefined) continue;
-      try {
-        await store.remove(replacementId);
-        replacementEntries.delete(replacementId);
-      } catch (error) {
-        if (!hadRemovalError) firstRemovalError = error;
-        hadRemovalError = true;
-      }
-    }
-    if (hadRemovalError) throw firstRemovalError;
+  const signatureFrom = (visual: JoyProjectV1, timeline: SpikeProject, assetId: string): string =>
+    JSON.stringify([
+      visual.id ?? null,
+      timeline.id ?? null,
+      visual.assets[assetId] ?? null,
+      repointableUseLabels(timeline, visual, assetId),
+    ]);
+  const signatureOf = (assetId: string): string =>
+    signatureFrom(session.visualProject, session.timelineProject, assetId);
+
+  /** True when the live project still matches what the row was listed with. */
+  const isEntryCurrent = (entry: MissingMediaEntry): boolean => {
+    if (entry.signature !== undefined) return entry.signature === signatureOf(entry.assetId);
+    // A row built without a listing (older callers) is checked by its record alone.
+    const live = session.visualProject.assets[entry.assetId];
+    return entry.state === 'undeclared'
+      ? live === undefined
+      : live !== undefined && JSON.stringify(live) === JSON.stringify(entry.record);
+  };
+
+  /**
+   * What a relink checks after hashing, inside the cache lock and after the write: the same host
+   * generation and open project, and an id whose live record still names the bytes the row's
+   * record named. A relink writes under the id itself, so uses that moved (another recovery
+   * re-pointing them) do not make its bytes wrong; a record that now names other bytes does.
+   */
+  const relinkFenceFor = (entry: MissingMediaEntry): (() => boolean) => {
+    const listedGeneration = generation;
+    const visualProjectId = session.visualProject.id;
+    const timelineProjectId = session.timelineProject.id;
+    const named = (record: AssetRecordV1 | undefined) =>
+      record === undefined
+        ? null
+        : JSON.stringify([record.kind, recordedIntegrity(record) ?? null]);
+    const listedNames = named(entry.record);
+    return () =>
+      generation === listedGeneration &&
+      session.visualProject.id === visualProjectId &&
+      session.timelineProject.id === timelineProjectId &&
+      named(session.visualProject.assets[entry.assetId]) === listedNames;
+  };
+
+  /** False once the host was retired, another project is open, or the entry's record or uses moved. */
+  const stillCurrent = (fence: RecoveryFence, entry: MissingMediaEntry): boolean => {
+    const now = fenceFor(entry);
+    return (
+      now.generation === fence.generation &&
+      now.visualProjectId === fence.visualProjectId &&
+      now.timelineProjectId === fence.timelineProjectId &&
+      now.record === fence.record &&
+      now.uses === fence.uses
+    );
+  };
+
+  /**
+   * The catalog read in flight, shared by every list that starts while it is pending. The bounded
+   * wait cannot cancel the request (the client takes no AbortSignal), so repeated refreshes during
+   * a stalled read join it instead of stacking new ones. It is cleared once it settles, so the next
+   * list after that reads again.
+   */
+  let catalogInFlight: Promise<ReadonlyMap<string, IntegrityClaim> | undefined> | undefined;
+  const sharedCatalogSnapshot = (
+    read: () => Promise<ReadonlyMap<string, IntegrityClaim> | undefined>,
+  ): Promise<ReadonlyMap<string, IntegrityClaim> | undefined> => {
+    if (catalogInFlight !== undefined) return catalogInFlight;
+    const pending = (async () => read())();
+    catalogInFlight = pending;
+    const clear = () => {
+      if (catalogInFlight === pending) catalogInFlight = undefined;
+    };
+    pending.then(clear, clear);
+    return pending;
+  };
+
+  /** One bounded catalog read for this list: the claims to check, or that it timed out. */
+  const listClaims = async (): Promise<{
+    readonly claimsFor?: (
+      assetId: string,
+      record: AssetRecordV1,
+    ) => Promise<readonly IntegrityClaim[]>;
+    readonly catalogUnchecked: boolean;
+  }> => {
+    if (options.catalogSnapshot === undefined)
+      return options.claimsFor === undefined
+        ? { catalogUnchecked: false }
+        : { claimsFor: options.claimsFor, catalogUnchecked: false };
+    const snapshot = await settleWithin(
+      sharedCatalogSnapshot(options.catalogSnapshot),
+      options.catalogWaitMs ?? CATALOG_LIST_WAIT_MS,
+    );
+    const catalog = snapshot.settled && 'value' in snapshot ? snapshot.value : undefined;
+    return {
+      claimsFor: async (assetId, record) => integrityClaims(record, catalog?.get(assetId)),
+      catalogUnchecked: !snapshot.settled,
+    };
+  };
+
+  /**
+   * One listing over one captured snapshot of the documents: every row's record, uses and
+   * signature come from the same snapshot, so a row never pairs old metadata with a newer
+   * signature. `consistent` is false when the documents changed while it waited.
+   */
+  const listOnce = async (
+    audioClipSources: ExportAudioClipSources | undefined,
+    copying: boolean,
+  ): Promise<{ readonly entries: readonly MissingMediaEntry[]; readonly consistent: boolean }> => {
+    const visual = session.visualProject;
+    const timeline = session.timelineProject;
+    const artifacts = session.artifacts;
+    const workflowGraph = session.workflowGraph;
+    const uses = collectAssetUses(timeline, audioClipSources ?? visual.audio?.clips, visual);
+    const assets = Object.fromEntries(
+      Object.entries(visual.assets).filter(([assetId]) => uses.has(assetId)),
+    ) as Readonly<Record<string, AssetRecordV1>>;
+    const store = await cache();
+    const claims = await listClaims();
+    const declared = (
+      await deriveMissingMedia(assets, store, claims.claimsFor, {
+        catalogUnchecked: claims.catalogUnchecked,
+      })
+    ).map((entry) =>
+      copying && entry.state === undefined && SHIPPED_SAMPLES.has(entry.assetId)
+        ? { ...entry, state: 'copying' as const }
+        : entry,
+    );
+    // A use with no record has nothing that names its bytes, so no cached or shipped file is trusted.
+    const undeclared = [...uses]
+      .filter(([assetId]) => !Object.hasOwn(visual.assets, assetId))
+      .map(([assetId, assetUses]): MissingMediaEntry => {
+        const kind = kindForUses(assetUses) ?? assetUses[0]!.accepts[0]!;
+        return {
+          assetId,
+          record: { id: assetId, kind, displayName: assetId },
+          state: 'undeclared' as const,
+        };
+      });
+    const described = [...declared, ...undeclared].map((entry): MissingMediaEntry => {
+      const entryUses = uses.get(entry.assetId) ?? [];
+      const conflicts = kindConflicts(entry.record.kind, entryUses).map(useLabel);
+      const unsupported = unsupportedUseLabels(entry.assetId, visual, artifacts, workflowGraph);
+      return {
+        ...entry,
+        // From the captured snapshot, never the live session: a row whose documents changed
+        // while it was listed then fails isEntryCurrent and is refused as stale-entry.
+        signature: signatureFrom(visual, timeline, entry.assetId),
+        uses: entryUses.map(useLabel),
+        ...(conflicts.length === 0 ? {} : { kindConflicts: conflicts }),
+        ...(unsupported.length === 0 ? {} : { unsupportedUses: unsupported }),
+      };
+    });
+    const entries = await withoutLibraryServedEntries(described);
+    return {
+      entries,
+      consistent: session.visualProject === visual && session.timelineProject === timeline,
+    };
   };
 
   const list = async (
     audioClipSources?: ExportAudioClipSources,
   ): Promise<readonly MissingMediaEntry[]> => {
-    await sampleMediaCopy;
-    const referenced = referencedAssetIds(
-      session.timelineProject,
-      audioClipSources ?? session.visualProject.audio?.clips,
-    );
-    const assets = Object.fromEntries(
-      Object.entries(session.visualProject.assets).filter(([assetId]) => referenced.has(assetId)),
-    ) as Readonly<Record<string, AssetRecordV1>>;
-    const store = await cache();
-    await removeDiscardedReplacements(store);
-    return withoutLibraryServedEntries(await deriveMissingMedia(assets, store));
+    if (!sampleCopySettled && sampleMediaCopy !== undefined)
+      await settleWithin(sampleMediaCopy, options.sampleCopyWaitMs ?? SAMPLE_COPY_LIST_WAIT_MS);
+    const copying = !sampleCopySettled;
+    if (audioClipSources !== undefined && session.visualProject.audio === undefined)
+      legacyAudioSources = audioClipSources;
+    // The documents changed while the list waited: list again from the new documents, a bounded
+    // number of times. If they keep changing, the last rows are returned as listed; their
+    // signatures name the snapshot they came from, so recovery refuses them as stale-entry.
+    let listed = await listOnce(audioClipSources, copying);
+    for (let attempt = 1; !listed.consistent && attempt < LIST_ATTEMPTS; attempt += 1)
+      listed = await listOnce(audioClipSources, copying);
+    return listed.entries;
   };
+
+  /** Removes the file this recovery stored under its new id, which no document names. */
+  const rollBack = async (store: RelinkCache, replacementId: string): Promise<void> => {
+    try {
+      await store.remove?.(replacementId);
+    } catch {
+      // Keep the original cause; a cleanup failure must not replace it.
+    }
+  };
+
+  const replaceWithFile = async (
+    entry: MissingMediaEntry,
+    file: Blob,
+    fence: RecoveryFence = fenceFor(entry),
+  ): Promise<UseDifferentFileOutcome> => {
+    if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+    if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+    if (file.size === 0) return { ok: false, reason: 'empty-file' };
+    if (
+      session.visualProject.audio === undefined &&
+      Object.values(legacyAudioSources ?? {}).some(
+        (config) => config?.sourceAssetId === entry.assetId,
+      )
+    )
+      return { ok: false, reason: 'legacy-audio-source' };
+    const conflicts = kindConflicts(entry.record.kind, usesFor(entry.assetId));
+    if (conflicts.length > 0)
+      return { ok: false, reason: 'kind-conflict', uses: conflicts.map(useLabel) };
+    const replacementId = randomId();
+    let record: AssetRecordV1;
+    try {
+      record = await buildReplacementAsset(entry.record, replacementId, file);
+    } catch {
+      return { ok: false, reason: 'read-failed' };
+    }
+    // Fence 1: after hashing. Nothing has been written yet.
+    if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+    let store: RelinkCache;
+    try {
+      store = await cache();
+    } catch {
+      return { ok: false, reason: 'write-failed' };
+    }
+    const descriptor = {
+      assetId: replacementId,
+      sha256: record.sha256!,
+      bytes: record.bytes!,
+      mimeType: assetMediaMimeType(entry.record.kind, [
+        file.type,
+        entry.record.descriptor?.mimeType,
+      ]),
+    };
+    if (store.putIfAbsent !== undefined) {
+      // Under the cross-window lock; a failed write removes its own partial file.
+      if (store.hasSharedLock?.() === false) return { ok: false, reason: 'no-shared-lock' };
+      let written: boolean;
+      try {
+        written = await store.putIfAbsent(descriptor, file);
+      } catch {
+        return { ok: false, reason: 'write-failed' };
+      }
+      if (!written)
+        return {
+          ok: false,
+          reason: store.hasSharedLock?.() === false ? 'no-shared-lock' : 'cache-occupied',
+        };
+    } else {
+      try {
+        await store.put(descriptor, file);
+      } catch {
+        await rollBack(store, replacementId);
+        return { ok: false, reason: 'write-failed' };
+      }
+    }
+    // Fence 2: after the write. The new file exists only under its new id; remove it again.
+    if (!stillCurrent(fence, entry)) {
+      await rollBack(store, replacementId);
+      return { ok: false, reason: 'stale' };
+    }
+    const repointed = repointableUseLabels(
+      session.timelineProject,
+      session.visualProject,
+      entry.assetId,
+    );
+    const leftUnchanged = [
+      ...(Object.hasOwn(session.visualProject.assets, entry.assetId)
+        ? [`asset-record:${entry.assetId}`]
+        : []),
+      // Provenance lives on the original record (its generatedAssetId must be that record's id),
+      // so it stays there; the new record carries none.
+      ...(session.visualProject.assets[entry.assetId]?.generationProvenance === undefined
+        ? []
+        : [`provenance:${entry.assetId}`]),
+      ...unsupportedUseLabels(
+        entry.assetId,
+        session.visualProject,
+        session.artifacts,
+        session.workflowGraph,
+      ),
+    ];
+    const timeline = repointClipsTransaction(
+      session.timelineProject,
+      entry.assetId,
+      replacementId,
+      `Use different file for ${entry.record.displayName}`,
+    );
+    const affectedClipIds = new Set<string>();
+    for (const composition of Object.values(session.timelineProject.compositions))
+      for (const track of composition.tracks)
+        for (const clip of track.clips)
+          if (clip.kind === 'video' && clip.assetId === entry.assetId) affectedClipIds.add(clip.id);
+    for (const [clipId, config] of Object.entries(session.visualProject.audio?.clips ?? {}))
+      if (config.sourceAssetId === entry.assetId) affectedClipIds.add(clipId);
+    const repointedVisual = repointVisualDocument(
+      session.visualProject,
+      entry.assetId,
+      replacementId,
+    );
+    for (const object of Object.values(session.visualProject.visualObjects ?? {}))
+      if (object.kind === 'image' && object.assetId === entry.assetId)
+        affectedClipIds.add(object.id);
+    const document: JoyProjectV1 = {
+      ...repointedVisual,
+      assets: { ...repointedVisual.assets, [replacementId]: record },
+    };
+    try {
+      session.dispatchCompound(timeline.label, {
+        document,
+        ...(timeline.commands.length === 0 ? {} : { timeline }),
+      });
+    } catch (error) {
+      // The edit was not applied. This call created the file under a new id no document names,
+      // so removing it cannot take bytes from any project.
+      await rollBack(store, replacementId);
+      throw error;
+    }
+    return {
+      ok: true,
+      replacementId,
+      clipCount: affectedClipIds.size,
+      repointed,
+      leftUnchanged,
+    };
+  };
+
   return {
     list,
 
     async relink(entry, file) {
-      return relinkMissingMedia(await cache(), entry.record, file);
+      // A row listed before the project changed is refused before anything is read or written.
+      if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      const stillWanted = relinkFenceFor(entry);
+      let store: RelinkCache;
+      try {
+        store = await cache();
+      } catch {
+        return { ok: false, reason: 'write-failed' };
+      }
+      const verdict = await relinkMissingMedia(store, entry.record, file, { stillWanted });
+      if (!verdict.ok || stillWanted()) return verdict;
+      // The project changed after the cache committed the write under its lock and released it.
+      // The file is kept: removing the id now could delete a later writer's bytes.
+      return { ok: false, reason: 'stale-kept' };
     },
 
-    async useDifferentFile(entry, file) {
-      if (file.size === 0) return { ok: false, reason: 'empty-file' };
-      const replacementId = randomId();
-      const record = await buildReplacementAsset(entry.record, replacementId, file);
-      const store = await cache();
+    useDifferentFile: (entry, file) => replaceWithFile(entry, file),
+
+    async useShippedSample(entry) {
+      if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      const fence = fenceFor(entry);
+      const sample = SHIPPED_SAMPLES.get(entry.assetId);
+      if (sample === undefined) return { ok: false, reason: 'no-file' };
+      // The shipped file has one kind. The id alone never decides: the record and every use must
+      // take that kind, or nothing is fetched, hashed, written or dispatched.
+      if (entry.record.kind !== sample.kind)
+        return { ok: false, reason: 'kind-conflict', uses: [`asset-record:${entry.assetId}`] };
+      const sampleConflicts = kindConflicts(sample.kind, usesFor(entry.assetId));
+      if (sampleConflicts.length > 0)
+        return { ok: false, reason: 'kind-conflict', uses: sampleConflicts.map(useLabel) };
+      const fetchFile = options.fetchShippedSample ?? fetchShippedFile;
+      let file: Blob;
       try {
-        await store.put(
-          {
-            assetId: replacementId,
-            sha256: record.sha256!,
-            bytes: record.bytes!,
-            mimeType: assetMediaMimeType(entry.record.kind, [
-              file.type,
-              entry.record.descriptor?.mimeType,
-            ]),
-          },
-          file,
-        );
-      } catch (error) {
-        try {
-          await store.remove?.(replacementId);
-        } catch {
-          // Preserve the cache write error; a cleanup failure must not replace its cause.
-        }
-        throw error;
+        file = await fetchFile(sample.url);
+      } catch {
+        return { ok: false, reason: 'read-failed' };
       }
-      const timeline = repointClipsTransaction(
-        session.timelineProject,
-        entry.assetId,
-        replacementId,
-        `Use different file for ${entry.record.displayName}`,
+      const shipped = { id: entry.assetId, kind: sample.kind, displayName: entry.assetId };
+      const verdict = await verifyReplacementMedia(
+        { ...shipped, sha256: sample.sha256, bytes: sample.bytes },
+        file,
       );
-      const affectedClipIds = new Set<string>();
-      for (const composition of Object.values(session.timelineProject.compositions))
-        for (const track of composition.tracks)
-          for (const clip of track.clips)
-            if (clip.kind === 'video' && clip.assetId === entry.assetId)
-              affectedClipIds.add(clip.id);
-      for (const [clipId, config] of Object.entries(session.visualProject.audio?.clips ?? {}))
-        if (config.sourceAssetId === entry.assetId) affectedClipIds.add(clipId);
-      const document: JoyProjectV1 = {
-        ...session.visualProject,
-        assets: { ...session.visualProject.assets, [replacementId]: record },
-        ...(session.visualProject.audio === undefined
-          ? {}
-          : {
-              audio: {
-                ...session.visualProject.audio,
-                clips: Object.fromEntries(
-                  Object.entries(session.visualProject.audio.clips).map(([clipId, config]) => [
-                    clipId,
-                    config.sourceAssetId === entry.assetId
-                      ? { ...config, sourceAssetId: replacementId }
-                      : config,
-                  ]),
-                ),
-              },
-            }),
-      };
+      if (!verdict.ok) throw new Error('The shipped sample file is not the file this app shipped.');
+      return replaceWithFile(entry, new Blob([file], { type: sample.mimeType }), fence);
+    },
+
+    async useCachedFile(entry) {
+      if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      const fence = fenceFor(entry);
+      let stored: Blob | undefined;
       try {
-        session.dispatchCompound(timeline.label, {
-          document,
-          ...(timeline.commands.length === 0 ? {} : { timeline }),
-        });
-      } catch (error) {
-        // The edit was not applied, so nothing will ever refer to the file just written.
-        try {
-          await store.remove?.(replacementId);
-        } catch {
-          // Preserve the dispatch error; a cleanup failure must not replace its cause.
-        }
-        throw error;
+        stored = await (await cache()).get(entry.assetId);
+      } catch {
+        return { ok: false, reason: 'read-failed' };
       }
-      replacementEntries.set(replacementId, session.historyCursorSequence);
-      return { ok: true, replacementId, clipCount: affectedClipIds.size };
+      if (stored === undefined) return { ok: false, reason: 'no-file' };
+      return replaceWithFile(entry, stored, fence);
     },
 
     async matchFiles(files) {
       return matchReplacementFiles(await list(), files);
+    },
+
+    isEntryCurrent,
+
+    retire() {
+      generation += 1;
     },
   };
 }
