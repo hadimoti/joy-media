@@ -58,6 +58,26 @@ describe('requestFailure', () => {
 });
 
 describe('WorkerControlPlaneClient', () => {
+  it('includes the supervisor run nonce in capability hellos when provided', async () => {
+    let requestBody: unknown;
+    const client = new WorkerControlPlaneClient({
+      apiUrl: 'http://127.0.0.1:4000',
+      identity: { workerId: 'worker-1', createdAt: '2026-10-28T00:00:00.000Z' },
+      sessionStore: { loadWorkerSession: () => 'local-token', clearWorkerSession: () => undefined },
+      runNonce: '123e4567-e89b-42d3-a456-426614174000',
+      fetch: async (_input, init) => {
+        requestBody = JSON.parse(String(init?.body));
+        return response(200, { data: null });
+      },
+    });
+    await client.hello(['speech.transcribe'], []);
+    expect(requestBody).toEqual({
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+      runNonce: '123e4567-e89b-42d3-a456-426614174000',
+    });
+  });
+
   it('asks the desktop for one AI completion on a held job and returns only the reply text', async () => {
     const requests: { url: string; body: unknown; auth: string | null }[] = [];
     const client = new WorkerControlPlaneClient({

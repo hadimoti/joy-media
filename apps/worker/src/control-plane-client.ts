@@ -70,6 +70,8 @@ export interface WorkerControlPlaneClientOptions {
   readonly fetch?: typeof fetch;
   /** Maximum time a control-plane HTTP request may remain in flight. */
   readonly requestTimeoutMs?: number;
+  /** Optional desktop-owned binding for capability hello; absent on older standalone workers. */
+  readonly runNonce?: string;
 }
 
 /**
@@ -180,7 +182,11 @@ export class WorkerControlPlaneClient {
   async hello(capabilities: readonly string[], assetIds: readonly string[]): Promise<void> {
     await this.authenticatedRequest(
       `/v1/workers/${encodeURIComponent(this.options.identity.workerId)}/hello`,
-      { capabilities, assetIds },
+      {
+        capabilities,
+        assetIds,
+        ...(this.options.runNonce === undefined ? {} : { runNonce: this.options.runNonce }),
+      },
     );
   }
 

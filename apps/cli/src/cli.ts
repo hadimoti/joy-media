@@ -215,8 +215,10 @@ interface CommandHelp {
 const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   studio: {
     summary: 'Model-free interactive local project editor',
-    usage: 'joy-media studio [--project <catalog-id>]',
+    usage:
+      'joy-media studio [--project <catalog-id>] | joy-media studio speech status [--json|--format=json|--format=ndjson]',
     subcommands: [
+      ['speech status', 'Report local speech capability status; never dispatches a job'],
       ['title', 'Prepare, review, and explicitly apply a clean title'],
       ['graph [cursor]', 'Inspect saved workflow topology'],
       ['scene inspect [id]', 'Inspect a saved 3D scene'],
@@ -376,6 +378,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     usage: 'joy-media worker <subcommand> [options]',
     subcommands: [
       ['status', 'GPU, AI environments and model weights (default)'],
+      ['speech status', 'Versioned local speech engine preflight; does not dispatch jobs'],
       ['upscale <input-image>', 'RealESRGAN upscale (--scale 1-16, default 4)'],
       ['denoise <input-audio>', 'DeepFilterNet noise reduction'],
     ],

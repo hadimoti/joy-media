@@ -345,7 +345,12 @@ export interface JobOrchestrator {
     readonly payload?: unknown;
     readonly profileId?: string;
   }): SubmitResult;
-  hello(workerId: string, capabilities: readonly string[]): void;
+  hello(
+    workerId: string,
+    capabilities: readonly string[],
+    runNonce?: string,
+    currentRunNonce?: string,
+  ): void;
   lease(workerId: string, durationMs?: number): LeasedWorkerJob | undefined;
   heartbeat(
     workerId: string,
@@ -575,14 +580,23 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
       return { ok: true, jobId: job.id };
     },
 
-    hello(workerId, capabilities) {
-      store.transaction(() =>
+    hello(workerId, capabilities, runNonce, currentRunNonce) {
+      store.transaction(() => {
+        const previousPresence = store.presence();
+        if (runNonce !== undefined && runNonce !== currentRunNonce) return;
+        if (
+          runNonce === undefined &&
+          currentRunNonce !== undefined &&
+          previousPresence?.runNonce === currentRunNonce
+        )
+          return;
         store.savePresence({
           workerId,
           capabilities: [...new Set(capabilities)].sort(),
           lastHelloAt: now(),
-        }),
-      );
+          ...(runNonce === undefined ? {} : { runNonce }),
+        });
+      });
     },
 
     lease(workerId, durationMs = DEFAULT_LEASE_MS) {

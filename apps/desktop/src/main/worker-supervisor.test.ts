@@ -155,6 +155,39 @@ describe('createWorkerSupervisor', () => {
     expect(supervisor.status()).toMatchObject({ connection: 'online', workerId: 'w-1' });
   });
 
+  it('binds each spawned process to a distinct run nonce passed to its environment', () => {
+    const nonces = ['run-1', 'run-2'];
+    const envNonces: string[] = [];
+    let spawnCount = 0;
+    let exit: ((code: number | null, signal: string | null) => void) | undefined;
+    const supervisor = createWorkerSupervisor({
+      spawn: () => {
+        spawnCount += 1;
+        return {
+          once: (event, listener) => {
+            if (event === 'exit') exit = listener as typeof exit;
+          },
+          kill: () => true,
+        };
+      },
+      command: 'node',
+      runNonce: () => nonces[spawnCount] ?? 'unexpected',
+      env: (runNonce) => {
+        envNonces.push(runNonce);
+        return {};
+      },
+      maxRestarts: 1,
+      scheduleRestart: (run) => run(),
+    });
+
+    supervisor.start();
+    expect(supervisor.currentRunNonce()).toBe('run-1');
+    exit?.(1, null);
+    expect(supervisor.currentRunNonce()).toBe('run-2');
+    expect(envNonces).toEqual(['run-1', 'run-2']);
+    expect(supervisor.status()).not.toHaveProperty('runNonce');
+  });
+
   it('does not spawn a second child while one is already running', () => {
     const spawn = vi.fn(() => fakeChild().child);
     const supervisor = createWorkerSupervisor({ spawn, command: 'node' });

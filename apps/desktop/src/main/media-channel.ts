@@ -25,6 +25,7 @@ import type {
   LocalAssetRegistrationResult,
 } from '../store/local-assets.js';
 import type { AssetLibraryPort } from '../store/asset-library.js';
+import type { WorkerStatus } from '../worker-status.js';
 import {
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
@@ -171,6 +172,10 @@ export interface LocalAssetPort {
 export interface MediaChannelDeps {
   readonly orchestrator: JobOrchestrator;
   readonly jobStore: JobDispatchStore;
+  /** Current supervised process state; persisted hello is only historical without this source. */
+  readonly workerStatus?: () => WorkerStatus;
+  /** Private current child binding used to prove which process sent persisted capabilities. */
+  readonly workerRunNonce?: () => string | undefined;
   readonly projectDocuments: ProjectDocumentPort;
   readonly projectHeads?: ProjectHeadPort;
   readonly assets: LocalAssetPort;
@@ -1005,34 +1010,88 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
 
   const speechModels = (): MediaResult => {
     const presence = deps.jobStore.presence();
+    const workerStatus = deps.workerStatus?.();
     const models = [
       ['faster-whisper-large-v3-turbo', 'speech.transcribe'],
       ['kokoro-82m', 'speech.synthesize'],
       ['chatterbox-en', 'speech.synthesize'],
       ['chatterbox-fa', 'speech.synthesize'],
     ] as const;
+    const currentRunNonce = deps.workerRunNonce?.();
+    const helloAt = presence?.lastHelloAt;
+    const hasCurrentWorkerHello =
+      workerStatus?.connection === 'online' &&
+      currentRunNonce !== undefined &&
+      presence?.runNonce === currentRunNonce &&
+      helloAt !== undefined &&
+      Number.isFinite(Date.parse(helloAt)) &&
+      Date.now() - Date.parse(helloAt) >= 0 &&
+      Date.now() - Date.parse(helloAt) <= 60_000;
+    const currentPresence = hasCurrentWorkerHello ? presence : undefined;
+    if (presence === undefined) {
+      return {
+        ok: true,
+        data: {
+          models: models.map(([modelId]) => ({
+            modelId,
+            state: 'unavailable',
+            reasonCode:
+              workerStatus?.connection === 'online'
+                ? 'CURRENT_WORKER_HELLO_NOT_CONFIRMED'
+                : 'WORKER_UNAVAILABLE',
+          })),
+        },
+      };
+    }
     return {
       ok: true,
       data: {
         models: models.map(([modelId, jobCapability]) => {
-          const jobReady = presence?.capabilities.includes(jobCapability) === true;
+          const observedJobReady = presence.capabilities.includes(jobCapability);
+          const jobReady = currentPresence?.capabilities.includes(jobCapability) === true;
           // Only the synthesis engines have a worker flag per model; speech.transcribe already means the Whisper
           // model and its dependencies were verified.
+          const observedModelReady =
+            jobCapability === 'speech.transcribe'
+              ? observedJobReady
+              : presence.capabilities.includes(`speech.model.${modelId}`);
           const modelReady =
             jobCapability === 'speech.transcribe'
               ? jobReady
-              : presence?.capabilities.includes(`speech.model.${modelId}`) === true;
+              : currentPresence?.capabilities.includes(`speech.model.${modelId}`) === true;
           const state =
-            modelReady && jobReady
-              ? 'ready'
-              : modelReady && !jobReady
-                ? 'incompatible'
+            currentPresence === undefined
+              ? 'last-observed'
+              : modelReady && jobReady
+                ? 'preflight-ready'
+                : modelReady && !jobReady
+                  ? 'incompatible'
+                  : 'setup-required';
+          const lastObservedState =
+            observedModelReady && !observedJobReady
+              ? 'incompatible'
+              : observedModelReady && observedJobReady
+                ? 'preflight-ready'
                 : 'setup-required';
           return {
             modelId,
             state,
-            ...(state === 'setup-required' ? { reasonCode: 'SETUP_REQUIRED' } : {}),
-            ...(state === 'incompatible' ? { reasonCode: 'INCOMPATIBLE_ENGINE' } : {}),
+            ...(state === 'last-observed'
+              ? {
+                  lastObservedState,
+                  lastObservedAt: presence.lastHelloAt,
+                  reasonCode:
+                    workerStatus === undefined
+                      ? 'WORKER_LIVENESS_UNKNOWN'
+                      : workerStatus.connection === 'online'
+                        ? 'CURRENT_WORKER_HELLO_NOT_CONFIRMED'
+                        : 'WORKER_NOT_LIVE',
+                }
+              : state === 'setup-required'
+                ? { reasonCode: 'SETUP_REQUIRED' }
+                : state === 'incompatible'
+                  ? { reasonCode: 'INCOMPATIBLE_ENGINE' }
+                  : {}),
           };
         }),
       },

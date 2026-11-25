@@ -7,6 +7,10 @@
     "./media-qc": {
       "types": "./dist/media-qc.d.ts",
       "default": "./dist/media-qc.js"
+    },
+    "./speech-status": {
+      "types": "./dist/speech-status.d.ts",
+      "default": "./dist/speech-status.js"
     }
   },
   "scripts": {

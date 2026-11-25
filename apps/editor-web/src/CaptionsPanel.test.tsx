@@ -75,7 +75,7 @@ describe('CaptionsPanel empty state', () => {
           onTranscribe={async () => undefined}
           transcriptionError={undefined}
           onProjectChange={() => undefined}
-          speechModelStatus={[{ modelId: 'kokoro-82m', state: 'ready' }]}
+          speechModelStatus={[{ modelId: 'kokoro-82m', state: 'preflight-ready' }]}
           onGenerateSpeech={async () => ({ availability: 'setup-required', insertionStartUs: 0 })}
           onAddSpeechCaptions={() => undefined}
         />,
@@ -362,8 +362,8 @@ describe('CaptionsPanel cue keyboard editing', () => {
           transcriptionError={undefined}
           onProjectChange={() => undefined}
           speechModelStatus={[
-            { modelId: 'kokoro-82m', state: 'ready' },
-            { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
+            { modelId: 'kokoro-82m', state: 'preflight-ready' },
+            { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
           ]}
           onGenerateSpeech={async () => ({
             availability: 'ready',
@@ -527,8 +527,8 @@ describe('CaptionsPanel cue keyboard editing', () => {
           transcriptionError={undefined}
           onProjectChange={() => undefined}
           speechModelStatus={[
-            { modelId: 'kokoro-82m', state: 'ready' },
-            { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
+            { modelId: 'kokoro-82m', state: 'preflight-ready' },
+            { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
           ]}
           onGenerateSpeech={async () => ({
             availability: 'ready',

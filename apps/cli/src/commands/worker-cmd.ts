@@ -4,6 +4,11 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { getJoyMediaHome } from '@joy-media/project-persistence/joy-media-home';
+import {
+  speechStatusFromEnvironment,
+  speechStatusSummaryLines,
+} from '@joy-media/worker/speech-status';
+import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES, suggest } from '../utils/flags.js';
 import {
@@ -37,7 +42,7 @@ export const WORKER_ENVIRONMENTS: readonly WorkerEnvironment[] = [
   { id: 'tts', name: 'Demucs / Qwen3 (Audio / TTS)', dir: 'venv-tts' },
 ];
 
-const WORKER_SUBCOMMANDS = ['status', 'upscale', 'denoise'];
+const WORKER_SUBCOMMANDS = ['status', 'speech', 'upscale', 'denoise'];
 
 export function joyMediaHome(): string {
   return getJoyMediaHome();
@@ -141,10 +146,32 @@ export function modelInventory(): ModelInventory {
 }
 
 export async function handleWorkerCommand(args: string[], flags: CliFlags): Promise<number> {
-  validateScale(flags.scale);
   const sub = args[0] ?? 'status';
 
   if (sub === 'status') return workerStatus(flags);
+  if (sub === 'speech') {
+    if (args.length !== 2 || args[1] !== 'status' || hasUnsupportedSpeechStatusFlags(flags)) {
+      const message =
+        'Usage: joy-media worker speech status [--json|--format=json|--format=ndjson]';
+      if (flags.json) {
+        printJson({
+          schemaVersion: 1,
+          kind: 'speech-capability-status-error',
+          error: { code: 'USAGE', message: 'Invalid local speech status invocation.' },
+        });
+      } else logError(message);
+      return 2;
+    }
+    const status = speechStatusFromEnvironment(process.env);
+    if (flags.json) {
+      printJson(status);
+      return 0;
+    }
+    for (const line of speechStatusSummaryLines(status)) logLine(line);
+    return 0;
+  }
+
+  validateScale(flags.scale);
 
   if (sub === 'upscale') {
     const scale = flags.scale ?? 4;

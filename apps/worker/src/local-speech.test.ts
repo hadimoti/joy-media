@@ -10,10 +10,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type * as ChildProcess from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
   readSpeechDerivative,
+  resolveSpeechRunnerRoot,
   runSpeechJob,
   speechAvailabilityFromEnvironment,
   type SpeechAvailability,
@@ -71,8 +73,50 @@ function availability(value: SpeechAvailability): SpeechAvailability {
 }
 
 describe('local speech worker runner', () => {
+  it('finds Worker scripts beside a portable CLI bundle or in the source workspace', () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-root-layout-'));
+    const portableBundle = join(root, 'resources', 'app', 'cli', 'joy-media-bundle.mjs');
+    const portableSpeech = join(root, 'resources', 'app', 'speech');
+    const sourceBundle = join(root, 'apps', 'cli', 'dist', 'joy-media-bundle.mjs');
+    const sourceSpeech = join(root, 'apps', 'worker', 'speech');
+    for (const directory of [portableSpeech, sourceSpeech])
+      mkdirSync(directory, { recursive: true });
+    for (const directory of [portableSpeech, sourceSpeech]) {
+      for (const name of ['transcribe.py', 'synthesize_kokoro.py', 'synthesize_chatterbox.py'])
+        writeFileSync(join(directory, name), 'fixture');
+    }
+    try {
+      expect(resolveSpeechRunnerRoot(pathToFileURL(portableBundle).href)).toBe(portableSpeech);
+      expect(resolveSpeechRunnerRoot(pathToFileURL(sourceBundle).href)).toBe(sourceSpeech);
+      expect(
+        resolveSpeechRunnerRoot(
+          pathToFileURL(join(root, 'relocated', 'joy-media-bundle.mjs')).href,
+        ),
+      ).toBe(join(root, 'relocated', '..', 'speech'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('treats absent speech configuration as unavailable', () => {
-    expect(speechAvailabilityFromEnvironment({})).toEqual({ synthesis: {} });
+    expect(speechAvailabilityFromEnvironment({})).toMatchObject({
+      synthesis: {},
+      runnerScripts: { transcribe: true, kokoro: true, chatterbox: true },
+    });
+  });
+
+  it('reports an unavailable local runner root explicitly for standalone status guidance', () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-no-runners-'));
+    try {
+      const availability = speechAvailabilityFromEnvironment({ JOY_MEDIA_SPEECH_SCRIPT_DIR: root });
+      expect(availability.runnerScripts).toEqual({
+        transcribe: false,
+        kokoro: false,
+        chatterbox: false,
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -215,7 +259,10 @@ describe('local speech worker runner', () => {
           JOY_MEDIA_SPEECH_RUNNER_DIR: runnerDir,
           JOY_MEDIA_SPEECH_MODEL_DIR: modelDir,
         }),
-      ).toEqual({ synthesis: {} });
+      ).toEqual({
+        synthesis: {},
+        runnerScripts: { transcribe: true, kokoro: true, chatterbox: true },
+      });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -9,6 +9,7 @@ const LOCAL_ROUTE_OWNED = [
   'JOY_MEDIA_API_URL',
   'JOY_MEDIA_WORKER_LOCAL_TOKEN',
   'JOY_MEDIA_WORKER_PAIRING_NOTIFICATION_PATH',
+  'JOY_MEDIA_WORKER_RUN_NONCE',
 ] as const;
 
 export interface LocalWorkerRoute {
@@ -25,6 +26,7 @@ export interface LocalWorkerRoute {
 export function localWorkerEnv(
   inherited: NodeJS.ProcessEnv,
   route: LocalWorkerRoute,
+  runNonce?: string,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...inherited };
   for (const key of LOCAL_ROUTE_OWNED) delete env[key];
@@ -35,5 +37,6 @@ export function localWorkerEnv(
     ELECTRON_RUN_AS_NODE: '1',
     JOY_MEDIA_WORKER_STATE_PATH: join(route.workerRoot, 'worker-state.json'),
     JOY_MEDIA_WORKER_DERIVATIVE_DIR: join(route.workerRoot, 'derivatives'),
+    ...(runNonce === undefined ? {} : { JOY_MEDIA_WORKER_RUN_NONCE: runNonce }),
   };
 }

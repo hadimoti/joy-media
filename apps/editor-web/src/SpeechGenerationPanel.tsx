@@ -9,12 +9,15 @@ import { parseSpeechSynthesisTiming } from '@joy-media/job-protocol';
 import './SpeechGenerationPanel.css';
 
 export type SpeechModelId = SpeechSynthesizeV1['modelId'] | 'faster-whisper-large-v3-turbo';
-export type SpeechModelState = 'ready' | 'setup-required' | 'incompatible';
+export type SpeechModelState =
+  'preflight-ready' | 'setup-required' | 'incompatible' | 'unavailable' | 'last-observed';
 
 export interface SpeechModelStatus {
   readonly modelId: SpeechModelId;
   readonly state: SpeechModelState;
   readonly reasonCode?: string;
+  readonly lastObservedState?: Exclude<SpeechModelState, 'unavailable' | 'last-observed'>;
+  readonly lastObservedAt?: string;
 }
 
 export interface SpeechReferenceAsset {
@@ -67,12 +70,16 @@ function engineSupportsLanguage(engine: SpeechModelId, language: SpeechLanguage)
 
 function statusText(state: SpeechModelState): string {
   switch (state) {
-    case 'ready':
-      return 'Ready';
+    case 'preflight-ready':
+      return 'Preflight passed';
     case 'setup-required':
       return 'Setup required';
     case 'incompatible':
       return 'Incompatible';
+    case 'unavailable':
+      return 'Local Worker unavailable';
+    case 'last-observed':
+      return 'Last observed';
   }
 }
 
@@ -130,10 +137,11 @@ export function SpeechGenerationPanel({
     engineChoices.find(
       (engine) =>
         engine === engineChoice &&
-        modelStatus.find((model) => model.modelId === engine)?.state === 'ready',
+        modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
     ) ??
     engineChoices.find(
-      (engine) => modelStatus.find((model) => model.modelId === engine)?.state === 'ready',
+      (engine) =>
+        modelStatus.find((model) => model.modelId === engine)?.state === 'preflight-ready',
     ) ??
     engineChoices[0];
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
@@ -154,7 +162,7 @@ export function SpeechGenerationPanel({
     !composing.current &&
     text.trim().length > 0 &&
     validReference &&
-    selectedEngineStatus?.state === 'ready' &&
+    selectedEngineStatus?.state === 'preflight-ready' &&
     consent;
   const safeProgress =
     typeof progress === 'number' && Number.isFinite(progress)
@@ -224,7 +232,13 @@ export function SpeechGenerationPanel({
     <section className="speech-generation-panel" aria-labelledby={`${statusId}-heading`}>
       <header className="speech-generation-header">
         <h2 id={`${statusId}-heading`}>Generate speech</h2>
-        <span className="speech-local-badge">Local processing</span>
+        <span className="speech-local-badge">
+          {modelStatus.length > 0 && modelStatus.every((model) => model.state === 'unavailable')
+            ? 'Local Worker unavailable'
+            : modelStatus.some((model) => model.state === 'last-observed')
+              ? 'Worker status unconfirmed'
+              : 'Local processing'}
+        </span>
       </header>
 
       <section className="speech-model-status" aria-label="Local speech model status">
@@ -236,6 +250,15 @@ export function SpeechGenerationPanel({
               {statusText(model.state)}
             </span>
             {model.reasonCode !== undefined && <small>{model.reasonCode}</small>}
+            {model.state === 'last-observed' && (
+              <small>
+                Previously{' '}
+                {model.lastObservedState === undefined
+                  ? 'unknown'
+                  : statusText(model.lastObservedState)}{' '}
+                at {model.lastObservedAt ?? 'unknown time'}
+              </small>
+            )}
           </div>
         ))}
         {modelStatus.some((model) => model.state === 'setup-required') && (
@@ -243,6 +266,19 @@ export function SpeechGenerationPanel({
             Install speech models from Local assets, then restart JOY Media to refresh their status.
           </p>
         )}
+        {modelStatus.some((model) => model.state === 'unavailable') && (
+          <p className="speech-setup-hint">
+            The local Worker is unavailable. Start it to check speech engines.
+          </p>
+        )}
+        {modelStatus.some((model) => model.state === 'last-observed') && (
+          <p className="speech-setup-hint">
+            Saved capabilities are from the last Worker hello and are not current readiness.
+          </p>
+        )}
+        <p className="speech-setup-hint">
+          Model license terms are not checked automatically; review them before use.
+        </p>
         <div className="speech-setup-actions">
           <button type="button" onClick={onOpenLocalAssets}>
             Open Local assets
@@ -257,8 +293,15 @@ export function SpeechGenerationPanel({
 
       <section className="speech-transcription-setup" aria-label="Speech-to-text setup">
         <h3>Speech-to-text setup</h3>
-        {transcriberStatus?.state === 'ready' ? (
-          <p>Faster Whisper is ready for local transcription.</p>
+        {transcriberStatus?.state === 'preflight-ready' ? (
+          <p>Faster Whisper local preflight passed; inference has not been run.</p>
+        ) : transcriberStatus?.state === 'unavailable' ? (
+          <p>Local Worker unavailable. Start it to check Faster Whisper availability.</p>
+        ) : transcriberStatus?.state === 'last-observed' ? (
+          <p>
+            Last observed {transcriberStatus.lastObservedState} at{' '}
+            {transcriberStatus.lastObservedAt}; current Worker readiness is unconfirmed.
+          </p>
         ) : (
           <p>
             Speech-to-text setup required. Find Faster Whisper in Local assets. You can also use an
@@ -309,7 +352,7 @@ export function SpeechGenerationPanel({
               const state =
                 modelStatus.find((model) => model.modelId === engine)?.state ?? 'setup-required';
               return (
-                <option key={engine} value={engine} disabled={state !== 'ready'}>
+                <option key={engine} value={engine} disabled={state !== 'preflight-ready'}>
                   {ENGINE_LABEL[engine]} · {statusText(state)}
                 </option>
               );
@@ -322,9 +365,13 @@ export function SpeechGenerationPanel({
             only
           </p>
         )}
-        {selectedEngineStatus?.state !== 'ready' && (
+        {selectedEngineStatus?.state !== 'preflight-ready' && (
           <p className="speech-setup-hint" role="status">
-            This engine needs local setup. Install it from Local assets and restart JOY Media.
+            {selectedEngineStatus?.state === 'unavailable'
+              ? 'The local Worker is unavailable. Start it to check this engine.'
+              : selectedEngineStatus?.state === 'last-observed'
+                ? `Last observed ${selectedEngineStatus.lastObservedState} at ${selectedEngineStatus.lastObservedAt}; current Worker readiness is unconfirmed.`
+                : 'This engine needs local setup. Install it from Local assets and restart JOY Media.'}
           </p>
         )}
 

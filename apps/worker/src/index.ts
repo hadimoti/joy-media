@@ -33,6 +33,9 @@ const client = new WorkerControlPlaneClient({
   apiUrl,
   identity,
   sessionStore: createLocalSessionStore(localToken),
+  ...(process.env.JOY_MEDIA_WORKER_RUN_NONCE === undefined
+    ? {}
+    : { runNonce: process.env.JOY_MEDIA_WORKER_RUN_NONCE }),
 });
 const derivativeDirectory = process.env.JOY_MEDIA_WORKER_DERIVATIVE_DIR?.trim() || undefined;
 // The GPU preview host is an explicit local capability. It is created only when this switch is set,

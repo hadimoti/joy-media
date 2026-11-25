@@ -11,10 +11,10 @@ import {
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const readyModels = [
-  { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
-  { modelId: 'kokoro-82m', state: 'ready' },
-  { modelId: 'chatterbox-en', state: 'ready' },
-  { modelId: 'chatterbox-fa', state: 'ready' },
+  { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
+  { modelId: 'kokoro-82m', state: 'preflight-ready' },
+  { modelId: 'chatterbox-en', state: 'preflight-ready' },
+  { modelId: 'chatterbox-fa', state: 'preflight-ready' },
 ] as const;
 
 const assets = [
@@ -97,9 +97,9 @@ describe('SpeechGenerationPanel', () => {
     const view = await render(
       makeProps({
         modelStatus: [
-          { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
+          { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
           { modelId: 'kokoro-82m', state: 'setup-required' },
-          { modelId: 'chatterbox-en', state: 'ready' },
+          { modelId: 'chatterbox-en', state: 'preflight-ready' },
           { modelId: 'chatterbox-fa', state: 'incompatible' },
         ],
       }),
@@ -137,21 +137,61 @@ describe('SpeechGenerationPanel', () => {
     expect(view.querySelector<HTMLTextAreaElement>('textarea')?.dir).toBe('rtl');
   });
 
-  it('distinguishes a setup-required engine from a ready engine and gives local setup guidance', async () => {
+  it('labels passed preflight without claiming inference readiness and gives local setup guidance', async () => {
     const view = await render(
       makeProps({
         modelStatus: [
           { modelId: 'faster-whisper-large-v3-turbo', state: 'setup-required' },
-          { modelId: 'kokoro-82m', state: 'ready' },
+          { modelId: 'kokoro-82m', state: 'preflight-ready' },
         ],
       }),
     );
 
     expect(view.textContent).toContain('Kokoro 82M');
-    expect(view.textContent).toContain('Ready');
+    expect(
+      view.querySelector<HTMLOptionElement>('option[value="kokoro-82m"]')?.textContent,
+    ).toContain('Preflight passed');
     expect(view.textContent).toContain('Speech-to-text setup required');
     expect(view.textContent?.toLowerCase()).toContain('local assets');
     expect(view.textContent).toContain('saved custom setup');
+  });
+
+  it('distinguishes an unavailable local Worker from a model that needs setup', async () => {
+    const view = await render(
+      makeProps({
+        modelStatus: [
+          { modelId: 'faster-whisper-large-v3-turbo', state: 'unavailable' },
+          { modelId: 'kokoro-82m', state: 'preflight-ready' },
+        ],
+      }),
+    );
+
+    expect(view.textContent).toContain('Local Worker unavailable');
+    expect(view.textContent).not.toContain('Speech-to-text setup required');
+  });
+
+  it('shows persisted speech capabilities as last-observed and keeps engines disabled', async () => {
+    const view = await render(
+      makeProps({
+        modelStatus: [
+          {
+            modelId: 'faster-whisper-large-v3-turbo',
+            state: 'last-observed',
+            lastObservedState: 'preflight-ready',
+            lastObservedAt: '2000-01-01T00:00:00.000Z',
+          },
+          { modelId: 'kokoro-82m', state: 'last-observed', lastObservedState: 'preflight-ready' },
+        ],
+      }),
+    );
+
+    const engine = view.querySelector<HTMLSelectElement>('select[name="engine"]');
+    expect(view.textContent).toContain('Worker status unconfirmed');
+    expect(view.textContent).toContain('Saved capabilities are from the last Worker hello');
+    expect(view.textContent).toContain('Previously Preflight passed at 2000-01-01T00:00:00.000Z');
+    expect(engine?.querySelector<HTMLOptionElement>('option[value="kokoro-82m"]')?.disabled).toBe(
+      true,
+    );
   });
 
   it('uses only registered audio assets and requires a reference for Persian speech', async () => {
@@ -259,10 +299,10 @@ describe('SpeechGenerationPanel', () => {
           {...makeProps({
             onGenerate,
             modelStatus: [
-              { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
-              { modelId: 'kokoro-82m', state: 'ready' },
+              { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
+              { modelId: 'kokoro-82m', state: 'preflight-ready' },
               { modelId: 'chatterbox-en', state: 'setup-required' },
-              { modelId: 'chatterbox-fa', state: 'ready' },
+              { modelId: 'chatterbox-fa', state: 'preflight-ready' },
             ],
           })}
         />,
@@ -292,17 +332,17 @@ describe('SpeechGenerationPanel', () => {
     await setValue(reference, 'asset-voice-one');
     await setCheckbox('I have permission');
 
-    const renderStatus = async (chatterbox: 'ready' | 'setup-required') =>
+    const renderStatus = async (chatterbox: 'preflight-ready' | 'setup-required') =>
       act(async () =>
         root?.render(
           <SpeechGenerationPanel
             {...makeProps({
               onGenerate,
               modelStatus: [
-                { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
-                { modelId: 'kokoro-82m', state: 'ready' },
+                { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
+                { modelId: 'kokoro-82m', state: 'preflight-ready' },
                 { modelId: 'chatterbox-en', state: chatterbox },
-                { modelId: 'chatterbox-fa', state: 'ready' },
+                { modelId: 'chatterbox-fa', state: 'preflight-ready' },
               ],
             })}
           />,
@@ -311,7 +351,7 @@ describe('SpeechGenerationPanel', () => {
 
     await renderStatus('setup-required');
     expect(engine.value).toBe('kokoro-82m');
-    await renderStatus('ready');
+    await renderStatus('preflight-ready');
     expect(engine.value).toBe('chatterbox-en');
     expect(reference.value).toBe('');
     const consent = view.querySelector<HTMLInputElement>('input[type="checkbox"]')!;

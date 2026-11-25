@@ -53,6 +53,7 @@ export interface SpeechAvailability {
   readonly setupRequired?: Readonly<
     Partial<Record<'chatterbox-en' | 'chatterbox-fa', SpeechSetupReasonCode>>
   >;
+  readonly runnerScripts?: Readonly<{ transcribe: boolean; kokoro: boolean; chatterbox: boolean }>;
 }
 
 export interface SpeechWorkerDerivative {
@@ -98,7 +99,22 @@ export class SpeechWorkerError extends Error {
 }
 
 const dependencyProbeCache = new Map<string, boolean>();
-const speechRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'speech');
+const speechRoot = resolveSpeechRunnerRoot(import.meta.url);
+
+/** Resolve only the package and workspace layouts that ship the same JOY-owned runner scripts. */
+export function resolveSpeechRunnerRoot(moduleUrl: string): string {
+  const moduleDir = dirname(fileURLToPath(moduleUrl));
+  const candidates = [
+    resolve(moduleDir, '..', 'speech'),
+    resolve(moduleDir, '..', '..', '..', 'apps', 'worker', 'speech'),
+  ];
+  const runnerFiles = ['transcribe.py', 'synthesize_kokoro.py', 'synthesize_chatterbox.py'];
+  return (
+    candidates.find((directory) =>
+      runnerFiles.every((name) => existsSync(resolve(directory, name))),
+    ) ?? candidates[0]!
+  );
+}
 
 /** Build capability state only from local paths; the cached probe checks imports without loading weights. */
 export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): SpeechAvailability {
@@ -124,6 +140,14 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
   > = {};
   const setupRequired: Partial<Record<'chatterbox-en' | 'chatterbox-fa', SpeechSetupReasonCode>> =
     {};
+  const runnerScripts = {
+    transcribe: isLocalFile(transcribeScript),
+    kokoro: isLocalFile(resolve(scriptDir, 'synthesize_kokoro.py')),
+    chatterbox: isLocalFile(
+      env.JOY_MEDIA_SPEECH_CHATTERBOX_SCRIPT?.trim() ||
+        resolve(scriptDir, 'synthesize_chatterbox.py'),
+    ),
+  };
   const models = [
     [
       'kokoro-82m',
@@ -165,6 +189,7 @@ export function speechAvailabilityFromEnvironment(env: NodeJS.ProcessEnv): Speec
   return {
     ...(transcribe === undefined ? {} : { transcribe }),
     synthesis,
+    runnerScripts,
     ...(Object.keys(setupRequired).length === 0 ? {} : { setupRequired }),
   };
 }

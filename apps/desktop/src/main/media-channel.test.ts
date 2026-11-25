@@ -41,16 +41,20 @@ function setup(
     modelId?: string;
   },
   mediaDeps: Partial<
-    Pick<MediaChannelDeps, 'readDerivativeRange' | 'statDerivative' | 'voiceConsent'>
+    Pick<
+      MediaChannelDeps,
+      'readDerivativeRange' | 'statDerivative' | 'voiceConsent' | 'workerStatus' | 'workerRunNonce'
+    >
   > = {},
   filePath = ':memory:',
+  orchestratorNow: () => string = () => '2026-11-23T00:00:00.000Z',
 ) {
   const db = new LocalDatabase({ filePath, now: () => '2026-11-23T00:00:00.000Z' });
   const assetLibrary = typeof library === 'function' ? library(db) : library;
   let ids = 0;
   const orchestrator = createJobOrchestrator({
     store: db.jobDispatch,
-    now: () => '2026-11-23T00:00:00.000Z',
+    now: orchestratorNow,
     newId: () => `job-${++ids}`,
     newLeaseToken: () => 'lease-token',
   });
@@ -412,11 +416,19 @@ describe('desktop.media channels', () => {
   });
 
   it('reports speech model readiness from the local worker presence', () => {
-    const { db, handlers } = setup();
+    const currentRunNonce = 'run-current';
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+      }),
+      workerRunNonce: () => currentRunNonce,
+    });
     db.jobDispatch.savePresence({
       workerId: 'worker-1',
       capabilities: ['speech.transcribe', 'speech.synthesize', 'speech.model.kokoro-82m'],
-      lastHelloAt: 'T0',
+      lastHelloAt: new Date().toISOString(),
+      runNonce: currentRunNonce,
     });
 
     expect(handlers['desktop.media.speech.status']({})).toMatchObject({
@@ -424,8 +436,8 @@ describe('desktop.media channels', () => {
       data: {
         models: [
           // The real worker has no per-model flag for Whisper: speech.transcribe alone means it is ready.
-          { modelId: 'faster-whisper-large-v3-turbo', state: 'ready' },
-          { modelId: 'kokoro-82m', state: 'ready' },
+          { modelId: 'faster-whisper-large-v3-turbo', state: 'preflight-ready' },
+          { modelId: 'kokoro-82m', state: 'preflight-ready' },
           { modelId: 'chatterbox-en', state: 'setup-required' },
           { modelId: 'chatterbox-fa', state: 'setup-required' },
         ],
@@ -433,12 +445,40 @@ describe('desktop.media channels', () => {
     });
   });
 
+  it('reports known speech engines unavailable when no local Worker is present', () => {
+    const { handlers } = setup();
+
+    expect(handlers['desktop.media.speech.status']({})).toMatchObject({
+      ok: true,
+      data: {
+        models: [
+          {
+            modelId: 'faster-whisper-large-v3-turbo',
+            state: 'unavailable',
+            reasonCode: 'WORKER_UNAVAILABLE',
+          },
+          { modelId: 'kokoro-82m', state: 'unavailable', reasonCode: 'WORKER_UNAVAILABLE' },
+          { modelId: 'chatterbox-en', state: 'unavailable', reasonCode: 'WORKER_UNAVAILABLE' },
+          { modelId: 'chatterbox-fa', state: 'unavailable', reasonCode: 'WORKER_UNAVAILABLE' },
+        ],
+      },
+    });
+  });
+
   it('reports Whisper as setup-required when the worker does not advertise speech.transcribe', () => {
-    const { db, handlers } = setup();
+    const currentRunNonce = 'run-current';
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+      }),
+      workerRunNonce: () => currentRunNonce,
+    });
     db.jobDispatch.savePresence({
       workerId: 'worker-1',
       capabilities: ['speech.synthesize', 'speech.model.kokoro-82m'],
-      lastHelloAt: 'T0',
+      lastHelloAt: new Date().toISOString(),
+      runNonce: currentRunNonce,
     });
 
     expect(handlers['desktop.media.speech.status']({})).toMatchObject({
@@ -446,12 +486,223 @@ describe('desktop.media channels', () => {
       data: {
         models: [
           { modelId: 'faster-whisper-large-v3-turbo', state: 'setup-required' },
-          { modelId: 'kokoro-82m', state: 'ready' },
+          { modelId: 'kokoro-82m', state: 'preflight-ready' },
           { modelId: 'chatterbox-en', state: 'setup-required' },
           { modelId: 'chatterbox-fa', state: 'setup-required' },
         ],
       },
     });
+  });
+
+  it('reports persisted speech capabilities as last-observed when the supervised Worker is offline', () => {
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'offline',
+        capabilities: [],
+        lastSeenAt: '2026-11-24T00:00:00.000Z',
+      }),
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe', 'speech.synthesize', 'speech.model.kokoro-82m'],
+      lastHelloAt: '2000-01-01T00:00:00.000Z',
+    });
+
+    expect(handlers['desktop.media.speech.status']({})).toMatchObject({
+      ok: true,
+      data: {
+        models: [
+          {
+            modelId: 'faster-whisper-large-v3-turbo',
+            state: 'last-observed',
+            lastObservedState: 'preflight-ready',
+            lastObservedAt: '2000-01-01T00:00:00.000Z',
+          },
+          {
+            modelId: 'kokoro-82m',
+            state: 'last-observed',
+            lastObservedState: 'preflight-ready',
+            lastObservedAt: '2000-01-01T00:00:00.000Z',
+          },
+          {
+            modelId: 'chatterbox-en',
+            state: 'last-observed',
+            lastObservedState: 'setup-required',
+            lastObservedAt: '2000-01-01T00:00:00.000Z',
+          },
+          {
+            modelId: 'chatterbox-fa',
+            state: 'last-observed',
+            lastObservedState: 'setup-required',
+            lastObservedAt: '2000-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    });
+  });
+
+  it('does not treat an old hello as this Worker run readiness', () => {
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+        lastSeenAt: '2026-11-24T00:00:00.000Z',
+      }),
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: '2000-01-01T00:00:00.000Z',
+    });
+
+    expect(handlers['desktop.media.speech.status']({})).toMatchObject({
+      ok: true,
+      data: {
+        models: [
+          {
+            modelId: 'faster-whisper-large-v3-turbo',
+            state: 'last-observed',
+            lastObservedState: 'preflight-ready',
+          },
+          { modelId: 'kokoro-82m', state: 'last-observed', lastObservedState: 'setup-required' },
+          { modelId: 'chatterbox-en', state: 'last-observed', lastObservedState: 'setup-required' },
+          { modelId: 'chatterbox-fa', state: 'last-observed', lastObservedState: 'setup-required' },
+        ],
+      },
+    });
+  });
+
+  it('does not accept a delayed hello from a previous child after restart', () => {
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+        lastSeenAt: new Date().toISOString(),
+      }),
+      workerRunNonce: () => 'new-child-run',
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: new Date().toISOString(),
+      runNonce: 'old-child-run',
+    });
+    expect(
+      (
+        (handlers['desktop.media.speech.status']({}) as { data?: unknown }).data as {
+          models: { state: string; lastObservedState?: string }[];
+        }
+      ).models[0],
+    ).toMatchObject({ state: 'last-observed', lastObservedState: 'preflight-ready' });
+  });
+
+  it('keeps a fresh matching hello as last-observed while the supervisor is offline', () => {
+    const currentRunNonce = 'offline-run';
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'offline',
+        capabilities: [],
+        lastSeenAt: new Date().toISOString(),
+      }),
+      workerRunNonce: () => currentRunNonce,
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: new Date().toISOString(),
+      runNonce: currentRunNonce,
+    });
+    expect(
+      (
+        (handlers['desktop.media.speech.status']({}) as { data?: unknown }).data as {
+          models: { state: string; lastObservedState?: string }[];
+        }
+      ).models[0],
+    ).toMatchObject({ state: 'last-observed', lastObservedState: 'preflight-ready' });
+  });
+
+  it('demotes a 24-hour-old matching hello to last-observed while the child remains online', () => {
+    const currentRunNonce = 'stale-run';
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+        lastSeenAt: new Date().toISOString(),
+      }),
+      workerRunNonce: () => currentRunNonce,
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: new Date(Date.now() - 24 * 60 * 60_000).toISOString(),
+      runNonce: currentRunNonce,
+    });
+    expect(
+      (
+        (handlers['desktop.media.speech.status']({}) as { data?: unknown }).data as {
+          models: { state: string; lastObservedState?: string }[];
+        }
+      ).models[0],
+    ).toMatchObject({ state: 'last-observed', lastObservedState: 'preflight-ready' });
+  });
+
+  it('accepts a fresh matching hello within the 15-second idle cadence window', () => {
+    const currentRunNonce = 'fresh-run';
+    const { db, handlers } = setup(undefined, undefined, {
+      workerStatus: () => ({
+        connection: 'online',
+        capabilities: [],
+        lastSeenAt: new Date().toISOString(),
+      }),
+      workerRunNonce: () => currentRunNonce,
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.transcribe'],
+      lastHelloAt: new Date(Date.now() - 15_500).toISOString(),
+      runNonce: currentRunNonce,
+    });
+    expect(
+      (
+        (handlers['desktop.media.speech.status']({}) as { data?: unknown }).data as {
+          models: { state: string }[];
+        }
+      ).models[0],
+    ).toMatchObject({ state: 'preflight-ready' });
+  });
+
+  it('keeps current speech status and dispatch after obsolete and legacy hellos arrive later', () => {
+    const currentRunNonce = 'current-child-run';
+    const { orchestrator, handlers } = setup(
+      undefined,
+      undefined,
+      {
+        workerStatus: () => ({ connection: 'online', capabilities: [] }),
+        workerRunNonce: () => currentRunNonce,
+      },
+      ':memory:',
+      () => new Date().toISOString(),
+    );
+    orchestrator.hello('worker-1', ['speech.transcribe'], currentRunNonce, currentRunNonce);
+    orchestrator.hello('worker-1', [], 'previous-child-run', currentRunNonce);
+    orchestrator.hello('worker-1', [], undefined, currentRunNonce);
+
+    const status = handlers['desktop.media.speech.status']({}) as {
+      data: { models: { state: string }[] };
+    };
+    expect(status.data.models[0]).toMatchObject({ state: 'preflight-ready' });
+    expect(
+      orchestrator.submit({
+        jobType: 'speech.transcribe',
+        refId: 'ref-1',
+        kind: 'speech.transcribe',
+        payload: {
+          schemaVersion: 1,
+          language: 'en-US',
+          modelId: 'faster-whisper-large-v3-turbo',
+        },
+      }),
+    ).toMatchObject({ ok: true });
   });
 
   it('reports an unstaged registered speech source before submitting a transcription job', async () => {

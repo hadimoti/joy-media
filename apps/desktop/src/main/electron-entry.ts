@@ -251,11 +251,11 @@ if (renderArgument !== undefined) {
     spawn: (command, args, options) => spawn(command, args, options),
     command: workerEntry.command,
     args: workerEntry.args,
-    env: () =>
+    env: (runNonce) =>
       localJobApi === undefined
         ? undefined
         : {
-            ...localWorkerEnv(process.env, { apiEnv: localJobApi.workerEnv, workerRoot }),
+            ...localWorkerEnv(process.env, { apiEnv: localJobApi.workerEnv, workerRoot }, runNonce),
             ...workerEntry.env,
           },
   });
@@ -338,6 +338,8 @@ if (renderArgument !== undefined) {
   const mediaChannel = createMediaChannelHandlers({
     orchestrator: jobOrchestrator,
     jobStore: localDatabase.jobDispatch,
+    workerStatus: () => workerSupervisor.status(),
+    workerRunNonce: () => workerSupervisor.currentRunNonce(),
     projectDocuments: localDatabase.projectDocuments,
     projectHeads: localDatabase.projectHeads,
     assets: localDatabase.localAssets,
@@ -537,6 +539,7 @@ if (renderArgument !== undefined) {
     try {
       localJobApiStart = startLocalJobApi({
         orchestrator: jobOrchestrator,
+        currentWorkerRunNonce: () => workerSupervisor.currentRunNonce(),
         derivativeDirectory: join(paths.mediaRoot, 'derivatives'),
         sourceSize: async (refId) => statSync(resolveSourcePath(refId)).size,
         openSource: (refId) => createReadStream(resolveSourcePath(refId)),

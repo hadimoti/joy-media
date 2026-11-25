@@ -42,4 +42,14 @@ describe('localWorkerEnv', () => {
     expect(env.JOY_MEDIA_WORKER_STATE_PATH).toBe(join('state', 'worker', 'worker-state.json'));
     expect(env.JOY_MEDIA_WORKER_DERIVATIVE_DIR).toBe(join('state', 'worker', 'derivatives'));
   });
+
+  it('replaces an inherited run binding with the supervisor-owned nonce', () => {
+    const env = localWorkerEnv(
+      { JOY_MEDIA_WORKER_RUN_NONCE: 'stale', JOY_MEDIA_LOCAL_COMFY_URL: 'http://127.0.0.1:8188' },
+      route,
+      'new-child-run',
+    );
+    expect(env.JOY_MEDIA_WORKER_RUN_NONCE).toBe('new-child-run');
+    expect(env.JOY_MEDIA_LOCAL_COMFY_URL).toBe('http://127.0.0.1:8188');
+  });
 });

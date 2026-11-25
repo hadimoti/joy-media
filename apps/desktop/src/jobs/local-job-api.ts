@@ -38,6 +38,8 @@ export const MAX_LOCAL_SOURCE_BYTES = MAX_LOCAL_ORIGINAL_BYTES;
 const MAX_CAPABILITIES = 64;
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const CAPABILITY_PATTERN = /^[a-z0-9._-]{1,64}$/;
+const WORKER_RUN_NONCE_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 const DERIVATIVE_EXTENSIONS: Readonly<Record<string, string>> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -50,6 +52,8 @@ const DERIVATIVE_EXTENSIONS: Readonly<Record<string, string>> = {
 
 export interface LocalJobApiOptions {
   readonly orchestrator: JobOrchestrator;
+  /** Nonce of the currently supervised child; stale hellos cannot replace its capabilities. */
+  readonly currentWorkerRunNonce?: () => string | undefined;
   /** Where accepted derivatives are written. Created on first use. */
   readonly derivativeDirectory: string;
   /** Size in bytes of a registered local file, checked before any read. */
@@ -134,7 +138,18 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         !capabilities.every((item) => typeof item === 'string' && CAPABILITY_PATTERN.test(item))
       )
         throw new JobProtocolError(422, 'invalid capabilities');
-      orchestrator.hello(workerId, capabilities as string[]);
+      const runNonce = body.runNonce;
+      if (
+        runNonce !== undefined &&
+        (typeof runNonce !== 'string' || !WORKER_RUN_NONCE_PATTERN.test(runNonce))
+      )
+        throw new JobProtocolError(422, 'invalid run nonce');
+      orchestrator.hello(
+        workerId,
+        capabilities as string[],
+        runNonce as string | undefined,
+        options.currentWorkerRunNonce?.(),
+      );
       sendData(response, null);
       return;
     }

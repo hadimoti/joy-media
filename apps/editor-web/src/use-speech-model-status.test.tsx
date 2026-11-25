@@ -10,7 +10,7 @@ import { useSpeechModelStatus, type SpeechStatusSource } from './use-speech-mode
 const SETUP: readonly SpeechModelStatus[] = [
   { modelId: 'kokoro-82m', state: 'setup-required', reasonCode: 'SETUP_REQUIRED' },
 ];
-const READY: readonly SpeechModelStatus[] = [{ modelId: 'kokoro-82m', state: 'ready' }];
+const READY: readonly SpeechModelStatus[] = [{ modelId: 'kokoro-82m', state: 'preflight-ready' }];
 
 describe('useSpeechModelStatus', () => {
   let container: HTMLDivElement;

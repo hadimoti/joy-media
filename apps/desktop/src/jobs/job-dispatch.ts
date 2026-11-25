@@ -37,6 +37,7 @@ export interface WorkerPresence {
   readonly workerId: string;
   readonly capabilities: readonly string[];
   readonly lastHelloAt: string;
+  readonly runNonce?: string;
 }
 
 /**
@@ -120,6 +121,7 @@ export class SqliteJobDispatchStore implements JobDispatchStore {
          last_hello_at TEXT NOT NULL
        )`,
     );
+    addColumnIfMissing(db, 'worker_presence', 'run_nonce', 'TEXT');
   }
 
   transaction<T>(work: () => T): T {
@@ -212,13 +214,14 @@ export class SqliteJobDispatchStore implements JobDispatchStore {
   presence(): WorkerPresence | undefined {
     const row = this.db
       .prepare(
-        'SELECT worker_id, capabilities_json, last_hello_at FROM worker_presence WHERE singleton = 1',
+        'SELECT worker_id, capabilities_json, last_hello_at, run_nonce FROM worker_presence WHERE singleton = 1',
       )
       .get() as
       | {
           readonly worker_id: string;
           readonly capabilities_json: string;
           readonly last_hello_at: string;
+          readonly run_nonce: string | null;
         }
       | undefined;
     if (row === undefined) return undefined;
@@ -226,20 +229,27 @@ export class SqliteJobDispatchStore implements JobDispatchStore {
       workerId: row.worker_id,
       capabilities: JSON.parse(row.capabilities_json) as string[],
       lastHelloAt: row.last_hello_at,
+      ...(row.run_nonce === null ? {} : { runNonce: row.run_nonce }),
     };
   }
 
   savePresence(presence: WorkerPresence): void {
     this.db
       .prepare(
-        `INSERT INTO worker_presence (singleton, worker_id, capabilities_json, last_hello_at)
-         VALUES (1, ?, ?, ?)
+        `INSERT INTO worker_presence (singleton, worker_id, capabilities_json, last_hello_at, run_nonce)
+         VALUES (1, ?, ?, ?, ?)
          ON CONFLICT(singleton) DO UPDATE SET
            worker_id = excluded.worker_id,
            capabilities_json = excluded.capabilities_json,
-           last_hello_at = excluded.last_hello_at`,
+           last_hello_at = excluded.last_hello_at,
+           run_nonce = excluded.run_nonce`,
       )
-      .run(presence.workerId, JSON.stringify(presence.capabilities), presence.lastHelloAt);
+      .run(
+        presence.workerId,
+        JSON.stringify(presence.capabilities),
+        presence.lastHelloAt,
+        presence.runNonce ?? null,
+      );
   }
 }
 

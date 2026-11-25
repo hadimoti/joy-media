@@ -113,8 +113,11 @@ export interface SpeechSynthesisTiming {
 
 export interface SpeechModelStatus {
   readonly modelId: SpeechModel;
-  readonly state: 'ready' | 'setup-required' | 'incompatible';
+  readonly state:
+    'preflight-ready' | 'setup-required' | 'incompatible' | 'unavailable' | 'last-observed';
   readonly reasonCode?: string;
+  readonly lastObservedState?: 'preflight-ready' | 'setup-required' | 'incompatible';
+  readonly lastObservedAt?: string;
 }
 
 export class DesktopSpeechError extends Error {

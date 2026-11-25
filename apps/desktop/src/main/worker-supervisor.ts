@@ -23,7 +23,7 @@ export interface WorkerSupervisorOptions {
    * Environment for each spawn, read at spawn time. The local route needs it, because the
    * loopback URL and token exist only after the local job API has started (see localWorkerEnv).
    */
-  readonly env?: () => NodeJS.ProcessEnv | undefined;
+  readonly env?: (runNonce: string) => NodeJS.ProcessEnv | undefined;
   /**
    * Automatic restarts allowed before the Local service is marked degraded. Default 2: the first two
    * crashes restart it and the third crash stops it, where the owner's Retry starts it again (T-F24).
@@ -36,6 +36,7 @@ export interface WorkerSupervisorOptions {
   readonly stableRunMs?: number;
   readonly now?: () => string;
   readonly workerId?: () => string;
+  readonly runNonce?: () => string;
 }
 
 export interface WorkerSupervisor {
@@ -46,6 +47,8 @@ export interface WorkerSupervisor {
   /** Stops the child and resolves only after it has exited. */
   stopAndWait(killTimeoutMs?: number): Promise<void>;
   status(): WorkerStatus;
+  /** Private binding for current-run capability hellos; never included in public status. */
+  currentRunNonce(): string | undefined;
 }
 
 const DEFAULT_MAX_RESTARTS = 2;
@@ -67,11 +70,13 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     stableRunMs = DEFAULT_STABLE_RUN_MS,
     now = () => new Date().toISOString(),
     workerId = () => crypto.randomUUID(),
+    runNonce = () => crypto.randomUUID(),
   } = options;
 
   let child: SupervisedChild | undefined;
   let connection: WorkerConnection = 'unknown';
   let currentWorkerId: string | undefined;
+  let currentNonce: string | undefined;
   let lastSeenAt: string | undefined;
   let lastError: string | undefined;
   let restarts = 0;
@@ -86,7 +91,8 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     connection = 'starting';
     lastError = undefined;
     currentWorkerId = workerId();
-    const childEnv = env?.();
+    currentNonce = runNonce();
+    const childEnv = env?.(currentNonce);
     const proc = spawn(command, args, {
       ...(cwd === undefined ? {} : { cwd }),
       ...(childEnv === undefined ? {} : { env: childEnv }),
@@ -237,6 +243,9 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
         ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
         ...(lastError !== undefined ? { lastError } : {}),
       };
+    },
+    currentRunNonce() {
+      return child === undefined || connection !== 'online' ? undefined : currentNonce;
     },
   };
 }

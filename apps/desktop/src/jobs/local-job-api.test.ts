@@ -32,6 +32,7 @@ describe('local job API', () => {
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
+  let currentWorkerRunNonce: string | undefined;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'joy-job-api-'));
@@ -41,9 +42,11 @@ describe('local job API', () => {
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
+    currentWorkerRunNonce = undefined;
     orchestrator = createJobOrchestrator({ store: database.jobDispatch });
     api = await startLocalJobApi({
       orchestrator,
+      currentWorkerRunNonce: () => currentWorkerRunNonce,
       derivativeDirectory,
       sourceSize: async () => reportedSourceSize,
       openSource: (refId) => {
@@ -180,6 +183,86 @@ describe('local job API', () => {
     expect(response.status).toBe(401);
     const missing = await fetch(`${api.url}/v1/workers/${WORKER}/leases`, { method: 'POST' });
     expect(missing.status).toBe(401);
+  });
+
+  it('persists the optional supervisor run nonce from a Worker hello', async () => {
+    const runNonce = '123e4567-e89b-42d3-a456-426614174000';
+    currentWorkerRunNonce = runNonce;
+    const response = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+      runNonce,
+    });
+    expect(response.status).toBe(200);
+    expect(database.jobDispatch.presence()).toMatchObject({ runNonce });
+  });
+
+  it('rejects malformed run nonce values while accepting legacy hello bodies without one', async () => {
+    const invalid = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+      runNonce: 'not-a-uuid',
+    });
+    expect(invalid.status).toBe(422);
+    const legacy = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+    });
+    expect(legacy.status).toBe(200);
+    expect(database.jobDispatch.presence()).toMatchObject({ capabilities: ['speech.transcribe'] });
+    expect(database.jobDispatch.presence()).not.toHaveProperty('runNonce');
+  });
+
+  it('ignores an obsolete hello after the current Worker has announced speech capability', async () => {
+    currentWorkerRunNonce = '123e4567-e89b-42d3-a456-426614174000';
+    const current = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+      runNonce: currentWorkerRunNonce,
+    });
+    expect(current.status).toBe(200);
+
+    const obsolete = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: [],
+      assetIds: [],
+      runNonce: '223e4567-e89b-42d3-a456-426614174000',
+    });
+    expect(obsolete.status).toBe(200);
+    expect(database.jobDispatch.presence()).toMatchObject({
+      capabilities: ['speech.transcribe'],
+      runNonce: currentWorkerRunNonce,
+    });
+
+    const queued = orchestrator.submit({
+      jobType: 'speech.transcribe',
+      refId: 'ref-1',
+      kind: 'speech.transcribe',
+      payload: {
+        schemaVersion: 1,
+        language: 'en-US',
+        modelId: 'faster-whisper-large-v3-turbo',
+      },
+    });
+    expect(queued).toMatchObject({ ok: true });
+    expect(orchestrator.lease(WORKER)).toMatchObject({ jobType: 'speech.transcribe' });
+  });
+
+  it('does not let a legacy hello clear the current child run binding', async () => {
+    currentWorkerRunNonce = '123e4567-e89b-42d3-a456-426614174000';
+    await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: ['speech.transcribe'],
+      assetIds: [],
+      runNonce: currentWorkerRunNonce,
+    });
+    const legacy = await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: [],
+      assetIds: [],
+    });
+    expect(legacy.status).toBe(200);
+    expect(database.jobDispatch.presence()).toMatchObject({
+      capabilities: ['speech.transcribe'],
+      runNonce: currentWorkerRunNonce,
+    });
   });
 
   it('answers in the { data } envelope the Worker client parses, and leases a queued thumbnail', async () => {

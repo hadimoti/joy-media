@@ -179,6 +179,175 @@ describe('doctor on a machine without network, GPU or models', () => {
 });
 
 describe('worker status', () => {
+  it('reports versioned local speech availability without dispatching a job', async () => {
+    const r = await sb.run(['worker', 'speech', 'status', '--json'], {
+      env: {
+        JOY_MEDIA_HOME: sb.joyDir,
+        JOY_MEDIA_SPEECH_STT_PYTHON: '',
+        JOY_MEDIA_SPEECH_TTS_PYTHON: '',
+        JOY_MEDIA_SPEECH_MODEL_DIR: '',
+      },
+    });
+    expect(r.code, describeRun(r)).toBe(0);
+    expect(r.stderr, describeRun(r)).toBe('');
+    const doc = r.json<{
+      schemaVersion: number;
+      kind: string;
+      route: { kind: string; dispatch: string; reachability: string };
+      models: Array<{ modelId: string; state: string }>;
+      licenseReview: string;
+    }>();
+    expect(doc).toMatchObject({
+      schemaVersion: 1,
+      kind: 'speech-capability-status',
+      route: { kind: 'local-worker', dispatch: 'not-attempted', reachability: 'not-probed' },
+      licenseReview: 'not-checked',
+    });
+    expect(doc.models.map(({ modelId }) => modelId)).toEqual([
+      'faster-whisper-large-v3-turbo',
+      'kokoro-82m',
+      'chatterbox-en',
+      'chatterbox-fa',
+    ]);
+    expect(doc.models.every(({ state }) => state === 'unavailable')).toBe(true);
+    expect(JSON.stringify(doc)).not.toContain(sb.home);
+  });
+
+  it.each(['json', 'ndjson'] as const)(
+    'supports the versioned %s machine route for speech status',
+    async (format) => {
+      const r = await sb.run(['worker', 'speech', 'status', '--format', format], {
+        env: {
+          JOY_MEDIA_HOME: sb.joyDir,
+          JOY_MEDIA_SPEECH_STT_PYTHON: '',
+          JOY_MEDIA_SPEECH_TTS_PYTHON: '',
+          JOY_MEDIA_SPEECH_MODEL_DIR: '',
+        },
+      });
+      expect(r.code, describeRun(r)).toBe(0);
+      expect(r.stderr, describeRun(r)).toBe('');
+      if (format === 'json') {
+        expect(r.json()).toMatchObject({
+          ok: true,
+          result: {
+            schemaVersion: 1,
+            kind: 'speech-capability-status',
+            route: { dispatch: 'not-attempted', reachability: 'not-probed' },
+          },
+        });
+      } else {
+        expect(r.ndjson()).toMatchObject([
+          { sequence: 1, type: 'started' },
+          {
+            sequence: 2,
+            type: 'completed',
+            result: { schemaVersion: 1, kind: 'speech-capability-status' },
+          },
+        ]);
+      }
+    },
+  );
+
+  it('documents speech status in both Worker and Studio command help', async () => {
+    for (const command of ['worker', 'studio']) {
+      const r = await sb.run([command, '--help', '--format=json']);
+      expect(r.code, describeRun(r)).toBe(0);
+      const doc = r.json<{
+        result: {
+          machineActions: string[];
+          subcommands: Array<{ name: string }>;
+        };
+      }>();
+      expect(doc.result.machineActions).toContain('speech');
+      expect(doc.result.subcommands).toEqual(
+        expect.arrayContaining([expect.objectContaining({ name: 'speech status' })]),
+      );
+    }
+  });
+
+  it('rejects irrelevant project scope with a safe typed machine error', async () => {
+    const r = await sb.run([
+      'worker',
+      'speech',
+      'status',
+      '--project',
+      'synthetic-secret',
+      '--format=json',
+    ]);
+    expect(r.code).toBe(2);
+    expect(r.all).not.toContain('synthetic-secret');
+    expect(r.json()).toMatchObject({ ok: false, error: { code: 'USAGE' } });
+  });
+
+  it('returns a typed legacy JSON usage error for malformed speech status grammar', async () => {
+    const r = await sb.run(['worker', 'speech', 'status', 'extra', '--json']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toBe('');
+    expect(r.json()).toMatchObject({
+      schemaVersion: 1,
+      kind: 'speech-capability-status-error',
+      error: { code: 'USAGE' },
+    });
+    const scoped = await sb.run([
+      'worker',
+      'speech',
+      'status',
+      '--api-key',
+      'synthetic-secret',
+      '--json',
+    ]);
+    expect(scoped.code).toBe(2);
+    expect(scoped.stderr).toBe('');
+    expect(scoped.all).not.toContain('synthetic-secret');
+    expect(scoped.json()).toMatchObject({
+      schemaVersion: 1,
+      kind: 'speech-capability-status-error',
+      error: { code: 'USAGE' },
+    });
+    const studio = await sb.run([
+      'studio',
+      'speech',
+      'status',
+      '--api-key',
+      'synthetic-secret',
+      '--json',
+    ]);
+    expect(studio.code).toBe(2);
+    expect(studio.stderr).toBe('');
+    expect(studio.all).not.toContain('synthetic-secret');
+    expect(studio.json()).toMatchObject({
+      schemaVersion: 1,
+      kind: 'speech-capability-status-error',
+      error: { code: 'USAGE' },
+    });
+  });
+
+  it.each(['json', 'ndjson'] as const)(
+    'supports the Studio speech status route as %s',
+    async (format) => {
+      const r = await sb.run(['studio', 'speech', 'status', '--format', format], {
+        env: {
+          JOY_MEDIA_HOME: sb.joyDir,
+          JOY_MEDIA_SPEECH_STT_PYTHON: '',
+          JOY_MEDIA_SPEECH_TTS_PYTHON: '',
+          JOY_MEDIA_SPEECH_MODEL_DIR: '',
+        },
+      });
+      expect(r.code, describeRun(r)).toBe(0);
+      if (format === 'json') {
+        expect(r.json()).toMatchObject({
+          ok: true,
+          result: { schemaVersion: 1, kind: 'speech-capability-status' },
+        });
+      } else {
+        expect(r.ndjson()).toMatchObject([
+          { sequence: 1, type: 'started' },
+          { sequence: 2, type: 'completed', result: { kind: 'speech-capability-status' } },
+        ]);
+      }
+    },
+  );
+
   it('reports GPU, venvs and models, quiet stderr', async () => {
     const r = await sb.run(['worker', 'status']);
     expect(r.code, describeRun(r)).toBe(0);

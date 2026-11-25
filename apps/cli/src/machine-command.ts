@@ -23,6 +23,8 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  worker: ['speech'],
+  studio: ['speech'],
   project: [
     'list',
     'create',
@@ -433,8 +435,11 @@ export async function runMachineCommand(
     typeof values['request-id'] === 'string' && REQUEST_ID.test(values['request-id'])
       ? values['request-id']
       : randomUUID();
+  const isSpeechStatusRoute = (entry === 'worker' || entry === 'studio') && action === 'speech';
   const projectId =
-    typeof values.project === 'string' && ID.test(values.project) ? values.project : undefined;
+    !isSpeechStatusRoute && typeof values.project === 'string' && ID.test(values.project)
+      ? values.project
+      : undefined;
   const streaming = values.format === 'ndjson';
   const controller = new AbortController();
   const targetJobId =

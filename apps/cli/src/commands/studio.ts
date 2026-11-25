@@ -4,11 +4,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
 import {
+  speechStatusFromEnvironment,
+  speechStatusSummaryLines,
+} from '@joy-media/worker/speech-status';
+import {
   listSavedProjectHeads,
   readSavedProjectHead,
 } from '@joy-media/project-persistence/desktop';
 import type { CliFlags, parseStudioEditArguments } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
+import { logLine, printJson } from '../utils/logger.js';
 import { handleAssetsImport } from './assets-import.js';
 import { handleCaptionCommand } from './caption-cmd.js';
 import { handleEditCommand } from './edit-cmd.js';
@@ -17,6 +22,7 @@ import { handleRenderEncodeCommand } from './render-encode.js';
 import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
 import { inspectSavedScene, sceneInspectionLines } from './scene-cmd.js';
+import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
 import {
   FIRST_PARTY_WORKFLOW_EXECUTION_LIMITATION,
   inspectFirstPartyWorkflowInfo,
@@ -50,6 +56,7 @@ const ACTIONS = [
   'graph',
   'scene',
   'workflow',
+  'speech status',
   'cues',
   'keyframes',
   'effects',
@@ -83,6 +90,26 @@ export async function handleStudioCommand(
   parseEditArguments: typeof parseStudioEditArguments,
   io: StudioIo = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
+  if (args[0] === 'speech') {
+    if (args.length !== 2 || args[1] !== 'status' || hasUnsupportedSpeechStatusFlags(flags)) {
+      if (flags.json) {
+        printJson({
+          schemaVersion: 1,
+          kind: 'speech-capability-status-error',
+          error: { code: 'USAGE', message: 'Invalid local speech status invocation.' },
+        });
+      } else {
+        console.error(
+          'Usage: joy-media studio speech status [--json|--format=json|--format=ndjson].',
+        );
+      }
+      return 2;
+    }
+    const status = speechStatusFromEnvironment(process.env);
+    if (flags.json) printJson(status);
+    else for (const line of speechStatusSummaryLines(status)) logLine(line);
+    return 0;
+  }
   let projectId = flags.project;
   if (
     args.length !== 0 ||
@@ -228,8 +255,13 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
+        continue;
+      }
+      if (action === 'speech status') {
+        for (const line of speechStatusSummaryLines(speechStatusFromEnvironment(process.env)))
+          say(line);
         continue;
       }
       if (action === 'cues') {

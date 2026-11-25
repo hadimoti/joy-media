@@ -20,6 +20,7 @@ let profile = '';
 afterEach(() => {
   if (profile) rmSync(profile, { recursive: true, force: true });
   profile = '';
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -152,6 +153,56 @@ function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Pro
 }
 
 describe('joy-media studio', () => {
+  it('answers direct and interactive speech status without touching project state', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-speech-status-'));
+    const database = join(profile, 'projects.sqlite3');
+    vi.stubEnv('JOY_MEDIA_SPEECH_STT_PYTHON', '');
+    vi.stubEnv('JOY_MEDIA_SPEECH_TTS_PYTHON', '');
+    vi.stubEnv('JOY_MEDIA_SPEECH_MODEL_DIR', '');
+    const direct = streams(undefined, false);
+    const directLines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...values) =>
+      directLines.push(values.map(String).join(' ')),
+    );
+    const directCode = await handleStudioCommand(
+      ['speech', 'status'],
+      { ...flags(database), json: true, project: undefined, sqlitePath: undefined },
+      direct,
+    );
+    expect(directCode).toBe(0);
+    expect(JSON.parse(directLines.join('\n'))).toMatchObject({
+      schemaVersion: 1,
+      kind: 'speech-capability-status',
+      scope: 'this-process-only',
+    });
+
+    const saved = bundle();
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed-studio-speech-status',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-speech-status',
+      bundle: saved,
+    });
+    store.close();
+    const interactive = streams('help\nspeech status\nquit\n', true);
+    const interactiveCode = await handleStudioCommand([], flags(database), {
+      ...interactive,
+      input: interactive.input,
+      output: interactive.output,
+    });
+    expect(interactiveCode).toBe(0);
+    const interactiveText = interactive.text().replace(/\s+/gu, ' ');
+    expect(interactiveText).toContain(
+      'speech status — report local speech preflight without dispatch',
+    );
+    expect(interactiveText).toContain('Local speech preflight');
+    expect(interactiveText).toContain('reachability not probed');
+    expect(interactiveText).toContain('no job dispatched');
+  });
+
   it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-keyframes-'));
     const database = join(profile, 'projects.sqlite3');
