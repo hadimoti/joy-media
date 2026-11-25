@@ -171,3 +171,47 @@ describe('AgentPanel: a message sent while the model is untested', () => {
     expect(composer().textarea.value).toBe('');
   });
 });
+
+describe('AgentPanel: Edit text while legacy recipes are paused', () => {
+  it('sends an ordinary removal request through the tested model', async () => {
+    const status = { current: UNTESTED };
+    const { client, startRun } = controllableClient(status);
+    renderPanel(client);
+
+    const prompt = 'Remove the dissolve between the two cards';
+    typeText(prompt);
+    status.current = TOOL_LOOP;
+    await clickSend();
+
+    expect(startRun).toHaveBeenCalledTimes(1);
+    expect(userBubbles()).toEqual([prompt]);
+    expect(container?.textContent).not.toContain('Recipes are paused');
+  });
+
+  it('keeps an ordinary removal request as a draft with an untested model', async () => {
+    const { client, startRun } = controllableClient({ current: UNTESTED });
+    renderPanel(client);
+
+    const prompt = 'Remove the dissolve between the two cards';
+    typeText(prompt);
+    await clickSend();
+
+    expect(startRun).not.toHaveBeenCalled();
+    expect(composer().textarea.value).toBe(prompt);
+    expect(userBubbles()).toEqual([]);
+    expect(container?.textContent).toContain(NOTICE);
+  });
+
+  it('keeps an explicit paused recipe command local', async () => {
+    const status = { current: UNTESTED };
+    const { client, startRun } = controllableClient(status);
+    renderPanel(client);
+
+    typeText('/remove');
+    status.current = TOOL_LOOP;
+    await clickSend();
+
+    expect(startRun).not.toHaveBeenCalled();
+    expect(container?.textContent).toContain('Recipes are paused');
+  });
+});

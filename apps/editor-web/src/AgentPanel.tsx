@@ -3288,7 +3288,10 @@ export function AgentPanel({
       setDraft('');
       return;
     }
-    const intentId = matchJoyCodeIntentId(body);
+    const legacyRecipesEnabled = legacyRecipeExecutionEnabled();
+    // Keep explicit slash commands local while ordinary Edit text uses the reviewed model path.
+    const intentId =
+      legacyRecipesEnabled || body.startsWith('/') ? matchJoyCodeIntentId(body) : undefined;
     const intent = AGENT_INTENTS.find((candidate) => candidate.id === intentId);
     // An untested model refuses the request. Refuse before the draft is cleared
     // and before the user bubble is added, so the typed text stays in the box
@@ -4185,7 +4188,7 @@ export function AgentPanel({
       appendFailure(threadId, 'no-model');
       return;
     }
-    if (!legacyRecipeExecutionEnabled()) {
+    if (!legacyRecipesEnabled) {
       // This legacy deterministic recipe runner commits through an older
       // timeline-only idempotency route. It remains deliberately unavailable
       // until it is migrated to the same prepared-change + receipt authority
