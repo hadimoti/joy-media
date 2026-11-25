@@ -348,6 +348,182 @@ describe('joy-media studio', () => {
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
   });
 
+  it('offers exact saved transition removal in Studio edit help', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-transition-remove-'));
+    const database = join(profile, 'projects.sqlite3');
+    const store = new SqliteProjectHeadStore(database);
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams('edit\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('transition.remove');
+    expect(io.text()).toContain('<transition-id>');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);
+  });
+
+  it('reviews, applies, and undoes an exact saved transition removal in Studio', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-transition-remove-apply-'));
+    const database = join(profile, 'projects.sqlite3');
+    const base = bundle();
+    const clips = [
+      {
+        id: 'transition-out',
+        kind: 'video' as const,
+        assetId: 'transition-out-asset',
+        startUs: 0,
+        durationUs: 2_000_000,
+        sourceInUs: 0,
+      },
+      {
+        id: 'transition-in',
+        kind: 'video' as const,
+        assetId: 'transition-in-asset',
+        startUs: 2_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 0,
+      },
+    ];
+    const transition = {
+      id: 'saved-transition',
+      trackId: 'visual-track',
+      leftClipId: 'transition-out',
+      rightClipId: 'transition-in',
+      type: 'gl:fade',
+      durationUs: 400_000,
+    };
+    const rootTimeline = base.timeline.compositions.root!;
+    const rootVisual = base.visual.compositions.root!;
+    const saved = {
+      ...base,
+      timeline: {
+        ...base.timeline,
+        compositions: {
+          ...base.timeline.compositions,
+          root: {
+            ...rootTimeline,
+            tracks: rootTimeline.tracks.map((track) =>
+              track.id === 'visual-track' ? { ...track, clips } : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...base.visual,
+        compositions: {
+          ...base.visual.compositions,
+          root: {
+            ...rootVisual,
+            tracks: rootVisual.tracks.map((track) =>
+              track.id === 'visual-track' ? { ...track, clips } : track,
+            ),
+          },
+        },
+        transitions: [transition],
+      },
+    };
+    const store = new SqliteProjectHeadStore(database);
+    const receipt = store.commit({
+      projectId,
+      requestKey: 'seed',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed',
+      bundle: saved,
+    });
+    store.close();
+    const io = streams(
+      'transitions\nedit transition.remove saved-transition\napply\napply\nundo\nundo\nquit\n',
+      true,
+    );
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('transition.remove');
+    expect(io.text()).toContain('saved-transition');
+    expect(io.text()).toContain('Saved revision:');
+    expect(io.text()).toContain('Undo saved at revision');
+    expect(readSavedProjectHead(database, projectId)?.bundle).toEqual(saved);
+    expect(readSavedProjectHead(database, projectId)?.revision).not.toBe(receipt.resultingRevision);
+  });
+
+  it('redacts unsafe transition fields and shows locked prepare eligibility in Studio', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-transition-list-redaction-'));
+    const database = join(profile, 'projects.sqlite3');
+    const base = bundle();
+    const transitions = [
+      {
+        id: 'studio-locked-transition',
+        trackId: 'visual-track',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        type: 'gl:fade',
+        durationUs: 400_000,
+      },
+      {
+        id: 'studio-unknown-backend',
+        trackId: 'visual-track',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        type: 'STUDIO_CONTROL_CANARY/transition-secret',
+        durationUs: 400_000,
+      },
+      {
+        id: 'STUDIO_IMPOSSIBLE/ID_CANARY',
+        trackId: 'visual-track',
+        leftClipId: 'left',
+        rightClipId: 'right',
+        type: 'gl:fade',
+        durationUs: 400_000,
+      },
+    ];
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed-studio-transition-list-redaction',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-transition-list-redaction',
+      bundle: {
+        ...base,
+        visual: {
+          ...base.visual,
+          timelineTrackDeck: {
+            schemaVersion: 1,
+            rows: [
+              {
+                compositionId: 'root',
+                trackId: 'visual-track',
+                family: 'visual',
+                name: 'Video',
+                order: 1,
+                enabled: true,
+                locked: true,
+              },
+            ],
+          },
+          transitions,
+        },
+      },
+    });
+    store.close();
+    const io = streams('transitions\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(io.text()).toContain('studio-locked-transition');
+    expect(io.text()).toMatch(/blocked ·\s+locked/u);
+    expect(io.text()).toContain('studio-unknown-backend · unknown');
+    expect(io.text()).toMatch(/transition entries omitted as\s+unaddressable/u);
+    expect(io.text()).not.toContain('STUDIO_CONTROL_CANARY');
+    expect(io.text()).not.toContain('STUDIO_IMPOSSIBLE/ID_CANARY');
+  });
+
   it('reports a saved timeline query failure interactively without changing the project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-inspect-failure-'));
     const database = join(profile, 'projects.sqlite3');

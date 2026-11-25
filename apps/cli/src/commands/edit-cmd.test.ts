@@ -433,6 +433,334 @@ function desktopLegacyStillDissolveBundle(bundle: ProjectDocumentBundle): Projec
 }
 
 describe('native edit command', () => {
+  it('prepares, applies, replays, and undoes removal of one exact supported root transition', async () => {
+    const beforeSeed = store.readHead(projectId)!;
+    const fixture = adjacentDissolveBundle(beforeSeed.bundle, 'image');
+    const savedTransition = {
+      id: 'saved-dissolve',
+      trackId: 'movie-track',
+      leftClipId: 'fade-out',
+      rightClipId: 'fade-in',
+      type: 'gl:fade',
+      durationUs: 400_000,
+      params: { progress: 0.25 },
+    };
+    const unrelatedTransition = {
+      id: 'other-junction',
+      trackId: 'movie-track',
+      leftClipId: 'fade-out',
+      rightClipId: 'fade-in',
+      type: 'gl:fade',
+      durationUs: 200_000,
+    };
+    const transitionKeyframe = {
+      binding: {
+        ownerKind: 'transition' as const,
+        ownerId: savedTransition.id,
+        propertyId: 'intensity',
+        timeDomain: 'transition-local' as const,
+      },
+      value: {
+        kind: 'scalar' as const,
+        curve: {
+          keyframes: [
+            { timeUs: 0, value: 0.2, interpolation: 'linear' as const },
+            { timeUs: 400_000, value: 0.8, interpolation: 'linear' as const },
+          ],
+        },
+      },
+    };
+    const unrelatedKeyframe = {
+      ...transitionKeyframe,
+      binding: { ...transitionKeyframe.binding, ownerId: unrelatedTransition.id },
+    };
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-transition-removal',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-transition-removal',
+      bundle: {
+        ...fixture,
+        visual: {
+          ...fixture.visual,
+          transitions: [savedTransition, unrelatedTransition],
+          propertyAnimations: {
+            [canonicalBindingKey(transitionKeyframe.binding)]: transitionKeyframe,
+            [canonicalBindingKey(unrelatedKeyframe.binding)]: unrelatedKeyframe,
+          },
+        },
+      },
+    });
+    baseRevision = seeded.resultingRevision;
+    const before = store.readHead(projectId)!;
+
+    const listed = await invoke(['transitions']);
+    expect(listed.code).toBe(0);
+    expect(listed.value).toMatchObject({
+      kind: 'transition-list',
+      baseRevision: before.revision,
+      transitions: [
+        {
+          id: 'saved-dissolve',
+          backendSupported: true,
+          prepareEligibility: { state: 'eligible' },
+        },
+        {
+          id: 'other-junction',
+          backendSupported: true,
+          prepareEligibility: { state: 'eligible' },
+        },
+      ],
+      truncated: false,
+    });
+
+    const prepared = await invoke(['prepare', 'transition.remove', 'saved-dissolve']);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value.operation).toEqual({
+      kind: 'transition.remove',
+      transitionId: 'saved-dissolve',
+    });
+    expect(prepared.value.policyDigest).toBe('joy-media-cli-transition-remove-keyframes-v2');
+    expect(store.readHead(projectId)).toEqual(before);
+    const intent = Object.fromEntries(
+      Object.entries(prepared.value).filter(([key]) => key !== 'operationDigest'),
+    );
+    const oldPolicyPlan = {
+      ...intent,
+      policyDigest: 'joy-media-cli-deterministic-edit-v1',
+    };
+    writeFileSync(
+      planFile,
+      JSON.stringify({
+        ...oldPolicyPlan,
+        operationDigest: createHash('sha256').update(JSON.stringify(oldPolicyPlan)).digest('hex'),
+      }),
+    );
+    const legacyPlan = await invoke(['apply', planFile, '--apply']);
+    expect(legacyPlan.value).toMatchObject({ code: 'EDIT_PLAN_INVALID' });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.transitions).toEqual([unrelatedTransition]);
+    expect(store.readHead(projectId)?.bundle.visual.propertyAnimations).toEqual({
+      [canonicalBindingKey(unrelatedKeyframe.binding)]: unrelatedKeyframe,
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect(await invoke(['undo', planFile, '--apply'])).toMatchObject({ code: 0 });
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
+  it('refuses wrong, locked, unsupported, and stale transition removal without a write', async () => {
+    const base = store.readHead(projectId)!;
+    const fixture = adjacentDissolveBundle(base.bundle, 'image');
+    const transition = {
+      id: 'saved-dissolve',
+      trackId: 'movie-track',
+      leftClipId: 'fade-out',
+      rightClipId: 'fade-in',
+      type: 'gl:fade',
+      durationUs: 400_000,
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-transition-removal-guards',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-transition-removal-guards',
+      bundle: { ...fixture, visual: { ...fixture.visual, transitions: [transition] } },
+    }).resultingRevision;
+    let before = store.readHead(projectId)!;
+
+    let result = await invoke(['prepare', 'transition.remove', 'missing-transition']);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRANSITION_SCOPE_MISMATCH' });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    const unsupported = {
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        transitions: [{ ...transition, type: 'joy:dipToBlack' }],
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-unsupported-transition',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-unsupported-transition',
+      bundle: unsupported,
+    }).resultingRevision;
+    before = store.readHead(projectId)!;
+    result = await invoke(['prepare', 'transition.remove', transition.id]);
+    expect(result.value).toMatchObject({
+      type: 'error',
+      code: 'EDIT_TRANSITION_BACKEND_UNSUPPORTED',
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    const locked = {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: {
+            ...before.bundle.timeline.compositions.root!,
+            tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...before.bundle.visual,
+        transitions: [transition],
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-locked-transition',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-locked-transition',
+      bundle: locked,
+    }).resultingRevision;
+    before = store.readHead(projectId)!;
+    result = await invoke(['prepare', 'transition.remove', transition.id]);
+    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRACK_LOCKED' });
+    expect(store.readHead(projectId)).toEqual(before);
+
+    const unlocked = {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: {
+            ...before.bundle.timeline.compositions.root!,
+            tracks: before.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: false } : track,
+            ),
+          },
+        },
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-current-transition',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-current-transition',
+      bundle: unlocked,
+    }).resultingRevision;
+    before = store.readHead(projectId)!;
+    const prepared = await invoke(['prepare', 'transition.remove', transition.id]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const winning = { ...before.bundle, visual: { ...before.bundle.visual, name: 'winner' } };
+    store.commit({
+      projectId,
+      requestKey: 'winner-after-transition-plan',
+      expectedRevision: before.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'winner-after-transition-plan',
+      bundle: winning,
+    });
+    const winnerHead = store.readHead(projectId)!;
+    result = await invoke(['apply', planFile, '--apply']);
+    expect(result.value).toMatchObject({ type: 'error', code: 'PROJECT_HEAD_STALE' });
+    expect(store.readHead(projectId)).toEqual(winnerHead);
+  });
+
+  it('redacts unaddressable transition metadata and reports exact prepare eligibility', async () => {
+    const base = store.readHead(projectId)!;
+    const fixture = adjacentDissolveBundle(base.bundle, 'image');
+    const transitionBase = {
+      trackId: 'movie-track',
+      leftClipId: 'fade-out',
+      rightClipId: 'fade-in',
+      durationUs: 400_000,
+    };
+    const bundle = {
+      ...fixture,
+      timeline: {
+        ...fixture.timeline,
+        compositions: {
+          ...fixture.timeline.compositions,
+          root: {
+            ...fixture.timeline.compositions.root!,
+            tracks: fixture.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: false } : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...fixture.visual,
+        timelineTrackDeck: {
+          schemaVersion: 1 as const,
+          rows: [
+            {
+              compositionId: 'root',
+              trackId: 'movie-track',
+              family: 'visual' as const,
+              name: 'Movie',
+              order: 0,
+              enabled: true,
+              locked: true,
+            },
+          ],
+        },
+        transitions: [
+          { ...transitionBase, id: 'locked-transition', type: 'gl:fade' },
+          {
+            ...transitionBase,
+            id: 'unknown-backend',
+            type: 'CONTROL_TEXT_CANARY/transition-secret',
+          },
+          { ...transitionBase, id: 'IMPOSSIBLE/ID_CANARY', type: 'gl:fade' },
+        ],
+      },
+    };
+    baseRevision = store.commit({
+      projectId,
+      requestKey: 'seed-transition-list-redaction',
+      expectedRevision: baseRevision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-transition-list-redaction',
+      bundle,
+    }).resultingRevision;
+
+    const listed = await invoke(['transitions']);
+    expect(listed.code).toBe(0);
+    expect(listed.value).toMatchObject({
+      kind: 'transition-list',
+      totalCount: 3,
+      returnedCount: 2,
+      omittedCount: 1,
+      truncatedCount: 0,
+      transitions: [
+        {
+          id: 'locked-transition',
+          type: 'gl:fade',
+          backendSupported: true,
+          prepareEligibility: { state: 'blocked', reason: 'locked' },
+        },
+        {
+          id: 'unknown-backend',
+          type: 'unknown',
+          backendSupported: false,
+          prepareEligibility: { state: 'blocked', reason: 'unsupported-backend' },
+        },
+      ],
+    });
+    expect(JSON.stringify(listed.value)).not.toContain('CONTROL_TEXT_CANARY');
+    expect(JSON.stringify(listed.value)).not.toContain('IMPOSSIBLE/ID_CANARY');
+  });
+
   it('prepares and applies an exact root-track dissolve and supports receipt replay and undo', async () => {
     const beforeSeed = store.readHead(projectId)!;
     const seeded = store.commit({

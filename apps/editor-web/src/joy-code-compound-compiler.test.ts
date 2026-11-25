@@ -24,6 +24,166 @@ describe('approval card wording', () => {
 });
 
 describe('Joy Code compound compiler', () => {
+  it('keeps curated transition removal and rejects locked Classic or Deck owner projections', () => {
+    const timeline = buildReferenceSpikeProject();
+    const classicRoot = timeline.compositions[timeline.rootCompositionId]!;
+    const classicTrack = classicRoot.tracks.find((candidate) => candidate.id === 'track-0')!;
+    const visualRoot = INITIAL_EDITOR_PROJECT.compositions.root!;
+    const visualTrack = {
+      id: classicTrack.id,
+      kind: 'video' as const,
+      name: 'Primary video',
+      order: classicTrack.order,
+      enabled: classicTrack.enabled,
+      locked: false,
+      clips: classicTrack.clips,
+    };
+    const transition = {
+      id: 'saved-wipe',
+      trackId: 'track-0',
+      leftClipId: 'intro',
+      rightClipId: 'product',
+      type: 'wipe',
+      durationUs: 400_000,
+    };
+    const visualProject = {
+      ...INITIAL_EDITOR_PROJECT,
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: { ...visualRoot, tracks: [...visualRoot.tracks, visualTrack] },
+      },
+      transitions: [transition],
+    };
+    const operation = {
+      id: 'remove-wipe',
+      dependsOn: [],
+      kind: 'transition.remove' as const,
+      transitionId: transition.id,
+    };
+    const compile = (nextTimeline = timeline, nextVisual = visualProject) =>
+      compileJoyCodeCompoundDraft({
+        planId: 'remove-wipe',
+        baseRevision: 'rev-transition-remove',
+        timeline: nextTimeline,
+        visualProject: nextVisual,
+        operations: [operation],
+      });
+
+    const supported = compile();
+    expect(supported).toMatchObject({
+      ok: true,
+      document: { transitions: [] },
+      groups: [{ kind: 'transition', affectedIds: ['saved-wipe'] }],
+    });
+
+    const classicLocked = compile({
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [timeline.rootCompositionId]: {
+          ...classicRoot,
+          tracks: classicRoot.tracks.map((track) =>
+            track.id === 'track-0' ? { ...track, locked: true } : track,
+          ),
+        },
+      },
+    });
+    expect(classicLocked).toMatchObject({
+      ok: false,
+      error: { code: 'JOY_CODE_TRANSITION_SCOPE_MISMATCH' },
+    });
+
+    const deckLocked = compile(timeline, {
+      ...visualProject,
+      timelineTrackDeck: {
+        schemaVersion: 1,
+        rows: [
+          {
+            compositionId: 'root',
+            trackId: 'track-0',
+            family: 'visual',
+            name: 'Primary video',
+            order: classicTrack.order,
+            enabled: true,
+            locked: true,
+          },
+        ],
+      },
+    });
+    expect(deckLocked).toMatchObject({
+      ok: false,
+      error: { code: 'JOY_CODE_TRANSITION_SCOPE_MISMATCH' },
+    });
+  });
+
+  it('checks transition removal against earlier staged Classic timeline edits', () => {
+    const timeline = buildReferenceSpikeProject();
+    const classicRoot = timeline.compositions[timeline.rootCompositionId]!;
+    const classicTrack = classicRoot.tracks.find((candidate) => candidate.id === 'track-0')!;
+    const visualRoot = INITIAL_EDITOR_PROJECT.compositions.root!;
+    const visualProject = {
+      ...INITIAL_EDITOR_PROJECT,
+      compositions: {
+        ...INITIAL_EDITOR_PROJECT.compositions,
+        root: {
+          ...visualRoot,
+          tracks: [
+            ...visualRoot.tracks,
+            {
+              id: classicTrack.id,
+              kind: 'video' as const,
+              name: 'Primary video',
+              order: classicTrack.order,
+              enabled: classicTrack.enabled,
+              locked: false,
+              clips: classicTrack.clips,
+            },
+          ],
+        },
+      },
+      transitions: [
+        {
+          id: 'saved-dissolve',
+          trackId: 'track-0',
+          leftClipId: 'intro',
+          rightClipId: 'product',
+          type: 'dissolve',
+          durationUs: 400_000,
+        },
+      ],
+    };
+
+    const result = compileJoyCodeCompoundDraft({
+      planId: 'trim-then-remove-transition',
+      baseRevision: 'rev-trim-then-remove',
+      timeline,
+      visualProject,
+      operations: [
+        {
+          id: 'trim-intro',
+          dependsOn: [],
+          kind: 'timeline.trimClip',
+          compositionId: timeline.rootCompositionId,
+          trackId: classicTrack.id,
+          clipId: 'intro',
+          newStartUs: 0,
+          newEndUs: 9_900_000,
+        },
+        {
+          id: 'remove-dissolve',
+          dependsOn: ['trim-intro'],
+          kind: 'transition.remove',
+          transitionId: 'saved-dissolve',
+        },
+      ],
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: 'JOY_CODE_TRANSITION_SCOPE_MISMATCH' },
+    });
+  });
+
   it('compiles mixed timeline, title, caption, and transition operations against one base', () => {
     const result = compileJoyCodeCompoundDraft({
       planId: 'compound-1',

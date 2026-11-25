@@ -67,6 +67,7 @@ describe('JOY editor operation discovery descriptor', () => {
       'timeline.splitClip',
       'timeline.trimClip',
       'transition.addAtJunction',
+      'transition.remove',
     ]);
     expect(descriptor.deliveryCli.find(({ id }) => id === 'render.encode-mp4')?.example).toContain(
       'render encode --project <catalog-id>',
@@ -171,6 +172,11 @@ describe('JOY editor operation discovery descriptor', () => {
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
       },
       {
+        id: 'transition.list',
+        availability: 'available',
+        example: 'joy-media edit transitions --project <catalog-id> --format json',
+      },
+      {
         id: 'assets.list.audio',
         availability: 'available',
         example: 'joy-media assets list --kind audio --json',
@@ -239,6 +245,21 @@ describe('JOY editor operation discovery descriptor', () => {
     });
     expect(transition?.preparedCli?.prepare).toContain(
       'edit prepare transition.addAtJunction <outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds>',
+    );
+  });
+
+  it('discovers exact saved transition removal for Studio and prepared CLI', () => {
+    const transition = createJoyEditorOperationDescriptor().operations.find(
+      (entry) => entry.id === 'transition.remove',
+    );
+    expect(transition?.availability.deterministicCli).toBe('prepared-native');
+    expect(transition?.preparedCli).toMatchObject({
+      scope: 'saved-native-project',
+      coverage: 'One exact gl:fade/dissolve transition on the editable saved root visual track.',
+      undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
+    });
+    expect(transition?.preparedCli?.prepare).toContain(
+      'edit prepare transition.remove <transition-id>',
     );
   });
 });

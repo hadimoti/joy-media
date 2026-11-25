@@ -357,6 +357,7 @@ export function compileJoyCodeCompoundDraft(
     }
     const result = compileJoyCodeTransitionOperation({
       project: document,
+      timeline,
       planId: input.planId,
       operationIndex,
       operation: operation as Extract<

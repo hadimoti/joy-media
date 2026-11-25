@@ -207,6 +207,10 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     coverage:
       'The gl:fade dissolve between adjacent ordinary visual assets on the saved root track.',
   },
+  'transition.remove': {
+    args: '<transition-id>',
+    coverage: 'One exact gl:fade/dissolve transition on the editable saved root visual track.',
+  },
   'timeline.trimClip': {
     args: '--clip <clip-id> --start <seconds> --end <seconds>',
     coverage: 'Ordinary timeline clips with absolute start and end times.',
@@ -404,6 +408,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         availability: 'available',
         example:
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
+      },
+      {
+        id: 'transition.list',
+        availability: 'available',
+        example: 'joy-media edit transitions --project <catalog-id> --format json',
       },
       {
         id: 'assets.list.audio',

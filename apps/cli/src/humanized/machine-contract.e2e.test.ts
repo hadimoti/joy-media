@@ -1588,6 +1588,554 @@ describe('versioned machine interface at the normal process entry point', () => 
     expect(head.json()).toMatchObject({ result: { revision } });
   });
 
+  it('serializes exact transition removal and refusal paths through the machine pipe', async () => {
+    const sqlitePath = sandbox.path('transition-remove.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    let preparedRevision: string;
+    try {
+      const before = store.readHead(projectId)!;
+      const compositionId = before.bundle.timeline.rootCompositionId;
+      const root = before.bundle.timeline.compositions[compositionId]!;
+      const track = root.tracks.find((candidate) => (candidate.family ?? 'visual') === 'visual')!;
+      const clips = [
+        {
+          id: 'remove-out',
+          kind: 'video' as const,
+          assetId: 'remove-out-asset',
+          startUs: 0,
+          durationUs: 2_000_000,
+          sourceInUs: 0,
+        },
+        {
+          id: 'remove-in',
+          kind: 'video' as const,
+          assetId: 'remove-in-asset',
+          startUs: 2_000_000,
+          durationUs: 2_000_000,
+          sourceInUs: 0,
+        },
+      ];
+      const seeded = store.commit({
+        projectId,
+        requestKey: 'seed-machine-transition-remove',
+        expectedRevision: before.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-machine-transition-remove',
+        bundle: {
+          ...before.bundle,
+          timeline: {
+            ...before.bundle.timeline,
+            compositions: {
+              ...before.bundle.timeline.compositions,
+              [compositionId]: {
+                ...root,
+                tracks: root.tracks.map((candidate) =>
+                  candidate.id === track.id ? { ...candidate, clips } : candidate,
+                ),
+              },
+            },
+          },
+          visual: {
+            ...before.bundle.visual,
+            transitions: [
+              {
+                id: 'saved-machine-transition',
+                trackId: track.id,
+                leftClipId: clips[0]!.id,
+                rightClipId: clips[1]!.id,
+                type: 'joy:dipToBlack',
+                durationUs: 400_000,
+              },
+            ],
+          },
+        },
+      });
+      preparedRevision = seeded.resultingRevision;
+    } finally {
+      store.close();
+    }
+    const result = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.remove',
+      'missing-transition',
+      '--project',
+      projectId,
+      '--expected-revision',
+      preparedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(result.code, result.all).toBe(2);
+    expect(result.stderr).toBe('');
+    expect(result.json()).toMatchObject({
+      command: 'edit prepare',
+      ok: false,
+      error: { code: 'EDIT_TRANSITION_SCOPE_MISMATCH' },
+      exitCode: 2,
+    });
+    const head = await sandbox.run([
+      'project',
+      'open',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(head.json()).toMatchObject({ result: { revision: preparedRevision } });
+
+    const unsupported = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.remove',
+      'saved-machine-transition',
+      '--project',
+      projectId,
+      '--expected-revision',
+      preparedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'transition.remove.unsupported',
+    ]);
+    expect(unsupported.code, unsupported.all).toBe(2);
+    expect(unsupported.stderr).toBe('');
+    expect(unsupported.json()).toMatchObject({
+      command: 'edit prepare',
+      ok: false,
+      error: { code: 'EDIT_TRANSITION_BACKEND_UNSUPPORTED' },
+      exitCode: 2,
+    });
+
+    const winnerStore = new SqliteProjectHeadStore(sqlitePath);
+    let winnerRevision: string;
+    try {
+      const current = winnerStore.readHead(projectId)!;
+      const transitions = current.bundle.visual.transitions ?? [];
+      winnerRevision = winnerStore.commit({
+        projectId,
+        requestKey: 'seed-machine-supported-transition',
+        expectedRevision: current.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-machine-supported-transition',
+        bundle: {
+          ...current.bundle,
+          visual: {
+            ...current.bundle.visual,
+            transitions: transitions.map((transition) => ({ ...transition, type: 'gl:fade' })),
+          },
+        },
+      }).resultingRevision;
+    } finally {
+      winnerStore.close();
+    }
+
+    const listing = await sandbox.run([
+      'edit',
+      'transitions',
+      '--project',
+      projectId,
+      '--expected-revision',
+      winnerRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(listing.code, listing.all).toBe(0);
+    expect(listing.json()).toMatchObject({
+      result: {
+        kind: 'transition-list',
+        transitions: [
+          {
+            id: 'saved-machine-transition',
+            backendSupported: true,
+            prepareEligibility: { state: 'eligible' },
+          },
+        ],
+      },
+    });
+
+    const plan = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.remove',
+      'saved-machine-transition',
+      '--project',
+      projectId,
+      '--expected-revision',
+      winnerRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'transition.remove.approved',
+    ]);
+    expect(plan.code, plan.all).toBe(0);
+    expect(plan.json()).toMatchObject({
+      result: {
+        kind: 'prepared-edit',
+        operation: { kind: 'transition.remove', transitionId: 'saved-machine-transition' },
+      },
+    });
+    const planPath = sandbox.path('transition-remove-plan.json');
+    writeFileSync(planPath, plan.stdout);
+    const applied = await sandbox.run([
+      'edit',
+      'apply',
+      '--input',
+      planPath,
+      '--project',
+      projectId,
+      '--expected-revision',
+      winnerRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--apply',
+      '--format=json',
+      '--request-id',
+      'transition.remove.apply',
+    ]);
+    expect(applied.code, applied.all).toBe(0);
+    expect(applied.json()).toMatchObject({ command: 'edit apply', ok: true, exitCode: 0 });
+    const after = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(after.readHead(projectId)?.bundle.visual.transitions).toEqual([]);
+    } finally {
+      after.close();
+    }
+  });
+
+  it('blocks removal when the Creative mirror disagrees with the Classic junction', async () => {
+    const sqlitePath = sandbox.path('transition-creative-mismatch.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    let savedRevision: string;
+    try {
+      const before = store.readHead(projectId)!;
+      const compositionId = before.bundle.timeline.rootCompositionId;
+      const classicRoot = before.bundle.timeline.compositions[compositionId]!;
+      const classicTrack = classicRoot.tracks.find((candidate) => candidate.kind === 'video')!;
+      const creativeRoot = before.bundle.visual.compositions[compositionId]!;
+      const clips = [
+        {
+          id: 'mismatch-left',
+          kind: 'video' as const,
+          assetId: 'mismatch-left-asset',
+          startUs: 0,
+          durationUs: 2_000_000,
+          sourceInUs: 0,
+        },
+        {
+          id: 'mismatch-right',
+          kind: 'video' as const,
+          assetId: 'mismatch-right-asset',
+          startUs: 2_000_000,
+          durationUs: 2_000_000,
+          sourceInUs: 0,
+        },
+      ];
+      const creativeClips = [{ ...clips[0]!, durationUs: 1_900_000 }, clips[1]!];
+      savedRevision = store.commit({
+        projectId,
+        requestKey: 'seed-machine-transition-creative-mismatch',
+        expectedRevision: before.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-machine-transition-creative-mismatch',
+        bundle: {
+          ...before.bundle,
+          timeline: {
+            ...before.bundle.timeline,
+            compositions: {
+              ...before.bundle.timeline.compositions,
+              [compositionId]: {
+                ...classicRoot,
+                tracks: classicRoot.tracks.map((candidate) =>
+                  candidate.id === classicTrack.id ? { ...candidate, clips } : candidate,
+                ),
+              },
+            },
+          },
+          visual: {
+            ...before.bundle.visual,
+            compositions: {
+              ...before.bundle.visual.compositions,
+              [compositionId]: {
+                ...creativeRoot,
+                tracks: [
+                  ...creativeRoot.tracks.filter((candidate) => candidate.id !== classicTrack.id),
+                  {
+                    id: classicTrack.id,
+                    kind: 'video',
+                    family: 'visual',
+                    name: 'Video',
+                    order: classicTrack.order,
+                    enabled: classicTrack.enabled,
+                    locked: false,
+                    clips: creativeClips,
+                  },
+                ],
+              },
+            },
+            transitions: [
+              {
+                id: 'creative-mismatch-transition',
+                trackId: classicTrack.id,
+                leftClipId: clips[0]!.id,
+                rightClipId: clips[1]!.id,
+                type: 'gl:fade',
+                durationUs: 400_000,
+              },
+            ],
+          },
+        },
+      }).resultingRevision;
+    } finally {
+      store.close();
+    }
+
+    const listing = await sandbox.run([
+      'edit',
+      'transitions',
+      '--project',
+      projectId,
+      '--expected-revision',
+      savedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(listing.code, listing.all).toBe(0);
+    expect(listing.json()).toMatchObject({
+      result: {
+        transitions: [
+          {
+            id: 'creative-mismatch-transition',
+            prepareEligibility: { state: 'blocked', reason: 'scope-mismatch' },
+          },
+        ],
+      },
+    });
+    const prepared = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.remove',
+      'creative-mismatch-transition',
+      '--project',
+      projectId,
+      '--expected-revision',
+      savedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'transition.remove.creative-mismatch',
+    ]);
+    expect(prepared.code, prepared.all).toBe(2);
+    expect(prepared.stderr).toBe('');
+    expect(prepared.json()).toMatchObject({
+      command: 'edit prepare',
+      error: { code: 'EDIT_TRANSITION_SCOPE_MISMATCH' },
+    });
+    const after = new SqliteProjectHeadStore(sqlitePath);
+    let boundedRevision: string;
+    try {
+      expect(after.readHead(projectId)?.revision).toBe(savedRevision);
+      expect(after.readHead(projectId)?.bundle.visual.transitions).toHaveLength(1);
+      const current = after.readHead(projectId)!;
+      const compositionId = current.bundle.timeline.rootCompositionId;
+      const classicRoot = current.bundle.timeline.compositions[compositionId]!;
+      const classicTrack = classicRoot.tracks.find((candidate) => candidate.kind === 'video')!;
+      const visualRoot = current.bundle.visual.compositions[compositionId]!;
+      const classicPair = classicTrack.clips.filter((clip) =>
+        ['mismatch-left', 'mismatch-right'].includes(clip.id),
+      );
+      boundedRevision = after.commit({
+        projectId,
+        requestKey: 'seed-machine-transition-creative-bounds',
+        expectedRevision: savedRevision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-machine-transition-creative-bounds',
+        bundle: {
+          ...current.bundle,
+          visual: {
+            ...current.bundle.visual,
+            compositions: {
+              ...current.bundle.visual.compositions,
+              [compositionId]: {
+                ...visualRoot,
+                durationUs: 3_500_000,
+                tracks: visualRoot.tracks.map((track) =>
+                  track.id === classicTrack.id ? { ...track, clips: classicPair } : track,
+                ),
+              },
+            },
+          },
+        },
+      }).resultingRevision;
+    } finally {
+      after.close();
+    }
+
+    const boundedListing = await sandbox.run([
+      'edit',
+      'transitions',
+      '--project',
+      projectId,
+      '--expected-revision',
+      boundedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+    ]);
+    expect(boundedListing.code, boundedListing.all).toBe(0);
+    expect(boundedListing.json()).toMatchObject({
+      result: {
+        transitions: [
+          {
+            id: 'creative-mismatch-transition',
+            prepareEligibility: { state: 'blocked', reason: 'scope-mismatch' },
+          },
+        ],
+      },
+    });
+    const boundedPrepare = await sandbox.run([
+      'edit',
+      'prepare',
+      'transition.remove',
+      'creative-mismatch-transition',
+      '--project',
+      projectId,
+      '--expected-revision',
+      boundedRevision,
+      '--sqlite-path',
+      sqlitePath,
+      '--format=json',
+      '--request-id',
+      'transition.remove.creative-bounds',
+    ]);
+    expect(boundedPrepare.code, boundedPrepare.all).toBe(2);
+    expect(boundedPrepare.json()).toMatchObject({
+      command: 'edit prepare',
+      error: { code: 'EDIT_TRANSITION_SCOPE_MISMATCH' },
+    });
+    const boundedAfter = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      expect(boundedAfter.readHead(projectId)?.revision).toBe(boundedRevision);
+      expect(boundedAfter.readHead(projectId)?.bundle.visual.transitions).toHaveLength(1);
+    } finally {
+      boundedAfter.close();
+    }
+  });
+
+  it('redacts unsafe saved transition metadata from every CLI output format', async () => {
+    const sqlitePath = sandbox.path('transition-list-redaction.sqlite3');
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    try {
+      const before = store.readHead(projectId)!;
+      const compositionId = before.bundle.timeline.rootCompositionId;
+      const root = before.bundle.timeline.compositions[compositionId]!;
+      const track = root.tracks.find((candidate) => (candidate.family ?? 'visual') === 'visual')!;
+      store.commit({
+        projectId,
+        requestKey: 'seed-transition-list-redaction',
+        expectedRevision: before.revision,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-transition-list-redaction',
+        bundle: {
+          ...before.bundle,
+          visual: {
+            ...before.bundle.visual,
+            timelineTrackDeck: {
+              schemaVersion: 1,
+              rows: [
+                {
+                  compositionId,
+                  trackId: track.id,
+                  family: 'visual',
+                  name: 'Video',
+                  order: track.order,
+                  enabled: true,
+                  locked: true,
+                },
+              ],
+            },
+            transitions: [
+              {
+                id: 'locked-transition',
+                trackId: track.id,
+                leftClipId: 'left',
+                rightClipId: 'right',
+                type: 'gl:fade',
+                durationUs: 400_000,
+              },
+              {
+                id: 'unknown-backend',
+                trackId: track.id,
+                leftClipId: 'left',
+                rightClipId: 'right',
+                type: 'CLI_CONTROL_CANARY/transition-secret',
+                durationUs: 400_000,
+              },
+              {
+                id: 'CLI_IMPOSSIBLE/ID_CANARY',
+                trackId: track.id,
+                leftClipId: 'left',
+                rightClipId: 'right',
+                type: 'gl:fade',
+                durationUs: 400_000,
+              },
+            ],
+          },
+        },
+      });
+    } finally {
+      store.close();
+    }
+    const base = ['edit', 'transitions', '--project', projectId, '--sqlite-path', sqlitePath];
+    const outputs = [
+      await sandbox.run(base),
+      await sandbox.run([...base, '--json']),
+      await sandbox.run([...base, '--format=json']),
+      await sandbox.run([...base, '--format=ndjson']),
+    ];
+    for (const output of outputs) {
+      expect(output.code, output.all).toBe(0);
+      expect(output.all).not.toContain('CLI_CONTROL_CANARY');
+      expect(output.all).not.toContain('CLI_IMPOSSIBLE/ID_CANARY');
+      expect(output.all).toContain('locked-transition');
+      expect(output.all).toContain('blocked');
+      expect(output.all).toContain('unknown-backend');
+    }
+    expect(outputs[1]!.json()).toMatchObject({ omittedCount: 1 });
+    expect(outputs[3]!.all).toContain('"omittedCount":1');
+    expect(outputs[2]!.json()).toMatchObject({
+      result: {
+        kind: 'transition-list',
+        totalCount: 3,
+        returnedCount: 2,
+        omittedCount: 1,
+        truncatedCount: 0,
+        transitions: [
+          {
+            id: 'locked-transition',
+            backendSupported: true,
+            prepareEligibility: { state: 'blocked', reason: 'locked' },
+          },
+          {
+            id: 'unknown-backend',
+            type: 'unknown',
+            backendSupported: false,
+            prepareEligibility: { state: 'blocked', reason: 'unsupported-backend' },
+          },
+        ],
+      },
+    });
+  });
+
   it('reports bundled editor catalogs without provisioning a local profile', async () => {
     const before = readdirSync(sandbox.home).sort();
     const families = await sandbox.run(['catalog', 'list', '--non-interactive']);
@@ -2046,7 +2594,7 @@ describe('versioned machine interface at the normal process entry point', () => 
         machine: {
           schemaVersion: 1,
           routes: {
-            edit: ['effects', 'keyframes', 'prepare', 'apply', 'undo'],
+            edit: ['effects', 'keyframes', 'transitions', 'prepare', 'apply', 'undo'],
             scene: ['inspect'],
             workflow: ['list', 'inspect'],
           },

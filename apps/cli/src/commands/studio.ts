@@ -30,11 +30,22 @@ const IMPORT_LABELS = {
   image: 'static PNG image',
   video: 'H.264 MP4 video',
 };
+const SAFE_TRANSITION_DISPLAY_TYPES = new Set([
+  'gl:fade',
+  'dissolve',
+  'gl:wipeLeft',
+  'wipe',
+  'gl:Directional',
+  'slide',
+  'joy:dipToBlack',
+  'unknown',
+]);
 const ACTIONS = [
   'title',
   'import',
   'place',
   'timeline',
+  'transitions',
   'tracks',
   'graph',
   'scene',
@@ -513,6 +524,22 @@ export async function handleStudioCommand(
           }),
         );
         showSavedQuery(result, 'tracks', say);
+        continue;
+      }
+      if (action === 'transitions') {
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleEditCommand(['transitions'], {
+            ...baseFlags,
+            json: true,
+            expectedRevision: queryHead.revision,
+          }),
+        );
+        showSavedTransitions(result, say);
         continue;
       }
       if (action === 'title') {
@@ -1142,6 +1169,77 @@ function showSavedQuery(
       );
     }
   }
+}
+
+function showSavedTransitions(
+  result: { readonly code: number; readonly output: string },
+  say: (value: string) => void,
+): void {
+  if (result.code !== 0) {
+    const message = safeMessage(result.output);
+    say(`Could not inspect saved transitions: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(result.output);
+  } catch {
+    say('The saved transition result was malformed; no project data was changed.');
+    return;
+  }
+  if (
+    !isRecord(parsed) ||
+    !Array.isArray(parsed.transitions) ||
+    typeof parsed.baseRevision !== 'string'
+  ) {
+    say('The saved transition result was incomplete; no project data was changed.');
+    return;
+  }
+  const transitions = parsed.transitions.flatMap((entry) => {
+    if (
+      !isRecord(entry) ||
+      !isSafeTransitionDisplayId(entry.id) ||
+      !isSafeTransitionDisplayId(entry.trackId) ||
+      !isSafeTransitionDisplayId(entry.leftClipId) ||
+      !isSafeTransitionDisplayId(entry.rightClipId)
+    )
+      return [];
+    return [entry];
+  });
+  const totalCount = typeof parsed.totalCount === 'number' ? parsed.totalCount : transitions.length;
+  const omittedCount = typeof parsed.omittedCount === 'number' ? parsed.omittedCount : 0;
+  const truncatedCount = typeof parsed.truncatedCount === 'number' ? parsed.truncatedCount : 0;
+  say(`Saved transitions · revision ${parsed.baseRevision} · ${transitions.length}/${totalCount}.`);
+  if (omittedCount > 0) say(`${omittedCount} transition entries omitted as unaddressable.`);
+  if (truncatedCount > 0) say(`${truncatedCount} transition entries beyond the display limit.`);
+  if (transitions.length === 0) {
+    say('No saved transitions were found.');
+    return;
+  }
+  for (const transition of transitions) {
+    const transitionType =
+      typeof transition.type === 'string' && SAFE_TRANSITION_DISPLAY_TYPES.has(transition.type)
+        ? transition.type
+        : 'unknown';
+    const eligibility = isRecord(transition.prepareEligibility)
+      ? transition.prepareEligibility.state === 'eligible'
+        ? 'ready to prepare'
+        : transition.prepareEligibility.reason === 'ambiguous-target' ||
+            transition.prepareEligibility.reason === 'unsupported-backend' ||
+            transition.prepareEligibility.reason === 'locked' ||
+            transition.prepareEligibility.reason === 'disabled' ||
+            transition.prepareEligibility.reason === 'scope-mismatch'
+          ? `blocked · ${transition.prepareEligibility.reason}`
+          : 'blocked · scope-mismatch'
+      : 'blocked · scope-mismatch';
+    say(
+      `${transition.id} · ${transitionType} · ${transition.trackId} · ${transition.leftClipId} → ${transition.rightClipId} · ${eligibility}`,
+    );
+  }
+}
+
+function isSafeTransitionDisplayId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,255}$/u.test(value);
 }
 
 function printHeader(

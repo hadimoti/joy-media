@@ -584,6 +584,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'keyframes --object <id> --property opacity',
         'List exact saved opacity key times and interpolation on one root visual object',
       ],
+      ['transitions', 'List exact saved transition IDs and their removal support'],
       [
         'prepare motion.removeKeyframe --object <id> --property opacity --at <seconds>',
         'Prepare removal of one exact opacity keyframe',
@@ -596,6 +597,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       [
         'prepare transition.addAtJunction <outgoing-id> <incoming-id> --track <id> --duration <seconds>',
         'Prepare an adjacent root-track dissolve',
+      ],
+      [
+        'prepare transition.remove <transition-id>',
+        'Prepare removal of one exact saved transition',
       ],
       [
         'prepare timeline.removeClip --clip <id> --track <id> [--ripple]',

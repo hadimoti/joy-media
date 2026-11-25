@@ -71,10 +71,31 @@ import {
 
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
 const OPACITY_REMOVE_POLICY = 'joy-media-cli-opacity-remove-authoritative-v2';
-type EditPolicy = typeof POLICY | typeof OPACITY_REMOVE_POLICY;
+const TRANSITION_REMOVE_POLICY = 'joy-media-cli-transition-remove-keyframes-v2';
+const CLI_REMOVABLE_TRANSITION_TYPES = ['gl:fade', 'dissolve'] as const;
+const TRANSITION_LIST_TYPES = [
+  'gl:fade',
+  'dissolve',
+  'gl:wipeLeft',
+  'wipe',
+  'gl:Directional',
+  'slide',
+  'joy:dipToBlack',
+] as const;
+type EditPolicy = typeof POLICY | typeof OPACITY_REMOVE_POLICY | typeof TRANSITION_REMOVE_POLICY;
+type TransitionListType = (typeof TRANSITION_LIST_TYPES)[number] | 'unknown';
+type TransitionPrepareEligibility =
+  | { readonly state: 'eligible' }
+  | {
+      readonly state: 'blocked';
+      readonly reason:
+        'ambiguous-target' | 'unsupported-backend' | 'locked' | 'disabled' | 'scope-mismatch';
+    };
 
 function policyForOperation(operation: EditOperation): EditPolicy {
-  return operation.kind === 'motion.removeKeyframe' ? OPACITY_REMOVE_POLICY : POLICY;
+  if (operation.kind === 'motion.removeKeyframe') return OPACITY_REMOVE_POLICY;
+  if (operation.kind === 'transition.remove') return TRANSITION_REMOVE_POLICY;
+  return POLICY;
 }
 
 function opacityBindings(ownerId: string) {
@@ -321,6 +342,11 @@ interface TransitionAddOperation {
   readonly durationUs: number;
 }
 
+interface TransitionRemoveOperation {
+  readonly kind: 'transition.remove';
+  readonly transitionId: string;
+}
+
 type EditOperation =
   | ClipEffectOperation
   | StaticPositionOperation
@@ -347,7 +373,8 @@ type EditOperation =
   | MotionRemoveKeyframeOperation
   | ClipEffectAmountOperation
   | ClipEffectRemoveOperation
-  | TransitionAddOperation;
+  | TransitionAddOperation
+  | TransitionRemoveOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -488,6 +515,79 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
             `${keyframe.timeUs} μs · ${keyframe.value} · ${keyframe.interpolation}`,
           );
         if (keyframes.length === 0) logStep('Opacity keys', 'none');
+      }
+      return 0;
+    }
+    if (args[0] === 'transitions') {
+      if (args.length !== 1 || flags.apply || flags.dryRun)
+        throw usageFailure('Usage: joy-media edit transitions --project <catalog-id> [--json].');
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      const allTransitions = head.bundle.visual.transitions ?? [];
+      const candidateTransitions = allTransitions.slice(0, 100);
+      const transitionIdCounts = new Map<string, number>();
+      for (const transition of allTransitions) {
+        if (isSafeIdentifier(transition.id))
+          transitionIdCounts.set(transition.id, (transitionIdCounts.get(transition.id) ?? 0) + 1);
+      }
+      let omittedCount = 0;
+      const transitions = candidateTransitions.flatMap((transition) => {
+        if (
+          !isSafeIdentifier(transition.id) ||
+          !isSafeIdentifier(transition.trackId) ||
+          !isSafeIdentifier(transition.leftClipId) ||
+          !isSafeIdentifier(transition.rightClipId)
+        ) {
+          omittedCount += 1;
+          return [];
+        }
+        const eligibility = assessTransitionPrepareEligibility(
+          head,
+          transition,
+          transitionIdCounts.get(transition.id) ?? 0,
+        );
+        return [
+          {
+            id: transition.id,
+            type: safeTransitionListType(transition.type),
+            trackId: transition.trackId,
+            leftClipId: transition.leftClipId,
+            rightClipId: transition.rightClipId,
+            ...(Number.isSafeInteger(transition.durationUs)
+              ? { durationUs: transition.durationUs }
+              : {}),
+            backendSupported: (CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(
+              transition.type,
+            ),
+            prepareEligibility: eligibility,
+          },
+        ];
+      });
+      const result = {
+        version: 1,
+        kind: 'transition-list',
+        projectId,
+        baseRevision: head.revision,
+        transitions,
+        totalCount: allTransitions.length,
+        returnedCount: transitions.length,
+        omittedCount,
+        truncatedCount: Math.max(0, allTransitions.length - candidateTransitions.length),
+        truncated: allTransitions.length > 100,
+      };
+      if (flags.json) emitJson(result);
+      else {
+        logStep('Saved revision', head.revision);
+        for (const transition of result.transitions)
+          logStep(
+            transition.id,
+            `${transition.type} · ${transition.trackId} · ${transition.leftClipId} → ${transition.rightClipId} · ${transition.durationUs ?? 'unknown'} μs · ${transitionEligibilityLabel(transition.prepareEligibility)}`,
+          );
+        if (result.transitions.length === 0) logStep('Transitions', 'none');
+        if (result.omittedCount > 0)
+          logStep('Transitions', `${result.omittedCount} entries omitted as unaddressable`);
+        if (result.truncated)
+          logStep('Transitions', `${result.truncatedCount} entries beyond the 100-item limit`);
       }
       return 0;
     }
@@ -932,6 +1032,10 @@ function compileEdit(
 
   if (operation.kind === 'transition.addAtJunction') {
     return compileDissolveTransition(head, operation, planId);
+  }
+
+  if (operation.kind === 'transition.remove') {
+    return compileTransitionRemoval(head, operation);
   }
 
   if (operation.kind === 'timeline.splitClip') {
@@ -2396,6 +2500,226 @@ function compileDissolveTransition(
       transitions: [...(visual.transitions ?? []), { ...addition, type: 'gl:fade' }],
     },
   };
+}
+
+function compileTransitionRemoval(head: ProjectHead, operation: TransitionRemoveOperation) {
+  const timeline = head.bundle.timeline;
+  const visual = head.bundle.visual;
+  const compositionId = timeline.rootCompositionId;
+  const timelineComposition = timeline.compositions[compositionId];
+  const visualComposition = visual.compositions[compositionId];
+  const transitions = visual.transitions ?? [];
+  const matches = transitions.filter((transition) => transition.id === operation.transitionId);
+  if (
+    timeline.schemaVersion !== 0 ||
+    visual.rootCompositionId !== compositionId ||
+    timelineComposition === undefined ||
+    visualComposition === undefined ||
+    timelineComposition.id !== compositionId ||
+    visualComposition.id !== compositionId ||
+    validateSpikeProject(timeline).length > 0 ||
+    matches.length !== 1
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      matches.length === 0
+        ? `Transition "${operation.transitionId}" does not exist.`
+        : 'The saved transition target or project roots are ambiguous.',
+      2,
+    );
+
+  const transition = matches[0]!;
+  if (
+    !isSafeIdentifier(transition.id) ||
+    !isSafeIdentifier(transition.trackId) ||
+    !isSafeIdentifier(transition.leftClipId) ||
+    !isSafeIdentifier(transition.rightClipId)
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      'The saved transition contains an unaddressable target reference.',
+      2,
+    );
+  if (!(CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(transition.type))
+    throw new CommandFailure(
+      'EDIT_TRANSITION_BACKEND_UNSUPPORTED',
+      `Transition "${operation.transitionId}" uses an unsupported saved backend.`,
+      2,
+    );
+  const timelineTrackMatches = timelineComposition.tracks.filter(
+    (track) => track.id === transition.trackId,
+  );
+  const visualTrackMatches = visualComposition.tracks.filter(
+    (track) => track.id === transition.trackId,
+  );
+  const deckRows = (visual.timelineTrackDeck?.rows ?? []).filter(
+    (row) => row.compositionId === compositionId && row.trackId === transition.trackId,
+  );
+  const timelineTrack = timelineTrackMatches[0];
+  const visualTrack = visualTrackMatches[0];
+  const deckRow = deckRows[0];
+  if (
+    timelineTrackMatches.length !== 1 ||
+    visualTrackMatches.length > 1 ||
+    deckRows.length > 1 ||
+    timelineTrack?.kind !== 'video' ||
+    (timelineTrack.family ?? 'visual') !== 'visual'
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      'The saved transition must belong to one root visual track.',
+      2,
+    );
+  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      'Unlock the saved visual track before removing its transition.',
+      2,
+    );
+  if (
+    timelineTrack.enabled === false ||
+    visualTrack?.enabled === false ||
+    deckRow?.enabled === false
+  )
+    throw new CommandFailure(
+      'EDIT_TRACK_DISABLED',
+      'Enable the saved visual track before removing its transition.',
+      2,
+    );
+  if (
+    (visualTrack !== undefined &&
+      (visualTrack.kind !== 'video' ||
+        (visualTrack.family ?? 'visual') !== 'visual' ||
+        visualTrack.enabled !== timelineTrack.enabled ||
+        visualTrack.order !== timelineTrack.order)) ||
+    (deckRow !== undefined &&
+      (deckRow.family !== 'visual' ||
+        deckRow.enabled !== timelineTrack.enabled ||
+        deckRow.order !== timelineTrack.order))
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      'The saved transition must belong to one editable root visual track.',
+      2,
+    );
+
+  const pair = [transition.leftClipId, transition.rightClipId] as const;
+  const clipMatches = pair.map((clipId) =>
+    timelineTrack.clips.filter((clip) => clip.id === clipId),
+  );
+  const leftClip = clipMatches[0]?.[0];
+  const rightClip = clipMatches[1]?.[0];
+  if (
+    leftClip === undefined ||
+    rightClip === undefined ||
+    clipMatches[0]?.length !== 1 ||
+    clipMatches[1]?.length !== 1 ||
+    leftClip.kind !== 'video' ||
+    rightClip.kind !== 'video' ||
+    leftClip.startUs + leftClip.durationUs !== rightClip.startUs ||
+    !isPositiveInteger(transition.durationUs) ||
+    transition.durationUs > Math.min(leftClip.durationUs, rightClip.durationUs) / 2
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      'The saved transition no longer identifies one valid adjacent visual junction.',
+      2,
+    );
+
+  const leftVisualMatches =
+    visualTrack?.clips.filter((clip) => clip.id === transition.leftClipId) ?? [];
+  const rightVisualMatches =
+    visualTrack?.clips.filter((clip) => clip.id === transition.rightClipId) ?? [];
+  const hasVisualMirror = leftVisualMatches.length > 0 || rightVisualMatches.length > 0;
+  const visualLeft = leftVisualMatches[0];
+  const visualRight = rightVisualMatches[0];
+  if (
+    !clipWithinComposition(leftClip, timelineComposition.durationUs) ||
+    !clipWithinComposition(rightClip, timelineComposition.durationUs) ||
+    (hasVisualMirror &&
+      (leftVisualMatches.length !== 1 ||
+        rightVisualMatches.length !== 1 ||
+        visualLeft?.kind !== 'video' ||
+        visualRight?.kind !== 'video' ||
+        visualLeft.startUs !== leftClip.startUs ||
+        visualLeft.durationUs !== leftClip.durationUs ||
+        visualRight.startUs !== rightClip.startUs ||
+        visualRight.durationUs !== rightClip.durationUs ||
+        !clipWithinComposition(visualLeft, visualComposition.durationUs) ||
+        !clipWithinComposition(visualRight, visualComposition.durationUs)))
+  )
+    throw new CommandFailure(
+      'EDIT_TRANSITION_SCOPE_MISMATCH',
+      'The saved transition projections do not identify one matching in-bounds junction.',
+      2,
+    );
+
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      transitions: transitions.filter((candidate) => candidate.id !== operation.transitionId),
+      ...(visual.propertyAnimations === undefined
+        ? {}
+        : {
+            propertyAnimations: Object.fromEntries(
+              Object.entries(visual.propertyAnimations).filter(
+                ([, animation]) =>
+                  animation.binding.ownerKind !== 'transition' ||
+                  animation.binding.ownerId !== operation.transitionId,
+              ),
+            ),
+          }),
+    },
+  };
+}
+
+function clipWithinComposition(
+  clip: { readonly startUs: number; readonly durationUs: number },
+  compositionDurationUs: number,
+): boolean {
+  const endUs = clip.startUs + clip.durationUs;
+  return (
+    Number.isSafeInteger(clip.startUs) &&
+    clip.startUs >= 0 &&
+    isPositiveInteger(clip.durationUs) &&
+    Number.isSafeInteger(endUs) &&
+    Number.isSafeInteger(compositionDurationUs) &&
+    compositionDurationUs > 0 &&
+    endUs <= compositionDurationUs
+  );
+}
+
+function assessTransitionPrepareEligibility(
+  head: ProjectHead,
+  transition: NonNullable<ProjectHead['bundle']['visual']['transitions']>[number],
+  matches: number,
+): TransitionPrepareEligibility {
+  if (matches !== 1) return { state: 'blocked', reason: 'ambiguous-target' };
+  if (!(CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(transition.type))
+    return { state: 'blocked', reason: 'unsupported-backend' };
+  try {
+    compileTransitionRemoval(head, { kind: 'transition.remove', transitionId: transition.id });
+    return { state: 'eligible' };
+  } catch (error) {
+    if (error instanceof CommandFailure) {
+      if (error.code === 'EDIT_TRACK_LOCKED') return { state: 'blocked', reason: 'locked' };
+      if (error.code === 'EDIT_TRACK_DISABLED') return { state: 'blocked', reason: 'disabled' };
+      if (error.code === 'EDIT_TRANSITION_BACKEND_UNSUPPORTED')
+        return { state: 'blocked', reason: 'unsupported-backend' };
+    }
+    return { state: 'blocked', reason: 'scope-mismatch' };
+  }
+}
+
+function safeTransitionListType(value: unknown): TransitionListType {
+  return typeof value === 'string' && (TRANSITION_LIST_TYPES as readonly string[]).includes(value)
+    ? (value as TransitionListType)
+    : 'unknown';
+}
+
+function transitionEligibilityLabel(value: TransitionPrepareEligibility): string {
+  return value.state === 'eligible' ? 'ready to prepare' : `blocked · ${value.reason}`;
 }
 
 function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
@@ -4674,7 +4998,9 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     value.version === 1 &&
     value.kind === 'prepared-edit' &&
     value.projectId === projectId &&
-    (value.policyDigest === POLICY || value.policyDigest === OPACITY_REMOVE_POLICY) &&
+    (value.policyDigest === POLICY ||
+      value.policyDigest === OPACITY_REMOVE_POLICY ||
+      value.policyDigest === TRANSITION_REMOVE_POLICY) &&
     typeof value.baseRevision === 'string' &&
     value.baseRevision.length > 0 &&
     value.baseRevision.length <= 256 &&
@@ -4685,9 +5011,11 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     const operation = operationFromPlan(value.operation, value.requestKey);
     const validPolicy =
       operation !== undefined &&
-      (value.policyDigest === POLICY ||
+      ((value.policyDigest === POLICY && operation.kind !== 'transition.remove') ||
         (value.policyDigest === OPACITY_REMOVE_POLICY &&
-          operation.kind === 'motion.removeKeyframe'));
+          operation.kind === 'motion.removeKeyframe') ||
+        (value.policyDigest === TRANSITION_REMOVE_POLICY &&
+          operation.kind === 'transition.remove'));
     if (operation !== undefined && validPolicy) {
       const intent: EditIntent = {
         version: 1,
@@ -4962,6 +5290,13 @@ function parseOperation(
       };
     throw usageFailure(
       'Usage: joy-media edit prepare transition.addAtJunction <outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds> --project <catalog-id>.',
+    );
+  }
+  if (kind === 'transition.remove') {
+    const transitionId = args[2];
+    if (args.length === 3 && isSafeIdentifier(transitionId)) return { kind, transitionId };
+    throw usageFailure(
+      'Usage: joy-media edit prepare transition.remove <transition-id> --project <catalog-id>.',
     );
   }
   if (kind === 'audio.mixClip') {
@@ -5307,7 +5642,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -5402,6 +5737,13 @@ function operationFromPlan(
       caretUtf16: value.caretUtf16,
       text: value.text,
     };
+
+  if (
+    Object.keys(value).length === 2 &&
+    value.kind === 'transition.remove' &&
+    isSafeIdentifier(value.transitionId)
+  )
+    return { kind: value.kind, transitionId: value.transitionId };
 
   if (
     Object.keys(value).length === 6 &&
