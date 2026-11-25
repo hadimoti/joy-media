@@ -47,14 +47,22 @@ const report: JoyCodeSessionSupportReport = {
   },
 };
 
+const timedReport: JoyCodeSessionSupportReport = {
+  ...report,
+  run: {
+    ...report.run!,
+    phaseStartedAt: '2026-11-24T10:00:00.000Z',
+  },
+};
+
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-function mount() {
+function mount(value: JoyCodeSessionSupportReport = report) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  act(() => root?.render(<JoyCodeSessionDiagnostics report={report} />));
+  act(() => root?.render(<JoyCodeSessionDiagnostics report={value} />));
 }
 
 function button(name: string): HTMLButtonElement {
@@ -72,6 +80,7 @@ afterEach(() => {
   container = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.mocked(downloadBrowserTextFile).mockReset();
 });
 
@@ -105,7 +114,7 @@ describe('Joy Code session diagnostics UI', () => {
   });
 
   it('copies the exact scoped JSON and reports clipboard denial safely', async () => {
-    const writeText = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
     mount();
     act(() => button('Support info').click());
@@ -120,6 +129,36 @@ describe('Joy Code session diagnostics UI', () => {
       'Copy was denied. You can export the JSON file instead.',
     );
     expect(container?.textContent).not.toContain('secret clipboard implementation detail');
+  });
+
+  it('keeps the visible snapshot stable while Copy and Export use action-time elapsed values', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-24T10:00:02.000Z'));
+    const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    mount(timedReport);
+    act(() => button('Support info').click());
+
+    const displayedAtOpen = JSON.parse(container?.querySelector('pre')?.textContent ?? '{}');
+    const timersAtOpen = vi.getTimerCount();
+    expect(displayedAtOpen.run.phaseElapsedMs).toBe(2_000);
+    expect(container?.textContent).toContain('2.0 seconds (planning)');
+
+    vi.setSystemTime(new Date('2026-11-24T10:00:08.000Z'));
+    expect(
+      JSON.parse(container?.querySelector('pre')?.textContent ?? '{}').run.phaseElapsedMs,
+    ).toBe(2_000);
+    await act(async () => button('Copy report').click());
+    expect(JSON.parse(writeText.mock.calls[0]![0]!).run.phaseElapsedMs).toBe(8_000);
+    expect(
+      JSON.parse(container?.querySelector('pre')?.textContent ?? '{}').run.phaseElapsedMs,
+    ).toBe(2_000);
+
+    vi.setSystemTime(new Date('2026-11-24T10:00:12.000Z'));
+    act(() => button('Export JSON').click());
+    const exported = vi.mocked(downloadBrowserTextFile).mock.calls.at(-1)?.[1];
+    expect(JSON.parse(exported ?? '{}').run.phaseElapsedMs).toBe(12_000);
+    expect(vi.getTimerCount()).toBe(timersAtOpen);
   });
 
   it('exports a JSON file using a fixed filename without exposing project data in the name', () => {

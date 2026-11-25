@@ -13,8 +13,9 @@ export function JoyCodeSessionDiagnostics({
 }) {
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | undefined>();
+  const [openSnapshot, setOpenSnapshot] = useState<string | undefined>();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const serialized = serializeJoyCodeSessionSupportReport(report);
+  const serialized = openSnapshot ?? serializeJoyCodeSessionSupportReport(report);
   const serializedRun = (
     JSON.parse(serialized) as {
       readonly run?: { readonly phase?: string; readonly phaseElapsedMs?: number };
@@ -23,6 +24,7 @@ export function JoyCodeSessionDiagnostics({
 
   const close = () => {
     setOpen(false);
+    setOpenSnapshot(undefined);
     setFeedback(undefined);
     triggerRef.current?.focus();
   };
@@ -30,7 +32,7 @@ export function JoyCodeSessionDiagnostics({
   const copy = async () => {
     try {
       if (navigator.clipboard?.writeText === undefined) throw new Error('clipboard unavailable');
-      await navigator.clipboard.writeText(serialized);
+      await navigator.clipboard.writeText(serializeJoyCodeSessionSupportReport(report, Date.now()));
       setFeedback('Report copied.');
     } catch {
       setFeedback('Copy was denied. You can export the JSON file instead.');
@@ -39,7 +41,10 @@ export function JoyCodeSessionDiagnostics({
 
   const exportJson = () => {
     try {
-      downloadBrowserTextFile('joy-code-session-support.json', serialized);
+      downloadBrowserTextFile(
+        'joy-code-session-support.json',
+        serializeJoyCodeSessionSupportReport(report, Date.now()),
+      );
       setFeedback('JSON export prepared.');
     } catch {
       setFeedback('JSON export is unavailable in this browser.');
@@ -55,6 +60,7 @@ export function JoyCodeSessionDiagnostics({
         aria-controls="joy-code-session-support-dialog"
         onClick={() => {
           setFeedback(undefined);
+          setOpenSnapshot(serializeJoyCodeSessionSupportReport(report, Date.now()));
           setOpen(true);
         }}
       >
@@ -94,8 +100,9 @@ export function JoyCodeSessionDiagnostics({
             <p id="joy-code-session-support-description">
               This report is scoped to the selected session and its current run. It includes safe
               session and run IDs, lifecycle stage, current phase elapsed time, error codes, event
-              counts, and safe revisions when available. Prompts, messages, assets, and file paths
-              are excluded.
+              counts, and safe revisions when available. The on-screen JSON is a snapshot from when
+              opened; copied and exported reports use the latest elapsed time. Prompts, messages,
+              assets, and file paths are excluded.
             </p>
             <dl>
               <dt>Session ID</dt>

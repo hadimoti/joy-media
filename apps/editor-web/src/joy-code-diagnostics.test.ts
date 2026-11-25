@@ -305,6 +305,18 @@ describe('Joy Code support diagnostics projection', () => {
       { runId: 'run-safe', phase: 'planning', phaseStartedAt: '2026-11-24T10:00:00.000Z' },
       Number.POSITIVE_INFINITY,
     );
+    const arrayPhase = projectJoyCodeSessionSupportReport(
+      contract,
+      'session-safe',
+      snapshot,
+      undefined,
+      {
+        runId: 'run-safe',
+        phase: ['planning'] as unknown as string,
+        phaseStartedAt: '2026-11-24T10:00:00.000Z',
+      },
+      Date.parse('2026-11-24T10:00:05.000Z'),
+    );
     const hostile = {
       ...clamped,
       run: {
@@ -315,18 +327,27 @@ describe('Joy Code support diagnostics projection', () => {
         recoveryOutcome: 'interrupted',
       },
     } as unknown as JoyCodeSessionSupportReport;
+    const arrayPhaseReport = {
+      ...clamped,
+      run: { ...clamped.run, phase: ['planning'], phaseElapsedMs: 5_000 },
+    } as unknown as JoyCodeSessionSupportReport;
 
     expect(clamped.run?.phaseElapsedMs).toBe(86_400_000);
     expect(missing.run).not.toHaveProperty('phaseElapsedMs');
     expect(missing.run).not.toHaveProperty('phase');
     expect(invalidTimestamp.run).not.toHaveProperty('phaseElapsedMs');
     expect(invalidClock.run).not.toHaveProperty('phaseElapsedMs');
+    expect(arrayPhase.run).not.toHaveProperty('phase');
+    expect(arrayPhase.run).not.toHaveProperty('phaseElapsedMs');
     expect(
       serializeJoyCodeSessionSupportReport(hostile, Date.parse('2026-11-26T00:00:00.000Z')),
     ).not.toMatch(/Infinity|private|project\.json|raw token|phaseStartedAt|secret/);
     expect(JSON.parse(serializeJoyCodeSessionSupportReport(hostile)).run).not.toHaveProperty(
       'recoveryOutcome',
     );
+    expect(
+      JSON.parse(serializeJoyCodeSessionSupportReport(arrayPhaseReport)).run,
+    ).not.toHaveProperty('phase');
   });
 
   it('keeps exported lifecycle history within the established event cap', () => {

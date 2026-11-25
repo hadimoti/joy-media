@@ -173,7 +173,7 @@ export function projectJoyCodeSessionSupportReport(
     phaseTiming !== undefined &&
     phaseTiming.runId === safeRunId &&
     SAFE_ACTIVE_RUN_STATES.has(run?.state ?? '') &&
-    SAFE_RUN_PHASES.has(String(phaseTiming.phase)) &&
+    isSafeRunPhase(phaseTiming.phase) &&
     phaseTiming.phaseStartedAt !== undefined
       ? projectPhaseElapsedMs(phaseTiming.phaseStartedAt, nowMs)
       : undefined;
@@ -245,7 +245,7 @@ export function serializeJoyCodeSessionSupportReport(
         }
       : undefined;
   const safePhaseElapsedMs =
-    run !== undefined && SAFE_RUN_PHASES.has(String(run.phase))
+    run !== undefined && isSafeRunPhase(run.phase)
       ? typeof run.phaseStartedAt === 'string'
         ? projectPhaseElapsedMs(run.phaseStartedAt, nowMs)
         : isNonNegativeInteger(run.phaseElapsedMs)
@@ -268,7 +268,7 @@ export function serializeJoyCodeSessionSupportReport(
             ? { errorCode: run.errorCode }
             : {}),
           changeSetVersion: run.changeSetVersion,
-          ...(SAFE_RUN_PHASES.has(String(run.phase)) && safePhaseElapsedMs !== undefined
+          ...(isSafeRunPhase(run.phase) && safePhaseElapsedMs !== undefined
             ? { phase: run.phase, phaseElapsedMs: safePhaseElapsedMs }
             : {}),
           ...(run.stage === 'interrupted' && run.recoveryOutcome === 'interrupted'
@@ -364,6 +364,10 @@ function isNonNegativeInteger(value: unknown): value is number {
 
 function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isSafeRunPhase(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_RUN_PHASES.has(value);
 }
 
 function projectPhaseElapsedMs(startedAt: string, nowMs: number): number | undefined {
