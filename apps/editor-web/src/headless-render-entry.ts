@@ -2,6 +2,7 @@ import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
 import { renderHeadlessFrame } from './headless-frame-render.js';
+import { appendArrayBufferInChunks, appendBlobInChunks } from './headless-render-chunks.js';
 
 type HeadlessRequest =
   | { readonly kind: 'render'; readonly bundle: ProjectDocumentBundle; readonly preset: string }
@@ -54,7 +55,7 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
         signal: new AbortController().signal,
       });
       const bytes = await blob.arrayBuffer();
-      await transport.append(bytes);
+      await appendArrayBufferInChunks(bytes, transport.append);
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
       const sha256 = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
       await transport.finish({ width, height, bytes: blob.size, sha256 });
@@ -68,10 +69,7 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
       },
       signal: new AbortController().signal,
     });
-    const chunkSize = 1024 * 1024;
-    for (let start = 0; start < blob.size; start += chunkSize) {
-      await transport.append(await blob.slice(start, start + chunkSize).arrayBuffer());
-    }
+    await appendBlobInChunks(blob, transport.append);
     await transport.finish(verification);
   } catch (error) {
     await transport.fail(error instanceof Error ? error.message : 'The offscreen renderer failed.');
