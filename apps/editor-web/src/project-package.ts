@@ -265,6 +265,64 @@ export async function importProjectPackage(
       record: { ...media.asset, id: mappedId },
     });
   }
+  // The remapper traverses these containers before the post-remap validators
+  // run. Reject malformed input before that traversal and before cache writes.
+  const compositions = pkg.documents.timeline.compositions;
+  if (
+    compositions === null ||
+    typeof compositions !== 'object' ||
+    Array.isArray(compositions) ||
+    Object.values(compositions).some(
+      (composition) =>
+        composition === null ||
+        typeof composition !== 'object' ||
+        !Array.isArray(composition.tracks) ||
+        composition.tracks.some(
+          (track) =>
+            track === null ||
+            typeof track !== 'object' ||
+            !Array.isArray(track.clips) ||
+            track.clips.some((clip: unknown) => clip === null || typeof clip !== 'object'),
+        ),
+    )
+  ) {
+    throw new Error('timeline.compositions: invalid timeline containers');
+  }
+  const visualDiagnostic = validateJoyProjectV1({
+    ...pkg.documents.visual,
+    id,
+    title,
+    createdAt: now,
+    updatedAt: now,
+  })[0];
+  if (visualDiagnostic !== undefined) {
+    throw new Error(`visual.${visualDiagnostic.path}: ${visualDiagnostic.message}`);
+  }
+  const audio = pkg.documents.visual.audio;
+  if (
+    audio !== undefined &&
+    (audio === null ||
+      typeof audio !== 'object' ||
+      Array.isArray(audio) ||
+      audio.clips === null ||
+      typeof audio.clips !== 'object' ||
+      Array.isArray(audio.clips) ||
+      Object.values(audio.clips).some((clip) => clip === null || typeof clip !== 'object'))
+  ) {
+    throw new Error('visual.audio.clips: invalid audio containers');
+  }
+  const inputLooks = pkg.documents.lookInstances;
+  if (
+    inputLooks !== undefined &&
+    (inputLooks === null ||
+      typeof inputLooks !== 'object' ||
+      Array.isArray(inputLooks) ||
+      inputLooks.instances === null ||
+      typeof inputLooks.instances !== 'object' ||
+      Array.isArray(inputLooks.instances))
+  ) {
+    throw new Error('lookInstances.instances: invalid Look Instances container');
+  }
   // Remapping traverses the artifact maps, so validate them before touching
   // their entries as well as validating the remapped documents below.
   if (pkg.documents.artifacts !== undefined) {

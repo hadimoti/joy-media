@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { DUAL_LENS_FLAG_KEY, type WorkflowGraphV2 } from '@joy-media/project-schema';
 import type { ArtifactStore } from '@joy-media/commands';
 import {
@@ -214,6 +214,65 @@ it('rejects an invalid explicit artifact document before changing target storage
   ).rejects.toThrow(/artifacts/);
   expect(target.entries()).toEqual(before);
 });
+
+it.each(['timeline', 'visual', 'audio', 'audio-clips', 'audio-clip', 'looks'] as const)(
+  'rejects malformed %s documents before remapping or writing',
+  async (domain) => {
+    const at = '2026-11-24T00:00:00.000Z';
+    const source = storage();
+    const id = 'malformed-source';
+    const seed = createBlankProjectDocuments(id, 'Source', at);
+    new EditorSession(source, seed.timeline, seed.visual);
+    const entry = {
+      id,
+      title: 'Source',
+      createdAt: at,
+      updatedAt: at,
+      timelineProjectId: id,
+      visualProjectId: id,
+    };
+    upsertCatalogProject(source, entry);
+    const pkg = await createProjectPackage(entry, source);
+    const malformed = {
+      ...pkg,
+      media: [
+        {
+          status: 'embedded',
+          dataBase64: 'AA==',
+          asset: { id: 'fixture', displayName: 'Fixture' },
+        },
+      ],
+      documents: {
+        ...pkg.documents,
+        ...(domain === 'timeline'
+          ? { timeline: { ...pkg.documents.timeline, compositions: null } }
+          : domain === 'looks'
+            ? { lookInstances: { instances: null } }
+            : {
+                visual: {
+                  ...pkg.documents.visual,
+                  ...(domain === 'visual'
+                    ? { assets: null }
+                    : {
+                        audio:
+                          domain === 'audio'
+                            ? null
+                            : { clips: domain === 'audio-clips' ? null : { bad: null } },
+                      }),
+                },
+              }),
+      },
+    } as unknown as typeof pkg;
+    const target = storage();
+    const before = target.entries();
+    const assetWriter = vi.fn();
+    await expect(importProjectPackage(target, malformed, { assetWriter })).rejects.toThrow(
+      domain === 'timeline' ? 'timeline' : domain === 'looks' ? 'lookInstances' : 'visual',
+    );
+    expect(assetWriter).not.toHaveBeenCalled();
+    expect(target.entries()).toEqual(before);
+  },
+);
 
 it('imports an older package without a Looks document while Dual Lens stays disabled', async () => {
   const at = '2026-11-24T00:00:00.000Z';
