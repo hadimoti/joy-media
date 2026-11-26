@@ -135,7 +135,6 @@ import { PanelShell } from './PanelShell.js';
 import { lookEntityOptions } from './look-entities.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import { approvalPolicyForAgentPolicy } from './agent-policy-settings.js';
-import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
 import { openJoyCodeOpfsAssetCache } from './joycode-opfs-assets.js';
 import { matchJoyCodeIntentId, type JoyCodeThreadStatus } from './joy-code-history.js';
 import {
@@ -5406,7 +5405,13 @@ export function AgentPanel({
     liveAgentPhase !== 'completed' &&
     liveAgentPhase !== 'failed' &&
     liveAgentPhase !== 'cancelled';
-  const isProcessing = (isThinking || liveAgentBusy) && liveAgentPhase !== 'awaiting-approval';
+  const isProcessing =
+    runLifecycle.state === 'cancel-requested' ||
+    ((isThinking || liveAgentBusy) &&
+      liveAgentPhase !== 'awaiting-approval' &&
+      liveAgentPhase !== 'completed' &&
+      liveAgentPhase !== 'failed' &&
+      liveAgentPhase !== 'cancelled');
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
   const recoverNativeSessions = async () => {
@@ -5636,6 +5641,7 @@ export function AgentPanel({
           aria-label="Joy Code composer"
           aria-busy={liveAgentBusy}
           data-agent-phase={liveAgentPhase}
+          data-agent-processing={isProcessing ? 'true' : undefined}
         >
           <div
             className="joy-code-capabilities joy-code-session-controls"
@@ -5801,9 +5807,6 @@ export function AgentPanel({
               Looks
             </button>
 
-            <span className="joy-code-processing-slot" aria-hidden="true">
-              <JoyCodeProcessingIcon processing={isProcessing} />
-            </span>
             {onOpenSettings !== undefined && (
               <button
                 type="button"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { IDockviewPanelHeaderProps } from 'dockview';
 import { panelLabel, panelTabIconUrl, panelTabSvgIcon } from './panel-tab-icons.js';
 import { useAgentPanelPresence } from './agent-presence.js';
+import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
 import type { PanelId } from './workspace.js';
 
 /**
@@ -77,13 +78,19 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
   return (
     <div
       ref={tabRef}
-      className={`panel-tab${presence.active ? ' is-agent-active' : ''}${presence.awaitingApproval ? ' is-agent-awaiting' : ''}`}
+      className={`panel-tab${api.id !== 'agent' && presence.active ? ' is-agent-active' : ''}${api.id !== 'agent' && presence.awaitingApproval ? ' is-agent-awaiting' : ''}`}
       title={label}
       aria-label={label}
       data-labelled={namesItsTab ? 'true' : undefined}
+      data-panel-id={api.id}
       data-agent-active={presence.active ? 'true' : undefined}
       data-agent-phase={presence.active ? presence.phase : undefined}
     >
+      {api.id === 'agent' && (
+        <span className="joy-code-processing-slot" aria-hidden="true">
+          <JoyCodeProcessingIcon />
+        </span>
+      )}
       {api.id !== 'agent' &&
         (SvgIcon !== undefined ? (
           <span className="panel-tab-svg" aria-hidden>
@@ -127,7 +134,7 @@ export function PanelTab({ api }: IDockviewPanelHeaderProps) {
           <CloseGlyph />
         </button>
       }
-      {presence.active && (
+      {api.id !== 'agent' && presence.active && (
         <span
           className="panel-tab-agent-marker"
           aria-label={

@@ -1,7 +1,6 @@
 import processingIconUrl from './brand-assets/joy-code-processing.png';
 
-export function JoyCodeProcessingIcon({ processing }: { readonly processing: boolean }) {
-  if (!processing) return null;
+export function JoyCodeProcessingIcon() {
   return (
     <img
       className="joy-code-processing-icon"

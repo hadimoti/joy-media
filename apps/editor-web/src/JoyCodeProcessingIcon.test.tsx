@@ -4,12 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { JoyCodeProcessingIcon } from './JoyCodeProcessingIcon.js';
 
 describe('JoyCodeProcessingIcon', () => {
-  it('renders no image while idle', () => {
-    expect(renderToStaticMarkup(<JoyCodeProcessingIcon processing={false} />)).toBe('');
+  it('keeps the image rendered while idle', () => {
+    expect(renderToStaticMarkup(<JoyCodeProcessingIcon />)).toContain('joy-code-processing.png');
   });
 
-  it('uses the processing image as a decorative animation while busy', () => {
-    const markup = renderToStaticMarkup(<JoyCodeProcessingIcon processing />);
+  it('uses the processing image as a decorative dock icon', () => {
+    const markup = renderToStaticMarkup(<JoyCodeProcessingIcon />);
 
     expect(markup).toContain('class="joy-code-processing-icon"');
     expect(markup).toContain('joy-code-processing.png');

@@ -235,7 +235,7 @@ export function PanelShell({
 
   return (
     <article
-      className={`${className === undefined ? 'joy-panel-root' : `joy-panel-root ${className}`}${effectivePanelId !== undefined && panelPresence.active ? ' is-agent-active' : ''}`}
+      className={`${className === undefined ? 'joy-panel-root' : `joy-panel-root ${className}`}${effectivePanelId !== undefined && effectivePanelId !== 'agent' && panelPresence.active ? ' is-agent-active' : ''}`}
       aria-label={title}
       data-agent-active={
         effectivePanelId !== undefined && panelPresence.active ? 'true' : undefined

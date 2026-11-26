@@ -50,8 +50,9 @@ test.describe('built-in JOY Agent live presence', () => {
     const processingIcon = page.locator('.joy-code-processing-icon');
     const codeTab = page.locator('.panel-tab[aria-label="Joy Code"]');
     await expect(codeTab).toBeVisible();
-    await expect(codeTab.locator('img, .panel-tab-icon, .panel-tab-svg')).toHaveCount(0);
-    await expect(processingIcon).toHaveCount(0);
+    await expect(codeTab.locator('img, .panel-tab-icon, .panel-tab-svg')).toHaveCount(1);
+    await expect(processingIcon).toBeVisible();
+    await expect(processingIcon).toHaveCSS('animation-name', 'none');
     await composer.fill('Update the selected caption style');
     await composer.press('Enter');
     await expect(processingIcon).toBeVisible();
@@ -61,7 +62,8 @@ test.describe('built-in JOY Agent live presence', () => {
       .toBe(128);
 
     await expect(page.getByRole('status').filter({ hasText: 'Approval required' })).toBeAttached();
-    await expect(processingIcon).toHaveCount(0);
+    await expect(processingIcon).toBeVisible();
+    await expect(processingIcon).toHaveCSS('animation-name', 'none');
     await expect(composer).toBeFocused();
 
     await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
@@ -118,7 +120,8 @@ test.describe('built-in JOY Agent live presence', () => {
         .evaluate(() => {
           const markers = [...document.querySelectorAll('.feature-hub-agent-marker')];
           return {
-            processing: document.querySelector('.joy-code-processing-icon') !== null,
+            processing:
+              document.querySelector('.joy-code-composer[data-agent-processing="true"]') !== null,
             captionTabSelected:
               document.querySelector('[data-feature-tool="captions"][aria-selected="true"]') !==
               null,

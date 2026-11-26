@@ -9667,6 +9667,10 @@ label {
   height: 100%;
   object-fit: contain;
   pointer-events: none;
+}
+body:has(.joy-code-composer[data-agent-processing='true'])
+  .panel-tab[data-panel-id='agent']
+  .joy-code-processing-icon {
   animation: joy-code-processing-spin 1.1s linear infinite;
 }
 @keyframes joy-code-processing-spin {
@@ -10755,7 +10759,9 @@ label {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .joy-code-processing-icon {
+  body:has(.joy-code-composer[data-agent-processing='true'])
+    .panel-tab[data-panel-id='agent']
+    .joy-code-processing-icon {
     animation: none;
   }
 }
