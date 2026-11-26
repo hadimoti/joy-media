@@ -211,9 +211,17 @@ export class SqliteJoyCodeSessionStore {
          PRIMARY KEY (project_id, fingerprint)
        )`,
     );
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS joy_code_session_legacy_quarantine (
+         project_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+         source_session_id NOT NULL, source_schema_version, source_revision, source_payload, source_payload_sha256,
+         archived_at TEXT NOT NULL,
+         UNIQUE(project_id, fingerprint, source_session_id)
+       )`,
+    );
   }
 
-  /** Inspect only a damaged modern index; legacy-only sources need separate recovery. */
+  /** Inspect a damaged modern index or bounded legacy-only source set. */
   inspectProjectCorruption(
     projectId: string,
     expectedProjectRevision: string,
@@ -229,6 +237,13 @@ export class SqliteJoyCodeSessionStore {
       if (head.revision !== expectedProjectRevision)
         return { status: 'stale-project', currentProjectRevision: head.revision } as const;
       const readable = this.projectRowReadable(projectId);
+      if (readable === undefined) {
+        const fingerprint = this.corruptLegacyFingerprint(projectId);
+        if (fingerprint === undefined) return { status: 'unsupported' } as const;
+        if (this.readLegacyProjectContract(projectId).status !== 'corrupt')
+          return { status: 'not-corrupt' } as const;
+        return { status: 'corrupt', fingerprint } as const;
+      }
       if (readable !== true) return { status: 'unsupported' } as const;
       const row = this.db
         .prepare(
@@ -293,18 +308,26 @@ export class SqliteJoyCodeSessionStore {
           : ({ status: 'conflict' } as const);
       }
       const readable = this.projectRowReadable(request.projectId);
-      if (readable !== true) return { status: 'unsupported' } as const;
-      const row = this.db
-        .prepare(
-          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
-        )
-        .get(request.projectId) as ProjectRow | undefined;
-      if (row === undefined || isValidProjectRow(row, request.projectId))
-        return { status: 'stale' } as const;
-      const fingerprint = this.corruptProjectFingerprint(request.projectId);
+      const legacy = readable === undefined;
+      if (readable === false) return { status: 'unsupported' } as const;
+      const fingerprint = legacy
+        ? this.corruptLegacyFingerprint(request.projectId)
+        : this.corruptProjectFingerprint(request.projectId);
       if (fingerprint === undefined) return { status: 'unsupported' } as const;
+      const row = legacy
+        ? undefined
+        : (this.db
+            .prepare(
+              `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
+            )
+            .get(request.projectId) as ProjectRow | undefined);
+      if (
+        (!legacy && (row === undefined || isValidProjectRow(row, request.projectId))) ||
+        (legacy && this.readLegacyProjectContract(request.projectId).status !== 'corrupt')
+      )
+        return { status: 'stale' } as const;
       if (fingerprint !== request.fingerprint) return { status: 'stale' } as const;
-      if (request.revision === row.revision)
+      if (request.revision === row?.revision)
         throw new Error('JOY_CODE_SESSION_REVISION_MUST_CHANGE');
       if (
         this.db
@@ -324,26 +347,88 @@ export class SqliteJoyCodeSessionStore {
           'SELECT COUNT(*) AS count FROM joy_code_session_project_quarantine WHERE project_id = ?',
         )
         .get(request.projectId) as { readonly count: number };
+      const legacyQuarantine = this.db
+        .prepare(
+          'SELECT COUNT(DISTINCT fingerprint) AS count FROM joy_code_session_legacy_quarantine WHERE project_id = ?',
+        )
+        .get(request.projectId) as { readonly count: number };
       if (receipts.count >= JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT)
         throw new Error('JOY_CODE_SESSION_PROJECT_RECEIPT_LIMIT');
-      if (quarantine.count >= 16) throw new Error('JOY_CODE_SESSION_QUARANTINE_LIMIT');
-      const archived = this.db
-        .prepare(
-          `INSERT INTO joy_code_session_project_quarantine (project_id,fingerprint,source_schema_version,source_revision,source_payload,source_payload_sha256,archived_at) SELECT project_id,?,schema_version,revision,payload,payload_sha256,? FROM joy_code_session_project_records WHERE project_id = ?`,
-        )
-        .run(fingerprint, new Date().toISOString(), request.projectId);
-      if (archived.changes !== 1) throw new Error('JOY_CODE_SESSION_QUARANTINE_WRITE_FAILED');
-      const updated = this.db
-        .prepare(
-          `UPDATE joy_code_session_project_records SET schema_version = ?, revision = ?, payload = ?, payload_sha256 = ? WHERE project_id = ?`,
-        )
-        .run(
-          JOY_CODE_SESSION_RECORD_VERSION,
-          request.revision,
-          request.payload,
-          sha256(request.payload),
-          request.projectId,
-        );
+      if (quarantine.count + legacyQuarantine.count >= 16)
+        throw new Error('JOY_CODE_SESSION_QUARANTINE_LIMIT');
+      if (
+        legacy &&
+        this.db
+          .prepare(
+            'SELECT 1 FROM joy_code_session_legacy_quarantine WHERE project_id = ? AND fingerprint = ? LIMIT 1',
+          )
+          .get(request.projectId, fingerprint) !== undefined
+      )
+        throw new Error('JOY_CODE_SESSION_QUARANTINE_ALREADY_EXISTS');
+      const archived = legacy
+        ? this.db
+            .prepare(
+              `INSERT INTO joy_code_session_legacy_quarantine (project_id, fingerprint, source_session_id, source_schema_version, source_revision, source_payload, source_payload_sha256, archived_at)
+         SELECT project_id, ?, session_id, schema_version, revision, payload, payload_sha256, ? FROM joy_code_session_records WHERE project_id = ?`,
+            )
+            .run(fingerprint, new Date().toISOString(), request.projectId)
+        : this.db
+            .prepare(
+              `INSERT INTO joy_code_session_project_quarantine (project_id,fingerprint,source_schema_version,source_revision,source_payload,source_payload_sha256,archived_at) SELECT project_id,?,schema_version,revision,payload,payload_sha256,? FROM joy_code_session_project_records WHERE project_id = ?`,
+            )
+            .run(fingerprint, new Date().toISOString(), request.projectId);
+      const expectedArchived = legacy
+        ? (
+            this.db
+              .prepare(
+                'SELECT COUNT(*) AS count FROM joy_code_session_records WHERE project_id = ?',
+              )
+              .get(request.projectId) as { count: number }
+          ).count
+        : 1;
+      if (archived.changes !== expectedArchived || expectedArchived === 0)
+        throw new Error('JOY_CODE_SESSION_QUARANTINE_WRITE_FAILED');
+      if (legacy) {
+        const archivedCount = this.db
+          .prepare(
+            'SELECT COUNT(*) AS count FROM joy_code_session_legacy_quarantine WHERE project_id = ? AND fingerprint = ?',
+          )
+          .get(request.projectId, fingerprint) as { count: number };
+        if (archivedCount.count !== expectedArchived)
+          throw new Error('JOY_CODE_SESSION_QUARANTINE_READBACK_FAILED');
+        const mismatch = this.db
+          .prepare(
+            `SELECT 1 FROM (
+          SELECT session_id, schema_version, revision, payload, payload_sha256 FROM joy_code_session_records WHERE project_id = ?
+          EXCEPT SELECT source_session_id, source_schema_version, source_revision, source_payload, source_payload_sha256 FROM joy_code_session_legacy_quarantine WHERE project_id = ? AND fingerprint = ?
+        ) LIMIT 1`,
+          )
+          .get(request.projectId, request.projectId, fingerprint);
+        if (mismatch !== undefined) throw new Error('JOY_CODE_SESSION_QUARANTINE_READBACK_FAILED');
+      }
+      const updated = legacy
+        ? this.db
+            .prepare(
+              'INSERT INTO joy_code_session_project_records (project_id, schema_version, revision, payload, payload_sha256) VALUES (?, ?, ?, ?, ?)',
+            )
+            .run(
+              request.projectId,
+              JOY_CODE_SESSION_RECORD_VERSION,
+              request.revision,
+              request.payload,
+              sha256(request.payload),
+            )
+        : this.db
+            .prepare(
+              `UPDATE joy_code_session_project_records SET schema_version = ?, revision = ?, payload = ?, payload_sha256 = ? WHERE project_id = ?`,
+            )
+            .run(
+              JOY_CODE_SESSION_RECORD_VERSION,
+              request.revision,
+              request.payload,
+              sha256(request.payload),
+              request.projectId,
+            );
       if (updated.changes !== 1) throw new Error('JOY_CODE_SESSION_RECOVERY_WRITE_FAILED');
       const inserted = this.db
         .prepare(
@@ -375,6 +460,31 @@ export class SqliteJoyCodeSessionStore {
       .get(JOY_CODE_SESSION_MAX_PAYLOAD_BYTES, projectId) as
       { readonly readable: number } | undefined;
     return row === undefined ? undefined : row.readable === 1;
+  }
+
+  private corruptLegacyFingerprint(projectId: string): string | undefined {
+    const count = this.db
+      .prepare('SELECT COUNT(*) AS count FROM joy_code_session_records WHERE project_id = ?')
+      .get(projectId) as { count: number };
+    if (count.count < 1 || count.count > JOY_CODE_SESSION_MAX_SESSIONS_PER_PROJECT)
+      return undefined;
+    if (!this.legacyRowsReadable(projectId)) return undefined;
+    const digest = createHash('sha256');
+    digest.update(
+      JSON.stringify({ kind: 'joy-code-corrupt-legacy-set-v1', projectId, count: count.count }),
+    );
+    const rows = this.db
+      .prepare(
+        `SELECT hex(CAST(session_id AS BLOB)) AS session_hex,
+      typeof(schema_version) AS schema_type, hex(CAST(schema_version AS BLOB)) AS schema_hex,
+      typeof(revision) AS revision_type, hex(CAST(revision AS BLOB)) AS revision_hex,
+      typeof(payload) AS payload_type, hex(CAST(payload AS BLOB)) AS payload_hex,
+      typeof(payload_sha256) AS digest_type, hex(CAST(payload_sha256 AS BLOB)) AS digest_hex
+      FROM joy_code_session_records WHERE project_id = ? ORDER BY CAST(session_id AS BLOB)`,
+      )
+      .iterate(projectId);
+    for (const row of rows) digest.update(JSON.stringify(row));
+    return digest.digest('hex');
   }
 
   private corruptProjectFingerprint(projectId: string): string | undefined {
@@ -882,6 +992,11 @@ export function deleteJoyCodeSessionProjectRowsInTransaction(
   }
   if (table.get('joy_code_session_project_quarantine') !== undefined) {
     db.prepare('DELETE FROM joy_code_session_project_quarantine WHERE project_id = ?').run(
+      projectId,
+    );
+  }
+  if (table.get('joy_code_session_legacy_quarantine') !== undefined) {
+    db.prepare('DELETE FROM joy_code_session_legacy_quarantine WHERE project_id = ?').run(
       projectId,
     );
   }

@@ -613,6 +613,96 @@ describe('Joy Code native session handlers', () => {
           )
           .get('project-a'),
       ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+      const inspection = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (inspection.status !== 'corrupt') throw new Error('expected corrupt legacy set');
+      expect(
+        store.recoverProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          fingerprint: inspection.fingerprint,
+          operationId: 'recover-legacy',
+          revision: 'index-r1',
+          payload,
+        }),
+      ).toEqual({ status: 'recovered', revision: 'index-r1' });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { payload },
+      });
+      expect(
+        database
+          .prepare(
+            'SELECT hex(CAST(source_payload AS BLOB)) AS bytes FROM joy_code_session_legacy_quarantine WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+      expect(
+        database
+          .prepare(
+            'SELECT hex(CAST(payload AS BLOB)) AS bytes FROM joy_code_session_records WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('fences changes to a corrupt legacy set and rolls back incomplete quarantine', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const payload = JSON.stringify(record());
+    try {
+      store.commit({
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        operationId: 'legacy',
+        expectedRevision: null,
+        revision: 'legacy-r1',
+        payload,
+        expectedProjectRevision: 'head-r1',
+      });
+      database
+        .prepare('UPDATE joy_code_session_records SET payload = ? WHERE project_id = ?')
+        .run('corrupt one', 'project-a');
+      const first = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (first.status !== 'corrupt') throw new Error('expected corrupt set');
+      database
+        .prepare('UPDATE joy_code_session_records SET payload = ? WHERE project_id = ?')
+        .run('corrupt two', 'project-a');
+      const request = {
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        fingerprint: first.fingerprint,
+        operationId: 'repair',
+        revision: 'index-r1',
+        payload,
+      };
+      expect(store.recoverProject(request)).toEqual({ status: 'stale' });
+      const current = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (current.status !== 'corrupt') throw new Error('expected corrupt set');
+      database.exec(
+        'CREATE TRIGGER reject_legacy_archive BEFORE INSERT ON joy_code_session_legacy_quarantine BEGIN SELECT RAISE(IGNORE); END',
+      );
+      expect(() => store.recoverProject({ ...request, fingerprint: current.fingerprint })).toThrow(
+        /QUARANTINE_WRITE_FAILED/,
+      );
+      expect(
+        database.prepare('SELECT COUNT(*) AS count FROM joy_code_session_project_records').get(),
+      ).toMatchObject({ count: 0 });
+      expect(
+        database
+          .prepare('SELECT payload FROM joy_code_session_records WHERE project_id = ?')
+          .get('project-a'),
+      ).toMatchObject({ payload: 'corrupt two' });
+      expect(
+        database.prepare('SELECT COUNT(*) AS count FROM joy_code_session_legacy_quarantine').get(),
+      ).toMatchObject({ count: 0 });
     } finally {
       store.close();
       database.close();
@@ -923,10 +1013,18 @@ describe('Joy Code native session handlers', () => {
             payload,
           }),
         ).toMatchObject({ status: 'recovered' });
+        database
+          .prepare(
+            'INSERT INTO joy_code_session_legacy_quarantine (project_id, fingerprint, source_session_id, source_payload, archived_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .run(projectId, 'synthetic', 'session-a', 'private', 'now');
       }
       deleteJoyCodeSessionProjectRowsInTransaction(database, 'project-a');
       expect(
         database.prepare('SELECT project_id FROM joy_code_session_project_quarantine').all(),
+      ).toEqual([{ project_id: 'project-b' }]);
+      expect(
+        database.prepare('SELECT project_id FROM joy_code_session_legacy_quarantine').all(),
       ).toEqual([{ project_id: 'project-b' }]);
       expect(store.readProjectInProjectScope('project-b', 'head-r1')).toMatchObject({
         status: 'ready',
