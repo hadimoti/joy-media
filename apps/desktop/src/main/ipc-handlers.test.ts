@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createIpcHandlers, dispatchIpcRequest, DRIVE_TYPE_WAIT_MS } from './ipc-handlers.js';
 import { createFileRegistry } from './file-registry.js';
@@ -443,6 +444,37 @@ describe('IPC dispatch', () => {
             record: projectCommitRequest.record,
           },
         });
+        const externalWriter = new DatabaseSync(path.join(directory, 'profile.sqlite3'));
+        try {
+          const corrupt = '{synthetic-corrupt-session';
+          externalWriter
+            .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+            .run(corrupt, projectId);
+          const refusal = await dispatchIpcRequest(
+            createIpcHandlers({ ...d, localDatabase: reopened }),
+            {
+              origin: 'joy-media-app://renderer',
+              channel: projectCommitChannel,
+              payload: {
+                ...projectCommitRequest,
+                expectedIndexRevision: 'index-revision-1',
+                indexRevision: 'index-revision-2',
+                operationId: 'corrupt-index-write',
+              },
+            },
+          );
+          expect(refusal).toEqual({
+            ok: true,
+            data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
+          });
+          expect(
+            externalWriter
+              .prepare('SELECT payload FROM joy_code_session_project_records WHERE project_id = ?')
+              .get(projectId),
+          ).toMatchObject({ payload: corrupt });
+        } finally {
+          externalWriter.close();
+        }
       } finally {
         reopened.close();
       }

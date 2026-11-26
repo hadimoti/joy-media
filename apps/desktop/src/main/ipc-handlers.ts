@@ -1355,6 +1355,11 @@ function joyCodeProjectSessionCommit(database: LocalDatabase, payload: unknown):
       revision: request.indexRevision,
       payload: JSON.stringify(valid.record),
     });
+    if (result.status === 'corrupt')
+      return {
+        ok: true,
+        data: { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' },
+      };
     if (result.status === 'project-missing')
       return { ok: true, data: { schemaVersion: 1, status: 'project-missing' } };
     if (result.status === 'stale-project')

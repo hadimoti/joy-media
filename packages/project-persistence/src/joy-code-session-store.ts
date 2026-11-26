@@ -67,6 +67,9 @@ export type JoyCodeSessionCommitResult =
   | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
   | { readonly status: 'conflict' };
 
+export type JoyCodeProjectSessionCommitResult =
+  JoyCodeSessionCommitResult | { readonly status: 'corrupt' };
+
 export type JoyCodeSessionScopedReadResult =
   | { readonly status: 'missing' }
   | { readonly status: 'project-missing' }
@@ -231,7 +234,7 @@ export class SqliteJoyCodeSessionStore {
   }
 
   /** Atomic project-wide CAS for session headers, active ID, and bounded event pages. */
-  commitProject(request: JoyCodeSessionProjectCommitRequest): JoyCodeSessionCommitResult {
+  commitProject(request: JoyCodeSessionProjectCommitRequest): JoyCodeProjectSessionCommitResult {
     validateProjectRequest(request);
     try {
       if (
@@ -279,8 +282,18 @@ export class SqliteJoyCodeSessionStore {
       }
 
       const current = this.db
-        .prepare('SELECT revision FROM joy_code_session_project_records WHERE project_id = ?')
-        .get(request.projectId) as { readonly revision: string } | undefined;
+        .prepare(
+          `SELECT schema_version, project_id, revision, payload, payload_sha256
+           FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .get(request.projectId) as ProjectRow | undefined;
+      if (current !== undefined && !isValidProjectRow(current, request.projectId))
+        return { status: 'corrupt' } as const;
+      if (
+        current === undefined &&
+        this.readLegacyProjectContract(request.projectId).status === 'corrupt'
+      )
+        return { status: 'corrupt' } as const;
       const actualRevision = current?.revision ?? null;
       if (actualRevision !== request.expectedRevision)
         return { status: 'stale', actualRevision } as const;

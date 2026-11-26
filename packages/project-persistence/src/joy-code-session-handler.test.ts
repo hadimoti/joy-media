@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -343,6 +344,116 @@ describe('Joy Code native session handlers', () => {
       expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
         status: 'corrupt',
       });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it.each(['digest-mismatch', 'valid-digest-invalid-json'] as const)(
+    'refuses a hydrated writer over a corrupt project index (%s)',
+    (damage) => {
+      const database = new DatabaseSync(':memory:');
+      database.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+      );
+      database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+      const store = new SqliteJoyCodeSessionStore(database);
+      const payload = JSON.stringify(record());
+      try {
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'initial',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        });
+        const corrupt = '{synthetic-corruption';
+        const hash =
+          damage === 'digest-mismatch'
+            ? '0'.repeat(64)
+            : createHash('sha256').update(corrupt).digest('hex');
+        database
+          .prepare(
+            'UPDATE joy_code_session_project_records SET payload = ?, payload_sha256 = ? WHERE project_id = ?',
+          )
+          .run(corrupt, hash, 'project-a');
+        const before = database
+          .prepare('SELECT * FROM joy_code_session_project_records WHERE project_id = ?')
+          .get('project-a');
+        expect(
+          store.commitProject({
+            projectId: 'project-a',
+            expectedProjectRevision: 'head-r1',
+            operationId: 'stale-client',
+            expectedRevision: 'index-r1',
+            revision: 'index-r2',
+            payload,
+          }),
+        ).toEqual({ status: 'corrupt' });
+        expect(
+          database
+            .prepare('SELECT * FROM joy_code_session_project_records WHERE project_id = ?')
+            .get('project-a'),
+        ).toEqual(before);
+        expect(
+          database
+            .prepare(
+              'SELECT COUNT(*) AS count FROM joy_code_session_project_receipts WHERE project_id = ?',
+            )
+            .get('project-a'),
+        ).toMatchObject({ count: 1 });
+      } finally {
+        store.close();
+        database.close();
+      }
+    },
+  );
+
+  it('refuses migration into a new index when its legacy source is corrupt', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const payload = JSON.stringify(record());
+    try {
+      store.commit({
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        operationId: 'legacy',
+        expectedRevision: null,
+        revision: 'legacy-r1',
+        payload,
+        expectedProjectRevision: 'head-r1',
+      });
+      database
+        .prepare('UPDATE joy_code_session_records SET payload = ? WHERE project_id = ?')
+        .run('{corrupt-legacy', 'project-a');
+      expect(
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'migration',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        }),
+      ).toEqual({ status: 'corrupt' });
+      expect(
+        database
+          .prepare(
+            'SELECT COUNT(*) AS count FROM joy_code_session_project_records WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ count: 0 });
+      expect(
+        database
+          .prepare('SELECT payload FROM joy_code_session_records WHERE project_id = ?')
+          .get('project-a'),
+      ).toMatchObject({ payload: '{corrupt-legacy' });
     } finally {
       store.close();
       database.close();
