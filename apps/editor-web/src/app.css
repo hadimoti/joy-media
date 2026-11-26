@@ -9264,6 +9264,7 @@ label {
   padding: 0.5rem 0.55rem;
 }
 .joy-code-panel .joy-panel-body {
+  container-name: joy-code-panel;
   overflow: hidden;
   /* This body never scrolls; reserving a scrollbar gutter here shifts the
      entire Composer left instead of keeping its panel geometry symmetrical. */
@@ -9279,6 +9280,11 @@ label {
 }
 .joy-code-composer {
   position: relative;
+  /* Keep controls reachable when a dock is shorter than their combined minimums.
+     Chat updates still scroll only the message viewport. */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .joy-code-composer.is-looks:not(.is-activity-open) .joy-code-messages {
   flex: 0 0 auto;
@@ -10701,7 +10707,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 .joy-code-decision-cards {
   display: flex;
   flex: 0 1 auto;
-  min-height: 0;
+  min-height: 4rem;
   max-height: min(22rem, 45vh);
   flex-direction: column;
   gap: 0.5rem;
@@ -10765,6 +10771,30 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   font: inherit;
   font-size: var(--joy-type-xs);
   line-height: 1.4;
+}
+@container joy-code-panel (max-width: 28rem) {
+  .joy-code-composer > .joy-code-capabilities {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+    padding: 0.25rem;
+  }
+  .joy-code-composer > .joy-code-capabilities > :is(button, select) {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  .joy-code-composer > .joy-code-session-controls > select {
+    max-inline-size: min(100%, 10rem);
+  }
+  .joy-code-composer.is-edit .joy-code-messages {
+    padding-block: 0.2rem;
+  }
+  .joy-code-footer .joy-code-input textarea {
+    height: 2.4rem;
+    min-height: 2.4rem;
+  }
 }
 .joy-code-input textarea::placeholder {
   /* Readable hint: 8:1 on the input field (T-J02). */
