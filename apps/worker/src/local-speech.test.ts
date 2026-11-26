@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type * as ChildProcess from 'node:child_process';
+import * as ChildProcess from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
   readSpeechDerivative,
@@ -590,4 +590,95 @@ describe('local speech worker runner', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 15_000);
+  it('reports an externally terminated runner without waiting for cancellation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-signal-'));
+    const source = join(root, 'source.wav');
+    const derivatives = join(root, 'derivatives');
+    writeFileSync(source, wavBytes());
+    const actualSpawn = ChildProcess.spawn;
+    let ownedChild: ChildProcess.ChildProcess | undefined;
+    let observedClose: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    let fallbackCancellation = false;
+    const spawnSpy = vi.spyOn(ChildProcess, 'spawn').mockImplementation((...args) => {
+      const child = actualSpawn(...args);
+      ownedChild = child;
+      child.once('spawn', () => child.kill('SIGTERM'));
+      child.once('close', (code, signal) => {
+        observedClose = { code, signal };
+      });
+      return child;
+    });
+    const fallback = setTimeout(() => {
+      fallbackCancellation = true;
+    }, 1500);
+    try {
+      await expect(
+        runSpeechJob({
+          jobId: 'signal-termination',
+          jobType: 'speech.transcribe',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+          sourcePath: source,
+          availability: availability({
+            transcribe: modelRunner(fixtureRunner('setInterval(() => {}, 1000)'), root),
+            synthesis: {},
+          }),
+          derivativeDirectory: derivatives,
+          cancelled: () => fallbackCancellation,
+          progress: noProgress,
+        }),
+      ).rejects.toThrow('speech runner failed');
+      expect(observedClose).toEqual({ code: null, signal: 'SIGTERM' });
+      expect(fallbackCancellation).toBe(false);
+      expect(existsSync(derivatives)).toBe(false);
+    } finally {
+      clearTimeout(fallback);
+      ownedChild?.kill('SIGKILL');
+      spawnSpy.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 5000);
+
+  it('reports a missing runner executable without an unhandled rejection or cancellation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-spawn-error-'));
+    const source = join(root, 'source.wav');
+    const derivatives = join(root, 'derivatives');
+    writeFileSync(source, wavBytes());
+    let fallbackCancellation = false;
+    const fallback = setTimeout(() => {
+      fallbackCancellation = true;
+    }, 1500);
+    try {
+      await expect(
+        runSpeechJob({
+          jobId: 'missing-runner',
+          jobType: 'speech.transcribe',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+          sourcePath: source,
+          availability: availability({
+            transcribe: modelRunner(
+              { command: join(root, 'missing-runner.exe'), prefixArgs: [] },
+              root,
+            ),
+            synthesis: {},
+          }),
+          derivativeDirectory: derivatives,
+          cancelled: () => fallbackCancellation,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(fallbackCancellation).toBe(false);
+      expect(existsSync(derivatives)).toBe(false);
+    } finally {
+      clearTimeout(fallback);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 5000);
 });

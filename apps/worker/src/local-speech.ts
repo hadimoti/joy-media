@@ -567,12 +567,23 @@ async function runRunner(
   child.stderr?.on('data', (chunk: Buffer) => {
     stderrBytes = Math.min(2_000, stderrBytes + chunk.length);
   });
-  const completed = new Promise<number | null>((resolveExit, reject) => {
-    child.once('error', reject);
-    child.once('close', resolveExit);
+  let finished = false;
+  let runnerError: Error | undefined;
+  // A signal-terminated child has a null exitCode; observe completion events instead.
+  // Capture spawn failures immediately so the polling loop never leaves a rejected promise unhandled.
+  const completed = new Promise<number | null>((resolveExit) => {
+    child.once('error', (error) => {
+      runnerError = error;
+      finished = true;
+      resolveExit(null);
+    });
+    child.once('close', (code) => {
+      finished = true;
+      resolveExit(code);
+    });
   });
   try {
-    while (child.exitCode === null) {
+    while (!finished) {
       if (cancelled()) {
         killProcessTree(child);
         await completed.catch(() => undefined);
@@ -581,6 +592,7 @@ async function runRunner(
       await sleep(50);
     }
     const code = await completed;
+    if (runnerError !== undefined) throw runnerError;
     await Promise.all(progressTasks);
     if (code !== 0)
       throw new Error(
