@@ -29,6 +29,7 @@ import {
 } from './media-replacement.js';
 import {
   collectAssetUses,
+  hasPotentialTextPresentation,
   kindConflicts,
   kindForUses,
   repointableUseLabels,
@@ -60,6 +61,8 @@ export type UseDifferentFileRefusal =
   | 'empty-file'
   | 'no-file'
   | 'legacy-audio-source'
+  /** A different real use shares the built-in text placeholder; replacement would alter text. */
+  | 'intrinsic-text-conflict'
   /** A use cannot show an asset of this kind (an image object on a video asset, say). */
   | 'kind-conflict'
   /** The project, the session or this entry changed while the file was hashed or stored. */
@@ -205,6 +208,8 @@ interface RecoveryFence {
   readonly record: AssetRecordV1 | undefined;
   /** Every place that names the entry's id, as the recovery found them. */
   readonly uses: string;
+  /** Whether ID-wide replacement could rewrite a text presentation. */
+  readonly textPresentation: boolean;
 }
 
 export function createMissingMediaHost(
@@ -267,6 +272,11 @@ export function createMissingMediaHost(
     uses: JSON.stringify(
       repointableUseLabels(session.timelineProject, session.visualProject, entry.assetId),
     ),
+    textPresentation: hasPotentialTextPresentation(
+      session.timelineProject,
+      session.visualProject,
+      entry.assetId,
+    ),
   });
 
   /**
@@ -324,7 +334,8 @@ export function createMissingMediaHost(
       now.visualProjectId === fence.visualProjectId &&
       now.timelineProjectId === fence.timelineProjectId &&
       now.record === fence.record &&
-      now.uses === fence.uses
+      now.uses === fence.uses &&
+      now.textPresentation === fence.textPresentation
     );
   };
 
@@ -465,6 +476,8 @@ export function createMissingMediaHost(
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (file.size === 0) return { ok: false, reason: 'empty-file' };
+    if (hasPotentialTextPresentation(session.timelineProject, session.visualProject, entry.assetId))
+      return { ok: false, reason: 'intrinsic-text-conflict' };
     if (
       session.visualProject.audio === undefined &&
       Object.values(legacyAudioSources ?? {}).some(

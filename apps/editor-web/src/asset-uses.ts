@@ -7,6 +7,8 @@ import {
 } from '@joy-media/project-schema';
 import type { ArtifactStore } from '@joy-media/commands';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { readTimelineElementKindMap } from './timeline-element-kind.js';
+import { textTemplateById } from './text-template-catalog.js';
 
 /** The media kinds a file-backed asset can have. */
 export type MediaKind = 'video' | 'image' | 'audio';
@@ -33,6 +35,118 @@ export function useLabel(use: AssetUse): string {
   return `${use.slot}:${use.holderId}`;
 }
 
+/** Proven file-free text presentations, keyed by a globally unambiguous timeline clip id. */
+export function intrinsicTextPresentations(
+  project: SpikeProject,
+  visual: JoyProjectV1 | undefined,
+): ReadonlyMap<string, string> {
+  const result = new Map<string, string>();
+  if (visual === undefined) return result;
+  const occurrences = new Map<
+    string,
+    { readonly compositionId: string; readonly trackId: string; readonly assetId: string } | null
+  >();
+  for (const composition of Object.values(project.compositions))
+    for (const track of composition.tracks)
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video') continue;
+        occurrences.set(
+          clip.id,
+          occurrences.has(clip.id)
+            ? null
+            : { compositionId: composition.id, trackId: track.id, assetId: clip.assetId },
+        );
+      }
+  const items = new Map<
+    string,
+    NonNullable<JoyProjectV1['universalTimeline']>['items'][number] | null
+  >();
+  for (const item of visual.universalTimeline?.items ?? [])
+    items.set(item.id, items.has(item.id) ? null : item);
+  const mirrors = new Map<string, { compositionId: string; assetId: string }[]>();
+  for (const composition of Object.values(visual.compositions))
+    for (const track of composition.tracks)
+      for (const clip of track.clips)
+        if (clip.kind === 'video') {
+          const entries = mirrors.get(clip.id) ?? [];
+          entries.push({ compositionId: composition.id, assetId: clip.assetId });
+          mirrors.set(clip.id, entries);
+        }
+  const kinds = readTimelineElementKindMap(visual);
+  const bindings = visual.pluginData['joy.clipObjects'];
+  if (bindings === null || typeof bindings !== 'object' || Array.isArray(bindings)) return result;
+  const clipObjects = bindings as Readonly<Record<string, unknown>>;
+  for (const [clipId, occurrence] of occurrences) {
+    if (occurrence === null || !occurrence.assetId.startsWith('joy.text:')) continue;
+    const templateId = occurrence.assetId.slice('joy.text:'.length);
+    if (
+      textTemplateById(templateId) === undefined ||
+      Object.hasOwn(visual.assets, occurrence.assetId)
+    )
+      continue;
+    const item = items.get(clipId);
+    if (
+      item === undefined ||
+      item === null ||
+      item.compositionId !== occurrence.compositionId ||
+      item.trackId !== occurrence.trackId ||
+      item.elementKind !== 'text' ||
+      item.source.kind !== 'object' ||
+      kinds[clipId] !== 'text' ||
+      clipObjects[clipId] !== item.source.id
+    )
+      continue;
+    const object = visual.visualObjects[item.source.id];
+    if (object?.kind !== 'text' || object.assetId !== undefined) continue;
+    if (
+      (mirrors.get(clipId) ?? []).some(
+        (mirror) =>
+          mirror.compositionId !== occurrence.compositionId ||
+          mirror.assetId !== occurrence.assetId,
+      )
+    )
+      continue;
+    result.set(clipId, occurrence.assetId);
+  }
+  return result;
+}
+
+/** Refuse ID-wide replacement if any text signal could identify a presentation using this ID. */
+export function hasPotentialTextPresentation(
+  project: SpikeProject,
+  visual: JoyProjectV1,
+  assetId: string,
+): boolean {
+  if (!assetId.startsWith('joy.text:')) return false;
+  const kinds = readTimelineElementKindMap(visual);
+  const rawBindings = visual.pluginData['joy.clipObjects'];
+  const bindings =
+    rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)
+      ? (rawBindings as Readonly<Record<string, unknown>>)
+      : {};
+  const textItems = new Set(
+    (visual.universalTimeline?.items ?? [])
+      .filter((item) => item.elementKind === 'text' && item.source.kind === 'object')
+      .map((item) => item.id),
+  );
+  for (const composition of [
+    ...Object.values(project.compositions),
+    ...Object.values(visual.compositions),
+  ])
+    for (const track of composition.tracks)
+      for (const clip of track.clips) {
+        if (clip.kind !== 'video' || clip.assetId !== assetId) continue;
+        const objectId = bindings[clip.id];
+        if (
+          kinds[clip.id] === 'text' ||
+          textItems.has(clip.id) ||
+          (typeof objectId === 'string' && visual.visualObjects[objectId]?.kind === 'text')
+        )
+          return true;
+      }
+  return false;
+}
+
 /**
  * Every asset id used as media, with ALL of its uses (one id can be a clip, an image object and
  * a universal-timeline item at once). Timeline clips and their audio sources are the enabled clips
@@ -51,9 +165,13 @@ export function collectAssetUses(
     else if (!list.some((known) => known.slot === use.slot && known.holderId === use.holderId))
       list.push(use);
   };
-  for (const clip of flattenRootTimelineVideoClips(project)) {
+  const intrinsicText = intrinsicTextPresentations(project, visual);
+  const isBoundTextPresentation = (clip: { readonly id: string; readonly assetId: string }) =>
+    intrinsicText.get(clip.id) === clip.assetId;
+  for (const clip of flattenRootTimelineVideoClips(project, undefined, visual)) {
     // A timeline clip shows whatever file its asset is (a still or an audio file plays as a clip).
-    add(clip.assetId, { slot: 'timeline-clip', holderId: clip.id, accepts: ANY_MEDIA });
+    if (!isBoundTextPresentation(clip))
+      add(clip.assetId, { slot: 'timeline-clip', holderId: clip.id, accepts: ANY_MEDIA });
     const audioAssetId = audioClipSources[clip.id]?.sourceAssetId;
     if (audioAssetId !== undefined)
       add(audioAssetId, { slot: 'audio-source', holderId: clip.id, accepts: ['audio', 'video'] });
@@ -70,7 +188,7 @@ export function collectAssetUses(
   for (const composition of Object.values(visual?.compositions ?? {}))
     for (const track of composition.tracks)
       for (const clip of track.clips)
-        if (clip.kind === 'video')
+        if (clip.kind === 'video' && !isBoundTextPresentation(clip))
           add(clip.assetId, {
             slot: 'visual-composition-clip',
             holderId: clip.id,

@@ -5595,6 +5595,7 @@ function EditorWorkspace({
           exportTimelineProject,
           await missingMediaHostFor(session).list(exportAudioState.clips),
           exportAudioState.clips,
+          exportVisualProject,
         );
       } catch (error) {
         exportInFlightRef.current = false;

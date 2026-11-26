@@ -29,7 +29,11 @@ import { ProjectMediaResolver } from './project-media-resolver.js';
 import { registerSampleMedia } from './sample-media-cache.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import { TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
-import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
+import { makeCompositionClip, REFERENCE_PROJECT } from '@joy-media/test-fixtures';
+import { insertTextTemplate } from './text-template-transaction.js';
+import { TEXT_TEMPLATES } from './text-template-catalog.js';
+import { missingExportClips } from './export-missing-media.js';
+import { hasPotentialTextPresentation } from './asset-uses.js';
 
 // ---------------------------------------------------------------------------------------------
 // The real original cache over an in-memory OPFS directory, with a lock that serialises by name
@@ -224,6 +228,182 @@ afterEach(() => {
 // ---------------------------------------------------------------------------------------------
 
 describe('which media the missing-media list shows, and why', () => {
+  it('does not classify a real text-template binding as a missing file, while retaining a same-id media use', async () => {
+    const blank = createBlankProjectDocuments('text-project', 'Text', NOW);
+    const session = sessionFor(blank);
+    const inserted = insertTextTemplate(session, TEXT_TEMPLATES[0]!, 0);
+    expect(inserted).toBeDefined();
+    const titleClip = session.timelineProject.compositions
+      .root!.tracks.flatMap((track) => track.clips)
+      .find((clip) => clip.id === inserted!.clipId)!;
+    if (titleClip.kind !== 'video') throw new Error('Expected a text presentation clip');
+    const { cache } = realCache();
+    const missing = await hostFor(session, cache).list();
+    expect(missing.map((entry) => entry.assetId)).not.toContain(titleClip.assetId);
+    expect(missingExportClips(session.timelineProject, missing)).toEqual([]);
+
+    const root = session.timelineProject.compositions.root!;
+    const collision: SpikeProject = {
+      ...session.timelineProject,
+      compositions: {
+        ...session.timelineProject.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track, index) =>
+            index === 0
+              ? { ...track, clips: [...track.clips, { ...titleClip, id: 'real-media-use' }] }
+              : track,
+          ),
+        },
+      },
+    };
+    const collisionSession = sessionFor({ timeline: collision, visual: session.visualProject });
+    const collisionMissing = await hostFor(collisionSession, cache).list();
+    const row = collisionMissing.find((entry) => entry.assetId === titleClip.assetId);
+    expect(row).toMatchObject({ state: 'undeclared' });
+    expect(row?.uses).toContain('timeline-clip:real-media-use');
+    expect(row?.uses).not.toContain(`timeline-clip:${inserted!.clipId}`);
+    expect(
+      missingExportClips(collision, collisionMissing, {}, collisionSession.visualProject).map(
+        (clip) => clip.clipId,
+      ),
+    ).toEqual(['real-media-use']);
+    const beforeRecovery = JSON.stringify({
+      timeline: collisionSession.timelineProject,
+      visual: collisionSession.visualProject,
+    });
+    await expect(
+      hostFor(collisionSession, cache).useDifferentFile(
+        row!,
+        new Blob(['replacement'], { type: 'video/mp4' }),
+      ),
+    ).resolves.toMatchObject({ ok: false, reason: 'intrinsic-text-conflict' });
+    expect(
+      JSON.stringify({
+        timeline: collisionSession.timelineProject,
+        visual: collisionSession.visualProject,
+      }),
+    ).toBe(beforeRecovery);
+
+    const explicitAudio = { [titleClip.id]: { sourceAssetId: titleClip.assetId } };
+    const audioMissing = await hostFor(session, cache).list(explicitAudio);
+    expect(audioMissing.find((entry) => entry.assetId === titleClip.assetId)?.uses).toContain(
+      `audio-source:${titleClip.id}`,
+    );
+    expect(
+      missingExportClips(
+        session.timelineProject,
+        audioMissing,
+        explicitAudio,
+        session.visualProject,
+      ),
+    ).toMatchObject([
+      { clipId: titleClip.id, missingVisualSource: false, missingAudioSource: true },
+    ]);
+
+    const declaredVisual: JoyProjectV1 = {
+      ...session.visualProject,
+      assets: {
+        ...session.visualProject.assets,
+        [titleClip.assetId]: {
+          id: titleClip.assetId,
+          kind: 'video',
+          displayName: 'user video',
+        },
+      },
+    };
+    const declaredSession = sessionFor({
+      timeline: session.timelineProject,
+      visual: declaredVisual,
+    });
+    const declaredHost = hostFor(declaredSession, cache);
+    const declaredRows = await declaredHost.list();
+    expect(states(declaredRows)[titleClip.assetId]).toBe('missing');
+    await expect(
+      declaredHost.useDifferentFile(
+        declaredRows.find((entry) => entry.assetId === titleClip.assetId)!,
+        new Blob(['replacement'], { type: 'video/mp4' }),
+      ),
+    ).resolves.toMatchObject({ ok: false, reason: 'intrinsic-text-conflict' });
+
+    const inconsistentBinding: JoyProjectV1 = {
+      ...session.visualProject,
+      pluginData: {
+        ...session.visualProject.pluginData,
+        'joy.clipObjects': { [titleClip.id]: 'another-object' },
+      },
+    };
+    const inconsistentSession = sessionFor({
+      timeline: session.timelineProject,
+      visual: inconsistentBinding,
+    });
+    expect(states(await hostFor(inconsistentSession, cache).list())[titleClip.assetId]).toBe(
+      'undeclared',
+    );
+
+    const videoKind: JoyProjectV1 = {
+      ...session.visualProject,
+      pluginData: {
+        ...session.visualProject.pluginData,
+        'joy.timelineElementKinds': { [titleClip.id]: 'video' },
+      },
+    };
+    const videoSession = sessionFor({ timeline: session.timelineProject, visual: videoKind });
+    expect(states(await hostFor(videoSession, cache).list())[titleClip.assetId]).toBe('undeclared');
+    const ordinaryMedia: SpikeProject = {
+      ...session.timelineProject,
+      compositions: {
+        ...session.timelineProject.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === titleClip.id && clip.kind === 'video'
+                ? { ...clip, assetId: 'voice.wav' }
+                : clip,
+            ),
+          })),
+        },
+      },
+    };
+    expect(hasPotentialTextPresentation(ordinaryMedia, session.visualProject, 'voice.wav')).toBe(
+      false,
+    );
+
+    const nested: SpikeProject = {
+      ...session.timelineProject,
+      compositions: {
+        ...session.timelineProject.compositions,
+        root: {
+          ...root,
+          tracks: root.tracks.map((track, index) =>
+            index === 0
+              ? {
+                  ...track,
+                  clips: [...track.clips, makeCompositionClip('nested', 0, 1_000_000, 'child')],
+                }
+              : track,
+          ),
+        },
+        child: {
+          ...root,
+          id: 'child',
+          tracks: [
+            {
+              ...root.tracks[0]!,
+              id: 'child-track',
+              clips: [{ ...titleClip, assetId: 'joy.text:camera' }],
+            },
+          ],
+        },
+      },
+    };
+    const nestedSession = sessionFor({ timeline: nested, visual: session.visualProject });
+    const nestedMissing = states(await hostFor(nestedSession, cache).list());
+    expect(nestedMissing['joy.text:camera']).toBe('undeclared');
+    expect(nestedMissing[titleClip.assetId]).toBe('undeclared');
+  });
   it('Local editor seed, cold cache: undeclared clip ids and the unhashed still are listed', async () => {
     const session = sessionFor(legacyLocalEditor());
     const { cache } = realCache();
@@ -1344,6 +1524,48 @@ const replacementRecords = (session: EditorSession) =>
   Object.keys(session.visualProject.assets).filter((id) => id.startsWith('replacement-'));
 
 describe('recovery re-checks the session, project and entry after hashing and after writing', () => {
+  for (const phase of ['hash', 'write'] as const) {
+    it(`refuses replacement if text bindings appear during ${phase}`, async () => {
+      const session = sessionFor(createBlankProjectDocuments('late-text', 'Text', NOW));
+      const inserted = insertTextTemplate(session, TEXT_TEMPLATES[0]!, 0)!;
+      const titleVisual = session.visualProject;
+      const titleClip = session.timelineProject.compositions
+        .root!.tracks.flatMap((track) => track.clips)
+        .find((clip) => clip.id === inserted.clipId)!;
+      if (titleClip.kind !== 'video') throw new Error('Expected text presentation clip');
+      session.replaceVisualProject({
+        ...titleVisual,
+        pluginData: {
+          ...titleVisual.pluginData,
+          'joy.clipObjects': {},
+          'joy.timelineElementKinds': {},
+        },
+        universalTimeline: {
+          ...titleVisual.universalTimeline!,
+          items: titleVisual.universalTimeline!.items.filter((item) => item.id !== titleClip.id),
+        },
+      });
+      const { cache, files } = realCache();
+      const watched = watchedCache(cache, phase === 'write');
+      const host = createMissingMediaHost(session, async () => watched.wrapped);
+      const row = (await host.list()).find((entry) => entry.assetId === titleClip.assetId)!;
+      const gated = gatedBlob(new Blob(['synthetic video'], { type: 'video/mp4' }));
+      const pending = host.useDifferentFile(
+        row,
+        phase === 'hash' ? gated.file : new Blob(['video']),
+      );
+      if (phase === 'hash') await gated.started;
+      else await watched.written;
+      session.replaceVisualProject(titleVisual);
+      const history = session.historyEntries.length;
+      if (phase === 'hash') gated.release();
+      else watched.release();
+      await expect(pending).resolves.toEqual({ ok: false, reason: 'stale' });
+      expect(replacementFiles(files)).toEqual([]);
+      expect(replacementRecords(session)).toEqual([]);
+      expect(session.historyEntries.length).toBe(history);
+    });
+  }
   const changes = {
     'a project switch': (session: EditorSession) =>
       session.replaceVisualProject({ ...session.visualProject, id: 'another-project' }),

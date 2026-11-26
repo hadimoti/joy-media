@@ -65,6 +65,18 @@ describe('missingExportClips (T-R04 pre-export list)', () => {
     expect(clips.map((clip) => clip.clipId)).toEqual(['clip-early', 'clip-late']);
   });
 
+  it('warns for all snapshot uses even if a later missing-media list names only one clip', () => {
+    const project = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('snapshot-a', 0, SECOND_US, { assetId: 'asset-missing' }),
+      makeVideoClip('snapshot-b', SECOND_US, SECOND_US, { assetId: 'asset-missing' }),
+    ]);
+    const laterRow = { ...entry('asset-missing'), uses: ['timeline-clip:snapshot-b'] };
+    expect(missingExportClips(project, [laterRow]).map((clip) => clip.clipId)).toEqual([
+      'snapshot-a',
+      'snapshot-b',
+    ]);
+  });
+
   it('returns nothing when no file is missing, or when no clip uses a missing file', () => {
     const project = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
       makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1' }),

@@ -1,7 +1,8 @@
-import type { SpikeProject, TransitionV1 } from '@joy-media/project-schema';
+import type { JoyProjectV1, SpikeProject, TransitionV1 } from '@joy-media/project-schema';
 import type { MissingMediaEntry } from './missing-media.js';
 import { formatMonitorTimecode } from './monitor/monitor-timecode.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import { intrinsicTextPresentations } from './asset-uses.js';
 
 /**
  * One timeline clip, as the export sees it, whose file is missing from this profile (T-R04).
@@ -34,13 +35,17 @@ export function missingExportClips(
   project: SpikeProject,
   missing: readonly MissingMediaEntry[],
   audioClipSources: ExportAudioClipSources = {},
+  visualProject?: JoyProjectV1,
 ): readonly MissingExportClip[] {
   if (missing.length === 0) return [];
   const byAsset = new Map(missing.map((entry) => [entry.assetId, entry]));
+  const intrinsicText = intrinsicTextPresentations(project, visualProject);
   const clips: MissingExportClip[] = [];
-  for (const clip of flattenRootTimelineVideoClips(project)) {
-    const visualEntry = byAsset.get(clip.assetId);
-    const audioAssetId = audioClipSources[clip.id]?.sourceAssetId ?? clip.assetId;
+  for (const clip of flattenRootTimelineVideoClips(project, undefined, visualProject)) {
+    const isIntrinsicText = intrinsicText.get(clip.id) === clip.assetId;
+    const visualEntry = isIntrinsicText ? undefined : byAsset.get(clip.assetId);
+    const explicitAudioAssetId = audioClipSources[clip.id]?.sourceAssetId;
+    const audioAssetId = explicitAudioAssetId ?? (isIntrinsicText ? undefined : clip.assetId);
     const audioEntry = audioAssetId === undefined ? undefined : byAsset.get(audioAssetId);
     const entry = visualEntry ?? audioEntry;
     if (entry === undefined) continue;

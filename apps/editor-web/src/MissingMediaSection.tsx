@@ -434,6 +434,8 @@ function refusalText(
       return `${name} is not available and was not used.`;
     case 'legacy-audio-source':
       return `${name} was not used: this media is an audio source in the project's older audio settings, which recovery cannot change. Nothing was changed.`;
+    case 'intrinsic-text-conflict':
+      return `${name} was not used: this media ID is also used by a text title. Nothing was changed.`;
     case 'kind-conflict':
       return `${name} was not used: ${uses.join(', ')} cannot show media of this kind. Nothing was changed.`;
     case 'stale-entry':
