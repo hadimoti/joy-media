@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 implementation checkpoint
 
-> **Latest continuation - 26 November 2026:** Read [combined packaged acceptance and audio correction](COMBINED-ACCEPTANCE-2026-11-26.md) first. Packaged UI/privacy/import/native/consent/plugin checks passed on cb63; the reviewed background fix, full CI and complete audio-window journey passed on a959. A05 CLI/Inspector/Motion/Graph work remains active and under review. The owner performs the eventual release upload.
+> **Latest continuation - 26 November 2026:** Read [speech runner and explicit consent corrections](A06-RUNNER-CONSENT-2026-11-26.md) first, then [combined packaged acceptance and audio correction](COMBINED-ACCEPTANCE-2026-11-26.md). Reviewed speech lifecycle and Persian consent fixes are integrated at 9025bd72. A05 is held for shared owner/track-lock corrections; headless speech dispatch is active. The owner performs the eventual release upload.
 
 Plan: `C:\Users\HadiMoti\.codex\worktrees\joy-media-v113-plan\integration\docs\superpowers\plans\2026-11-24-joy-media-v1.1.3.md`. Implementation branch `codex/joy-media-v113`. Independent review and release decisions are scoped to the exact commits and artifact hashes.
 
