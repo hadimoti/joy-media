@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContext } from '@joy-media/agent-tools';
 import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { AgentPanel } from './AgentPanel.js';
-import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
+import { DEFAULT_AGENT_POLICY, type AgentPolicyPreferences } from './agent-policy-settings.js';
 import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import type { JoyAgentEngineClient } from './joy-agent/engine-client.js';
@@ -69,29 +69,34 @@ function controllableClient(status: { current: ByokSessionStatus }) {
   return { client, startRun };
 }
 
-function renderPanel(client: JoyAgentEngineClient): void {
+function renderPanel(
+  client: JoyAgentEngineClient,
+  settings: AgentPolicyPreferences = DEFAULT_AGENT_POLICY,
+): { session: EditorSession; setPolicy: (policy: AgentPolicyPreferences) => void } {
   const project = buildReferenceSpikeProject();
   const session = new EditorSession(memoryStorage(), project, INITIAL_EDITOR_PROJECT);
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  act(() =>
-    root?.render(
-      <AgentPanel
-        project={project}
-        selectedClipIds={[]}
-        playheadUs={0}
-        agentContext={buildEditorContext(project)}
-        onUndo={() => undefined}
-        session={session}
-        settings={DEFAULT_AGENT_POLICY}
-        storage={memoryStorage() as never}
-        joyAgentEngineClient={client}
-        creativeBriefOptedIn
-        creativeBriefRunner={() => new Promise(() => undefined)}
-      />,
-    ),
+  const storage = memoryStorage();
+  const panel = (policy: AgentPolicyPreferences) => (
+    <AgentPanel
+      project={project}
+      selectedClipIds={[]}
+      playheadUs={0}
+      agentContext={buildEditorContext(project)}
+      onUndo={() => undefined}
+      session={session}
+      settings={policy}
+      storage={storage as never}
+      joyAgentEngineClient={client}
+      creativeBriefOptedIn
+      creativeBriefRunner={() => new Promise(() => undefined)}
+    />
   );
+  const setPolicy = (policy: AgentPolicyPreferences) => act(() => root?.render(panel(policy)));
+  setPolicy(settings);
+  return { session, setPolicy };
 }
 
 function composer(): { textarea: HTMLTextAreaElement; send: HTMLButtonElement } {
@@ -213,5 +218,120 @@ describe('AgentPanel: Edit text while legacy recipes are paused', () => {
 
     expect(startRun).not.toHaveBeenCalled();
     expect(container?.textContent).toContain('Recipes are paused');
+  });
+});
+
+describe('AgentPanel: local-only privacy', () => {
+  it.each([TOOL_LOOP, UNTESTED])(
+    'preserves the draft and project without starting a model run ($capability)',
+    async (current) => {
+      const { client, startRun } = controllableClient({ current });
+      const { session } = renderPanel(client, {
+        ...DEFAULT_AGENT_POLICY,
+        privacyMode: 'local-only',
+      });
+      const before = {
+        revision: session.projectRevisionId,
+        timeline: JSON.stringify(session.timelineProject),
+        visual: JSON.stringify(session.visualProject),
+      };
+
+      typeText(PROMPT);
+      await clickSend();
+
+      expect(composer().textarea.value).toBe(PROMPT);
+      expect(userBubbles()).toEqual([]);
+      expect(startRun).not.toHaveBeenCalled();
+      expect(assistantTexts().some((text) => text.includes('Local-only mode is enabled.'))).toBe(
+        true,
+      );
+      expect({
+        revision: session.projectRevisionId,
+        timeline: JSON.stringify(session.timelineProject),
+        visual: JSON.stringify(session.visualProject),
+      }).toEqual(before);
+    },
+  );
+
+  it('cancels the active run when Local-only is enabled and ignores its late response', async () => {
+    let release!: () => void;
+    const pendingResponse = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const startRun = vi.fn((request: { runId: string }) => {
+      const iterator = (async function* () {
+        await pendingResponse;
+        yield {
+          protocolVersion: 1,
+          runId: request.runId,
+          runEpoch: 1,
+          seq: 1,
+          at: '2026-11-26T00:00:00.000Z',
+          phase: 'completed',
+          result: { kind: 'answer', text: 'Late private-model response' },
+        } as never;
+      })();
+      return Object.assign(iterator, { run: { runId: request.runId, epoch: 1 } });
+    });
+    const cancel = vi.fn(async () => undefined);
+    const status = { current: UNTESTED };
+    const client = {
+      getStatus: () => status.current,
+      getMediaCapabilities: () => undefined,
+      startRun,
+      cancel,
+    } as unknown as JoyAgentEngineClient;
+    const { session, setPolicy } = renderPanel(client);
+    const before = {
+      revision: session.projectRevisionId,
+      timeline: JSON.stringify(session.timelineProject),
+      visual: JSON.stringify(session.visualProject),
+    };
+    typeText(PROMPT);
+    status.current = TOOL_LOOP;
+    await clickSend();
+    expect(startRun).toHaveBeenCalledTimes(1);
+    const runId = startRun.mock.calls[0]![0].runId;
+
+    try {
+      typeText('Keep this next draft');
+      setPolicy({ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' });
+      expect(cancel).toHaveBeenCalledWith(runId);
+      expect(container?.textContent).toContain('Joy Code stopped the active model run.');
+      expect(container?.textContent).not.toContain('The previous preview was discarded.');
+      expect(composer().textarea.value).toBe('Keep this next draft');
+      setPolicy(DEFAULT_AGENT_POLICY);
+      await act(async () => {
+        release();
+        await pendingResponse;
+      });
+
+      expect(startRun).toHaveBeenCalledTimes(1);
+      expect(container?.textContent).not.toContain('Late private-model response');
+      expect(container?.querySelector('button[aria-label="Apply changes"]')).toBeNull();
+      expect({
+        revision: session.projectRevisionId,
+        timeline: JSON.stringify(session.timelineProject),
+        visual: JSON.stringify(session.visualProject),
+      }).toEqual(before);
+    } finally {
+      await act(async () => {
+        release();
+        await pendingResponse;
+      });
+    }
+  });
+
+  it('continues to route an explicit command locally', async () => {
+    const { client, startRun } = controllableClient({ current: TOOL_LOOP });
+    renderPanel(client, { ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' });
+    typeText('/remove');
+    await clickSend();
+
+    expect(startRun).not.toHaveBeenCalled();
+    expect(container?.textContent).toContain('Recipes are paused');
+    expect(assistantTexts().some((text) => text.includes('Local-only mode is enabled.'))).toBe(
+      false,
+    );
   });
 });

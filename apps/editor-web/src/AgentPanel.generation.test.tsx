@@ -9,7 +9,7 @@ import { EditorSession } from './editor-session.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { audioStateFromProject } from './timeline-presentation.js';
 import { AgentPanel } from './AgentPanel.js';
-import { DEFAULT_AGENT_POLICY } from './agent-policy-settings.js';
+import { DEFAULT_AGENT_POLICY, type AgentPolicyPreferences } from './agent-policy-settings.js';
 import {
   createJoyCodeConversation,
   loadJoyCodeConversation,
@@ -150,7 +150,7 @@ function componentHarness(options: {
     cancel: vi.fn(async () => undefined),
     startRun,
   } as unknown as JoyAgentEngineClient;
-  const view = renderInto(
+  const panel = (settings: AgentPolicyPreferences) => (
     <AgentPanel
       project={project}
       selectedClipIds={[]}
@@ -158,7 +158,7 @@ function componentHarness(options: {
       agentContext={buildEditorContext(project)}
       onUndo={() => undefined}
       session={session}
-      settings={DEFAULT_AGENT_POLICY}
+      settings={settings}
       storage={storage as never}
       joyAgentEngineClient={client}
       generationAdapter={options.adapter as never}
@@ -169,9 +169,11 @@ function componentHarness(options: {
       }}
       creativeBriefOptedIn
       creativeBriefRunner={() => new Promise(() => undefined)}
-    />,
+    />
   );
-  return { view, hosts, startRun, request, storage, project };
+  const view = renderInto(panel(DEFAULT_AGENT_POLICY));
+  const setPolicy = (policy: AgentPolicyPreferences) => act(() => root?.render(panel(policy)));
+  return { view, hosts, startRun, request, storage, project, setPolicy };
 }
 
 async function sendPrompt(view: HTMLElement, prompt = 'Create a picture of a quiet sunrise') {
@@ -390,6 +392,26 @@ describe('AgentPanel generation approval and jobs', () => {
     );
     expect(adapter.start).not.toHaveBeenCalled();
     expect(view.textContent).toContain('Generation declined. Nothing was sent to your provider.');
+  });
+
+  it('blocks a queued generation Allow after Local-only is enabled', async () => {
+    const adapter = generationAdapter();
+    const { view, setPolicy } = componentHarness({ adapter });
+    await sendPrompt(view);
+    await vi.waitFor(() => expect(view.textContent).toContain('Generation Cost Card'));
+    expect(adapter.start).not.toHaveBeenCalled();
+
+    setPolicy({ ...DEFAULT_AGENT_POLICY, privacyMode: 'local-only' });
+    await act(async () =>
+      view.querySelector<HTMLButtonElement>('button[aria-label="Allow generation"]')!.click(),
+    );
+
+    expect(adapter.start).not.toHaveBeenCalled();
+    expect(view.textContent).not.toContain('Generation Cost Card');
+    expect(view.textContent).toContain('Local-only mode blocked this generation request.');
+    setPolicy(DEFAULT_AGENT_POLICY);
+    expect(view.querySelector('button[aria-label="Allow generation"]')).toBeNull();
+    expect(adapter.start).not.toHaveBeenCalled();
   });
 
   it('retries up to three consecutive transient status errors', async () => {

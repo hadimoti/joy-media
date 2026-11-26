@@ -2232,6 +2232,7 @@ export function AgentPanel({
       scope.runId === recipeRunScopeRef.current?.runId &&
       scope.runId === recipeInvocationRef.current?.scope.runId &&
       recipeInvocationRef.current.controller.signal.aborted === false &&
+      latestSettingsRef.current.privacyMode !== 'local-only' &&
       scope.projectId === project.id &&
       scope.revision === latestSessionRef.current.projectRevisionId &&
       (activeModelRunIdRef.current === undefined || activeModelRunIdRef.current === scope.runId),
@@ -2953,6 +2954,14 @@ export function AgentPanel({
     };
     const stillCurrent = () => isCurrentGenerationScope(scope);
     if (!stillCurrent() || sessionTransitionRef.current) return;
+    if (latestSettingsRef.current.privacyMode === 'local-only') {
+      appendMessage(
+        activeThread.id,
+        'assistant',
+        'Local-only mode blocked this generation request. No generation job was started.',
+      );
+      return;
+    }
     try {
       const jobId = await adapter.start(pendingRequest.request, pendingRequest.context);
       if (!stillCurrent()) {
@@ -3112,8 +3121,68 @@ export function AgentPanel({
     );
   }
 
+  const appendMessageRef = useRef(appendMessage);
+  appendMessageRef.current = appendMessage;
   const appendFailureRef = useRef(appendFailure);
   appendFailureRef.current = appendFailure;
+
+  useEffect(() => {
+    if (settings.privacyMode !== 'local-only') return;
+    const sourceRunId = activeModelRunIdRef.current;
+    const current = runController.getSnapshot().run;
+    if (
+      sourceRunId === undefined ||
+      current?.scope.runId !== sourceRunId ||
+      isTerminalJoyAgentRunState(current.state) ||
+      current.state === 'cancel-requested' ||
+      current.state === 'committing' ||
+      current.state === 'verifying'
+    )
+      return;
+
+    // Stop future model turns. A native write already dispatched retains its
+    // commit/receipt reconciliation; a transmitted request cannot be retracted.
+    const changeSetId = modelChangeSetIdRef.current;
+    const prepared = changeSetId === undefined ? undefined : preparedChanges.getView(changeSetId);
+    const hadPreparedPreview =
+      prepared !== undefined && sourceRunIdForPreparedPlan(prepared.planId) === sourceRunId;
+    const display = hadPreparedPreview
+      ? joyCodeMessageByKey('policy-changed').sentence
+      : 'Local-only mode is enabled. Joy Code stopped the active model run. No edits were applied.';
+    const deferred = deferredPreviewApprovalRef.current;
+    if (deferred?.run.runId === sourceRunId && deferred.run.epoch === current.scope.epoch)
+      deferredPreviewApprovalRef.current = undefined;
+    if (hadPreparedPreview)
+      setNativeApprovalBase((captured) =>
+        captured?.changeSetId === changeSetId ? undefined : captured,
+      );
+    discardPreparedModelChange(sourceRunId);
+    // A recipe owns an outer scope; aborting it cancels its actual inner Worker run.
+    if (!cancelRecipeInvocation(sourceRunId, display)) {
+      cancelRunLifecycle(sourceRunId, display);
+      void joyAgentEngineClient?.cancel(sourceRunId);
+    }
+    if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
+    if (agentPresenceStore?.getState().runId === sourceRunId) agentPresenceStore.clear();
+    setAgentPhase('cancelled');
+    if (hadPreparedPreview)
+      appendFailureRef.current(
+        conversationRef.current.id,
+        'policy-changed',
+        'JOY_CODE_POLICY_CHANGED',
+      );
+    else appendMessageRef.current(conversationRef.current.id, 'assistant', display);
+  }, [
+    agentPresenceStore,
+    cancelRecipeInvocation,
+    cancelRunLifecycle,
+    discardPreparedModelChange,
+    joyAgentEngineClient,
+    preparedChanges,
+    runController,
+    runLifecycle.run,
+    settings.privacyMode,
+  ]);
 
   useEffect(() => {
     const changeSetId = modelChangeSetId;
@@ -3459,6 +3528,14 @@ export function AgentPanel({
     const intentId =
       legacyRecipesEnabled || body.startsWith('/') ? matchJoyCodeIntentId(body) : undefined;
     const intent = AGENT_INTENTS.find((candidate) => candidate.id === intentId);
+    if (intent === undefined && settings.privacyMode === 'local-only') {
+      appendMessage(
+        threadId,
+        'assistant',
+        'Local-only mode is enabled. Turn it off in Joy Code Settings under Safety and limits to use model-assisted edits. Your draft has been kept.',
+      );
+      return;
+    }
     // An untested model refuses the request. Refuse before the draft is cleared
     // and before the user bubble is added, so the typed text stays in the box
     // for the user to send again once a model is tested (defect 164).
@@ -3481,14 +3558,6 @@ export function AgentPanel({
         threadId,
         'assistant',
         'Review, apply, or reject the current JOY preview before starting a new edit.',
-      );
-      return;
-    }
-    if (intent === undefined && settings.privacyMode === 'local-only') {
-      appendMessage(
-        threadId,
-        'assistant',
-        'Local-only privacy is enabled. Connect a remote model or switch the privacy policy before using natural-language JOY edits.',
       );
       return;
     }

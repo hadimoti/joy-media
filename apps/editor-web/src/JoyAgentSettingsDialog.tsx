@@ -91,6 +91,7 @@ import {
   SETTINGS_MODELS,
   SETTINGS_MODES,
   SETTINGS_PAGES,
+  SETTINGS_PRIVACY,
   SETTINGS_QUALITY_CHECK,
   SETTINGS_STORAGE,
   SETTINGS_TOOLS,
@@ -1943,6 +1944,59 @@ export function JoyAgentSettingsDialog({
                           />
                         </label>
                         <span className="joy-settings-hint-muted">{SETTINGS_BUDGET.hint}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  className={`agent-settings-section joy-accordion-item ${openAccordions['exec-privacy'] ? 'is-open' : ''}`}
+                >
+                  <button
+                    type="button"
+                    className="button-secondary joy-accordion-trigger"
+                    onClick={() => toggleAccordion('exec-privacy')}
+                    aria-expanded={openAccordions['exec-privacy']}
+                  >
+                    <div className="joy-accordion-trigger-title">
+                      <span className="joy-accordion-icon">
+                        <LockIcon />
+                      </span>
+                      <span>{SETTINGS_PRIVACY.title}</span>
+                    </div>
+                    <div className="joy-accordion-trigger-meta">
+                      <span className="joy-accordion-tag">
+                        {policy.privacyMode === 'local-only'
+                          ? SETTINGS_PRIVACY.on
+                          : SETTINGS_PRIVACY.off}
+                      </span>
+                      <span className="joy-accordion-chevron">
+                        <ChevronDownIcon />
+                      </span>
+                    </div>
+                  </button>
+                  {openAccordions['exec-privacy'] && (
+                    <div className="joy-accordion-content">
+                      <div className="joy-settings-field-full joy-settings-field">
+                        <label className="joy-settings-cap-item">
+                          <input
+                            type="checkbox"
+                            checked={policy.privacyMode === 'local-only'}
+                            aria-describedby="joy-settings-local-only-hint"
+                            onChange={(event) =>
+                              onPolicyChange({
+                                ...policy,
+                                privacyMode: event.target.checked
+                                  ? 'local-only'
+                                  : 'ask-before-remote',
+                              })
+                            }
+                          />
+                          <span>{SETTINGS_PRIVACY.field}</span>
+                        </label>
+                        <span id="joy-settings-local-only-hint" className="joy-settings-hint-muted">
+                          {SETTINGS_PRIVACY.hint}
+                        </span>
                       </div>
                     </div>
                   )}

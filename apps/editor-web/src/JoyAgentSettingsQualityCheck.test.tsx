@@ -112,6 +112,33 @@ describe('the Quality check section of Joy Code settings (T-B05)', () => {
     });
   }
 
+  it('changes global Local-only privacy without changing media consent or other limits', async () => {
+    const policy: AgentPolicyPreferences = {
+      ...DEFAULT_AGENT_POLICY,
+      maxCostPerRunUsd: 7,
+      qualityCheck: { ...DEFAULT_AGENT_POLICY.qualityCheck, neverSendFramesToRemoteModel: true },
+    };
+    const onPolicyChange = vi.fn();
+    const rendered = await render(policy, onPolicyChange);
+    const trigger = [
+      ...rendered.querySelectorAll<HTMLButtonElement>('.joy-accordion-trigger'),
+    ].find((candidate) => candidate.textContent?.includes('Privacy'));
+    if (trigger === undefined) throw new Error('Expected the Privacy section');
+    await act(async () => trigger.click());
+
+    const localOnly = fieldLabelled(rendered, 'Local-only mode');
+    expect(localOnly.type).toBe('checkbox');
+    expect(localOnly.checked).toBe(false);
+    await act(async () => localOnly.click());
+    const enabled = { ...policy, privacyMode: 'local-only' as const };
+    expect(onPolicyChange).toHaveBeenLastCalledWith(enabled);
+
+    await render(enabled, onPolicyChange);
+    expect(fieldLabelled(rendered, 'Local-only mode').checked).toBe(true);
+    await act(async () => fieldLabelled(rendered, 'Local-only mode').click());
+    expect(onPolicyChange).toHaveBeenLastCalledWith(policy);
+  });
+
   it('shows the ADR defaults and the tag of the section', async () => {
     const rendered = await render(DEFAULT_AGENT_POLICY, vi.fn());
     const trigger = [

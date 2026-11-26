@@ -139,6 +139,15 @@ export const SETTINGS_BUDGET = {
   hint: 'In "Work on its own", JOY Media asks for your approval when one step of a run may cost more than this. It is not a limit on what a whole run may spend. Prices are estimates from the provider. JOY Media itself charges nothing.',
 } as const;
 
+/** The global project-content privacy policy, independent of the QC frame-only switch. */
+export const SETTINGS_PRIVACY = {
+  title: 'Privacy',
+  field: 'Local-only mode',
+  on: 'Local-only on',
+  off: 'Local-only off',
+  hint: 'Block new model-assisted requests and remote media reviews from Joy Code. Requests already sent may finish. Local editing stays available.',
+} as const;
+
 /**
  * The quality check: how many pictures a check may send, how many a run may send, and how many fix
  * rounds it may make. The numbers are limits on what is sent to a model, not a price.

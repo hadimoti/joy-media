@@ -494,3 +494,15 @@ For anyone writing more text here later, these are the words the owner did not w
 - **The app was not launched**, so there is no screenshot of the five pages with the new words. Every line in this table was read out of the source and out of the rendered dialog in a test, not off a screen. The live look of the five pages belongs to T-L03 and T-J06.
 - **The agent slots and provider sign-in copy** (`AgentSlotsSection.tsx`, `ProviderSignInPanel.tsx`) is in the same wording file and this table, including accessible names and status messages.
 - **The `JoyAgentSettingsTab` type moved** to the wording file. It is still exported from the dialog with the same name, so nothing outside had to change.
+
+## v1.1.3 global privacy control
+
+The existing global policy is now reachable under Safety and limits. It is separate from the quality-check frame-only switch and preserves that choice when toggled.
+
+| Added wording                                                                                                                                  | Location and behavior                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Privacy**                                                                                                                                    | Accordion title in Safety and limits.                                                                                |
+| **Local-only mode**                                                                                                                            | Global policy checkbox.                                                                                              |
+| **Local-only on**                                                                                                                              | Accordion status when enabled.                                                                                       |
+| **Local-only off**                                                                                                                             | Accordion status when disabled.                                                                                      |
+| **Block new model-assisted requests and remote media reviews from Joy Code. Requests already sent may finish. Local editing stays available.** | Explains the project-content boundary without claiming account setup or synthetic capability tests make no requests. |
