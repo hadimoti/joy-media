@@ -7,6 +7,7 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
+  opendirSync,
   openSync,
   readSync,
   realpathSync,
@@ -16,10 +17,12 @@ import {
   type Stats,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { isLocalProcessAlive } from '@joy-media/project-persistence/desktop';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 
 export const MAX_PROJECT_PACKAGE_PUBLISH_MEDIA_BYTES = 128 * 1024 * 1024;
 export const MAX_PROJECT_PACKAGE_PUBLISH_ASSETS = 10_000;
+const MAX_ABANDONED_PACKAGE_STAGE_REMOVALS = 16;
 
 export interface VerifiedPackageMediaInput {
   readonly asset: AssetRecordV1;
@@ -144,6 +147,7 @@ export function publishVerifiedPackageMedia(
   let cleanupFailed = false;
 
   try {
+    reclaimAbandonedPackageStages(scope);
     for (const original of uniqueMedia) {
       assertPublisherScope(scope);
       const target = join(scope.originalsDirectory, `${original.sha256}.bin`);
@@ -267,6 +271,98 @@ export function publishVerifiedPackageMedia(
     assetIds,
     uniqueOriginals: uniqueMedia.length,
   };
+}
+
+/**
+ * Stream to EOF or the successful-removal limit, using constant extra memory.
+ * Names and owner probes may take O(N): a scan/attempt cap would indefinitely
+ * hide abandoned stages behind ordinary originals or live importers.
+ */
+function reclaimAbandonedPackageStages(scope: PublisherScope): void {
+  assertPublisherScope(scope);
+  const directory = opendirSync(scope.originalsDirectory, { bufferSize: 32 });
+  try {
+    let removed = 0;
+    while (removed < MAX_ABANDONED_PACKAGE_STAGE_REMOVALS) {
+      assertPublisherScope(scope);
+      const entry = directory.readSync();
+      if (entry === null) break;
+      if (reclaimAbandonedPackageStage(scope, entry.name)) removed += 1;
+    }
+    assertPublisherScope(scope);
+  } finally {
+    try {
+      directory.closeSync();
+    } catch {
+      // Preserve the reclamation result.
+    }
+  }
+}
+
+function reclaimAbandonedPackageStage(scope: PublisherScope, name: string): boolean {
+  const match =
+    /^\.joy-package-import-([1-9]\d*)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.partial$/u.exec(
+      name,
+    );
+  if (match === null || match[0] !== name) return false;
+  const ownerPid = Number(match[1]);
+  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) return false;
+
+  const path = join(scope.originalsDirectory, name);
+  let fd: number | undefined;
+  try {
+    assertPublisherScope(scope);
+    const stats = lstatSync(path);
+    if (
+      !stats.isFile() ||
+      stats.isSymbolicLink() ||
+      !Number.isSafeInteger(stats.size) ||
+      stats.size < 0 ||
+      stats.size > MAX_PROJECT_PACKAGE_PUBLISH_MEDIA_BYTES
+    ) {
+      return false;
+    }
+    const stage: OwnedStage = {
+      path,
+      device: stats.dev,
+      inode: stats.ino,
+      size: stats.size,
+      modifiedTimeMs: stats.mtimeMs,
+      changedTimeMs: stats.ctimeMs,
+    };
+    // Only ESRCH proves abandonment; reused PIDs and uncertain probes stay live.
+    if (isLocalProcessAlive(ownerPid)) return false;
+    fd = openOwnedStage(path, stage, scope);
+    if (isLocalProcessAlive(ownerPid)) return false;
+    const opened = fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      !matchesOwnedStage(opened, stage) ||
+      opened.size !== stage.size ||
+      opened.mtimeMs !== stage.modifiedTimeMs ||
+      opened.ctimeMs !== stage.changedTimeMs
+    ) {
+      return false;
+    }
+    assertOwnedStagePath(path, stage, scope);
+    // As with publication, Node's pathname API leaves a small check/use window.
+    // Remove only the validated .partial alias, never its immutable .bin link.
+    unlinkSync(path);
+    return true;
+  } catch {
+    // A missing, replaced, or inaccessible entry is harmless. A changed parent
+    // or DB authority must still prevent this invocation from publishing media.
+    assertPublisherScope(scope);
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Preserve the reclamation result.
+      }
+    }
+  }
 }
 
 function validateMediaInput(

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import {
+import fs, {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   lstatSync,
@@ -12,6 +13,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
@@ -23,6 +25,8 @@ import {
 
 const profiles: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
+  syncBuiltinESMExports();
   for (const profile of profiles.splice(0)) rmSync(profile, { recursive: true, force: true });
 });
 
@@ -43,6 +47,48 @@ function media(bytes: Buffer, id = 'portable-audio-a') {
     bytes: bytes.byteLength,
   };
   return { asset, bytes };
+}
+
+const ABANDONED_OWNER_PID = 987654321;
+
+function stagePath(directory: string, sequence: number, pid = ABANDONED_OWNER_PID) {
+  const uuid = `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
+  return join(directory, `.joy-package-import-${pid}-${uuid}.partial`);
+}
+
+function absentStageOwner(): never {
+  throw Object.assign(new Error('The synthetic stage owner has exited.'), { code: 'ESRCH' });
+}
+
+function mockStageOwner(probe: () => true = absentStageOwner) {
+  const originalKill = process.kill.bind(process);
+  return vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === ABANDONED_OWNER_PID && signal === 0) return probe();
+    return originalKill(pid, signal);
+  });
+}
+
+function orderOriginalEntries(directory: string, rank: (name: string) => number) {
+  const originalOpendir = fs.opendirSync;
+  const visited: string[] = [];
+  vi.spyOn(fs, 'opendirSync').mockImplementation((path, options) => {
+    const opened = originalOpendir(path, options);
+    if (String(path) !== directory) return opened;
+    // Only enumeration order is controlled. The reaper must inspect, open,
+    // recheck, and unlink the real fixture entries through the native APIs.
+    const entries = readdirSync(directory, { withFileTypes: true }).sort(
+      (left, right) => rank(left.name) - rank(right.name) || left.name.localeCompare(right.name),
+    );
+    let index = 0;
+    vi.spyOn(opened, 'readSync').mockImplementation(() => {
+      const entry = entries[index++] ?? null;
+      if (entry !== null) visited.push(entry.name);
+      return entry;
+    });
+    return opened;
+  });
+  syncBuiltinESMExports();
+  return visited;
 }
 
 describe('immutable package original publisher', () => {
@@ -91,6 +137,245 @@ describe('immutable package original publisher', () => {
     const after = statSync(original);
     expect({ dev: after.dev, ino: after.ino }).toEqual({ dev: before.dev, ino: before.ino });
     expect(readdirSync(directory)).toEqual([`${input.asset.sha256}.bin`]);
+  });
+
+  it('reclaims abandoned stages without changing immutable originals or live stages', () => {
+    const isolated = profile();
+    const first = media(Buffer.from('first retained original'));
+    const second = media(Buffer.from('second retained original'), 'portable-audio-b');
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const original = join(directory, first.asset.sha256 + '.bin');
+    writeFileSync(original, first.bytes);
+    const linkedStage = stagePath(directory, 1);
+    linkSync(original, linkedStage);
+    const standaloneStage = stagePath(directory, 2);
+    writeFileSync(standaloneStage, second.bytes);
+    const liveStage = stagePath(directory, 3, process.pid);
+    writeFileSync(liveStage, 'active import');
+    const unknownStage = join(directory, '.joy-package-import-unknown.partial');
+    writeFileSync(unknownStage, 'unknown owner');
+    const stageDirectory = stagePath(directory, 4);
+    mkdirSync(stageDirectory);
+    const outside = join(isolated.root, 'outside');
+    mkdirSync(outside);
+    const outsideSentinel = join(outside, 'keep.bin');
+    writeFileSync(outsideSentinel, 'outside bytes');
+    const stageSymlink = stagePath(directory, 5);
+    symlinkSync(outside, stageSymlink, process.platform === 'win32' ? 'junction' : 'dir');
+    const before = statSync(original);
+    mockStageOwner();
+
+    publishVerifiedPackageMedia(isolated.databasePath, [first, second]);
+
+    expect(existsSync(linkedStage)).toBe(false);
+    expect(existsSync(standaloneStage)).toBe(false);
+    const after = statSync(original);
+    expect({ dev: after.dev, ino: after.ino }).toEqual({ dev: before.dev, ino: before.ino });
+    expect(readFileSync(original)).toEqual(first.bytes);
+    expect(readFileSync(join(directory, second.asset.sha256 + '.bin'))).toEqual(second.bytes);
+    expect(readFileSync(liveStage, 'utf8')).toBe('active import');
+    expect(readFileSync(unknownStage, 'utf8')).toBe('unknown owner');
+    expect(lstatSync(stageDirectory).isDirectory()).toBe(true);
+    expect(lstatSync(stageSymlink).isSymbolicLink()).toBe(true);
+    expect(readFileSync(outsideSentinel, 'utf8')).toBe('outside bytes');
+    expect(readdirSync(directory).sort()).toEqual(
+      [
+        basename(original),
+        second.asset.sha256 + '.bin',
+        basename(liveStage),
+        basename(unknownStage),
+        basename(stageDirectory),
+        basename(stageSymlink),
+      ].sort(),
+    );
+  });
+
+  it('reaches abandoned stages behind more than 256 ordinary originals', () => {
+    const isolated = profile();
+    const input = media(Buffer.from('new publication after a long preserved prefix'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    for (let index = 0; index < 300; index += 1) {
+      writeFileSync(join(directory, index.toString(16).padStart(64, '0') + '.bin'), 'keep');
+    }
+    const abandoned = stagePath(directory, 1);
+    writeFileSync(abandoned, 'interrupted stage');
+    const visited = orderOriginalEntries(directory, (name) => (name.endsWith('.bin') ? 0 : 1));
+    mockStageOwner();
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(existsSync(abandoned)).toBe(false);
+    expect(visited.indexOf(basename(abandoned))).toBe(300);
+    expect(readdirSync(directory)).toHaveLength(301);
+    expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
+  });
+
+  it.each(['EPERM', 'EIO'])('preserves a stage when its owner probe returns %s', (code) => {
+    const isolated = profile();
+    const input = media(Buffer.from('publication with an uncertain stage owner'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const uncertain = stagePath(directory, 1);
+    writeFileSync(uncertain, 'preserve uncertain ownership');
+    mockStageOwner(() => {
+      throw Object.assign(new Error('Synthetic owner probe failure.'), { code });
+    });
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(readFileSync(uncertain, 'utf8')).toBe('preserve uncertain ownership');
+    expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
+  });
+
+  it('preserves a stage when its PID becomes live on the final owner probe', () => {
+    const isolated = profile();
+    const input = media(Buffer.from('publication after PID reuse'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const stage = stagePath(directory, 1);
+    writeFileSync(stage, 'new live owner');
+    let probes = 0;
+    mockStageOwner(() => {
+      probes += 1;
+      if (probes === 1) return absentStageOwner();
+      return true;
+    });
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(probes).toBe(2);
+    expect(readFileSync(stage, 'utf8')).toBe('new live owner');
+    expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
+  });
+
+  it.each(['replace', 'rewrite'])(
+    'preserves an abandoned pathname changed by %s during its final owner probe',
+    (change) => {
+      const isolated = profile();
+      const input = media(Buffer.from('publication after stage identity change'));
+      const directory = join(isolated.root, 'media', 'originals');
+      mkdirSync(directory, { recursive: true });
+      const stage = stagePath(directory, 1);
+      const detachedStage = stage + '.owned';
+      writeFileSync(stage, 'initial-stage');
+      let probes = 0;
+      mockStageOwner(() => {
+        probes += 1;
+        if (probes === 2) {
+          if (change === 'replace') renameSync(stage, detachedStage);
+          writeFileSync(stage, 'changed-stage');
+          fs.utimesSync(stage, new Date(), new Date(Date.now() + 2_000));
+        }
+        return absentStageOwner();
+      });
+
+      publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+      expect(probes).toBe(2);
+      expect(readFileSync(stage, 'utf8')).toBe('changed-stage');
+      if (change === 'replace') expect(readFileSync(detachedStage, 'utf8')).toBe('initial-stage');
+      expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
+    },
+  );
+
+  it('fails closed when the database scope changes during an abandoned owner probe', () => {
+    const isolated = profile();
+    const input = media(Buffer.from('publication with invalidated database authority'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const stage = stagePath(directory, 1);
+    writeFileSync(stage, 'preserve detached authority');
+    let probes = 0;
+    mockStageOwner(() => {
+      probes += 1;
+      if (probes === 2) {
+        renameSync(isolated.databasePath, isolated.databasePath + '.detached');
+        writeFileSync(isolated.databasePath, 'replacement database');
+      }
+      return absentStageOwner();
+    });
+
+    expect(() => publishVerifiedPackageMedia(isolated.databasePath, [input])).toThrow(
+      ProjectPackageOriginalPublishError,
+    );
+
+    expect(probes).toBe(2);
+    expect(readFileSync(stage, 'utf8')).toBe('preserve detached authority');
+    expect(existsSync(join(directory, input.asset.sha256 + '.bin'))).toBe(false);
+    expect(readdirSync(directory)).toEqual([basename(stage)]);
+  });
+
+  it('bounds successful removals and continues past live owners and failed unlinks', () => {
+    const isolated = profile();
+    const input = media(Buffer.from('publication with bounded abandoned-stage reclamation'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const liveStages = Array.from({ length: 17 }, (_, index) =>
+      stagePath(directory, index + 1, process.pid),
+    );
+    for (const stage of liveStages) writeFileSync(stage, 'live import');
+    const blockedStage = stagePath(directory, 1);
+    writeFileSync(blockedStage, 'keep inaccessible stage');
+    const abandonedStages = Array.from({ length: 19 }, (_, index) =>
+      stagePath(directory, index + 10),
+    );
+    for (const stage of abandonedStages) writeFileSync(stage, '');
+    const liveNames = new Set(liveStages.map((stage) => basename(stage)));
+    orderOriginalEntries(directory, (name) =>
+      name === basename(blockedStage) ? 0 : liveNames.has(name) ? 1 : 2,
+    );
+    const originalUnlink = fs.unlinkSync;
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((path) => {
+      if (String(path) === blockedStage) {
+        throw Object.assign(new Error('Synthetic sharing violation.'), { code: 'EPERM' });
+      }
+      originalUnlink(path);
+    });
+    syncBuiltinESMExports();
+    mockStageOwner();
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(abandonedStages.filter((stage) => existsSync(stage))).toHaveLength(3);
+    expect(liveStages.every((stage) => readFileSync(stage, 'utf8') === 'live import')).toBe(true);
+    expect(readFileSync(blockedStage, 'utf8')).toBe('keep inaccessible stage');
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(abandonedStages.some((stage) => existsSync(stage))).toBe(false);
+    expect(liveStages.every((stage) => readFileSync(stage, 'utf8') === 'live import')).toBe(true);
+    expect(readFileSync(blockedStage, 'utf8')).toBe('keep inaccessible stage');
+    expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
+  });
+
+  it('preserves unrecognized staging names without probing their claimed owners', () => {
+    const isolated = profile();
+    const input = media(Buffer.from('publication with unrecognized stage names'));
+    const directory = join(isolated.root, 'media', 'originals');
+    mkdirSync(directory, { recursive: true });
+    const validName = basename(stagePath(directory, 1));
+    const names = [
+      validName + '.extra',
+      validName.replace('.partial', '.bin'),
+      validName.replace('-4000-', '-1000-'),
+      validName.replace('-8000-', '-7000-'),
+      validName.replace(String(ABANDONED_OWNER_PID), '0'),
+      validName.replace(String(ABANDONED_OWNER_PID), '-1'),
+      validName.replace(String(ABANDONED_OWNER_PID), '0987654321'),
+      validName.replace(String(ABANDONED_OWNER_PID), '9007199254740992'),
+      validName.replace('00000000-0000-', 'AAAAAAAA-0000-'),
+    ];
+    for (const name of names) writeFileSync(join(directory, name), 'unknown file');
+    const ownerProbe = mockStageOwner();
+
+    publishVerifiedPackageMedia(isolated.databasePath, [input]);
+
+    expect(ownerProbe).not.toHaveBeenCalled();
+    for (const name of names)
+      expect(readFileSync(join(directory, name), 'utf8')).toBe('unknown file');
+    expect(readFileSync(join(directory, input.asset.sha256 + '.bin'))).toEqual(input.bytes);
   });
 
   it('refuses to overwrite a changed file already at the content-addressed target', () => {
