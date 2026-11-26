@@ -41,7 +41,7 @@ export function intrinsicTextPresentations(
   visual: JoyProjectV1 | undefined,
 ): ReadonlyMap<string, string> {
   const result = new Map<string, string>();
-  if (visual === undefined) return result;
+  if (visual === undefined || visual.pluginData === undefined) return result;
   const occurrences = new Map<
     string,
     { readonly compositionId: string; readonly trackId: string; readonly assetId: string } | null
@@ -64,7 +64,7 @@ export function intrinsicTextPresentations(
   for (const item of visual.universalTimeline?.items ?? [])
     items.set(item.id, items.has(item.id) ? null : item);
   const mirrors = new Map<string, { compositionId: string; assetId: string }[]>();
-  for (const composition of Object.values(visual.compositions))
+  for (const composition of Object.values(visual.compositions ?? {}))
     for (const track of composition.tracks)
       for (const clip of track.clips)
         if (clip.kind === 'video') {
@@ -81,7 +81,7 @@ export function intrinsicTextPresentations(
     const templateId = occurrence.assetId.slice('joy.text:'.length);
     if (
       textTemplateById(templateId) === undefined ||
-      Object.hasOwn(visual.assets, occurrence.assetId)
+      Object.hasOwn(visual.assets ?? {}, occurrence.assetId)
     )
       continue;
     const item = items.get(clipId);
@@ -96,7 +96,7 @@ export function intrinsicTextPresentations(
       clipObjects[clipId] !== item.source.id
     )
       continue;
-    const object = visual.visualObjects[item.source.id];
+    const object = visual.visualObjects?.[item.source.id];
     if (object?.kind !== 'text' || object.assetId !== undefined) continue;
     if (
       (mirrors.get(clipId) ?? []).some(
@@ -118,8 +118,8 @@ export function hasPotentialTextPresentation(
   assetId: string,
 ): boolean {
   if (!assetId.startsWith('joy.text:')) return false;
-  const kinds = readTimelineElementKindMap(visual);
-  const rawBindings = visual.pluginData['joy.clipObjects'];
+  const kinds = visual.pluginData === undefined ? {} : readTimelineElementKindMap(visual);
+  const rawBindings = visual.pluginData?.['joy.clipObjects'];
   const bindings =
     rawBindings !== null && typeof rawBindings === 'object' && !Array.isArray(rawBindings)
       ? (rawBindings as Readonly<Record<string, unknown>>)
@@ -131,7 +131,7 @@ export function hasPotentialTextPresentation(
   );
   for (const composition of [
     ...Object.values(project.compositions),
-    ...Object.values(visual.compositions),
+    ...Object.values(visual.compositions ?? {}),
   ])
     for (const track of composition.tracks)
       for (const clip of track.clips) {
@@ -140,7 +140,7 @@ export function hasPotentialTextPresentation(
         if (
           kinds[clip.id] === 'text' ||
           textItems.has(clip.id) ||
-          (typeof objectId === 'string' && visual.visualObjects[objectId]?.kind === 'text')
+          (typeof objectId === 'string' && visual.visualObjects?.[objectId]?.kind === 'text')
         )
           return true;
       }
