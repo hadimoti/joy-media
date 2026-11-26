@@ -163,9 +163,24 @@ describe('AgentPanel project sessions', () => {
       [...container!.querySelectorAll('button')].find((item) => item.textContent === label);
     expect(button('Restore native sessions from Browser copy')).toBeDefined();
     expect(recover).not.toHaveBeenCalled();
+    button('Restore native sessions from Browser copy')!.focus();
     await act(async () => button('Restore native sessions from Browser copy')!.click());
     expect(button('Confirm restore')).toBeDefined();
-    await act(async () => button('Cancel restore')!.click());
+    expect(document.activeElement).toBe(button('Cancel restore'));
+    await act(async () =>
+      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })),
+    );
+    expect(recover).not.toHaveBeenCalled();
+    await act(async () =>
+      window.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }),
+      ),
+    );
+    expect(document.activeElement).toBe(button('Confirm restore'));
+    await act(async () =>
+      window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    );
+    expect(document.activeElement).toBe(button('Restore native sessions from Browser copy'));
     expect(recover).not.toHaveBeenCalled();
     await act(async () => button('Restore native sessions from Browser copy')!.click());
     await act(async () => {
@@ -175,6 +190,9 @@ describe('AgentPanel project sessions', () => {
     expect(recover).toHaveBeenCalledOnce();
     expect(storage.getItem(key)).toBe(original);
     expect(container?.textContent).toContain('Native sessions restored');
+    expect(document.activeElement).toBe(
+      container?.querySelector('[role="status"].joy-code-session-notice'),
+    );
     expect(messageBox().value).toBe('saved draft');
   });
 
@@ -271,6 +289,9 @@ describe('AgentPanel project sessions', () => {
     expect(recover).not.toHaveBeenCalled();
     expect(messageBox().value).toBe('unsaved draft');
     expect(container?.textContent).toContain('open session differs');
+    expect(document.activeElement).toBe(
+      container?.querySelector('[role="status"].joy-code-session-notice'),
+    );
   });
 
   it.each(['source changed', 'incorrect readback'] as const)(
@@ -334,6 +355,9 @@ describe('AgentPanel project sessions', () => {
         await new Promise((resolve) => window.setTimeout(resolve, 0));
       });
       expect(container?.textContent).toContain('recovery could not be verified');
+      expect(document.activeElement).toBe(
+        container?.querySelector('[role="status"].joy-code-session-notice'),
+      );
       expect(recoverCalls).toBe(failure === 'source changed' ? 0 : 1);
       expect(commits).toBe(0);
       expect(JSON.parse(storage.getItem(key)!).revision).toBe(failure === 'source changed' ? 2 : 0);

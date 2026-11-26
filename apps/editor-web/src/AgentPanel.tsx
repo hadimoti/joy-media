@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -65,6 +66,62 @@ import { JoyCodeSessionDiagnostics } from './JoyCodeSessionDiagnostics.js';
 import { isJoyCodeProjectSessionContract } from '@joy-media/project-persistence';
 import type { JoyCodeProjectSessionNativeHost } from './joy-code-session-native-adapter.js';
 import { mapContractProjectId } from './joy-code-session-native-adapter.js';
+import { useModalKeys } from './AppDialogs.js';
+
+function NativeSessionRecoveryDialog({
+  onConfirm,
+  onCancel,
+  disabled,
+}: {
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+  readonly disabled: boolean;
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const descriptionId = useId();
+  useModalKeys({
+    dialogRef,
+    primaryRef: confirmRef,
+    initialFocusRef: cancelRef,
+    onConfirm: () => {
+      if (!disabled) onConfirm();
+    },
+    onCancel,
+  });
+  return (
+    <div className="app-dialog-backdrop">
+      <div
+        ref={dialogRef}
+        className="app-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Confirm native session recovery"
+        aria-describedby={descriptionId}
+      >
+        <p id={descriptionId} className="app-dialog-message">
+          Restore from the current Browser copy? The damaged native original will be preserved
+          locally.
+        </p>
+        <div className="app-dialog-actions">
+          <button ref={cancelRef} className="app-dialog-button" type="button" onClick={onCancel}>
+            Cancel restore
+          </button>
+          <button
+            ref={confirmRef}
+            className="app-dialog-button app-dialog-button-primary"
+            type="button"
+            disabled={disabled}
+            onClick={onConfirm}
+          >
+            Confirm restore
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function makeSessionEventId(): string {
   return `event-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -869,6 +926,7 @@ export function AgentPanel({
   const nativeSessionReadCompleteRef = useRef(false);
   const [nativeReadyVersion, setNativeReadyVersion] = useState(0);
   const [sessionPersistenceNotice, setSessionPersistenceNotice] = useState<string | undefined>();
+  const sessionPersistenceStatusRef = useRef<HTMLDivElement>(null);
   const [nativeRecoveryAvailable, setNativeRecoveryAvailable] = useState(false);
   const [nativeRecoveryConfirm, setNativeRecoveryConfirm] = useState(false);
   const localSessionIndexRawRef = useRef(readLocalSessionIndexRaw(storage, project.id));
@@ -5296,8 +5354,10 @@ export function AgentPanel({
       sourceRecord = undefined;
     }
     if (sourceRaw === null || !isJoyCodeProjectSessionContract(sourceRecord, project.id)) {
+      setNativeRecoveryConfirm(false);
       setNativeRecoveryAvailable(false);
       setSessionPersistenceNotice('The Browser copy is unavailable. No native data was changed.');
+      sessionPersistenceStatusRef.current?.focus();
       return;
     }
     const sourceActive = sourceRecord.sessions.find(
@@ -5307,16 +5367,20 @@ export function AgentPanel({
       JSON.stringify(sessionContractRef.current) !== JSON.stringify(sourceRecord) ||
       (sourceActive?.draft ?? '') !== draftRef.current
     ) {
+      setNativeRecoveryConfirm(false);
       setNativeRecoveryAvailable(false);
       setSessionPersistenceNotice(
         'The open session differs from the Browser copy. Reload before recovery; your data is preserved.',
       );
+      sessionPersistenceStatusRef.current?.focus();
       return;
     }
     sessionTransitionRef.current = true;
     const epoch = ++sessionScopeEpochRef.current;
     setSessionTransition(true);
     setNativeRecoveryConfirm(false);
+    setSessionPersistenceNotice('Restoring native sessions.');
+    sessionPersistenceStatusRef.current?.focus();
     invalidatePendingGenerationApprovals();
     cancelActiveSessionRun('JOY run cancelled before session recovery.');
     discardPreparedModelChange();
@@ -5573,11 +5637,16 @@ export function AgentPanel({
             />
           </div>
           {sessionPersistenceNotice !== undefined && (
-            <div role="status" className="joy-code-session-notice">
+            <div
+              ref={sessionPersistenceStatusRef}
+              role="status"
+              tabIndex={-1}
+              className="joy-code-session-notice"
+            >
               {sessionPersistenceNotice}
             </div>
           )}
-          {nativeRecoveryAvailable && !nativeRecoveryConfirm && (
+          {nativeRecoveryAvailable && (
             <button
               type="button"
               disabled={sessionTransition || isThinking || liveAgentBusy}
@@ -5587,22 +5656,11 @@ export function AgentPanel({
             </button>
           )}
           {nativeRecoveryAvailable && nativeRecoveryConfirm && (
-            <div role="dialog" aria-modal="true" aria-label="Confirm native session recovery">
-              <p>
-                Restore from the current Browser copy? The damaged native original will be preserved
-                locally.
-              </p>
-              <button
-                type="button"
-                disabled={sessionTransition || isThinking || liveAgentBusy}
-                onClick={() => void recoverNativeSessions()}
-              >
-                Confirm restore
-              </button>
-              <button type="button" onClick={() => setNativeRecoveryConfirm(false)}>
-                Cancel restore
-              </button>
-            </div>
+            <NativeSessionRecoveryDialog
+              disabled={sessionTransition || isThinking || liveAgentBusy}
+              onConfirm={() => void recoverNativeSessions()}
+              onCancel={() => setNativeRecoveryConfirm(false)}
+            />
           )}
           {sessionRenameOpen && (
             <div role="dialog" aria-modal="true" aria-labelledby="joy-code-session-rename-title">
