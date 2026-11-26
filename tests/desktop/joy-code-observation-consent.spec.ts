@@ -75,6 +75,7 @@ interface ModelRequest {
   kind: 'control' | 'capability-image' | 'observation-image' | 'unexpected-image';
   readonly images: readonly ImageSample[];
   replyTool?: string;
+  unexpectedToolReply?: JsonRecord;
 }
 
 interface LocalModel {
@@ -91,6 +92,46 @@ function isRecord(value: unknown): value is JsonRecord {
 
 function records(value: unknown): JsonRecord[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
+}
+
+/** Fixed diagnostic fields only; never retain tool payload, paths, prompts or error text. */
+function describeUnexpectedToolReply(content: unknown): JsonRecord {
+  if (typeof content !== 'string') return { shape: 'non-text' };
+  let value: unknown;
+  try {
+    value = JSON.parse(content);
+  } catch {
+    return { shape: 'invalid-json' };
+  }
+  if (!isRecord(value)) return { shape: 'non-record' };
+  const permittedCodes = new Set([
+    'JOY_AGENT_RPC_CANONICAL_REJECTED',
+    'JOY_AGENT_INVALID_PROPOSAL',
+    'JOY_AGENT_VALIDATE_PROPOSAL_UNAVAILABLE',
+    'JOY_AGENT_CANONICAL_COMPILER_REJECTED',
+    'JOY_AGENT_HOST_REVOKED',
+    'JOY_CODE_STALE_REVISION',
+    'JOY_CODE_COMPOUND_TIMELINE_REJECTED',
+  ]);
+  const safeCode = (code: unknown) =>
+    code === undefined
+      ? 'missing'
+      : typeof code === 'string' && permittedCodes.has(code)
+        ? code
+        : 'unrecognized';
+  const safeBoolean = (flag: unknown) =>
+    typeof flag === 'boolean' ? flag : 'missing-or-nonboolean';
+  const facts = isRecord(value.facts) ? value.facts : undefined;
+  return {
+    shape: 'record',
+    ok: safeBoolean(value.ok),
+    applied: safeBoolean(value.applied),
+    repairable: safeBoolean(value.repairable),
+    code: safeCode(value.code),
+    compilerCode: safeCode(facts?.compilerCode),
+    operation: value.operation === 'validate_proposal' ? 'validate_proposal' : 'other-or-missing',
+    field: value.field === 'operations' || value.field === 'run' ? value.field : 'other-or-missing',
+  };
 }
 
 function userText(messages: readonly JsonRecord[]): string {
@@ -258,7 +299,10 @@ async function startLocalModel(scope: EditScope): Promise<LocalModel> {
               },
             ],
           });
-        } else throw new Error('Unexpected additional agent turn after the prepared proposal.');
+        } else {
+          record.unexpectedToolReply = describeUnexpectedToolReply(replies.at(-1)?.content);
+          throw new Error('Unexpected additional agent turn after the prepared proposal.');
+        }
       } else throw new Error('Unexpected fixture prompt.');
       respond(200, {
         id: `packaged-consent-response-${requests.length}`,
