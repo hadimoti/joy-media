@@ -1169,15 +1169,13 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       }
       const consentPurpose = consent['purpose'];
       if (
-        parsed.modelId !== 'chatterbox-fa' &&
         'purpose' in parsed &&
         parsed.purpose !== undefined &&
         parsed.purpose !== consentPurpose
       ) {
         return { ok: false, error: 'CONSENT_DENIED' };
       }
-      const purpose =
-        parsed.modelId === 'chatterbox-fa' ? 'personal-noncommercial' : consentPurpose;
+      const purpose = consentPurpose;
       if ('voiceId' in parsed && parsed.voiceId !== undefined) {
         return { ok: false, error: 'CONSENT_DENIED' };
       }

@@ -857,7 +857,43 @@ describe('desktop.media channels', () => {
     expect(db.jobDispatch.get('job-1')).toBeUndefined();
   });
 
-  it('sets Persian non-commercial worker purpose in the desktop', async () => {
+  it('rejects Persian synthesis when acknowledged consent has a different purpose', async () => {
+    const { db, handlers } = setup();
+    const bytes = new Uint8Array([1, 2, 3]);
+    handlers['desktop.media.asset.register']({
+      id: 'fa-purpose-reference',
+      kind: 'audio',
+      displayName: 'Voice reference',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.byteLength,
+    });
+    await handlers['desktop.media.asset.upload-original']({
+      assetId: 'fa-purpose-reference',
+      bytes,
+    });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.synthesize', 'speech.model.chatterbox-fa'],
+      lastHelloAt: 'T0',
+    });
+    await expect(
+      handlers['desktop.media.speech.run']({
+        jobType: 'speech.synthesize',
+        refId: 'fa-purpose-reference',
+        payload: {
+          schemaVersion: 1,
+          language: 'fa-IR',
+          modelId: 'chatterbox-fa',
+          text: '\u0633\u0644\u0627\u0645',
+          purpose: 'personal-noncommercial',
+        },
+        consent: { acknowledged: true, purpose: 'general' },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: 'CONSENT_DENIED' });
+    expect(db.jobDispatch.get('job-1')).toBeUndefined();
+  });
+
+  it('preserves explicitly acknowledged Persian non-commercial worker purpose', async () => {
     const { db, handlers } = setup();
     const bytes = new Uint8Array([1, 2, 3]);
     handlers['desktop.media.asset.register']({
@@ -884,7 +920,7 @@ describe('desktop.media channels', () => {
           text: 'سلام',
           purpose: 'personal-noncommercial',
         },
-        consent: { acknowledged: true, purpose: 'general' },
+        consent: { acknowledged: true, purpose: 'personal-noncommercial' },
       }),
     ).resolves.toMatchObject({ ok: true });
     expect(JSON.parse(db.jobDispatch.get('job-1')!.payloadJson!)).toMatchObject({

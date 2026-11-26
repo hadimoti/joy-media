@@ -391,6 +391,43 @@ describe('SpeechGenerationPanel', () => {
     expect(options.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('sends explicitly acknowledged Persian purpose unchanged through the actual form', async () => {
+    const onGenerate = vi.fn<SpeechGenerationPanelProps['onGenerate']>(async () => ({
+      availability: 'ready',
+    }));
+    const view = await render(makeProps({ onGenerate }));
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="referenceAssetId"]')!,
+      'asset-voice-one',
+    );
+    const persianText = '\u0645\u06cc\u200c\u0631\u0648\u0645';
+    await setValue(view.querySelector<HTMLTextAreaElement>('textarea')!, persianText);
+    const form = view.querySelector('form')!;
+    await act(async () =>
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    );
+    expect(onGenerate).not.toHaveBeenCalled();
+    await setCheckbox('I have permission');
+    await act(async () =>
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
+    );
+    expect(onGenerate).toHaveBeenCalledTimes(1);
+    const [request, options] = onGenerate.mock.calls[0]!;
+    expect(request).toMatchObject({
+      language: 'fa-IR',
+      modelId: 'chatterbox-fa',
+      text: persianText,
+      purpose: 'personal-noncommercial',
+    });
+    expect(options).toMatchObject({
+      referenceAssetId: 'asset-voice-one',
+      consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+    });
+    const consentLabel = view.querySelector('input[type="checkbox"]')?.closest('label');
+    expect(consentLabel?.textContent).toContain('personal, non-commercial use only');
+  });
+
   it('requires fresh consent when the selected reference asset changes', async () => {
     const view = await render(makeProps());
     await setValue(view.querySelector<HTMLTextAreaElement>('textarea')!, 'Hello there');

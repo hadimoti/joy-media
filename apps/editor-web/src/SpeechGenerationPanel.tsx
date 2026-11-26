@@ -145,6 +145,8 @@ export function SpeechGenerationPanel({
     ) ??
     engineChoices[0];
   const selectedEngineStatus = modelStatus.find((model) => model.modelId === selectedEngine);
+  const purpose: SpeechConsentRequest['purpose'] =
+    selectedEngine === 'chatterbox-fa' ? 'personal-noncommercial' : 'general';
   useEffect(() => {
     setReferenceAssetId('');
     setConsent(false);
@@ -191,10 +193,10 @@ export function SpeechGenerationPanel({
       language,
       modelId: selectedEngine,
       text,
-      ...(selectedEngine === 'chatterbox-fa' ? { purpose: 'personal-noncommercial' as const } : {}),
+      ...(selectedEngine === 'chatterbox-fa' ? { purpose } : {}),
     };
     const options: SpeechGenerationOptions = {
-      consent: { acknowledged: true, purpose: 'general' },
+      consent: { acknowledged: true, purpose },
       signal: controller.signal,
       ...(referenceAssetId.length > 0 ? { referenceAssetId } : {}),
     };
@@ -438,6 +440,7 @@ export function SpeechGenerationPanel({
               onChange={(event) => setConsent(event.currentTarget.checked)}
             />
             I have permission to use this reference voice and consent to generating this text
+            {purpose === 'personal-noncommercial' ? ' for personal, non-commercial use only.' : '.'}
           </label>
         </fieldset>
 
