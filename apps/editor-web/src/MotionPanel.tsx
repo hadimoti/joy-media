@@ -18,9 +18,23 @@ import {
   type CSSProperties,
   type ComponentType,
 } from 'react';
-import type { AnimatablePropertyV1, VisualObjectV1 } from '@joy-media/project-schema';
+import type {
+  AnimationCurveV1,
+  AnimatablePropertyV1,
+  JoyProjectV1,
+  VisualObjectV1,
+} from '@joy-media/project-schema';
 import { ANIMATABLE_PROPERTIES } from '@joy-media/project-schema';
-import type { VisualObjectTransaction } from '@joy-media/property-system';
+import {
+  applyVisualObjectProjectTransaction,
+  compileVisualTransformAnimationEdit,
+  isVisualTransformAnimationProperty,
+  resolveVisualTransformAnimation,
+  type ResolvedVisualTransformAnimation,
+  type VisualObjectCommand,
+  type VisualObjectTransaction,
+  type VisualTransformAnimationProperty,
+} from '@joy-media/property-system';
 import {
   buildPresetChannels,
   JOY_MOTION_PRESETS,
@@ -62,6 +76,10 @@ import { confirmDialog, promptDialog } from './app-dialogs.js';
 import { GraphEditor } from './GraphEditor.js';
 import { focusCoverTransform, getFirstPartySceneThumbUrl } from './html-scene-thumbs.js';
 import { EditorPanelContext } from './editor-panel-context.js';
+import {
+  currentVisualObjectEditProject,
+  visualObjectEditBlockReason,
+} from './visual-object-edit-scope.js';
 import { JOY_COLORS } from './theme.js';
 import { PanelShell } from './PanelShell.js';
 import { objectDisplayLabel, objectDisplayLabels } from './object-display-label.js';
@@ -970,23 +988,46 @@ function HtmlScenesSection({
 
 /* ─── Preset+Keyframe subtab content (restored from original) ─── */
 
-function animatedChannels(object: VisualObjectV1): readonly AnimatablePropertyV1[] {
-  const animations = object.animations;
-  if (animations === undefined) return [];
-  return ANIMATABLE_PROPERTIES.filter((key) => animations[key] !== undefined);
+function motionAnimationState(
+  object: VisualObjectV1 | undefined,
+  project: JoyProjectV1 | undefined,
+) {
+  const curves: Partial<Record<AnimatablePropertyV1, AnimationCurveV1>> = {};
+  const transforms: Partial<
+    Record<VisualTransformAnimationProperty, ResolvedVisualTransformAnimation>
+  > = {};
+  const errors: string[] = [];
+  if (object !== undefined) {
+    for (const channel of ANIMATABLE_PROPERTIES) {
+      if (project !== undefined && isVisualTransformAnimationProperty(channel)) {
+        try {
+          const resolved = resolveVisualTransformAnimation(project, object.id, channel);
+          transforms[channel] = resolved;
+          if (resolved.curve !== undefined) curves[channel] = resolved.curve;
+        } catch (error) {
+          errors.push(
+            error instanceof Error ? error.message : 'This animation could not be edited.',
+          );
+        }
+      } else if (object.animations?.[channel] !== undefined) {
+        curves[channel] = object.animations[channel];
+      }
+    }
+  }
+  return { curves, transforms, errors };
 }
 
 function SpatialPathPreview({
-  object,
+  xCurve,
+  yCurve,
   duration,
   playheadUs,
 }: {
-  readonly object: VisualObjectV1;
+  readonly xCurve: AnimationCurveV1 | undefined;
+  readonly yCurve: AnimationCurveV1 | undefined;
   readonly duration: number;
   readonly playheadUs: number;
 }) {
-  const xCurve = object.animations?.x;
-  const yCurve = object.animations?.y;
   if (xCurve === undefined || yCurve === undefined) {
     return (
       <section className="motion-spatial">
@@ -1040,6 +1081,12 @@ export function MotionPanel({
 }: MotionPanelProps) {
   const editorContext = useContext(EditorPanelContext);
   const storage = editorContext?.storage;
+  const project = editorContext?.visualProject;
+  const ownerLockReason =
+    object === undefined
+      ? undefined
+      : visualObjectEditBlockReason(editorContext, project, object.id);
+  const [motionError, setMotionError] = useState<string | undefined>(undefined);
   const [subtab, setSubtab] = useState<LibrarySubtab>('library');
   const [graphChannel, setGraphChannel] = useState<AnimatablePropertyV1 | undefined>(undefined);
   const [presetId, setPresetId] = useState<string>(JOY_MOTION_PRESETS[0]!.id);
@@ -1075,7 +1122,10 @@ export function MotionPanel({
   const duration = Math.max(1, compositionDurationUs);
   const timeToX = (timeUs: number) =>
     (Math.min(duration, Math.max(0, timeUs)) / duration) * LANE_WIDTH;
-  const channels = object !== undefined ? animatedChannels(object) : [];
+  const animationState = useMemo(() => motionAnimationState(object, project), [object, project]);
+  const channels = ANIMATABLE_PROPERTIES.filter(
+    (channel) => animationState.curves[channel] !== undefined,
+  );
   const activeGraph =
     object !== undefined && graphChannel !== undefined && channels.includes(graphChannel)
       ? graphChannel
@@ -1118,48 +1168,103 @@ export function MotionPanel({
 
   const applyPreset = () => {
     if (object === undefined) return;
-    const built = buildPresetChannels(presetId, {
-      startUs: Math.max(0, Math.round(playheadUs)),
-      durationUs: PRESET_DURATION_US,
-      base: object.transform,
-    });
-    const commands = Object.entries(built).map(([property, curve]) => ({
-      type: 'object.replaceAnimation' as const,
-      payload: { objectId: object.id, property: property as AnimatablePropertyV1, curve },
-    }));
-    if (commands.length > 0) onDispatch({ label: `Apply preset ${presetId}`, commands });
+    try {
+      const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+      const latestObject = latestProject?.visualObjects[object.id] ?? object;
+      const built = buildPresetChannels(presetId, {
+        startUs: Math.max(0, Math.round(playheadUs)),
+        durationUs: PRESET_DURATION_US,
+        base: latestObject.transform,
+      });
+      const label = `Apply preset ${presetId}`;
+      const commands: VisualObjectCommand[] = [];
+      let workingProject = latestProject;
+      for (const [property, curve] of Object.entries(built)) {
+        if (curve === undefined) continue;
+        const nextCommands: readonly VisualObjectCommand[] =
+          workingProject !== undefined && isVisualTransformAnimationProperty(property)
+            ? compileVisualTransformAnimationEdit(workingProject, object.id, property, {
+                kind: 'replace',
+                curve,
+              }).commands
+            : [
+                {
+                  type: 'object.replaceAnimation',
+                  payload: {
+                    objectId: object.id,
+                    property: property as AnimatablePropertyV1,
+                    curve,
+                  },
+                },
+              ];
+        if (nextCommands.length === 0) continue;
+        // Compose component replacements before dispatch so two writes to one
+        // vector preserve each other. A refusal emits no partial transaction.
+        if (workingProject !== undefined)
+          workingProject = applyVisualObjectProjectTransaction(workingProject, {
+            label,
+            commands: nextCommands,
+          });
+        commands.push(...nextCommands);
+      }
+      if (commands.length > 0) onDispatch({ label, commands });
+      setMotionError(undefined);
+    } catch (error) {
+      setMotionError(error instanceof Error ? error.message : 'This motion could not be applied.');
+    }
   };
 
   const setParent = (parentId: string) => {
     if (object === undefined) return;
-    onDispatch({
-      label: 'Set parent',
-      commands: [
-        {
-          type: 'object.setParent',
-          payload: parentId === '' ? { objectId: object.id } : { objectId: object.id, parentId },
-        },
-      ],
-    });
+    try {
+      currentVisualObjectEditProject(editorContext, project, object.id);
+      onDispatch({
+        label: 'Set parent',
+        commands: [
+          {
+            type: 'object.setParent',
+            payload: parentId === '' ? { objectId: object.id } : { objectId: object.id, parentId },
+          },
+        ],
+      });
+      setMotionError(undefined);
+    } catch (error) {
+      setMotionError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const saveSpatialPath = () => {
-    if (object === undefined) return;
-    const xCurve = object.animations?.x;
-    const yCurve = object.animations?.y;
-    if (xCurve === undefined || yCurve === undefined) return;
-    const samples = 48;
-    const keyframes = [];
-    for (let i = 0; i <= samples; i += 1) {
-      const timeUs = Math.round((duration * i) / samples);
-      const point = { x: sampleCurve(xCurve, timeUs), y: sampleCurve(yCurve, timeUs) };
-      keyframes.push({ timeUs, point, interpolation: 'linear' as const });
+    if (object === undefined || !canSaveSpatial) return;
+    try {
+      const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+      const latestObject = latestProject?.visualObjects[object.id] ?? object;
+      const current = motionAnimationState(latestObject, latestProject);
+      const xCurve = current.curves.x;
+      const yCurve = current.curves.y;
+      if (xCurve === undefined || yCurve === undefined) return;
+      if (
+        latestProject !== undefined &&
+        (current.transforms.x?.source !== 'legacy' || current.transforms.y?.source !== 'legacy')
+      ) {
+        setMotionError('Spatial path conversion is unavailable for this animation.');
+        return;
+      }
+      const samples = 48;
+      const keyframes = [];
+      for (let i = 0; i <= samples; i += 1) {
+        const timeUs = Math.round((duration * i) / samples);
+        const point = { x: sampleCurve(xCurve, timeUs), y: sampleCurve(yCurve, timeUs) };
+        keyframes.push({ timeUs, point, interpolation: 'linear' as const });
+      }
+      const command: SetSpatialPathCommand = {
+        type: 'object.setSpatialPath',
+        payload: { objectId: object.id, spatialPath: { keyframes } },
+      };
+      onDispatch({ label: 'Save spatial path', commands: [command] });
+      setMotionError(undefined);
+    } catch (error) {
+      setMotionError(error instanceof Error ? error.message : String(error));
     }
-    const command: SetSpatialPathCommand = {
-      type: 'object.setSpatialPath',
-      payload: { objectId: object.id, spatialPath: { keyframes } },
-    };
-    onDispatch({ label: 'Save spatial path', commands: [command] });
   };
 
   const parentCandidates =
@@ -1170,10 +1275,16 @@ export function MotionPanel({
             candidate.id !== object.id &&
             !parentChain(candidate.id, allObjects).some((ancestor) => ancestor.id === object.id),
         );
+  const hasSpatialCurves =
+    animationState.curves.x !== undefined && animationState.curves.y !== undefined;
+  // Saving a path still uses the legacy conversion. V2 position would keep
+  // precedence over that path, so do not offer an ineffective conversion.
   const canSaveSpatial =
     object !== undefined &&
-    object.animations?.x !== undefined &&
-    object.animations?.y !== undefined;
+    hasSpatialCurves &&
+    (project === undefined ||
+      (animationState.transforms.x?.source === 'legacy' &&
+        animationState.transforms.y?.source === 'legacy'));
 
   // 3c: Motion and Spatial need a selected visual clip. They keep their
   // controls on screen and disable them rather than swapping in a sentence.
@@ -1264,7 +1375,7 @@ export function MotionPanel({
                   Parent
                   <select
                     value={target.parentId ?? ''}
-                    disabled={inactive}
+                    disabled={inactive || ownerLockReason !== undefined}
                     onChange={(event) => setParent(event.target.value)}
                   >
                     <option value="">(none)</option>
@@ -1297,7 +1408,7 @@ export function MotionPanel({
                       className="icon-button motion-preset-apply"
                       data-guide="Apply preset"
                       aria-label="Apply motion preset"
-                      disabled={inactive}
+                      disabled={inactive || ownerLockReason !== undefined}
                       onClick={applyPreset}
                     >
                       <CheckIcon />
@@ -1305,6 +1416,21 @@ export function MotionPanel({
                   </div>
                 </div>
               </div>
+              {motionError !== undefined && (
+                <p className="motion-empty" role="alert">
+                  {motionError}
+                </p>
+              )}
+              {animationState.errors.map((error, index) => (
+                <p key={index} className="motion-empty" role="status">
+                  {error}
+                </p>
+              ))}
+              {ownerLockReason !== undefined && activeGraph === undefined && (
+                <p className="motion-empty" role="status">
+                  {ownerLockReason}
+                </p>
+              )}
               <section className="motion-presets-channels" aria-label="Animation channels">
                 {channels.length === 0 ? (
                   <p className="motion-empty">
@@ -1313,7 +1439,7 @@ export function MotionPanel({
                 ) : (
                   <div className="motion-lanes">
                     {channels.map((channel) => {
-                      const curve = target.animations![channel]!;
+                      const curve = animationState.curves[channel]!;
                       return (
                         <div key={channel} className="motion-lane">
                           <button
@@ -1377,6 +1503,7 @@ export function MotionPanel({
               {activeGraph !== undefined && (
                 <GraphEditor
                   object={target}
+                  {...(project === undefined ? {} : { project })}
                   channel={activeGraph}
                   duration={duration}
                   playheadUs={playheadUs}
@@ -1389,6 +1516,16 @@ export function MotionPanel({
 
           {subtab === 'spatial' && (
             <>
+              {ownerLockReason !== undefined && (
+                <p className="motion-empty" role="status">
+                  {ownerLockReason}
+                </p>
+              )}
+              {motionError !== undefined && motionError !== ownerLockReason && (
+                <p className="motion-empty" role="alert">
+                  {motionError}
+                </p>
+              )}
               <div className="motion-spatial-actions">
                 <button
                   type="button"
@@ -1396,13 +1533,24 @@ export function MotionPanel({
                   data-guide="Save spatial path"
                   aria-label="Save spatial path"
                   title="Save spatial path"
-                  disabled={inactive || !canSaveSpatial}
+                  disabled={inactive || !canSaveSpatial || ownerLockReason !== undefined}
                   onClick={saveSpatialPath}
                 >
                   <SaveIcon />
                 </button>
               </div>
-              <SpatialPathPreview object={target} duration={duration} playheadUs={playheadUs} />
+              {hasSpatialCurves && !canSaveSpatial && (
+                <p className="motion-empty">
+                  Spatial path conversion is unavailable for this animation. Edit its X and Y curves
+                  in Motion.
+                </p>
+              )}
+              <SpatialPathPreview
+                xCurve={animationState.curves.x}
+                yCurve={animationState.curves.y}
+                duration={duration}
+                playheadUs={playheadUs}
+              />
             </>
           )}
 

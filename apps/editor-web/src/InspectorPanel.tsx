@@ -8,7 +8,7 @@
 
 import './InspectorPanel.css';
 import './designer-ui-polish.css';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   audioClipPropertyBinding,
   canonicalBindingKey,
@@ -20,15 +20,25 @@ import {
 } from '@joy-media/project-schema';
 import type { AudioCommand, AudioState } from '@joy-media/commands';
 import { applyAudioCommand } from '@joy-media/commands';
-import type { NumericTransformProperty, VisualObjectTransaction } from '@joy-media/property-system';
-import { VISUAL_INSPECTOR } from '@joy-media/property-system';
+import type {
+  NumericTransformProperty,
+  ResolvedVisualTransformAnimation,
+  VisualObjectTransaction,
+  VisualTransformAnimationEdit,
+} from '@joy-media/property-system';
+import {
+  VISUAL_INSPECTOR,
+  compileVisualTransformAnimationEdit,
+  isVisualTransformAnimationProperty,
+  resolveVisualTransformAnimation,
+} from '@joy-media/property-system';
+import { evaluateUniversalObjectTransform } from '@joy-media/evaluator';
 import {
   hasKeyframeAtCurve,
   removeKeyframe,
   resolveObjectTransformWithExpressions,
   sampleCurve,
   setKeyframe,
-  EASED_HANDLES,
 } from '@joy-media/motion-core';
 import type { KeyframeInterpolationV1 } from '@joy-media/project-schema';
 import {
@@ -48,6 +58,11 @@ import { AgentPreviewBadge } from './AgentPreviewBadge.js';
 import { useAgentEntityPresence } from './agent-presence.js';
 import { effectReorderTransaction } from './effect-reorder.js';
 import { PropertyRow } from './components/PropertyRow.js';
+import { EditorPanelContext } from './editor-panel-context.js';
+import {
+  currentVisualObjectEditProject,
+  visualObjectEditBlockReason,
+} from './visual-object-edit-scope.js';
 import {
   NumericPropertyControl,
   SliderPropertyControl,
@@ -331,6 +346,9 @@ interface TransformPropertyRowProps {
   /** Present on a scale row while the X/Y link is on (T-D08). */
   readonly linkedScale?: LinkedScaleBinding | undefined;
   readonly target: VisualObjectV1;
+  readonly curve: ReturnType<typeof setKeyframe> | undefined;
+  readonly useResolvedValue?: boolean;
+  readonly writeBlocked?: boolean;
   readonly resolvedValue: number;
   /** The object's own (local) values at the playhead, without any live preview. */
   readonly previewBase: LocalTransform;
@@ -341,9 +359,9 @@ interface TransformPropertyRowProps {
   readonly monitorLive?: boolean;
   readonly diagnostic?: string | undefined;
   readonly onSetStatic: InspectorPanelProps['onSetStatic'];
-  readonly onReplaceChannel: (
+  readonly onSetKeyframe: (
     property: AnimatablePropertyV1,
-    curve: ReturnType<typeof setKeyframe> | undefined,
+    keyframe: Parameters<typeof setKeyframe>[1],
   ) => void;
   readonly onKeyframePayload: (value: number) => Parameters<typeof setKeyframe>[1];
   readonly onToggleKeyframe: (property: AnimatablePropertyV1, value: number) => void;
@@ -362,6 +380,9 @@ function TransformPropertyRow({
   property,
   linkedScale,
   target,
+  curve,
+  useResolvedValue = false,
+  writeBlocked = false,
   resolvedValue,
   previewBase,
   timeUs,
@@ -370,7 +391,7 @@ function TransformPropertyRow({
   monitorLive = false,
   diagnostic,
   onSetStatic,
-  onReplaceChannel,
+  onSetKeyframe,
   onKeyframePayload,
   onToggleKeyframe,
   expressionButton,
@@ -378,25 +399,25 @@ function TransformPropertyRow({
   children,
 }: TransformPropertyRowProps) {
   const agentPresence = useAgentEntityPresence('property', `${target.id}:${property.key}`);
-  const curve = target.animations?.[property.key];
   const animated = curve !== undefined;
   const keyed = animated && hasKeyframeAtCurve(curve, timeUs);
   // A Monitor drag on a keyframed value shows the value it will key on
   // release (T-M05b), so the number follows the drag like a static one does.
-  const sourceValue = hasExpression
-    ? resolvedValue
-    : animated && !monitorLive
-      ? sampleCurve(curve, timeUs)
-      : resolvedValue;
+  const sourceValue =
+    hasExpression || useResolvedValue
+      ? resolvedValue
+      : animated && !monitorLive
+        ? sampleCurve(curve, timeUs)
+        : resolvedValue;
   const [previewValue, setPreviewValue] = useState(sourceValue);
 
   useEffect(() => {
     setPreviewValue(sourceValue);
-  }, [sourceValue]);
+  }, [sourceValue, writeBlocked]);
 
   // One axis written on its own: a keyframe when the channel is animated, else the static value.
   const writeValue = (next: number) => {
-    if (animated) onReplaceChannel(property.key, setKeyframe(curve, onKeyframePayload(next)));
+    if (animated) onSetKeyframe(property.key, onKeyframePayload(next));
     else onSetStatic(target.id, property.key, next);
   };
   // A typed or slid scale value moves both axes while the link is on (T-D08).
@@ -418,7 +439,8 @@ function TransformPropertyRow({
   // and is not previewed while typed (a Monitor drag on it keys on release, T-M05b).
   const store = monitorTransformPreview;
   const publishedRef = useRef<TransformPatches | undefined>(undefined);
-  const livePreview = !idle && !hasExpression && !animated && LIVE_PREVIEW_KEYS.has(property.key);
+  const livePreview =
+    !idle && !hasExpression && !writeBlocked && !animated && LIVE_PREVIEW_KEYS.has(property.key);
   const publishPreview = (next: number) => {
     if (!livePreview || !drawableLiveValue(property.key, next)) {
       clearRowPreview(publishedRef, store);
@@ -465,7 +487,7 @@ function TransformPropertyRow({
       clearRowPreview(publishedRef, store);
     },
   };
-  const disabled = idle || hasExpression;
+  const disabled = idle || hasExpression || writeBlocked;
   const modified = Math.abs(previewValue - (DEFAULTS[property.key] ?? 0)) > 0.0005;
   // Opacity is stored 0 to 1 but typed and slid as a percentage (T-D08). The
   // adapter converts on the way in; the interaction still records stored values.
@@ -641,8 +663,8 @@ export function InspectorPanel({
   onApplyUpscaleResult,
   audioState,
   onAudioChange,
-  onSetStatic,
-  onDispatch,
+  onSetStatic: dispatchStatic,
+  onDispatch: dispatchProject,
   adjustmentLayer,
   onAdjustmentTargetChange,
   onCreateAdjustmentLayer,
@@ -650,11 +672,21 @@ export function InspectorPanel({
   tabRequest,
   onTabRequestApplied,
 }: InspectorPanelProps) {
+  const editorContext = useContext(EditorPanelContext);
+  const [, refreshOwnerLocks] = useState(0);
   const [editingExpression, setEditingExpression] = useState<AnimatablePropertyV1 | undefined>(
     undefined,
   );
   const [draftSource, setDraftSource] = useState('');
   const [commitError, setCommitError] = useState<string | undefined>(undefined);
+  const [transformEditError, setTransformEditError] = useState<
+    | {
+        readonly objectId: string;
+        readonly property: AnimatablePropertyV1;
+        readonly message: string;
+      }
+    | undefined
+  >(undefined);
   const [interpolation, setInterpolation] = useState<KeyframeInterpolationV1>('linear');
   const [transformOpen, setTransformOpen] = useState(true);
   // The Scale X/Y link is a per-session preference, not a document value (T-D08).
@@ -668,6 +700,27 @@ export function InspectorPanel({
   // stand-in; `idle` drives the disabled state, not the presence of markup.
   const target = object ?? IDLE_OBJECT;
   const idle = object === undefined;
+  const ownerLockReason = idle
+    ? undefined
+    : visualObjectEditBlockReason(editorContext, project, target.id);
+  const canEdit = (objectId = target.id): boolean => {
+    try {
+      currentVisualObjectEditProject(editorContext, project, objectId);
+      return true;
+    } catch {
+      // A lock may have changed without this docked panel rerendering.
+      refreshOwnerLocks((revision) => revision + 1);
+      return false;
+    }
+  };
+  const onDispatch = (transaction: VisualObjectTransaction): boolean => {
+    if (!canEdit()) return false;
+    dispatchProject(transaction);
+    return true;
+  };
+  const onSetStatic: InspectorPanelProps['onSetStatic'] = (objectId, key, value) => {
+    if (canEdit(objectId)) dispatchStatic(objectId, key, value);
+  };
   // A timeline controller may supply speed for a selected video before it has
   // a visual-object counterpart. Transform remains disabled through `idle`.
   const inspectorInactive = idle && clipSpeed === undefined;
@@ -681,19 +734,36 @@ export function InspectorPanel({
   // Never a raw id (T-D16, row 7): the kind stands in when no clip name is known.
   const title =
     selectedName ?? (selectedKind !== undefined && selectedKind !== '' ? selectedKind : 'Clip');
-  const animatedProperties = Object.entries(target.animations ?? {}).flatMap(
-    ([property, curve]) => {
-      if (curve === undefined || curve.keyframes.length === 0) return [];
-      const propertyId = property as AnimatablePropertyV1;
-      return [
-        {
-          property: propertyId,
-          label: animationPropertyLabel(propertyId),
-          keyframeCount: curve.keyframes.length,
-        },
-      ];
-    },
-  );
+  const transformAnimations = new Map<AnimatablePropertyV1, ResolvedVisualTransformAnimation>();
+  const transformReadOnly = new Map<AnimatablePropertyV1, string>();
+  if (project !== undefined && !idle) {
+    for (const { key } of NUMERIC_PROPERTIES) {
+      if (!isVisualTransformAnimationProperty(key)) continue;
+      try {
+        transformAnimations.set(key, resolveVisualTransformAnimation(project, target.id, key));
+      } catch (error) {
+        transformReadOnly.set(key, error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  const curveFor = (property: AnimatablePropertyV1) => {
+    const animation = transformAnimations.get(property);
+    return animation === undefined ? target.animations?.[property] : animation.curve;
+  };
+  const animatedProperties = Array.from(
+    new Set([...Object.keys(target.animations ?? {}), ...transformAnimations.keys()]),
+  ).flatMap((property) => {
+    const propertyId = property as AnimatablePropertyV1;
+    const curve = curveFor(propertyId);
+    if (curve === undefined || curve.keyframes.length === 0) return [];
+    return [
+      {
+        property: propertyId,
+        label: animationPropertyLabel(propertyId),
+        keyframeCount: curve.keyframes.length,
+      },
+    ];
+  });
 
   const clipAudio =
     selectedClipId !== undefined && audioState !== undefined
@@ -759,12 +829,30 @@ export function InspectorPanel({
     }
   };
 
-  const { transform: documentTransform, diagnostics } = idle
+  const { transform: legacyTransform, diagnostics } = idle
     ? {
         transform: target.transform,
         diagnostics: [] as ReturnType<typeof resolveObjectTransformWithExpressions>['diagnostics'],
       }
     : resolveObjectTransformWithExpressions(target.id, allObjects, timeUs);
+  const canonicalTransform =
+    project === undefined || idle
+      ? undefined
+      : evaluateUniversalObjectTransform(target, allObjects, timeUs, project.propertyAnimations)
+          .transform;
+  // Match the renderer even when a channel is read-only because of its authority.
+  // Opacity and no-project embeddings retain their existing legacy behavior.
+  const documentTransform =
+    canonicalTransform === undefined
+      ? legacyTransform
+      : {
+          ...legacyTransform,
+          x: canonicalTransform.x,
+          y: canonicalTransform.y,
+          scaleX: canonicalTransform.scaleX,
+          scaleY: canonicalTransform.scaleY,
+          rotationDeg: canonicalTransform.rotationDeg,
+        };
   // While a Monitor drag (or typing in a transform field) moves this object,
   // its numbers follow live (T-M05a).
   const monitorDragValues = useMonitorTransformPreviewFor(idle ? undefined : target.id);
@@ -777,8 +865,11 @@ export function InspectorPanel({
   // axis has its own source, so the link is offered only when neither has one.
   const scaleLinkAvailable =
     !idle &&
-    target.animations?.scaleX === undefined &&
-    target.animations?.scaleY === undefined &&
+    ownerLockReason === undefined &&
+    curveFor('scaleX') === undefined &&
+    curveFor('scaleY') === undefined &&
+    !transformReadOnly.has('scaleX') &&
+    !transformReadOnly.has('scaleY') &&
     target.expressions?.scaleX === undefined &&
     target.expressions?.scaleY === undefined;
   const scaleLinked = scaleLinkOn && scaleLinkAvailable;
@@ -807,6 +898,32 @@ export function InspectorPanel({
       }
     : undefined;
 
+  const dispatchCanonicalEdit = (
+    property: AnimatablePropertyV1,
+    edit: VisualTransformAnimationEdit,
+    label: string,
+  ): boolean => {
+    if (project === undefined || !isVisualTransformAnimationProperty(property)) return false;
+    try {
+      const latestProject = currentVisualObjectEditProject(editorContext, project, target.id)!;
+      const compiled = compileVisualTransformAnimationEdit(
+        latestProject,
+        target.id,
+        property,
+        edit,
+      );
+      if (!onDispatch({ label, commands: compiled.commands })) return true;
+      setTransformEditError(undefined);
+    } catch (error) {
+      setTransformEditError({
+        objectId: target.id,
+        property,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return true;
+  };
+
   const replaceChannel = (
     property: AnimatablePropertyV1,
     curve: ReturnType<typeof setKeyframe> | undefined,
@@ -825,7 +942,18 @@ export function InspectorPanel({
     });
   };
 
+  const setChannelKeyframe = (
+    property: AnimatablePropertyV1,
+    keyframe: Parameters<typeof setKeyframe>[1],
+  ) => {
+    if (dispatchCanonicalEdit(property, { kind: 'set', ...keyframe }, 'Keyframe ' + property))
+      return;
+    replaceChannel(property, setKeyframe(curveFor(property), keyframe));
+  };
+
   const removeAnimation = (property: AnimatablePropertyV1, label: string) => {
+    if (dispatchCanonicalEdit(property, { kind: 'clear' }, 'Remove ' + label + ' animation'))
+      return;
     onDispatch({
       label: `Remove ${label} animation`,
       commands: [
@@ -845,24 +973,30 @@ export function InspectorPanel({
         interpolation,
         bezier: { x1: 0.42, y1: 0, x2: 0.58, y2: 1 },
       } as const;
-    if (interpolation === 'eased')
-      return { timeUs, value, interpolation, bezier: EASED_HANDLES } as const;
     return { timeUs, value, interpolation } as const;
   };
 
   const toggleKeyframe = (property: AnimatablePropertyV1, value: number) => {
-    const curve = target.animations?.[property];
+    const curve = curveFor(property);
     if (curve !== undefined && hasKeyframeAtCurve(curve, timeUs)) {
+      if (
+        dispatchCanonicalEdit(
+          property,
+          { kind: 'remove', timeUs },
+          'Remove ' + property + ' keyframe',
+        )
+      )
+        return;
       replaceChannel(property, removeKeyframe(curve, timeUs));
       return;
     }
-    replaceChannel(property, setKeyframe(curve, keyframePayload(value)));
+    setChannelKeyframe(property, keyframePayload(value));
   };
 
   const commitExpression = (property: AnimatablePropertyV1, source: string) => {
     const trimmed = source.trim();
     try {
-      onDispatch({
+      const applied = onDispatch({
         label: trimmed === '' ? `Clear ${property} expression` : `Set ${property} expression`,
         commands: [
           {
@@ -874,6 +1008,7 @@ export function InspectorPanel({
           },
         ],
       });
+      if (!applied) return;
       setEditingExpression(undefined);
       setCommitError(undefined);
     } catch (error) {
@@ -894,12 +1029,19 @@ export function InspectorPanel({
     const expressionSource = target.expressions?.[key];
     const hasExpression = expressionSource !== undefined;
     const channelDiagnostic = diagnostics.find((d) => d.property === key);
+    const editDiagnostic =
+      transformEditError?.objectId === target.id && transformEditError.property === key
+        ? transformEditError.message
+        : undefined;
     return (
       <TransformPropertyRow
         key={key}
         property={{ key, label: property.label, min: property.min, max: property.max }}
         linkedScale={key === 'scaleX' || key === 'scaleY' ? linkedScale : undefined}
         target={target}
+        curve={curveFor(key)}
+        useResolvedValue={project !== undefined && isVisualTransformAnimationProperty(key)}
+        writeBlocked={ownerLockReason !== undefined || transformReadOnly.has(key)}
         resolvedValue={resolved[key]}
         previewBase={{
           x: documentTransform.x,
@@ -912,9 +1054,14 @@ export function InspectorPanel({
         idle={idle}
         hasExpression={hasExpression}
         monitorLive={monitorDragValues !== undefined && key in monitorDragValues}
-        diagnostic={channelDiagnostic?.message}
+        diagnostic={
+          ownerLockReason ??
+          transformReadOnly.get(key) ??
+          editDiagnostic ??
+          channelDiagnostic?.message
+        }
         onSetStatic={onSetStatic}
-        onReplaceChannel={replaceChannel}
+        onSetKeyframe={setChannelKeyframe}
         onKeyframePayload={keyframePayload}
         onToggleKeyframe={toggleKeyframe}
         expressionButton={
@@ -1161,7 +1308,9 @@ export function InspectorPanel({
                     className="inspector-animation-action"
                     aria-label={`Remove ${label} animation`}
                     title={`Remove ${label} animation`}
-                    disabled={idle}
+                    disabled={
+                      idle || ownerLockReason !== undefined || transformReadOnly.has(property)
+                    }
                     onClick={() => removeAnimation(property, label)}
                   >
                     Remove

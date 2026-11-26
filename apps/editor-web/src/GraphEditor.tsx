@@ -3,22 +3,35 @@
  * interpolation, and copy/paste via motion-core.
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AnimationCurveV1,
   AnimatablePropertyV1,
   KeyframeInterpolationV1,
   KeyframeV1,
+  JoyProjectV1,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import type { VisualObjectTransaction } from '@joy-media/property-system';
+import {
+  compileVisualTransformAnimationEdit,
+  isVisualTransformAnimationProperty,
+  resolveVisualTransformAnimation,
+  visualTransformAnimationAuthoritiesEqual,
+  type VisualObjectTransaction,
+  type VisualTransformAnimationAuthority,
+} from '@joy-media/property-system';
 import { TransientPropertyInteraction } from './property-interaction.js';
+import { EditorPanelContext } from './editor-panel-context.js';
+import {
+  currentVisualObjectEditProject,
+  visualObjectEditBlockReason,
+} from './visual-object-edit-scope.js';
 import { JOY_COLORS } from './theme.js';
 import {
   copyKeyframes,
-  EASED_HANDLES,
   pasteKeyframes,
   sampleCurve,
+  sampleWrappedCurve,
   setKeyframe,
   type KeyframeClipboard,
 } from '@joy-media/motion-core';
@@ -41,6 +54,7 @@ let graphClipboard: KeyframeClipboard | undefined;
 
 interface GraphEditorProps {
   readonly object: VisualObjectV1;
+  readonly project?: JoyProjectV1;
   readonly channel: AnimatablePropertyV1;
   readonly duration: number;
   readonly playheadUs: number;
@@ -81,39 +95,95 @@ export function graphHandleDragCurve(
   });
 }
 
+/** Compare key semantics, not resolver object identity, across a pointer gesture. */
+function sameGraphCurve(left: AnimationCurveV1 | undefined, right: AnimationCurveV1): boolean {
+  return (
+    left !== undefined &&
+    left.keyframes.length === right.keyframes.length &&
+    left.keyframes.every((key, index) => {
+      const other = right.keyframes[index]!;
+      return (
+        key.timeUs === other.timeUs &&
+        key.value === other.value &&
+        key.interpolation === other.interpolation &&
+        key.bezier?.x1 === other.bezier?.x1 &&
+        key.bezier?.y1 === other.bezier?.y1 &&
+        key.bezier?.x2 === other.bezier?.x2 &&
+        key.bezier?.y2 === other.bezier?.y2
+      );
+    })
+  );
+}
+
+function graphError(error: unknown): string {
+  return error instanceof Error ? error.message : 'This animation could not be edited.';
+}
+
+interface GraphGestureTarget {
+  readonly objectId: string;
+  readonly channel: AnimatablePropertyV1;
+  readonly authority: VisualTransformAnimationAuthority | undefined;
+}
+
 export function GraphEditor({
   object,
+  project,
   channel,
   duration,
   playheadUs,
   onSeek,
   onDispatch,
 }: GraphEditorProps) {
-  const curve = object.animations?.[channel];
+  const editorContext = useContext(EditorPanelContext);
+  const ownerLockReason = visualObjectEditBlockReason(editorContext, project, object.id);
+  const resolution = useMemo(() => {
+    if (project === undefined || !isVisualTransformAnimationProperty(channel))
+      return { resolved: undefined, error: undefined };
+    try {
+      return {
+        resolved: resolveVisualTransformAnimation(project, object.id, channel),
+        error: undefined,
+      };
+    } catch (error) {
+      return { resolved: undefined, error: graphError(error) };
+    }
+  }, [project, object.id, channel]);
+  const curve =
+    project !== undefined && isVisualTransformAnimationProperty(channel)
+      ? resolution.resolved?.curve
+      : object.animations?.[channel];
+  const wrappedAngle = resolution.resolved?.valueKind === 'angle';
+  const [editError, setEditError] = useState<string | undefined>(undefined);
   const [selected, setSelected] = useState<readonly number[]>([]);
+  const [, setClipboardRevision] = useState(0);
   const [previewCurve, setPreviewCurve] = useState<typeof curve | undefined>(undefined);
   const curveRef = useRef(curve);
   const previewCurveRef = useRef<typeof curve | undefined>(undefined);
-  const dispatchRef = useRef(onDispatch);
+  const replaceCurveRef = useRef<(next: AnimationCurveV1, label: string) => void>(undefined);
   const objectRef = useRef(object);
   const channelRef = useRef(channel);
+  const contextRef = useRef(editorContext);
+  const projectRef = useRef(project);
+  const resolutionRef = useRef(resolution);
   curveRef.current = curve;
-  dispatchRef.current = onDispatch;
+  resolutionRef.current = resolution;
   objectRef.current = object;
   channelRef.current = channel;
+  contextRef.current = editorContext;
+  projectRef.current = project;
   const dragRef = useRef<
-    | {
+    | (GraphGestureTarget & {
         kind: 'key';
         index: number;
         start: KeyframeV1;
         startCurve: AnimationCurveV1;
-      }
-    | {
+      })
+    | (GraphGestureTarget & {
         kind: 'handle';
         index: number;
         which: 'in' | 'out';
         startCurve: AnimationCurveV1;
-      }
+      })
     | null
   >(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -134,24 +204,18 @@ export function GraphEditor({
       commit: ({ label, next }) => {
         previewCurveRef.current = undefined;
         setPreviewCurve(undefined);
-        dispatchRef.current({
-          label,
-          commands: [
-            {
-              type: 'object.replaceAnimation',
-              payload: {
-                objectId: objectRef.current.id,
-                property: channelRef.current,
-                curve: next,
-              },
-            },
-          ],
-        });
+        replaceCurveRef.current?.(next, label);
       },
     });
   }
   const interaction = interactionRef.current;
   if (interaction === undefined) throw new Error('graph interaction is unavailable');
+
+  useEffect(() => {
+    if (resolution.error === undefined && curve !== undefined) return;
+    dragRef.current = null;
+    if (interaction.active) interaction.cancel();
+  }, [resolution.error, curve, interaction]);
 
   const displayCurve = previewCurve ?? curve;
   const metrics = useMemo(() => {
@@ -160,15 +224,54 @@ export function GraphEditor({
     const points: { readonly t: number; readonly v: number }[] = [];
     for (let i = 0; i <= samples; i += 1) {
       const t = (duration * i) / samples;
-      points.push({ t, v: sampleCurve(displayCurve, t) });
+      points.push({
+        t,
+        v: wrappedAngle ? sampleWrappedCurve(displayCurve, t) : sampleCurve(displayCurve, t),
+      });
     }
-    const keyValues = displayCurve.keyframes.map((k) => k.value);
+    const keyValues = displayCurve.keyframes.map((k) =>
+      wrappedAngle ? ((k.value % 360) + 360) % 360 : k.value,
+    );
     const values = [...points.map((p) => p.v), ...keyValues];
     const min = Math.min(...values);
     const max = Math.max(...values);
     const span = max - min || 1;
     return { points, min, max, span };
-  }, [displayCurve, duration]);
+  }, [displayCurve, duration, wrappedAngle]);
+
+  // The transient controller is constructed once; commits must see the latest
+  // project so a sibling component changed during the drag is retained.
+  const replaceCurve = (next: AnimationCurveV1, label: string) => {
+    try {
+      const latestProject = currentVisualObjectEditProject(editorContext, project, object.id);
+      const commands =
+        project !== undefined &&
+        latestProject !== undefined &&
+        isVisualTransformAnimationProperty(channel)
+          ? compileVisualTransformAnimationEdit(latestProject, object.id, channel, {
+              kind: 'replace',
+              curve: next,
+            }).commands
+          : [
+              {
+                type: 'object.replaceAnimation' as const,
+                payload: { objectId: object.id, property: channel, curve: next },
+              },
+            ];
+      if (commands.length > 0) onDispatch({ label, commands });
+      setEditError(undefined);
+    } catch (error) {
+      setEditError(graphError(error));
+    }
+  };
+  replaceCurveRef.current = replaceCurve;
+
+  if (resolution.error !== undefined)
+    return (
+      <p className="motion-empty" role="status">
+        {resolution.error}
+      </p>
+    );
 
   if (curve === undefined || displayCurve === undefined || metrics === undefined) return null;
 
@@ -178,21 +281,19 @@ export function GraphEditor({
   const fromX = (px: number) => (px / LANE_WIDTH) * duration;
   const fromY = (py: number) =>
     metrics.min + ((GRAPH_HEIGHT - 8 - py) / (GRAPH_HEIGHT - 16)) * metrics.span;
-  const path = metrics.points
-    .map((point) => `${x(point.t).toFixed(1)},${y(point.v).toFixed(1)}`)
-    .join(' ');
-
-  const replaceCurve = (next: typeof curve, label: string) => {
-    onDispatch({
-      label,
-      commands: [
-        {
-          type: 'object.replaceAnimation',
-          payload: { objectId: object.id, property: channel, curve: next },
-        },
-      ],
-    });
-  };
+  // Wrapped angles jump numerically at 360/0. Separate those samples rather
+  // than drawing a false sweep through every intervening angle.
+  const segments: (typeof metrics.points)[] = [[]];
+  for (const point of metrics.points) {
+    const segment = segments[segments.length - 1]!;
+    const previous = segment[segment.length - 1];
+    if (wrappedAngle && previous !== undefined && Math.abs(point.v - previous.v) > 180)
+      segments.push([point]);
+    else segment.push(point);
+  }
+  const paths = segments.map((segment) =>
+    segment.map((point) => `${x(point.t).toFixed(1)},${y(point.v).toFixed(1)}`).join(' '),
+  );
 
   const setInterp = (interpolation: KeyframeInterpolationV1) => {
     if (selected.length === 0) return;
@@ -200,7 +301,6 @@ export function GraphEditor({
       if (!selected.includes(index)) return key;
       if (interpolation === 'bezier')
         return { ...key, interpolation, bezier: key.bezier ?? defaultBezier() };
-      if (interpolation === 'eased') return { ...key, interpolation, bezier: EASED_HANDLES };
       const next = { ...key };
       delete next.bezier;
       return { ...next, interpolation };
@@ -218,6 +318,7 @@ export function GraphEditor({
     const endUs = times[times.length - 1];
     if (startUs === undefined || endUs === undefined) return;
     graphClipboard = copyKeyframes(curve, startUs, endUs);
+    setClipboardRevision((revision) => revision + 1);
   };
 
   const pasteAtPlayhead = () => {
@@ -256,6 +357,60 @@ export function GraphEditor({
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag === null || !interaction.active) return;
+    let currentCurve = curveRef.current;
+    let currentAuthority = resolutionRef.current.resolved?.authority;
+    try {
+      const latestProject = currentVisualObjectEditProject(
+        contextRef.current,
+        projectRef.current,
+        objectRef.current.id,
+      );
+      if (latestProject !== undefined) {
+        if (
+          projectRef.current !== undefined &&
+          isVisualTransformAnimationProperty(channelRef.current)
+        ) {
+          const latest = resolveVisualTransformAnimation(
+            latestProject,
+            objectRef.current.id,
+            channelRef.current,
+          );
+          currentCurve = latest.curve;
+          currentAuthority = latest.authority;
+        } else {
+          currentCurve =
+            latestProject.visualObjects[objectRef.current.id]?.animations?.[channelRef.current];
+          currentAuthority = undefined;
+        }
+      }
+    } catch (error) {
+      interaction.cancel();
+      setEditError(graphError(error));
+      return;
+    }
+    const sameAuthority =
+      drag.authority === undefined
+        ? currentAuthority === undefined
+        : currentAuthority !== undefined &&
+          visualTransformAnimationAuthoritiesEqual(drag.authority, currentAuthority);
+    if (
+      objectRef.current.id !== drag.objectId ||
+      channelRef.current !== drag.channel ||
+      resolutionRef.current.error !== undefined ||
+      !sameAuthority ||
+      !sameGraphCurve(currentCurve, drag.startCurve)
+    ) {
+      interaction.cancel();
+      setEditError('The animation changed during this drag. Start a new drag to edit it.');
+      return;
+    }
+    if (
+      previewCurveRef.current === undefined ||
+      sameGraphCurve(previewCurveRef.current, drag.startCurve)
+    ) {
+      interaction.cancel();
+      return;
+    }
     interaction.commit(drag.kind === 'key' ? `Move ${channel} key` : `Edit ${channel} bezier`);
   };
 
@@ -266,13 +421,18 @@ export function GraphEditor({
 
   return (
     <div className="motion-graph graph-editor">
+      {(ownerLockReason ?? editError) !== undefined && (
+        <p className="motion-empty" role="status">
+          {ownerLockReason ?? editError}
+        </p>
+      )}
       <div className="graph-editor-toolbar">
         <button
           type="button"
           className="icon-button"
           data-guide="Hold"
           aria-label="Hold interpolation"
-          disabled={selected.length === 0}
+          disabled={selected.length === 0 || ownerLockReason !== undefined}
           onClick={() => setInterp('hold')}
         >
           <InterpHoldIcon />
@@ -282,7 +442,7 @@ export function GraphEditor({
           className="icon-button"
           data-guide="Linear"
           aria-label="Linear interpolation"
-          disabled={selected.length === 0}
+          disabled={selected.length === 0 || ownerLockReason !== undefined}
           onClick={() => setInterp('linear')}
         >
           <InterpLinearIcon />
@@ -292,7 +452,7 @@ export function GraphEditor({
           className="icon-button"
           data-guide="Eased"
           aria-label="Eased interpolation"
-          disabled={selected.length === 0}
+          disabled={selected.length === 0 || ownerLockReason !== undefined}
           onClick={() => setInterp('eased')}
         >
           <InterpEasedIcon />
@@ -302,7 +462,7 @@ export function GraphEditor({
           className="icon-button"
           data-guide="Bezier"
           aria-label="Bezier interpolation"
-          disabled={selected.length === 0}
+          disabled={selected.length === 0 || ownerLockReason !== undefined}
           onClick={() => setInterp('bezier')}
         >
           <InterpBezierIcon />
@@ -322,7 +482,7 @@ export function GraphEditor({
           data-guide="Paste keys"
           aria-label="Paste keys at playhead"
           onClick={pasteAtPlayhead}
-          disabled={graphClipboard === undefined}
+          disabled={graphClipboard === undefined || ownerLockReason !== undefined}
         >
           <PasteIcon />
         </button>
@@ -376,7 +536,15 @@ export function GraphEditor({
           cancelDrag();
         }}
       >
-        <polyline points={path} fill="none" stroke={JOY_COLORS.textSecondary} strokeWidth={1.5} />
+        {paths.map((path, index) => (
+          <polyline
+            key={index}
+            points={path}
+            fill="none"
+            stroke={JOY_COLORS.textSecondary}
+            strokeWidth={1.5}
+          />
+        ))}
         <line
           x1={x(playheadUs)}
           y1={0}
@@ -387,7 +555,7 @@ export function GraphEditor({
         />
         {displayCurve.keyframes.map((keyframe, index) => {
           const cx = x(keyframe.timeUs);
-          const cy = y(keyframe.value);
+          const cy = y(wrappedAngle ? ((keyframe.value % 360) + 360) % 360 : keyframe.value);
           const active = selected.includes(index);
           const bezier = keyframe.bezier;
           return (
@@ -408,12 +576,16 @@ export function GraphEditor({
                     r={3}
                     fill={JOY_COLORS.borderHover}
                     onPointerDown={(event) => {
+                      if (ownerLockReason !== undefined) return;
                       event.stopPropagation();
                       (event.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(
                         event.pointerId,
                       );
                       dragRef.current = {
                         kind: 'handle',
+                        objectId: object.id,
+                        channel,
+                        authority: resolution.resolved?.authority,
                         index,
                         which: 'out',
                         startCurve: curve,
@@ -433,6 +605,7 @@ export function GraphEditor({
                 stroke={JOY_COLORS.bgPanel}
                 strokeWidth={1}
                 onPointerDown={(event) => {
+                  if (ownerLockReason !== undefined) return;
                   event.stopPropagation();
                   (event.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(
                     event.pointerId,
@@ -447,6 +620,9 @@ export function GraphEditor({
                   onSeek(keyframe.timeUs);
                   dragRef.current = {
                     kind: 'key',
+                    objectId: object.id,
+                    channel,
+                    authority: resolution.resolved?.authority,
                     index,
                     start: keyframe,
                     startCurve: curve,
