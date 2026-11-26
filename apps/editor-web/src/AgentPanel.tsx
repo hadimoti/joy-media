@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -132,6 +133,8 @@ import {
   type EditorPointerDragPayload,
 } from './editor-pointer-dnd.js';
 import { PanelShell } from './PanelShell.js';
+import joyCodeStateUrl from './brand-assets/joycode-state.gif';
+import joyCodeStateStillUrl from './brand-assets/joycode-state-static.png';
 import { lookEntityOptions } from './look-entities.js';
 import type { AgentPolicyPreferences } from './agent-policy-settings.js';
 import { approvalPolicyForAgentPolicy } from './agent-policy-settings.js';
@@ -863,7 +866,7 @@ export function AgentPanel({
   const auditRef = useRef(createAuditTrail());
   const handledCommandRef = useRef<number | undefined>(undefined);
   const thinkingTimerRef = useRef<number | undefined>(undefined);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const attachInputRef = useRef<HTMLInputElement>(null);
   const joyCodeDropTargetRef = useRef<HTMLDivElement>(null);
   const [pending, setPending] = useState<PendingPlan | undefined>(undefined);
@@ -2772,10 +2775,6 @@ export function AgentPanel({
     sessionContract.activeSessionId,
     sessionTransition,
   ]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [conversation.messages.length, pending, lastRun, thinkingThreadId]);
 
   useEffect(
     () => () => {
@@ -5414,6 +5413,41 @@ export function AgentPanel({
       liveAgentPhase !== 'cancelled');
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
+  const hasApprovalCards =
+    generationCostRequest !== undefined ||
+    (pending !== undefined && pending.threadId === activeThread?.id) ||
+    (modelView !== undefined && activeThread !== undefined) ||
+    qcFrameConsent !== undefined;
+  const hasDecisionCards = hasApprovalCards || observationReviewDisplay !== undefined;
+  const activityStatus =
+    runLifecycle.state === 'cancel-requested'
+      ? 'Stopping…'
+      : runLifecycle.state === 'verifying'
+        ? 'Verifying…'
+        : liveAgentPhase === 'awaiting-approval'
+          ? 'Awaiting approval'
+          : isProcessing
+            ? liveAgentPhase === undefined
+              ? 'Thinking…'
+              : `${liveAgentPhase[0]!.toUpperCase()}${liveAgentPhase.slice(1).replaceAll('-', ' ')}…`
+            : observationReviewDisplay !== undefined &&
+                observationReviewUi.status === 'transferring'
+              ? 'Reviewing images…'
+              : hasApprovalCards ||
+                  (observationReviewDisplay !== undefined &&
+                    (observationReviewUi.status === 'idle' ||
+                      observationReviewUi.status === 'consent-required'))
+                ? 'Ready for review'
+                : undefined;
+  const scrollMessagesToEnd = useCallback(() => {
+    const messages = messagesScrollRef.current;
+    if (messages !== null) messages.scrollTop = messages.scrollHeight;
+  }, []);
+
+  useLayoutEffect(() => {
+    scrollMessagesToEnd();
+  }, [scrollMessagesToEnd, conversation.messages, composerCapability, lastRun, hasDecisionCards]);
+
   const recoverNativeSessions = async () => {
     const host = nativeRecoveryHostRef.current;
     if (host === undefined || sessionTransitionRef.current || isThinking || liveAgentBusy) return;
@@ -5962,6 +5996,8 @@ export function AgentPanel({
             />
           </div>
           <div
+            ref={messagesScrollRef}
+            onLoadCapture={scrollMessagesToEnd}
             className={`joy-code-messages${activeThread?.messages.length === 0 ? ' is-empty' : ''}`}
             aria-live="polite"
             hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
@@ -6067,206 +6103,6 @@ export function AgentPanel({
               );
             })}
 
-            {generationCostRequest !== undefined && (
-              <section
-                className="joy-code-plan-card joy-code-generation-cost-card"
-                aria-label="Generation Cost Card"
-              >
-                <div className="joy-code-plan-head">
-                  <div>
-                    <span>Generation Cost Card</span>
-                    <strong>
-                      {generationCostRequest.request.kind === 'image' ? 'Picture' : 'Video'}
-                    </strong>
-                  </div>
-                </div>
-                <p>{generationCostRequest.request.prompt}</p>
-                <p>Provider pricing applies; JOY Media does not estimate the charge.</p>
-                <div className="joy-code-plan-actions">
-                  <button
-                    type="button"
-                    aria-label="Allow generation"
-                    onClick={() => void allowGeneration(generationCostRequest.requestId)}
-                  >
-                    Allow
-                  </button>
-                  <button
-                    type="button"
-                    className="is-subtle"
-                    aria-label="Decline generation"
-                    onClick={() => declineGeneration(generationCostRequest.requestId)}
-                  >
-                    Decline
-                  </button>
-                </div>
-              </section>
-            )}
-
-            {isThinking && (
-              <article
-                className="joy-code-message is-assistant is-thinking"
-                aria-label="Joy Code is thinking"
-                role="status"
-              >
-                <div>
-                  <strong>Joy Code</strong>
-                  <p>Thinking…</p>
-                </div>
-              </article>
-            )}
-
-            {pending !== undefined && pending.threadId === activeThread?.id && (
-              <section className="joy-code-plan-card" aria-label="Proposed timeline plan">
-                <div className="joy-code-plan-head">
-                  <div>
-                    <span>Proposed edit</span>
-                    <strong>{pending.intent?.label ?? 'QC repair plan'}</strong>
-                  </div>
-                  <span className={`agent-decision agent-decision-${pending.approval.decision}`}>
-                    {pending.approval.decision.replaceAll('-', ' ')}
-                  </span>
-                </div>
-                <p>{pending.dryRun.aggregateDiff.summary}</p>
-                {pending.qcRepair === undefined ? (
-                  <AgentTimelineCanvas
-                    project={project}
-                    playheadUs={playheadUs}
-                    highlightedClipIds={selectedClipIds}
-                    pendingChanges={pendingChanges}
-                    width={400}
-                    height={120}
-                  />
-                ) : (
-                  <>
-                    <ol className="joy-code-plan-steps">
-                      {pending.plan.steps.map((step) => (
-                        <li key={step.id}>{step.description}</li>
-                      ))}
-                    </ol>
-                    {pending.qcRepair.notRepairable.length > 0 && (
-                      <div className="joy-code-plan-reason">
-                        <strong>Not repairable automatically</strong>
-                        <ul>
-                          {pending.qcRepair.notRepairable.map((finding) => (
-                            <li key={finding.findingId}>
-                              {finding.type}: {finding.reason}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </>
-                )}
-                {pending.dryRun.errors.length > 0 && (
-                  <p className="agent-error">
-                    {joyCodeMessageByKey('JOY_AGENT_INVALID_PROPOSAL').sentence}
-                  </p>
-                )}
-                {pending.approval.decision === 'blocked' && (
-                  <span className="joy-code-plan-reason">
-                    {joyCodeMessageByKey(joyCodeKeyForRunError(pending.approval.reason)).sentence}
-                  </span>
-                )}
-                <div className="joy-code-plan-actions">
-                  {pending.approval.decision === 'blocked' && (
-                    <button type="button" onClick={reject}>
-                      Dismiss
-                    </button>
-                  )}
-                  {pending.approval.decision === 'requires-manual' && (
-                    <>
-                      <button
-                        type="button"
-                        className="is-primary"
-                        onClick={() => void executePending(true)}
-                      >
-                        <CheckIcon />
-                        Approve &amp; apply
-                      </button>
-                      <button type="button" onClick={reject}>
-                        <CloseIcon />
-                        Reject
-                      </button>
-                    </>
-                  )}
-                  {pending.approval.decision === 'auto-approved' && (
-                    <button
-                      type="button"
-                      className="is-primary"
-                      onClick={() => void executePending(false)}
-                    >
-                      <PlayIcon />
-                      Apply edit
-                    </button>
-                  )}
-                </div>
-              </section>
-            )}
-
-            {modelView !== undefined && activeThread !== undefined && (
-              <section
-                className="joy-code-plan-card joy-code-model-plan"
-                aria-label="JOY Agent live proposal"
-                data-agent-preview-ready={modelAwaitingApproval ? 'true' : 'false'}
-                data-agent-lifecycle-state={runLifecycle.state}
-              >
-                <AgentPreviewBadge surface="JOY Code" />
-                <div className="joy-code-plan-head">
-                  <div>
-                    <span>JOY Agent preview</span>
-                    <strong>Not applied</strong>
-                  </div>
-                  <span className="agent-decision agent-decision-requires-manual">
-                    {modelCommitting
-                      ? 'applying approved edit'
-                      : modelAwaitingApproval
-                        ? 'needs approval'
-                        : modelPreviewReady
-                          ? 'awaiting review state'
-                          : 'rendering preview'}
-                  </span>
-                </div>
-                <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
-                <p>
-                  Applying this local edit adds no provider cost. BYOK model spend is unknown; the
-                  dollar limit cannot cap provider billing. Requests are limited to four steps of
-                  2,048 output tokens.
-                </p>
-                {modelView.warnings.length > 0 && (
-                  <p className="agent-error">{modelView.warnings.join(', ')}</p>
-                )}
-                <div className="joy-code-plan-actions">
-                  {/* Suggest only never applies an edit (the apply step refuses it), so it offers no Approve. */}
-                  {settings.executionMode !== 'suggest-only' && (
-                    <button
-                      type="button"
-                      className="is-primary"
-                      onClick={() => {
-                        void applyModelDraft();
-                      }}
-                      disabled={!canApproveModelDraft}
-                      title={
-                        canApproveModelDraft || modelCommitting
-                          ? undefined
-                          : modelAwaitingApproval
-                            ? 'Waiting to verify the saved project revision'
-                            : 'Waiting for the live preview and approval state'
-                      }
-                    >
-                      <CheckIcon /> Approve &amp; apply
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={rejectModelDraft}
-                    disabled={runLifecycle.run?.state === 'committing'}
-                  >
-                    <CloseIcon /> Reject
-                  </button>
-                </div>
-              </section>
-            )}
-
             {lastRun !== undefined && lastRun.threadId === activeThread?.id && (
               <section
                 className={`joy-code-run-card ${
@@ -6305,270 +6141,501 @@ export function AgentPanel({
                 )}
               </section>
             )}
-            {observationReviewDisplay !== undefined && (
-              <section
-                className="joy-code-plan-card joy-code-observation-review"
-                aria-label="Optional image evidence review"
-                data-observation-review-status={observationReviewUi.status}
+          </div>
+
+          <div
+            className="joy-code-footer"
+            hidden={composerCapability === 'creative-brief' || composerCapability === 'recipes'}
+          >
+            {activityStatus !== undefined && (
+              <div
+                className="joy-code-activity-status"
+                role="status"
+                aria-label="Joy Code status"
+                aria-live="polite"
+                aria-atomic="true"
               >
-                <div className="joy-code-plan-head">
-                  <div>
-                    <span>Optional image review</span>
-                    <strong>Sampled local evidence is ready</strong>
-                  </div>
-                  <span className="agent-decision agent-decision-requires-manual">your choice</span>
-                </div>
-                <p>
-                  JOY can send {observationReviewDisplay.evidenceCount} small local image sample
-                  {observationReviewDisplay.evidenceCount === 1 ? '' : 's'} to your configured model
-                  only after you review and allow the exact scope. No video or audio is sent.
-                </p>
-                <p>
-                  This Joy Code request already sent project ids, asset names, counts and media
-                  observation details to your configured provider. Allow adds only the listed image
-                  samples.
-                </p>
-                {(observationReviewUi.status === 'idle' ||
-                  observationReviewUi.status === 'failed') && (
-                  <div className="joy-code-plan-actions">
-                    {observationReviewUi.status === 'idle' && (
+                <picture>
+                  <source media="(prefers-reduced-motion: reduce)" srcSet={joyCodeStateStillUrl} />
+                  <img
+                    className="joy-code-activity-icon"
+                    src={joyCodeStateUrl}
+                    width={24}
+                    height={24}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                  />
+                </picture>
+                <span className="joy-code-activity-copy">
+                  <strong>Joy Code</strong> {activityStatus}
+                </span>
+              </div>
+            )}
+            {hasDecisionCards && (
+              <div className="joy-code-decision-cards">
+                {generationCostRequest !== undefined && (
+                  <section
+                    className="joy-code-plan-card joy-code-generation-cost-card"
+                    aria-label="Generation Cost Card"
+                  >
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>Generation Cost Card</span>
+                        <strong>
+                          {generationCostRequest.request.kind === 'image' ? 'Picture' : 'Video'}
+                        </strong>
+                      </div>
+                    </div>
+                    <p>{generationCostRequest.request.prompt}</p>
+                    <p>Provider pricing applies; JOY Media does not estimate the charge.</p>
+                    <div className="joy-code-plan-actions">
                       <button
                         type="button"
-                        className="is-primary"
-                        onClick={prepareObservationReview}
+                        aria-label="Allow generation"
+                        onClick={() => void allowGeneration(generationCostRequest.requestId)}
                       >
-                        Review image scope
+                        Allow
                       </button>
-                    )}
-                    <button type="button" onClick={discardObservationReview}>
-                      Dismiss
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        className="is-subtle"
+                        aria-label="Decline generation"
+                        onClick={() => declineGeneration(generationCostRequest.requestId)}
+                      >
+                        Decline
+                      </button>
+                    </div>
+                  </section>
                 )}
-                {observationReviewUi.status === 'consent-required' && (
+
+                {pending !== undefined && pending.threadId === activeThread?.id && (
+                  <section className="joy-code-plan-card" aria-label="Proposed timeline plan">
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>Proposed edit</span>
+                        <strong>{pending.intent?.label ?? 'QC repair plan'}</strong>
+                      </div>
+                      <span
+                        className={`agent-decision agent-decision-${pending.approval.decision}`}
+                      >
+                        {pending.approval.decision.replaceAll('-', ' ')}
+                      </span>
+                    </div>
+                    <p>{pending.dryRun.aggregateDiff.summary}</p>
+                    {pending.qcRepair === undefined ? (
+                      <AgentTimelineCanvas
+                        project={project}
+                        playheadUs={playheadUs}
+                        highlightedClipIds={selectedClipIds}
+                        pendingChanges={pendingChanges}
+                        width={400}
+                        height={120}
+                      />
+                    ) : (
+                      <>
+                        <ol className="joy-code-plan-steps">
+                          {pending.plan.steps.map((step) => (
+                            <li key={step.id}>{step.description}</li>
+                          ))}
+                        </ol>
+                        {pending.qcRepair.notRepairable.length > 0 && (
+                          <div className="joy-code-plan-reason">
+                            <strong>Not repairable automatically</strong>
+                            <ul>
+                              {pending.qcRepair.notRepairable.map((finding) => (
+                                <li key={finding.findingId}>
+                                  {finding.type}: {finding.reason}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </>
+                    )}
+                    {pending.dryRun.errors.length > 0 && (
+                      <p className="agent-error">
+                        {joyCodeMessageByKey('JOY_AGENT_INVALID_PROPOSAL').sentence}
+                      </p>
+                    )}
+                    {pending.approval.decision === 'blocked' && (
+                      <span className="joy-code-plan-reason">
+                        {
+                          joyCodeMessageByKey(joyCodeKeyForRunError(pending.approval.reason))
+                            .sentence
+                        }
+                      </span>
+                    )}
+                    <div className="joy-code-plan-actions">
+                      {pending.approval.decision === 'blocked' && (
+                        <button type="button" onClick={reject}>
+                          Dismiss
+                        </button>
+                      )}
+                      {pending.approval.decision === 'requires-manual' && (
+                        <>
+                          <button
+                            type="button"
+                            className="is-primary"
+                            onClick={() => void executePending(true)}
+                          >
+                            <CheckIcon />
+                            Approve &amp; apply
+                          </button>
+                          <button type="button" onClick={reject}>
+                            <CloseIcon />
+                            Reject
+                          </button>
+                        </>
+                      )}
+                      {pending.approval.decision === 'auto-approved' && (
+                        <button
+                          type="button"
+                          className="is-primary"
+                          onClick={() => void executePending(false)}
+                        >
+                          <PlayIcon />
+                          Apply edit
+                        </button>
+                      )}
+                    </div>
+                  </section>
+                )}
+
+                {modelView !== undefined && activeThread !== undefined && (
+                  <section
+                    className="joy-code-plan-card joy-code-model-plan"
+                    aria-label="JOY Agent live proposal"
+                    data-agent-preview-ready={modelAwaitingApproval ? 'true' : 'false'}
+                    data-agent-lifecycle-state={runLifecycle.state}
+                  >
+                    <AgentPreviewBadge surface="JOY Code" />
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>JOY Agent preview</span>
+                        <strong>Not applied</strong>
+                      </div>
+                      <span className="agent-decision agent-decision-requires-manual">
+                        {modelCommitting
+                          ? 'applying approved edit'
+                          : modelAwaitingApproval
+                            ? 'needs approval'
+                            : modelPreviewReady
+                              ? 'awaiting review state'
+                              : 'rendering preview'}
+                      </span>
+                    </div>
+                    <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
+                    <p>
+                      Applying this local edit adds no provider cost. BYOK model spend is unknown;
+                      the dollar limit cannot cap provider billing. Requests are limited to four
+                      steps of 2,048 output tokens.
+                    </p>
+                    {modelView.warnings.length > 0 && (
+                      <p className="agent-error">{modelView.warnings.join(', ')}</p>
+                    )}
+                    <div className="joy-code-plan-actions">
+                      {/* Suggest only never applies an edit (the apply step refuses it), so it offers no Approve. */}
+                      {settings.executionMode !== 'suggest-only' && (
+                        <button
+                          type="button"
+                          className="is-primary"
+                          onClick={() => {
+                            void applyModelDraft();
+                          }}
+                          disabled={!canApproveModelDraft}
+                          title={
+                            canApproveModelDraft || modelCommitting
+                              ? undefined
+                              : modelAwaitingApproval
+                                ? 'Waiting to verify the saved project revision'
+                                : 'Waiting for the live preview and approval state'
+                          }
+                        >
+                          <CheckIcon /> Approve &amp; apply
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={rejectModelDraft}
+                        disabled={runLifecycle.run?.state === 'committing'}
+                      >
+                        <CloseIcon /> Reject
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {observationReviewDisplay !== undefined && (
+                  <section
+                    className="joy-code-plan-card joy-code-observation-review"
+                    aria-label="Optional image evidence review"
+                    data-observation-review-status={observationReviewUi.status}
+                  >
+                    <div className="joy-code-plan-head">
+                      <div>
+                        <span>Optional image review</span>
+                        <strong>Sampled local evidence is ready</strong>
+                      </div>
+                      <span className="agent-decision agent-decision-requires-manual">
+                        your choice
+                      </span>
+                    </div>
+                    <p>
+                      JOY can send {observationReviewDisplay.evidenceCount} small local image sample
+                      {observationReviewDisplay.evidenceCount === 1 ? '' : 's'} to your configured
+                      model only after you review and allow the exact scope. No video or audio is
+                      sent.
+                    </p>
+                    <p>
+                      This Joy Code request already sent project ids, asset names, counts and media
+                      observation details to your configured provider. Allow adds only the listed
+                      image samples.
+                    </p>
+                    {(observationReviewUi.status === 'idle' ||
+                      observationReviewUi.status === 'failed') && (
+                      <div className="joy-code-plan-actions">
+                        {observationReviewUi.status === 'idle' && (
+                          <button
+                            type="button"
+                            className="is-primary"
+                            onClick={prepareObservationReview}
+                          >
+                            Review image scope
+                          </button>
+                        )}
+                        <button type="button" onClick={discardObservationReview}>
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                    {observationReviewUi.status === 'consent-required' && (
+                      <AgentObservationConsent
+                        scope={
+                          {
+                            providerName:
+                              joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
+                                ? 'OpenRouter'
+                                : 'OpenAI-compatible provider',
+                            modelName: observationReviewDisplay.modelId,
+                            availability: 'ready',
+                            selectedEvidenceCount: observationReviewDisplay.evidenceCount,
+                            modalities: ['image'],
+                            range: observationReviewDisplay.range,
+                            maxRequests: 1,
+                            maxBytes: OBSERVATION_REVIEW_MAX_BYTES,
+                            estimatedCost: 'unknown',
+                            ...(joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
+                              ? { policyHref: OPENROUTER_PRIVACY_POLICY_HREF }
+                              : {}),
+                          } satisfies AgentObservationConsentScope
+                        }
+                        onApprove={approveObservationReview}
+                        onNarrow={discardObservationReview}
+                        onCancel={() => {
+                          observationReviewControllerRef.current?.cancel();
+                          discardObservationReview();
+                        }}
+                        narrow
+                      />
+                    )}
+                    {observationReviewUi.status === 'transferring' && (
+                      <p role="status">
+                        JOY is sending the approved image scope through its private session.
+                      </p>
+                    )}
+                    {observationReviewUi.status === 'reviewed' &&
+                      observationReviewUi.analysis !== undefined && (
+                        <p className="joy-code-observation-review__analysis">
+                          {observationReviewUi.analysis}
+                        </p>
+                      )}
+                    {observationReviewUi.status === 'failed' && (
+                      <p className="agent-error" role="status">
+                        {observationReviewUi.message ??
+                          'Image review could not be completed. Nothing else was shared.'}
+                      </p>
+                    )}
+                    {observationReviewUi.status === 'cancelled' && (
+                      <p role="status">
+                        {observationReviewUi.message ?? 'Image review was cancelled.'}
+                      </p>
+                    )}
+                  </section>
+                )}
+                {qcFrameConsent !== undefined && (
                   <AgentObservationConsent
-                    scope={
-                      {
-                        providerName:
-                          joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                            ? 'OpenRouter'
-                            : 'OpenAI-compatible provider',
-                        modelName: observationReviewDisplay.modelId,
-                        availability: 'ready',
-                        selectedEvidenceCount: observationReviewDisplay.evidenceCount,
-                        modalities: ['image'],
-                        range: observationReviewDisplay.range,
-                        maxRequests: 1,
-                        maxBytes: OBSERVATION_REVIEW_MAX_BYTES,
-                        estimatedCost: 'unknown',
-                        ...(joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                          ? { policyHref: OPENROUTER_PRIVACY_POLICY_HREF }
-                          : {}),
-                      } satisfies AgentObservationConsentScope
-                    }
-                    onApprove={approveObservationReview}
-                    onNarrow={discardObservationReview}
-                    onCancel={() => {
-                      observationReviewControllerRef.current?.cancel();
-                      discardObservationReview();
+                    scope={{
+                      providerName:
+                        joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
+                          ? 'OpenRouter'
+                          : 'OpenAI-compatible provider',
+                      modelName: 'Connected model',
+                      availability: 'ready',
+                      selectedEvidenceCount: qcFrameConsent.frameCount,
+                      modalities: ['image'],
+                      range: {
+                        domain: 'composition',
+                        startUs: qcFrameConsent.range.startUs,
+                        endUs: qcFrameConsent.range.endUs,
+                      },
+                      maxRequests: 1,
+                      maxBytes: Math.max(1, qcFrameConsent.approximateBytes),
+                      estimatedCost: 'unknown',
+                      ...(joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
+                        ? { policyHref: OPENROUTER_PRIVACY_POLICY_HREF }
+                        : {}),
                     }}
+                    onApprove={() => settleQcFrameConsent(true)}
+                    onNarrow={() => settleQcFrameConsent(false)}
+                    onCancel={() => settleQcFrameConsent(false)}
                     narrow
                   />
                 )}
-                {observationReviewUi.status === 'transferring' && (
-                  <p role="status">
-                    JOY is sending the approved image scope through its private session.
-                  </p>
-                )}
-                {observationReviewUi.status === 'reviewed' &&
-                  observationReviewUi.analysis !== undefined && (
-                    <p className="joy-code-observation-review__analysis">
-                      {observationReviewUi.analysis}
-                    </p>
-                  )}
-                {observationReviewUi.status === 'failed' && (
-                  <p className="agent-error" role="status">
-                    {observationReviewUi.message ??
-                      'Image review could not be completed. Nothing else was shared.'}
-                  </p>
-                )}
-                {observationReviewUi.status === 'cancelled' && (
-                  <p role="status">
-                    {observationReviewUi.message ?? 'Image review was cancelled.'}
-                  </p>
-                )}
-              </section>
-            )}
-            {qcFrameConsent !== undefined && (
-              <AgentObservationConsent
-                scope={{
-                  providerName:
-                    joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                      ? 'OpenRouter'
-                      : 'OpenAI-compatible provider',
-                  modelName: 'Connected model',
-                  availability: 'ready',
-                  selectedEvidenceCount: qcFrameConsent.frameCount,
-                  modalities: ['image'],
-                  range: {
-                    domain: 'composition',
-                    startUs: qcFrameConsent.range.startUs,
-                    endUs: qcFrameConsent.range.endUs,
-                  },
-                  maxRequests: 1,
-                  maxBytes: Math.max(1, qcFrameConsent.approximateBytes),
-                  estimatedCost: 'unknown',
-                  ...(joyAgentEngineClient?.getStatus()?.provider === 'openrouter'
-                    ? { policyHref: OPENROUTER_PRIVACY_POLICY_HREF }
-                    : {}),
-                }}
-                onApprove={() => settleQcFrameConsent(true)}
-                onNarrow={() => settleQcFrameConsent(false)}
-                onCancel={() => settleQcFrameConsent(false)}
-                narrow
-              />
-            )}
-            <div ref={messagesEndRef} />
-          </div>
-
-          {composerCapability === 'edit' && (
-            <div className="joy-code-compose-dock">
-              {isDisconnected && (
-                <JoyCodeReadinessSlot
-                  showConnectCard={showConnectCard}
-                  readinessText={readinessText}
-                  ariaLabel="Edit readiness"
-                  onOpenSettings={onOpenSettings}
-                />
-              )}
-              {attachedAssets.length > 0 && (
-                <ul className="joy-code-attachments" aria-label="Attached media">
-                  {attachedAssets.map((asset) => (
-                    <li key={asset.assetId}>
-                      <span>{asset.kind}</span>
-                      <strong title={asset.assetId}>{asset.displayName}</strong>
-                      {onDetachAsset !== undefined && (
-                        <button
-                          type="button"
-                          aria-label={`Detach ${asset.displayName}`}
-                          title={`Detach ${asset.displayName}`}
-                          onClick={() => onDetachAsset(asset.assetId)}
-                        >
-                          <CloseIcon />
-                        </button>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {attachError !== undefined && (
-                <p className="joy-code-attach-error" role="alert">
-                  {attachError}
-                </p>
-              )}
-              <input
-                ref={attachInputRef}
-                type="file"
-                className="sr-only"
-                accept="image/*,.md,text/markdown,text/plain"
-                multiple
-                aria-hidden="true"
-                tabIndex={-1}
-                onChange={(event) => {
-                  void uploadJoyCodeFiles(event.currentTarget.files);
-                }}
-              />
-              <div className="joy-code-input">
-                <button
-                  type="button"
-                  className="icon-button joy-code-attach"
-                  aria-label="Attach image or Markdown"
-                  title="Attach image or Markdown"
-                  disabled={sessionTransition || attaching || onAttachAsset === undefined}
-                  onClick={() => attachInputRef.current?.click()}
-                >
-                  <PlusIcon />
-                </button>
-                <textarea
-                  rows={3}
-                  value={draft}
-                  dir="auto"
-                  aria-label="Message Joy Code"
-                  placeholder="Describe the timeline edit you want…"
-                  readOnly={sessionTransition}
-                  onChange={(event) => {
-                    // Native UI marks the field read-only during a transition.
-                    // Still preserve a queued input event from a browser/test
-                    // already in flight so it remains attached to session A.
-                    draftEditEpochRef.current += 1;
-                    setDraft(event.currentTarget.value);
-                  }}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    setTextMenu({
-                      x: event.clientX,
-                      y: event.clientY,
-                      items: buildTextFieldMenuItems(event.currentTarget),
-                    });
-                  }}
-                  onKeyDown={(event) => {
-                    if (sessionTransitionRef.current) {
-                      event.preventDefault();
-                      return;
-                    }
-                    if (event.key === 'Enter' && !event.shiftKey) {
-                      event.preventDefault();
-                      submitPrompt(draft);
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  className="joy-code-send"
-                  data-agent-action={liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'}
-                  aria-label={
-                    liveAgentBusy && activeRunId !== undefined
-                      ? `Stop Joy Code ${liveAgentPhase ?? 'run'}`
-                      : isThinking
-                        ? 'Joy Code is processing'
-                        : pending === undefined
-                          ? 'Send message'
-                          : 'Stop current plan'
-                  }
-                  title={
-                    liveAgentBusy && activeRunId !== undefined
-                      ? 'Stop'
-                      : isThinking
-                        ? 'Processing…'
-                        : pending === undefined
-                          ? 'Send'
-                          : 'Stop'
-                  }
-                  disabled={
-                    sessionTransition ||
-                    (isThinking && !(liveAgentBusy && activeRunId !== undefined)) ||
-                    (!isThinking && liveAgentBusy && activeRunId === undefined) ||
-                    (pending === undefined && !liveAgentBusy && draft.trim().length === 0)
-                  }
-                  onClick={() => {
-                    if (liveAgentBusy && activeRunId !== undefined) stopActiveRun(activeRunId);
-                    else if (pending !== undefined) reject();
-                    else submitPrompt(draft);
-                  }}
-                >
-                  {liveAgentBusy && activeRunId !== undefined ? (
-                    <CloseIcon />
-                  ) : pending === undefined ? (
-                    <PlayIcon />
-                  ) : (
-                    <CloseIcon />
-                  )}
-                  {liveAgentBusy && activeRunId !== undefined && <span>Stop</span>}
-                  {liveAgentBusy && activeRunId === undefined && <span>Processing…</span>}
-                </button>
               </div>
-            </div>
-          )}
+            )}
+
+            {composerCapability === 'edit' && (
+              <div className="joy-code-compose-dock">
+                {isDisconnected && (
+                  <JoyCodeReadinessSlot
+                    showConnectCard={showConnectCard}
+                    readinessText={readinessText}
+                    ariaLabel="Edit readiness"
+                    onOpenSettings={onOpenSettings}
+                  />
+                )}
+                {attachedAssets.length > 0 && (
+                  <ul className="joy-code-attachments" aria-label="Attached media">
+                    {attachedAssets.map((asset) => (
+                      <li key={asset.assetId}>
+                        <span>{asset.kind}</span>
+                        <strong title={asset.assetId}>{asset.displayName}</strong>
+                        {onDetachAsset !== undefined && (
+                          <button
+                            type="button"
+                            aria-label={`Detach ${asset.displayName}`}
+                            title={`Detach ${asset.displayName}`}
+                            onClick={() => onDetachAsset(asset.assetId)}
+                          >
+                            <CloseIcon />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {attachError !== undefined && (
+                  <p className="joy-code-attach-error" role="alert">
+                    {attachError}
+                  </p>
+                )}
+                <input
+                  ref={attachInputRef}
+                  type="file"
+                  className="sr-only"
+                  accept="image/*,.md,text/markdown,text/plain"
+                  multiple
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onChange={(event) => {
+                    void uploadJoyCodeFiles(event.currentTarget.files);
+                  }}
+                />
+                <div className="joy-code-input">
+                  <button
+                    type="button"
+                    className="icon-button joy-code-attach"
+                    aria-label="Attach image or Markdown"
+                    title="Attach image or Markdown"
+                    disabled={sessionTransition || attaching || onAttachAsset === undefined}
+                    onClick={() => attachInputRef.current?.click()}
+                  >
+                    <PlusIcon />
+                  </button>
+                  <textarea
+                    rows={3}
+                    value={draft}
+                    dir="auto"
+                    aria-label="Message Joy Code"
+                    placeholder="Describe the timeline edit you want…"
+                    readOnly={sessionTransition}
+                    onChange={(event) => {
+                      // Native UI marks the field read-only during a transition.
+                      // Still preserve a queued input event from a browser/test
+                      // already in flight so it remains attached to session A.
+                      draftEditEpochRef.current += 1;
+                      setDraft(event.currentTarget.value);
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setTextMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                        items: buildTextFieldMenuItems(event.currentTarget),
+                      });
+                    }}
+                    onKeyDown={(event) => {
+                      if (sessionTransitionRef.current) {
+                        event.preventDefault();
+                        return;
+                      }
+                      if (event.key === 'Enter' && !event.shiftKey) {
+                        event.preventDefault();
+                        submitPrompt(draft);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="joy-code-send"
+                    data-agent-action={
+                      liveAgentBusy && activeRunId !== undefined ? 'stop' : 'submit'
+                    }
+                    aria-label={
+                      liveAgentBusy && activeRunId !== undefined
+                        ? `Stop Joy Code ${liveAgentPhase ?? 'run'}`
+                        : isThinking
+                          ? 'Joy Code is processing'
+                          : pending === undefined
+                            ? 'Send message'
+                            : 'Stop current plan'
+                    }
+                    title={
+                      liveAgentBusy && activeRunId !== undefined
+                        ? 'Stop'
+                        : isThinking
+                          ? 'Processing…'
+                          : pending === undefined
+                            ? 'Send'
+                            : 'Stop'
+                    }
+                    disabled={
+                      sessionTransition ||
+                      (isThinking && !(liveAgentBusy && activeRunId !== undefined)) ||
+                      (!isThinking && liveAgentBusy && activeRunId === undefined) ||
+                      (pending === undefined && !liveAgentBusy && draft.trim().length === 0)
+                    }
+                    onClick={() => {
+                      if (liveAgentBusy && activeRunId !== undefined) stopActiveRun(activeRunId);
+                      else if (pending !== undefined) reject();
+                      else submitPrompt(draft);
+                    }}
+                  >
+                    {liveAgentBusy && activeRunId !== undefined ? (
+                      <CloseIcon />
+                    ) : pending === undefined ? (
+                      <PlayIcon />
+                    ) : (
+                      <CloseIcon />
+                    )}
+                    {liveAgentBusy && activeRunId !== undefined && <span>Stop</span>}
+                    {liveAgentBusy && activeRunId === undefined && <span>Processing…</span>}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
       </div>
       {textMenu !== undefined && (

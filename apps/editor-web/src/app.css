@@ -9519,10 +9519,6 @@ label {
 .joy-code-message.is-assistant {
   align-self: stretch;
 }
-.joy-code-message.is-thinking p {
-  color: var(--joy-text-faint);
-  font-style: italic;
-}
 .joy-code-message > div {
   min-width: 0;
 }
@@ -10659,6 +10655,62 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   padding: 0 0.15rem;
   color: var(--joy-danger);
   font-size: var(--joy-type-xs);
+}
+.joy-code-footer {
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.joy-code-footer[hidden] {
+  display: none;
+}
+.joy-code-activity-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 24px;
+  padding: 0.15rem 0.35rem;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+  line-height: 1.4;
+}
+.joy-code-activity-status picture,
+.joy-code-activity-icon {
+  display: block;
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+.joy-code-activity-icon {
+  object-fit: contain;
+  pointer-events: none;
+}
+.joy-code-activity-copy {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.joy-code-activity-copy strong {
+  color: var(--joy-text-faint);
+  font-weight: 650;
+}
+.joy-code-decision-cards {
+  display: flex;
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(22rem, 45vh);
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.joy-code-decision-cards > * {
+  flex-shrink: 0;
 }
 .joy-code-compose-dock {
   flex-shrink: 0;
@@ -20746,13 +20798,17 @@ body:not([data-editor-pointer-dragging])
 
 /* The chat can be selected and copied: every message, the plan and the notes are plain selectable text. */
 .joy-code-messages,
-.joy-code-messages * {
+.joy-code-messages *,
+.joy-code-decision-cards,
+.joy-code-decision-cards * {
   -webkit-user-select: text;
   user-select: text;
   -webkit-app-region: no-drag;
 }
 .joy-code-messages button,
-.joy-code-messages [role='button'] {
+.joy-code-messages [role='button'],
+.joy-code-decision-cards button,
+.joy-code-decision-cards [role='button'] {
   -webkit-user-select: none;
   user-select: none;
 }

@@ -466,6 +466,26 @@ describe('AgentPanel generation approval and jobs', () => {
         ),
       ).toBe(true),
     );
+    const messages = view.querySelector<HTMLDivElement>('.joy-code-messages')!;
+    const outer = view.querySelector<HTMLDivElement>('.joy-panel-body')!;
+    const messageCount = messages.querySelectorAll('.joy-code-message').length;
+    // jsdom has no layout. Supply a scroll range so this checks an update to
+    // an existing message, rather than passing because a new message arrived.
+    Object.defineProperty(messages, 'scrollHeight', { configurable: true, value: 640 });
+    Object.defineProperty(messages, 'clientHeight', { configurable: true, value: 200 });
+    const composer = view.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Message Joy Code"]',
+    )!;
+    const setValue = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    act(() => {
+      setValue.call(composer, 'Keep this next request');
+      composer.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    messages.scrollTop = 17;
+    outer.scrollTop = 23;
     await act(async () =>
       [...view.querySelectorAll<HTMLButtonElement>('button')]
         .find((button) => button.textContent?.includes('Cancel'))!
@@ -473,6 +493,12 @@ describe('AgentPanel generation approval and jobs', () => {
     );
     expect(adapter.cancel).toHaveBeenCalledWith('job-1');
     await vi.waitFor(() => expect(view.textContent).toContain('Cancelled'));
+    expect(messages.querySelectorAll('.joy-code-message')).toHaveLength(messageCount);
+    expect(messages.scrollTop + messages.clientHeight).toBeGreaterThanOrEqual(
+      messages.scrollHeight,
+    );
+    expect(outer.scrollTop).toBe(23);
+    expect(composer.value).toBe('Keep this next request');
   });
 
   it('does not let an in-flight status response overwrite cancellation', async () => {
