@@ -29,7 +29,7 @@ import { monitorVisualLayerFractions } from './monitor/monitor-layer-order.js';
  * Moved out of App.tsx unchanged (T-M02a).
  */
 
-/** IR options for preview/export: effects, grade, and clip-timed transitions. */
+/** IR options for preview/export: saved background, effects, grade, and clip-timed transitions. */
 export function renderFrameOptions(
   project: JoyProjectV1,
   timeline: SpikeProject,
@@ -50,7 +50,9 @@ export function renderFrameOptions(
           { compositionTimeUs: timeUs, outputTimeUs: timeUs },
         )
       : project.colorGrade;
+  const background = compositionBackground(project);
   return {
+    ...(background === undefined ? {} : { background }),
     effectsByObjectId: effectsByObjectIdAt(project, timeline, timeUs),
     clipGradesByImageId: clipGradesByImageIdAt(project, timeline, timeUs),
     propertyAnimations: project.propertyAnimations,
@@ -65,6 +67,21 @@ export function renderFrameOptions(
     clipTimes: transitionClipTimes(timeline),
     ...(imageSizesByObjectId !== undefined ? { imageSizesByObjectId } : {}),
     zIndexByObjectId: trackLayerOrder(project, timeline, timeUs),
+  };
+}
+
+function compositionBackground(project: JoyProjectV1): BuildRenderFrameOptions['background'] {
+  const value = project.compositions[project.rootCompositionId]?.background;
+  if (typeof value !== 'string') return undefined;
+  const channels = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/iu.exec(value.trim())?.[1];
+  if (channels === undefined) return undefined;
+  const hex =
+    channels.length <= 4 ? Array.from(channels, (channel) => channel + channel).join('') : channels;
+  return {
+    r: Number.parseInt(hex.slice(0, 2), 16),
+    g: Number.parseInt(hex.slice(2, 4), 16),
+    b: Number.parseInt(hex.slice(4, 6), 16),
+    a: hex.length === 8 ? Number.parseInt(hex.slice(6, 8), 16) : 255,
   };
 }
 
