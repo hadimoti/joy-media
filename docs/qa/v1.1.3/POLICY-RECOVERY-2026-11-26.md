@@ -1,5 +1,7 @@
 # JOY Media v1.1.3 - policy, recovery and UI progress
 
+> Later continuation: [status UI, compact layout and release ownership](STATUS-UI-2026-11-26.md) records the next product commits, actual package results, compact-window finding and the owner's release-upload instruction.
+
 26 November 2026, Asia/Tehran. Implementation is active. This checkpoint records completed work through `ff7d90963540745a937bb30d56617bc7897d4a3d`, while the owner's newer status/GIF/composer request is being implemented.
 
 ## Verified increment

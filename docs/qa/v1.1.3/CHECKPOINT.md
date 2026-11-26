@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 implementation checkpoint
 
-> **Latest continuation: 26 November 2026:** Read [policy, recovery and UI progress](POLICY-RECOVERY-2026-11-26.md), then [resumed packaged acceptance](RESUME-2026-11-26.md) and the final dated section below. Implementation and the owner's new status/GIF UI request are active; release publication remains HOLD.
+> **Latest continuation: 26 November 2026:** Read [status UI, compact layout and release ownership](STATUS-UI-2026-11-26.md), then [policy and recovery progress](POLICY-RECOVERY-2026-11-26.md) and [resumed packaged acceptance](RESUME-2026-11-26.md). Native approval, consent and technical video QC passed on f729; compact correction and policy/import work continue. The owner will perform the eventual release upload from the commands supplied at that step.
 
 Plan: `C:\Users\HadiMoti\.codex\worktrees\joy-media-v113-plan\integration\docs\superpowers\plans\2026-11-24-joy-media-v1.1.3.md`. Implementation branch `codex/joy-media-v113`. Independent review and release decisions are scoped to the exact commits and artifact hashes.
 
