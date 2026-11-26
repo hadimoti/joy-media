@@ -125,8 +125,16 @@ class JoyAgentWorkerError extends Error {
   }
 }
 
+interface ObservationRunAuthorization {
+  readonly run: HostRpcRun;
+  readonly signal: AbortSignal;
+  readonly deadlineAtMs: number;
+  state: 'running' | 'completed' | 'revoked';
+}
+
 interface ActiveRun {
   readonly request: JoyAgentRunRequest;
+  readonly observationAuthorization: ObservationRunAuthorization;
   readonly controller: AbortController;
   readonly rpcRun: HostRpcRun;
   seq: number;
@@ -142,6 +150,7 @@ const runs = new Map<string, ActiveRun>();
 
 interface ObservationReviewLease {
   readonly leaseId: string;
+  readonly authorization: ObservationRunAuthorization;
   readonly sessionEpoch: number;
   readonly authority: PrivateObservationAuthority;
   readonly manifestId: string;
@@ -156,6 +165,7 @@ interface ObservationReviewLease {
 
 interface ActiveObservationTransfer {
   readonly transferId: string;
+  readonly authorization: ObservationRunAuthorization;
   readonly sessionEpoch: number;
   readonly authority: PrivateObservationAuthority;
   readonly range: ObservationReviewLease['range'];
@@ -278,6 +288,47 @@ function clearObservationReviewState(): void {
   observationReviewLeases.clear();
 }
 
+function isObservationAuthorizationCurrent(
+  authorization: ObservationRunAuthorization,
+  now = Date.now(),
+): boolean {
+  if (authorization.state === 'revoked' || authorization.signal.aborted) return false;
+  // A successful answer may leave an optional, explicitly approved image review
+  // outstanding. Its existing lease expiry still bounds that retained authority.
+  if (authorization.state === 'completed') return true;
+  return (
+    runs.get(authorization.run.runId)?.observationAuthorization === authorization &&
+    now < authorization.deadlineAtMs
+  );
+}
+
+/** Revoke only the named epoch, including a lease retained after its answer. */
+function revokeObservationRun(run: HostRpcRun): void {
+  for (const [leaseId, lease] of observationReviewLeases) {
+    if (lease.authority.run.runId === run.runId && lease.authority.run.epoch === run.epoch) {
+      lease.authorization.state = 'revoked';
+      observationReviewLeases.delete(leaseId);
+    }
+  }
+  for (const active of [...activeObservationTransfers.values()]) {
+    if (active.authority.run.runId === run.runId && active.authority.run.epoch === run.epoch) {
+      active.authorization.state = 'revoked';
+      cancelObservationTransfer(active);
+    }
+  }
+}
+
+function revokeEarlierObservationRuns(run: HostRpcRun): void {
+  for (const lease of [...observationReviewLeases.values()]) {
+    if (lease.authority.run.runId === run.runId && lease.authority.run.epoch < run.epoch)
+      revokeObservationRun(lease.authority.run);
+  }
+  for (const active of [...activeObservationTransfers.values()]) {
+    if (active.authority.run.runId === run.runId && active.authority.run.epoch < run.epoch)
+      revokeObservationRun(active.authority.run);
+  }
+}
+
 function createObservationLeaseId(): string {
   nextObservationLeaseSequence += 1;
   const cryptoApi = globalThis.crypto;
@@ -317,7 +368,7 @@ function registerObservationReviewLease(
     message.authority.modelId !== session.modelId ||
     activeRun === undefined ||
     activeRun.request.runEpoch !== message.authority.run.epoch ||
-    activeRun.controller.signal.aborted ||
+    !isObservationAuthorizationCurrent(activeRun.observationAuthorization, now) ||
     message.expiresAtMs <= now ||
     message.expiresAtMs - now > MAX_PRIVATE_OBSERVATION_LEASE_MS ||
     observationReviewLeases.size >= 8
@@ -328,6 +379,7 @@ function registerObservationReviewLease(
   const leaseId = createObservationLeaseId();
   const lease: ObservationReviewLease = {
     leaseId,
+    authorization: activeRun.observationAuthorization,
     sessionEpoch: observationSessionEpoch,
     authority: Object.freeze({
       ...message.authority,
@@ -381,6 +433,7 @@ function startObservationTransfer(
   }
   if (
     lease === undefined ||
+    !isObservationAuthorizationCurrent(lease.authorization, now) ||
     lease.sessionEpoch !== observationSessionEpoch ||
     lease.expiresAtMs <= now ||
     message.expiresAtMs <= now ||
@@ -407,6 +460,7 @@ function startObservationTransfer(
   const controller = new AbortController();
   const active: ActiveObservationTransfer = {
     transferId: message.transferId,
+    authorization: lease.authorization,
     sessionEpoch: observationSessionEpoch,
     authority: lease.authority,
     range: lease.range,
@@ -476,6 +530,15 @@ async function sendObservationEvidence(
   message: Extract<PrivateObservationMainToWorkerMessage, { readonly type: 'evidence' }>,
 ): Promise<void> {
   if (activeObservationTransfers.get(active.transferId) !== active) {
+    wipeObservationEvidence(message.evidence);
+    return;
+  }
+  if (
+    !isObservationAuthorizationCurrent(active.authorization) ||
+    Date.now() >= active.expiresAtMs
+  ) {
+    finishObservationTransfer(active, { ok: false, code: 'cancelled' });
+    wipeObservationEvidence(message.evidence);
     return;
   }
   if (
@@ -514,8 +577,20 @@ async function sendObservationEvidence(
   try {
     const endpointOrigin = new URL(connection.baseUrl).origin;
     transport = createMultimodalTransport({
-      providerCall: ({ connection: call, body, signal }) =>
-        callProvider(call, body, signal, MAX_MULTIMODAL_RESPONSE_BYTES).then((reply) => reply.text),
+      providerCall: ({ connection: call, body, signal }) => {
+        const now = Date.now();
+        if (
+          activeObservationTransfers.get(active.transferId) !== active ||
+          !isObservationAuthorizationCurrent(active.authorization, now) ||
+          now >= active.expiresAtMs
+        ) {
+          finishObservationTransfer(active, { ok: false, code: 'cancelled' });
+          throw new DOMException('Observation transfer cancelled', 'AbortError');
+        }
+        return callProvider(call, body, signal, MAX_MULTIMODAL_RESPONSE_BYTES).then(
+          (reply) => reply.text,
+        );
+      },
     });
     active.transport = transport;
     // `active.maxBytes` bounds raw evidence bytes; the direct provider request also carries
@@ -568,6 +643,13 @@ async function sendObservationEvidence(
       active.sessionEpoch !== observationSessionEpoch
     )
       return;
+    if (
+      !isObservationAuthorizationCurrent(active.authorization) ||
+      Date.now() >= active.expiresAtMs
+    ) {
+      finishObservationTransfer(active, { ok: false, code: 'cancelled' });
+      return;
+    }
     finishObservationTransfer(active, safeObservationResult(active, result));
   } catch {
     if (activeObservationTransfers.get(active.transferId) === active)
@@ -600,7 +682,10 @@ function receiveObservationPortMessage(value: unknown): void {
     return;
   }
   const active = activeObservationTransfers.get(value.transferId);
-  if (active === undefined || active.sessionEpoch !== value.sessionEpoch) return;
+  if (active === undefined || active.sessionEpoch !== value.sessionEpoch) {
+    if (value.type === 'evidence') wipeObservationEvidence(value.evidence);
+    return;
+  }
   if (value.type === 'cancel') {
     cancelObservationTransfer(active);
     return;
@@ -1504,21 +1589,38 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
     });
     return;
   }
+  revokeEarlierObservationRuns(rpcRun);
   const prior = runs.get(request.runId);
   if (prior !== undefined) abortForCancellation(prior, false);
   const startedAtMs = Date.now();
   const controller = new AbortController();
+  const budget = createJoyAgentRunBudgetState(DEFAULT_JOY_AGENT_RUN_BUDGET, startedAtMs);
+  const observationAuthorization: ObservationRunAuthorization = {
+    run: rpcRun,
+    signal: controller.signal,
+    deadlineAtMs: budget.deadlineAtMs,
+    state: 'running',
+  };
   const active: ActiveRun = {
     request: { ...request, runEpoch },
+    observationAuthorization,
     controller,
     rpcRun,
     seq: 0,
-    budget: createJoyAgentRunBudgetState(DEFAULT_JOY_AGENT_RUN_BUDGET, startedAtMs),
+    budget,
     deadlineTimer: undefined as unknown as ReturnType<typeof setTimeout>,
     timedOut: false,
     cancelledByUser: false,
     prepared: false,
   };
+  controller.signal.addEventListener(
+    'abort',
+    () => {
+      observationAuthorization.state = 'revoked';
+      revokeObservationRun(rpcRun);
+    },
+    { once: true },
+  );
   active.deadlineTimer = setTimeout(
     () => {
       if (runs.get(request.runId) !== active) return;
@@ -1529,6 +1631,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
   runs.set(request.runId, active);
   emit(active, 'connecting');
   emit(active, 'thinking');
+  let completedSuccessfully = false;
   try {
     const connection = session;
     const structured = request.mode !== 'plan-only' && taskKind !== 'creative-brief';
@@ -1655,6 +1758,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
           proposal: asPreparedProposal(outcome.proposal),
         });
         emit(active, 'awaiting-approval', { message: 'Review the live preview before applying' });
+        completedSuccessfully = true;
         return;
       }
       const result =
@@ -1677,6 +1781,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
               : 'JOY answer ready',
         result,
       });
+      completedSuccessfully = true;
       return;
     }
     const response = await exchange(messages);
@@ -1684,6 +1789,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
       const result = parseCreativeBriefResult(response);
       emit(active, 'planning', { message: 'Creative Brief ready for JOY validation', result });
       emit(active, 'completed', { message: 'Creative Brief received for JOY validation', result });
+      completedSuccessfully = true;
       return;
     }
     const planOnly = parsePlanOnlyResult(response);
@@ -1697,12 +1803,19 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
         planOnly.kind === 'clarification' ? 'JOY needs one clarification' : 'JOY answer ready',
       result,
     });
+    completedSuccessfully = true;
   } catch (error) {
     const failure = failureMessage(active, error);
     const phase = failure.code === 'JOY_AGENT_ABORTED' ? 'cancelled' : 'failed';
     emit(active, phase, { message: failure.message, errorCode: failure.code });
   } finally {
     clearTimeout(active.deadlineTimer);
+    if (completedSuccessfully && !controller.signal.aborted) {
+      observationAuthorization.state = 'completed';
+    } else {
+      observationAuthorization.state = 'revoked';
+      revokeObservationRun(active.rpcRun);
+    }
     if (!active.prepared) hostRpc.cancelRun(active.rpcRun);
     if (runs.get(request.runId) === active) runs.delete(request.runId);
     post({
@@ -1772,6 +1885,7 @@ globalThis.addEventListener('message', (event: MessageEvent<unknown>) => {
     return;
   }
   if (message.type === 'cancel') {
+    revokeObservationRun({ runId: message.runId, epoch: message.runEpoch });
     const active = runs.get(message.runId);
     if (active !== undefined && active.request.runEpoch === message.runEpoch)
       abortForCancellation(active, true);

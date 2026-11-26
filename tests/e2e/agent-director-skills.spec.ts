@@ -352,6 +352,57 @@ test.describe('JOY Live Director creative recipes', () => {
     await expect(introClip).toHaveAttribute('title', /0\.0s–3\.0s/, { timeout: 20_000 });
   });
 
+  test('keeps optional image review available after the direct composer proposal is ready', async ({
+    page,
+  }) => {
+    await installJoyProviderHost(page, {}, [await createMediaImportHandler(page)]);
+    await authenticate(page);
+    const clipId = await openImportedVideoWorkspace(
+      page,
+      `JOY-E2E-POST-ANSWER-${test.info().parallelIndex}`,
+    );
+    await openPanel(page, 'Joy Code');
+    const provider = await installFakeOpenAIProvider(page, {
+      proposal: {
+        ...ROUGH_CUT_PROPOSAL,
+        operations: [{ ...ROUGH_CUT_PROPOSAL.operations[0], clipId }],
+      },
+    });
+    const dialog = await configureJoyAgent(page, 'JOY_E2E_POST_ANSWER_KEY');
+    await dialog.getByRole('button', { name: 'Check media support', exact: true }).click();
+    await expect(
+      dialog.locator('.agent-media-capability-result').getByText('Supported').first(),
+    ).toBeVisible({ timeout: 20_000 });
+    await dialog.getByRole('button', { name: 'Done' }).click();
+
+    const composer = page.getByLabel('Message Joy Code');
+    await composer.fill('Inspect the source video and trim its opening.');
+    await composer.press('Enter');
+    const preview = page.getByRole('region', { name: 'JOY Agent live proposal' });
+    await expect(preview).toHaveAttribute('data-agent-preview-ready', 'true', {
+      timeout: 40_000,
+    });
+    // This direct path has finished generating its proposal before the owner
+    // opens image consent. Its already-issued bounded lease remains usable.
+    const reviewCard = page.getByRole('region', { name: 'Optional image evidence review' });
+    await expect(reviewCard).toBeVisible();
+    const beforeConsent = provider.imageRequests;
+    await reviewCard.getByRole('button', { name: 'Review image scope', exact: true }).click();
+    const consent = page.getByRole('region', { name: 'Review what JOY may share' });
+    await expect(consent).toBeVisible();
+    expect(provider.imageRequests).toBe(beforeConsent);
+    await consent.getByRole('button', { name: 'Allow this review', exact: true }).click();
+    await expect(reviewCard).toHaveAttribute('data-observation-review-status', 'reviewed', {
+      timeout: 40_000,
+    });
+    expect(provider.imageRequests).toBe(beforeConsent + 1);
+    await expect(page.locator(`.timeline-clip[data-clip-id="${clipId}"]`)).toHaveAttribute(
+      'title',
+      /0\.0s–3\.0s/,
+    );
+    await expect(preview).toHaveAttribute('data-agent-preview-ready', 'true');
+  });
+
   test('revokes the recipe when image review is cancelled before transfer', async ({ page }) => {
     await installJoyProviderHost(page, {}, [await createMediaImportHandler(page)]);
     await authenticate(page);

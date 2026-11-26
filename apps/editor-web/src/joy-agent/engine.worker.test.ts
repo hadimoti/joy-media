@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_JOY_AGENT_RUN_BUDGET } from './run-budget.js';
 import {
   createHostRpcHost,
   HostRpcDiagnosticError,
@@ -1523,4 +1524,488 @@ describe('JOY Agent Engine Worker V2', () => {
     );
     expect(worker.fetcher).not.toHaveBeenCalled();
   });
+});
+
+describe('private observation run revocation', () => {
+  async function fixture(holdImages = false) {
+    const pendingRuns = new Map<string, (response: Response) => void>();
+    const pendingImages: Array<(response: Response) => void> = [];
+    const worker = await mountedWorker(
+      structuredProvider((body) => {
+        const content = (body.messages as readonly Record<string, unknown>[])[0]?.content;
+        if (Array.isArray(content)) {
+          const text = (content[0] as { readonly text?: string } | undefined)?.text ?? '';
+          if (text.includes(PROVIDER_MEDIA_CAPABILITY_PROBE_ACK))
+            return providerTextResponse(PROVIDER_MEDIA_CAPABILITY_PROBE_ACK);
+          if (holdImages) return new Promise<Response>((resolve) => pendingImages.push(resolve));
+          return providerTextResponse('Approved synthetic image reviewed.');
+        }
+        const prompt = (body.messages as readonly Record<string, unknown>[])[1]?.content;
+        if (typeof prompt !== 'string') throw new Error('Expected synthetic hold prompt');
+        return new Promise<Response>((resolve) => pendingRuns.set(prompt.split('\n')[0]!, resolve));
+      }),
+    );
+    await verifyStructuredConnection(worker);
+    const port = worker.bindPrivateObservationPort();
+    worker.send({
+      protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+      type: 'probe-media-capabilities',
+      requestId: 'revocation-image-probe',
+    });
+    await expect(
+      waitForMediaCapabilityReport(worker, 'revocation-image-probe'),
+    ).resolves.toMatchObject({
+      image: 'supported',
+    });
+    let sequence = 0;
+    const barrier = async () => {
+      const requestId = `barrier-${++sequence}`;
+      port.send({
+        type: 'register-review-lease',
+        requestId,
+        sessionEpoch: 1,
+        authority: {
+          projectId: 'project-1',
+          revision: 'revision-1',
+          run: { runId: 'nonexistent-barrier-run', epoch: 1 },
+          modelId: 'fixture-model',
+          promptPolicyDigest: 'policy-1',
+        },
+        manifestId: 'barrier-manifest',
+        range: { domain: 'source', startUs: 0, endUs: 1_000_000 },
+        evidenceIds: ['frame-1'],
+        expiresAtMs: Date.now() + 60_000,
+      });
+      await vi.waitFor(() =>
+        expect(port.output).toContainEqual(
+          expect.objectContaining({ type: 'lease-rejected', requestId }),
+        ),
+      );
+    };
+    const begin = async (runId: string, epoch = 1, leaseDurationMs = 60_000) => {
+      const prompt = `${runId}-${epoch}`;
+      run(worker, { runId, runEpoch: epoch, prompt, mode: 'plan-only' });
+      await vi.waitFor(() => expect(pendingRuns.has(prompt)).toBe(true));
+      const heldAtMs = Date.now();
+      const authority = {
+        projectId: 'project-1',
+        revision: 'revision-1',
+        run: { runId, epoch },
+        modelId: 'fixture-model',
+        promptPolicyDigest: 'policy-1',
+      } as const;
+      const requestId = `lease-${++sequence}`;
+      const scope = {
+        authority,
+        range: { domain: 'source' as const, startUs: 0, endUs: 1_000_000 },
+        evidenceIds: ['frame-1'],
+        expiresAtMs: Date.now() + leaseDurationMs,
+      };
+      port.send({
+        type: 'register-review-lease',
+        requestId,
+        sessionEpoch: 1,
+        manifestId: 'manifest-1',
+        ...scope,
+      });
+      await vi.waitFor(() =>
+        expect(port.output).toContainEqual(
+          expect.objectContaining({ type: 'lease-registered', requestId }),
+        ),
+      );
+      const lease = port.output.find(
+        (
+          message,
+        ): message is Extract<
+          PrivateObservationWorkerToMainMessage,
+          { type: 'lease-registered' }
+        > => message.type === 'lease-registered' && message.requestId === requestId,
+      );
+      if (lease === undefined) throw new Error('Expected synthetic review lease');
+      return { ...scope, leaseId: lease.leaseId, prompt, heldAtMs };
+    };
+    type Scope = Awaited<ReturnType<typeof begin>>;
+    const start = (scope: Scope, transferId: string) => {
+      port.send({
+        type: 'start',
+        transferId,
+        sessionEpoch: 1,
+        leaseId: scope.leaseId,
+        authority: scope.authority,
+        range: scope.range,
+        evidenceIds: scope.evidenceIds,
+        maxBytes: 1024,
+        expiresAtMs: scope.expiresAtMs,
+        prompt: 'Review this approved synthetic image.',
+      });
+    };
+    const evidence = (transferId: string) => {
+      port.send({
+        type: 'evidence',
+        transferId,
+        sessionEpoch: 1,
+        evidence: [
+          {
+            evidenceId: 'frame-1',
+            mimeType: 'image/jpeg',
+            data: new Uint8Array(16).fill(0xab).buffer,
+          },
+        ],
+      });
+    };
+    const cancel = (scope: Scope) => {
+      worker.send({
+        protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+        type: 'cancel',
+        runId: scope.authority.run.runId,
+        runEpoch: scope.authority.run.epoch,
+      });
+    };
+    const finish = async (scope: Scope, mode: 'cancel' | 'complete' | 'fail') => {
+      if (mode === 'cancel') cancel(scope);
+      else
+        pendingRuns.get(scope.prompt)?.(
+          providerTextResponse(mode === 'fail' ? '' : 'Synthetic run completed.'),
+        );
+      await waitForRunFinished(worker, scope.authority.run.runId, scope.authority.run.epoch);
+    };
+    const needEvidence = async (transferId: string) => {
+      await vi.waitFor(() =>
+        expect(port.output).toContainEqual(
+          expect.objectContaining({ type: 'need-evidence', transferId }),
+        ),
+      );
+    };
+    const result = async (transferId: string, expected: Record<string, unknown>) => {
+      await vi.waitFor(() =>
+        expect(port.output).toContainEqual(
+          expect.objectContaining({
+            type: 'result',
+            transferId,
+            result: expect.objectContaining(expected),
+          }),
+        ),
+      );
+      const results = port.output.filter(
+        (message) => message.type === 'result' && message.transferId === transferId,
+      );
+      expect(results).toHaveLength(1);
+    };
+    const close = () => {
+      worker.send({ protocolVersion: JOY_AGENT_PROTOCOL_VERSION, type: 'dispose' });
+      port.close();
+    };
+    const completeImage = () =>
+      pendingImages.shift()?.(providerTextResponse('Late synthetic image result.'));
+    return {
+      worker,
+      port,
+      barrier,
+      begin,
+      start,
+      evidence,
+      cancel,
+      finish,
+      needEvidence,
+      result,
+      close,
+      completeImage,
+    };
+  }
+
+  it.each(['cancel', 'fail'] as const)(
+    'revokes an unused lease on run %s before any late media request',
+    async (mode) => {
+      const f = await fixture();
+      try {
+        const scope = await f.begin('lease-run');
+        await f.finish(scope, mode);
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.start(scope, 'late-start');
+        await f.barrier();
+        expect(f.port.output).not.toContainEqual(
+          expect.objectContaining({ type: 'need-evidence', transferId: 'late-start' }),
+        );
+        await f.result('late-start', { ok: false, code: 'consent-denied' });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it.each(['cancel', 'fail'] as const)(
+    'revokes a waiting transfer on run %s and ignores delayed image bytes',
+    async (mode) => {
+      const f = await fixture();
+      try {
+        const scope = await f.begin('evidence-run');
+        f.start(scope, 'late-evidence');
+        await f.needEvidence('late-evidence');
+        await f.finish(scope, mode);
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.evidence('late-evidence');
+        await f.barrier();
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore);
+        await f.result('late-evidence', { ok: false, code: 'cancelled' });
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it.each(['before-start', 'before-evidence', 'during-provider'] as const)(
+    'preserves an already-issued review across successful completion %s',
+    async (stage) => {
+      const f = await fixture(stage === 'during-provider');
+      try {
+        const scope = await f.begin('answered-run');
+        if (stage === 'before-start') await f.finish(scope, 'complete');
+        f.start(scope, 'retained-review');
+        await f.needEvidence('retained-review');
+        if (stage === 'before-evidence') await f.finish(scope, 'complete');
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.evidence('retained-review');
+        await f.barrier();
+        if (stage === 'during-provider') {
+          await f.finish(scope, 'complete');
+          f.completeImage();
+        }
+        await f.result('retained-review', { ok: true });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+        // Successful completion does not mint a fresh lease or make the old one replayable.
+        f.start(scope, 'retained-replay');
+        await f.result('retained-replay', { ok: false, code: 'consent-denied' });
+        f.port.send({
+          type: 'register-review-lease',
+          requestId: 'post-answer-new-lease',
+          sessionEpoch: 1,
+          authority: scope.authority,
+          manifestId: 'manifest-1',
+          range: scope.range,
+          evidenceIds: scope.evidenceIds,
+          expiresAtMs: scope.expiresAtMs,
+        });
+        await f.barrier();
+        expect(f.port.output).toContainEqual(
+          expect.objectContaining({ type: 'lease-rejected', requestId: 'post-answer-new-lease' }),
+        );
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it.each(['before-start', 'before-evidence', 'during-provider'] as const)(
+    'honors an exact-epoch cancellation after completion %s',
+    async (stage) => {
+      const f = await fixture(stage === 'during-provider');
+      try {
+        const scope = await f.begin('completed-cancel-run');
+        if (stage !== 'before-start') {
+          f.start(scope, 'completed-cancel-transfer');
+          await f.needEvidence('completed-cancel-transfer');
+        }
+        if (stage === 'during-provider') {
+          f.evidence('completed-cancel-transfer');
+          await f.barrier();
+        }
+        await f.finish(scope, 'complete');
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        // Exercise the Worker protocol defensively; the public client may have removed its queue.
+        f.cancel(scope);
+        if (stage === 'before-start') f.start(scope, 'completed-cancel-transfer');
+        else if (stage === 'before-evidence') f.evidence('completed-cancel-transfer');
+        else f.completeImage();
+        await f.barrier();
+        await f.result('completed-cancel-transfer', {
+          ok: false,
+          code: stage === 'before-start' ? 'consent-denied' : 'cancelled',
+        });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it('honors the private UI cancellation path after a successful answer', async () => {
+    const f = await fixture();
+    try {
+      const scope = await f.begin('private-cancel-run');
+      f.start(scope, 'private-cancel-transfer');
+      await f.needEvidence('private-cancel-transfer');
+      await f.finish(scope, 'complete');
+      const callsBefore = f.worker.fetcher.mock.calls.length;
+      f.port.send({ type: 'cancel', transferId: 'private-cancel-transfer', sessionEpoch: 1 });
+      f.evidence('private-cancel-transfer');
+      await f.barrier();
+      await f.result('private-cancel-transfer', { ok: false, code: 'cancelled' });
+      expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore);
+    } finally {
+      f.close();
+    }
+  });
+
+  it.each(['cancel', 'fail'] as const)(
+    'aborts the in-flight image provider call on run %s and ignores its late reply',
+    async (mode) => {
+      const f = await fixture(true);
+      try {
+        const scope = await f.begin('provider-run');
+        f.start(scope, 'provider-transfer');
+        await f.needEvidence('provider-transfer');
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.evidence('provider-transfer');
+        await f.barrier();
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+        const providerRequest = f.worker.output
+          .filter((message) => message.type === 'provider-request')
+          .at(-1);
+        if (providerRequest === undefined) throw new Error('Expected synthetic image request');
+        await f.finish(scope, mode);
+        await f.barrier();
+        expect(f.worker.output).toContainEqual({
+          protocolVersion: JOY_AGENT_PROTOCOL_VERSION,
+          type: 'provider-cancel',
+          requestId: providerRequest.requestId,
+        });
+        f.completeImage();
+        await f.barrier();
+        await f.result('provider-transfer', { ok: false, code: 'cancelled' });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+      } finally {
+        f.close();
+      }
+    },
+  );
+
+  it.each(['consent', 'run', 'completed-consent'] as const)(
+    'refuses a delayed provider reply past the %s deadline before timers run',
+    async (deadline) => {
+      const f = await fixture(true);
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        const scope = await f.begin(
+          'late-reply-run',
+          1,
+          deadline === 'run' ? DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2 : 10_000,
+        );
+        f.start(scope, 'expired-provider-transfer');
+        await f.needEvidence('expired-provider-transfer');
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.evidence('expired-provider-transfer');
+        await f.barrier();
+        if (deadline === 'completed-consent') await f.finish(scope, 'complete');
+        clock.mockReturnValue(
+          deadline === 'run'
+            ? scope.heldAtMs + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1
+            : scope.expiresAtMs + 1,
+        );
+        f.completeImage();
+        await f.result('expired-provider-transfer', { ok: false, code: 'cancelled' });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+      } finally {
+        clock.mockRestore();
+        f.close();
+      }
+    },
+  );
+
+  it('does not dispatch when the run deadline passes during evidence preparation', async () => {
+    const f = await fixture();
+    let clock: ReturnType<typeof vi.spyOn> | undefined;
+    let encoder: { mockRestore(): void } | undefined;
+    try {
+      const scope = await f.begin(
+        'preparation-deadline-run',
+        1,
+        DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2,
+      );
+      f.start(scope, 'preparation-deadline-transfer');
+      await f.needEvidence('preparation-deadline-transfer');
+      const before = f.worker.fetcher.mock.calls.length;
+      const now = Date.now();
+      const encode = TextEncoder.prototype.encode;
+      clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      encoder = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementationOnce(function (
+        this: TextEncoder,
+        input?: string,
+      ) {
+        // Encoding is synchronous: the deadline can pass before its timer runs.
+        clock!.mockReturnValue(scope.heldAtMs + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1);
+        return encode.call(this, input);
+      });
+      f.evidence('preparation-deadline-transfer');
+      await f.barrier();
+      expect(f.worker.fetcher).toHaveBeenCalledTimes(before);
+      await f.result('preparation-deadline-transfer', { ok: false, code: 'cancelled' });
+    } finally {
+      encoder?.mockRestore();
+      clock?.mockRestore();
+      f.close();
+    }
+  });
+
+  it('refuses expired evidence even before the scheduled expiry timer runs', async () => {
+    const f = await fixture();
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      const scope = await f.begin('expiry-run', 1, 10_000);
+      f.start(scope, 'expired-transfer');
+      await f.needEvidence('expired-transfer');
+      const callsBefore = f.worker.fetcher.mock.calls.length;
+      clock.mockReturnValue(scope.expiresAtMs + 1);
+      f.evidence('expired-transfer');
+      await f.result('expired-transfer', { ok: false, code: 'cancelled' });
+      expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore);
+    } finally {
+      clock.mockRestore();
+      f.close();
+    }
+  });
+
+  it('keeps an unrelated live run authorized when another run is cancelled', async () => {
+    const f = await fixture();
+    try {
+      const stopped = await f.begin('stopped-run');
+      const live = await f.begin('live-run');
+      f.start(stopped, 'stopped-transfer');
+      f.start(live, 'live-transfer');
+      await f.barrier();
+      await f.finish(stopped, 'cancel');
+      const callsBefore = f.worker.fetcher.mock.calls.length;
+      f.evidence('stopped-transfer');
+      f.evidence('live-transfer');
+      await f.result('live-transfer', { ok: true });
+      await f.result('stopped-transfer', { ok: false, code: 'cancelled' });
+      expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it.each(['running', 'completed'] as const)(
+    'revokes a %s old epoch on same-ID replacement without cancelling the new one',
+    async (state) => {
+      const f = await fixture();
+      try {
+        const oldScope = await f.begin('reused-run', 1);
+        if (state === 'completed') await f.finish(oldScope, 'complete');
+        const newScope = await f.begin('reused-run', 2);
+        await waitForRunFinished(f.worker, 'reused-run', 1);
+        const callsBefore = f.worker.fetcher.mock.calls.length;
+        f.start(oldScope, 'old-epoch-transfer');
+        f.start(newScope, 'new-epoch-transfer');
+        await f.needEvidence('new-epoch-transfer');
+        await f.result('old-epoch-transfer', { ok: false, code: 'consent-denied' });
+        f.cancel(oldScope);
+        f.evidence('new-epoch-transfer');
+        await f.result('new-epoch-transfer', { ok: true });
+        expect(f.worker.fetcher).toHaveBeenCalledTimes(callsBefore + 1);
+      } finally {
+        f.close();
+      }
+    },
+  );
 });
