@@ -2837,31 +2837,40 @@ test.describe('desktop.file-project-package', () => {
       await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
       await openPanel(page, 'Joy Code');
 
-      const readNative = async () => {
-        const head = (await invokeProjectHead(page, 'get', { version: 1, projectId })) as {
+      const readNative = async (currentPage: Page) => {
+        const head = (await invokeProjectHead(currentPage, 'get', { version: 1, projectId })) as {
           kind: string;
           revision?: string;
         };
         if (head.kind !== 'found') return undefined;
-        return invokeDesktopChannel(page, 'desktop.joy-code.session.read', {
+        return invokeDesktopChannel(currentPage, 'desktop.joy-code.project.read', {
           schemaVersion: 1,
           projectId,
-          sessionId,
           expectedProjectRevision: head.revision,
         });
       };
-      await expect.poll(readNative).toMatchObject({
+      const expectedMigration = {
         status: 'ready',
         projectId,
-        sessionId,
         record: {
           schemaVersion: 3,
           projectId,
           activeSessionId: sessionId,
           sessions: [{ id: sessionId, conversation: { messages: [message] } }],
         },
-      });
+      };
+      await expect.poll(() => readNative(page)).toMatchObject(expectedMigration);
       expect(await page.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(conversation);
+      await app.close();
+      app = await launchPackagedEditor(profile);
+      const reopened = await app.firstWindow();
+      await reopened.waitForLoadState('domcontentloaded');
+      await expect(reopened.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      expect(await activeCatalogId(reopened)).toBe(projectId);
+      await expect.poll(() => readNative(reopened)).toMatchObject(expectedMigration);
+      expect(await reopened.evaluate((key) => localStorage.getItem(key), legacyKey)).toBe(
+        conversation,
+      );
     } finally {
       await app?.close().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
