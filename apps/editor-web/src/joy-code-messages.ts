@@ -44,6 +44,7 @@ export const JOY_CODE_UI_MESSAGE_KEYS = [
   'look-staging-failed',
   'look-unknown',
   'audio-not-prepared',
+  'policy-changed',
   'unexpected-failure',
 ] as const;
 
@@ -240,6 +241,12 @@ export const JOY_CODE_MESSAGES: Readonly<Record<JoyCodeMessageKey, JoyCodeMessag
     title: 'The audio could not be read',
     sentence: `Joy Code could not read the audio in this composition. ${NOTHING_APPLIED}`,
     action: TRY_AGAIN,
+  },
+  'policy-changed': {
+    title: 'Preview discarded',
+    sentence:
+      'Joy Code settings changed. The previous preview was discarded. No edits were applied. Send a new request to prepare another preview.',
+    action: { label: 'Open settings', kind: 'open-settings' },
   },
   'unexpected-failure': {
     title: 'Joy Code stopped',

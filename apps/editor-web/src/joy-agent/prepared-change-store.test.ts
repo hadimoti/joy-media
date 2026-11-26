@@ -118,6 +118,67 @@ describe('PreparedChangeStore', () => {
     expect(resolvedAgain.draft.groups[0]?.summary).toBe(expectedSummary);
   });
 
+  it('checks the captured policy without issuing authority or mutating the prepared change', () => {
+    const issuedKinds: string[] = [];
+    const store = new PreparedChangeStore({
+      idFactory: (kind) => {
+        issuedKinds.push(kind);
+        return kind + '-' + issuedKinds.length;
+      },
+    });
+    const policy = {
+      ...DEFAULT_AGENT_POLICY,
+      allowedCapabilities: [...DEFAULT_AGENT_POLICY.allowedCapabilities],
+    };
+    const prepared = store.prepare(compileDraft(), authority({ policy }));
+    expect(store.matchesPolicy(prepared.changeSetId, policy)).toBe(true);
+    expect(
+      store.matchesPolicy(prepared.changeSetId, {
+        ...policy,
+        allowedCapabilities: [...policy.allowedCapabilities].reverse(),
+      }),
+    ).toBe(true);
+
+    policy.allowedCapabilities = policy.allowedCapabilities.filter(
+      (capability) => capability !== 'timeline.write',
+    );
+    expect(store.matchesPolicy(prepared.changeSetId, policy)).toBe(false);
+    expect(store.matchesPolicy(prepared.changeSetId, DEFAULT_AGENT_POLICY)).toBe(true);
+    expect(store.matchesPolicy('missing-change', DEFAULT_AGENT_POLICY)).toBe(false);
+    expect(store.getView(prepared.changeSetId)).toEqual(prepared);
+    expect(issuedKinds).toEqual(['change-set']);
+    expect(() =>
+      store.resolveApproved({ approvalId: 'not-issued-by-a-policy-check' }, authority()),
+    ).toThrow('JOY_CODE_APPROVAL_HANDLE_INVALID');
+  });
+
+  it('keeps revoked authority dead after policy restoration while a fresh change remains usable', () => {
+    const store = new PreparedChangeStore();
+    const currentAuthority = authority();
+    const previous = store.prepare(compileDraft('Previous change'), currentAuthority);
+    const previousApproval = store.approve(previous.changeSetId, currentAuthority);
+    const changedPolicy = {
+      ...DEFAULT_AGENT_POLICY,
+      allowedCapabilities: DEFAULT_AGENT_POLICY.allowedCapabilities.filter(
+        (capability) => capability !== 'timeline.write',
+      ),
+    };
+    expect(store.matchesPolicy(previous.changeSetId, changedPolicy)).toBe(false);
+    store.revoke(previous.changeSetId);
+
+    const freshAuthority = authority({ hostRunId: 'fresh-host-run' });
+    const fresh = store.prepare(compileDraft('Fresh change'), freshAuthority);
+    expect(store.matchesPolicy(previous.changeSetId, DEFAULT_AGENT_POLICY)).toBe(false);
+    expect(() => store.resolveApproved(previousApproval, currentAuthority)).toThrow(
+      'JOY_CODE_APPROVAL_HANDLE_INVALID',
+    );
+    expect(store.matchesPolicy(fresh.changeSetId, DEFAULT_AGENT_POLICY)).toBe(true);
+    const freshApproval = store.approve(fresh.changeSetId, freshAuthority);
+    expect(store.resolveApproved(freshApproval, freshAuthority).view.changeSetId).toBe(
+      fresh.changeSetId,
+    );
+  });
+
   it('rejects a forged approval handle and a revoked prepared change', () => {
     const store = new PreparedChangeStore();
     const currentAuthority = authority();

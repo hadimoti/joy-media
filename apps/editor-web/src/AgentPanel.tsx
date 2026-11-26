@@ -2139,6 +2139,8 @@ export function AgentPanel({
   }, [candidateBrowserRevision, candidateId, nativeHost, observedNativeRevision, session]);
   const canApproveModelDraft =
     modelAwaitingApproval &&
+    modelView !== undefined &&
+    preparedChanges.matchesPolicy(modelView.changeSetId, settings) &&
     (!nativeApprovalRequired ||
       (nativeApproval !== undefined &&
         nativeApprovalBase?.changeSetId === candidateId &&
@@ -3111,6 +3113,70 @@ export function AgentPanel({
       }),
     );
   }
+
+  const appendFailureRef = useRef(appendFailure);
+  appendFailureRef.current = appendFailure;
+
+  useEffect(() => {
+    const changeSetId = modelChangeSetId;
+    if (
+      changeSetId === undefined ||
+      modelChangeSetIdRef.current !== changeSetId ||
+      preparedChangesRef.current !== preparedChanges
+    )
+      return;
+    const prepared = preparedChanges.getView(changeSetId);
+    if (
+      prepared === undefined ||
+      prepared.sessionEpoch !== preparedScopeRef.current.epoch ||
+      preparedChanges.matchesPolicy(changeSetId, latestSettingsRef.current)
+    )
+      return;
+    const sourceRunId = sourceRunIdForPreparedPlan(prepared.planId);
+    const current = runController.getSnapshot().run;
+    if (
+      current === undefined ||
+      current.scope.runId !== sourceRunId ||
+      prepared.hostRunId !== current.scope.runId + '.epoch-' + current.scope.epoch ||
+      (current.state !== 'preparing' &&
+        current.state !== 'preview-ready' &&
+        current.state !== 'awaiting-approval')
+    )
+      return;
+
+    // Revoke only the exact pending edit. An already committing/verifying edit
+    // keeps its native dispatch/receipt reconciliation, and a direct optional
+    // image review keeps its separate consent controller and policy checks.
+    const display = joyCodeMessageByKey('policy-changed').sentence;
+    const deferred = deferredPreviewApprovalRef.current;
+    if (deferred?.run.runId === sourceRunId && deferred.run.epoch === current.scope.epoch)
+      deferredPreviewApprovalRef.current = undefined;
+    discardPreparedModelChange(sourceRunId);
+    setNativeApprovalBase((captured) =>
+      captured?.changeSetId === changeSetId ? undefined : captured,
+    );
+    if (!cancelRecipeInvocation(sourceRunId, display)) cancelRunLifecycle(sourceRunId, display);
+    void joyAgentEngineClient?.cancel(sourceRunId);
+    if (activeModelRunIdRef.current === sourceRunId) activeModelRunIdRef.current = undefined;
+    if (agentPresenceStore?.getState().runId === sourceRunId) agentPresenceStore.clear();
+    setAgentPhase('cancelled');
+    appendFailureRef.current(
+      conversationRef.current.id,
+      'policy-changed',
+      'JOY_CODE_POLICY_CHANGED',
+    );
+  }, [
+    agentPresenceStore,
+    cancelRecipeInvocation,
+    cancelRunLifecycle,
+    discardPreparedModelChange,
+    joyAgentEngineClient,
+    modelChangeSetId,
+    preparedChanges,
+    runController,
+    runLifecycle.run,
+    settings,
+  ]);
 
   /** The props of a failure card: its retry re-runs the request saved for this message. */
   function failureCardProps(messageId: string, failureKey: string) {

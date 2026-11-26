@@ -146,6 +146,12 @@ export class PreparedChangeStore {
     return record === undefined ? undefined : cloneView(record.view);
   }
 
+  /** Compares only the captured policy; never issues approval or exposes its private binding. */
+  matchesPolicy(changeSetId: string, policy: AgentPolicyPreferences): boolean {
+    const record = this.#changes.get(changeSetId);
+    return record !== undefined && record.policyDigest === digestJoyAgentPolicy(policy);
+  }
+
   /** Returns an isolated, frozen preview copy, never the private commit payload. */
   getPreviewDraft(changeSetId: string): JoyCodeCompoundDraft | undefined {
     const record = this.#changes.get(changeSetId);

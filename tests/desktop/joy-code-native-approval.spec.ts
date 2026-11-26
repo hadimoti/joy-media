@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request as forwardHttpRequest, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -710,6 +711,281 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       await app?.close().catch(() => undefined);
       await stub?.stop().catch(() => undefined);
       rmSync(profile, { recursive: true, force: true });
+    }
+  });
+
+  test('invalidates a prepared native approval when timeline permission changes and requires a fresh preview', async () => {
+    test.setTimeout(240_000);
+    const { DatabaseSync } = await import('node:sqlite');
+    const profile = mkdtempSync(join(tmpdir(), 'joy-native-policy-revocation-'));
+    const policyNotice =
+      'Joy Code settings changed. The previous preview was discarded. No edits were applied. Send a new request to prepare another preview.';
+    let stub: LocalStub | undefined;
+    let app: ElectronApplication | undefined;
+    let recorder: Server | undefined;
+    let receivedRequestCount = 0;
+    let requestsBeforeRevocation: number | undefined;
+    let readFinalEditState: (() => unknown) | undefined;
+    let phase = 'setup';
+    let completed = false;
+    const forwardingFailures: string[] = [];
+    const checkpoints: Record<string, unknown>[] = [];
+    try {
+      stub = await startLocalStub(profile);
+      const upstream = new URL(stub.baseUrl);
+      expect(upstream.protocol).toBe('http:');
+      expect(upstream.hostname).toBe('127.0.0.1');
+      // Observe all HTTP arrivals while forwarding to the proven stock fixture.
+      // The actual packaged provider broker, Worker and streaming protocol stay intact.
+      const observer = createServer((request, response) => {
+        receivedRequestCount += 1;
+        const forwarded = forwardHttpRequest(
+          {
+            hostname: '127.0.0.1',
+            port: Number(upstream.port),
+            method: request.method,
+            path: request.url ?? '/',
+            headers: request.headers,
+          },
+          (reply) => {
+            response.writeHead(reply.statusCode ?? 502, reply.headers);
+            reply.pipe(response);
+          },
+        );
+        forwarded.on('error', () => {
+          forwardingFailures.push('The owned loopback request could not be forwarded.');
+          if (!response.headersSent) response.writeHead(502);
+          response.end();
+        });
+        request.pipe(forwarded);
+      });
+      recorder = observer;
+      await new Promise<void>((resolveReady, rejectReady) => {
+        observer.once('error', rejectReady);
+        observer.listen(0, '127.0.0.1', () => {
+          observer.removeListener('error', rejectReady);
+          resolveReady();
+        });
+      });
+      const address = observer.address();
+      if (address === null || typeof address === 'string')
+        throw new Error('The request observer did not bind to an owned loopback port.');
+      const observedBaseUrl = 'http://127.0.0.1:' + address.port + '/v1';
+
+      app = await launchPackagedEditor(profile);
+      const page = await openEditorPage(app);
+      await createProject(page, 'JoyNativePolicy' + Date.now());
+      const projectId = await page.evaluate(() => {
+        const active = JSON.parse(
+          localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+        ) as { projectId?: unknown } | null;
+        if (typeof active?.projectId !== 'string') throw new Error('Missing native project ID');
+        return active.projectId;
+      });
+      const readHead = () =>
+        page.evaluate(
+          async (id) =>
+            window.joyDesktop!.invoke('desktop.media.project.head.get', {
+              version: 1,
+              projectId: id,
+            }) as Promise<NativeHead>,
+          projectId,
+        );
+      await expect.poll(async () => (await readHead()).kind).toBe('found');
+      // This independent reader compares only edit state. Conversation and
+      // refusal history may legitimately persist outside these project tables.
+      const readEditState = () => {
+        const db = new DatabaseSync(join(profile, 'joy-media.sqlite3'), { readOnly: true });
+        try {
+          const head = db
+            .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
+            .get(projectId);
+          if (typeof head?.['revision'] !== 'string' || typeof head['bundle_json'] !== 'string')
+            throw new Error('Missing durable native head');
+          const receipts = db
+            .prepare(
+              'SELECT * FROM project_head_receipts WHERE project_id = ? ORDER BY request_key_digest',
+            )
+            .all(projectId);
+          const undo = db
+            .prepare('SELECT * FROM project_head_undo WHERE project_id = ?')
+            .all(projectId);
+          expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+          return { head, receipts, undo };
+        } finally {
+          db.close();
+        }
+      };
+      readFinalEditState = readEditState;
+      const before = readEditState();
+      const beforeHead = await readHead();
+      expect(beforeHead.bundle?.visual.pluginData?.[CAPTION_BURN_IN_KEY]).not.toBe(true);
+      const checkpoint = async (label: string) => {
+        expect(forwardingFailures).toEqual([]);
+        if (requestsBeforeRevocation !== undefined)
+          expect(receivedRequestCount).toBe(requestsBeforeRevocation);
+        const state = readEditState();
+        expect(state).toEqual(before);
+        expect(await readHead()).toEqual(beforeHead);
+        checkpoints.push({ label, receivedRequestCount, editState: state });
+      };
+      const setTimelineWrite = async (allowed: boolean) => {
+        await page.locator('.app-menu-trigger').filter({ hasText: 'Joy Code' }).click();
+        await page.getByRole('menuitem', { name: 'Joy Code Settings…', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: 'Joy Code Settings' });
+        await dialog.getByRole('button', { name: 'Tools and permissions', exact: true }).click();
+        const permissions = dialog.getByRole('button', { name: /What Joy Code may change/ });
+        if ((await permissions.getAttribute('aria-expanded')) !== 'true') await permissions.click();
+        const timelineWrite = dialog.getByRole('checkbox', {
+          name: 'Change the timeline',
+          exact: true,
+        });
+        await expect(timelineWrite).toBeChecked({ checked: !allowed });
+        await timelineWrite.setChecked(allowed);
+        await expect(timelineWrite).toBeChecked({ checked: allowed });
+        await expect
+          .poll(() =>
+            page.evaluate(() => {
+              const policy: unknown = JSON.parse(
+                localStorage.getItem('joy-media.agent-policy.v2') ?? 'null',
+              );
+              return typeof policy === 'object' &&
+                policy !== null &&
+                'allowedCapabilities' in policy &&
+                Array.isArray(policy.allowedCapabilities)
+                ? policy.allowedCapabilities.includes('timeline.write')
+                : undefined;
+            }),
+          )
+          .toBe(allowed);
+        await dialog.getByRole('button', { name: 'Done' }).click();
+      };
+
+      await openJoyCode(page);
+      await configureLocalModel(page, observedBaseUrl);
+      const composer = page.getByLabel('Message Joy Code');
+      const proposal = page.getByRole('region', { name: 'JOY Agent live proposal' });
+      const approve = page.getByRole('button', { name: /Approve & apply/ });
+      await composer.fill('STUB-PLAN BEFORE-POLICY-REVOCATION enable captions burn-in.');
+      await composer.press('Enter');
+      await expect(approve).toBeEnabled({ timeout: 30_000 });
+      await expect(proposal).toHaveAttribute('data-agent-preview-ready', 'true');
+      await expect(proposal).toHaveAttribute('data-agent-lifecycle-state', 'awaiting-approval');
+      requestsBeforeRevocation = receivedRequestCount;
+      await checkpoint('ready-before-policy-revocation');
+
+      await setTimelineWrite(false);
+      phase = 'permission-revoked-awaiting-automatic-invalidation';
+      await checkpoint('persisted-permission-revoked');
+      // Intended red on the old candidate: policy revocation must invalidate
+      // the old preview without requiring the owner to click stale Apply.
+      await expect(
+        proposal,
+        'Changing persisted timeline.write must immediately discard the prepared native preview.',
+      ).toHaveCount(0);
+      await expect(approve).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      await expect(page.getByText(policyNotice, { exact: true })).toBeVisible();
+      await expect(composer).toBeEditable();
+      await checkpoint('automatically-invalidated-without-apply');
+      for (let quietCheck = 1; quietCheck <= 4; quietCheck += 1) {
+        await page.waitForTimeout(500);
+        await expect(proposal).toHaveCount(0);
+        await expect(approve).toHaveCount(0);
+        await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+        await checkpoint('revoked-policy-live-check-' + quietCheck);
+      }
+
+      await setTimelineWrite(true);
+      phase = 'permission-restored-without-old-authority';
+      await expect(proposal).toHaveCount(0);
+      await expect(approve).toHaveCount(0);
+      await page.waitForTimeout(500);
+      await expect(proposal).toHaveCount(0);
+      await expect(approve).toHaveCount(0);
+      await checkpoint('permission-restored-no-resurrected-approval');
+
+      // Re-enabling permission never revives the discarded handle. A fresh
+      // request and fresh explicit approval prove that the write slot is free.
+      phase = 'fresh-request-positive-control';
+      await composer.fill('STUB-PLAN FRESH-AFTER-POLICY-RESTORE enable captions burn-in.');
+      await composer.press('Enter');
+      await expect(approve).toBeEnabled({ timeout: 30_000 });
+      await expect(proposal).toHaveAttribute('data-agent-preview-ready', 'true');
+      await expect(proposal).toHaveAttribute('data-agent-lifecycle-state', 'awaiting-approval');
+      expect(receivedRequestCount).toBeGreaterThan(requestsBeforeRevocation);
+      expect(readEditState()).toEqual(before);
+      checkpoints.push({
+        label: 'fresh-preview-before-explicit-apply',
+        receivedRequestCount,
+        editState: readEditState(),
+      });
+      await approve.last().click();
+      await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled({
+        timeout: 30_000,
+      });
+      await expect.poll(() => readEditState().head['revision']).not.toBe(before.head['revision']);
+      const applied = readEditState();
+      expect(applied.receipts).toHaveLength(before.receipts.length + 1);
+      expect(
+        JSON.parse(String(applied.head['bundle_json'])).visual.pluginData[CAPTION_BURN_IN_KEY],
+      ).toBe(true);
+      await expect(proposal).toHaveCount(0);
+      checkpoints.push({ label: 'fresh-explicit-apply', receivedRequestCount, editState: applied });
+
+      phase = 'fresh-approval-undo';
+      await page.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect.poll(() => readEditState().head['bundle_json']).toBe(before.head['bundle_json']);
+      const undone = readEditState();
+      expect(undone.receipts).toHaveLength(applied.receipts.length + 1);
+      checkpoints.push({ label: 'fresh-explicit-undo', receivedRequestCount, editState: undone });
+      const requestsBeforeClose = receivedRequestCount;
+      await app.close();
+      app = undefined;
+      expect(receivedRequestCount).toBe(requestsBeforeClose);
+      expect(readEditState()).toEqual(undone);
+      expect(forwardingFailures).toEqual([]);
+      checkpoints.push({
+        label: 'after-native-process-close',
+        receivedRequestCount,
+        editState: readEditState(),
+      });
+      phase = 'completed';
+      completed = true;
+    } finally {
+      await app?.close().catch(() => undefined);
+      if (recorder !== undefined) {
+        const observer = recorder;
+        observer.closeAllConnections();
+        await new Promise<void>((resolveClosed) => observer.close(() => resolveClosed()));
+      }
+      await stub?.stop().catch(() => undefined);
+      let finalEditState: unknown;
+      let finalEditStateReadFailed = false;
+      try {
+        finalEditState = readFinalEditState?.();
+      } catch {
+        // A diagnostic read must not replace the primary regression failure.
+        finalEditStateReadFailed = true;
+      }
+      await test.info().attach('native-policy-revocation-evidence', {
+        body: JSON.stringify(
+          {
+            phase,
+            requestsBeforeRevocation,
+            receivedRequestCount,
+            forwardingFailures,
+            checkpoints,
+            finalEditState,
+            finalEditStateReadFailed,
+            ...(completed ? {} : { preservedSyntheticProfile: profile }),
+          },
+          null,
+          2,
+        ),
+        contentType: 'application/json',
+      });
+      if (completed) rmSync(profile, { recursive: true, force: true });
     }
   });
 

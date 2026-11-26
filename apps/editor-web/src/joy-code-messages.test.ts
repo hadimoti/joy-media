@@ -191,6 +191,15 @@ describe('Joy Code plain messages', () => {
     );
   });
 
+  it('explains discarded policy authority without offering to retry the old approval', () => {
+    expect(joyCodeMessageByKey('policy-changed')).toEqual({
+      title: 'Preview discarded',
+      sentence:
+        'Joy Code settings changed. The previous preview was discarded. No edits were applied. Send a new request to prepare another preview.',
+      action: { label: 'Open settings', kind: 'open-settings' },
+    });
+  });
+
   it('shows a provider usage limit as its own plain message with a try-again action', () => {
     const message = JOY_CODE_MESSAGES.JOY_AGENT_RATE_LIMITED;
     expect(message.title).toBe('Usage limit reached');
