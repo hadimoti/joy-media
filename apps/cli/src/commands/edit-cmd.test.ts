@@ -7700,6 +7700,94 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(beforeDenied);
   });
 
+  it('prepares, approves, replays and exactly undoes a project-scoped caption burn-in change', async () => {
+    const original = store.readHead(projectId)!;
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'seed-burn-in-false',
+      expectedRevision: original.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-burn-in-false',
+      bundle: {
+        ...original.bundle,
+        visual: {
+          ...original.bundle.visual,
+          pluginData: { ...original.bundle.visual.pluginData, 'joy.captions.burnIn': false },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    expect((await invoke(['prepare', 'caption.setBurnIn', 'invalid'])).code).toBe(2);
+    expect(store.readHead(projectId)).toEqual(before);
+    const prepared = await invoke(['prepare', 'caption.setBurnIn', 'true']);
+    expect(prepared.code).toBe(0);
+    expect(prepared.value).toMatchObject({
+      baseRevision: seeded.resultingRevision,
+      operation: { kind: 'caption.setBurnIn', enabled: true },
+    });
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile])).code).not.toBe(0);
+    expect(store.readHead(projectId)).toEqual(before);
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)!.bundle).toEqual({
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        pluginData: { ...before.bundle.visual.pluginData, 'joy.captions.burnIn': true },
+      },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    const undone = await invoke(['undo', planFile, '--apply']);
+    expect(undone.code).toBe(0);
+    expect(store.readHead(projectId)!.bundle).toEqual(before.bundle);
+    expect(
+      (
+        await invoke([
+          'prepare',
+          'caption.setBurnIn',
+          'false',
+          '--expected-revision',
+          seeded.resultingRevision,
+        ])
+      ).code,
+    ).not.toBe(0);
+  });
+
+  it('disables burn-in and rejects malformed persisted operations without changing the head', async () => {
+    const initial = store.readHead(projectId)!;
+    store.commit({
+      projectId,
+      requestKey: 'seed-burn-in-true',
+      expectedRevision: initial.revision,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-burn-in-true',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          pluginData: { ...initial.bundle.visual.pluginData, 'joy.captions.burnIn': true },
+        },
+      },
+    });
+    const before = store.readHead(projectId)!;
+    const prepared = await invoke(['prepare', 'caption.setBurnIn', 'false']);
+    expect(prepared.code).toBe(0);
+    const malformed = {
+      ...prepared.value,
+      operation: { kind: 'caption.setBurnIn', enabled: 'false' },
+    };
+    writeFileSync(planFile, JSON.stringify(malformed));
+    expect((await invoke(['apply', planFile, '--apply'])).code).not.toBe(0);
+    expect(store.readHead(projectId)).toEqual(before);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.pluginData['joy.captions.burnIn']).toBe(false);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+  });
+
   it('prepares, CAS applies, replays, and undoes a scoped RTL caption text edit', async () => {
     const text = 'می‌خواهم بروم';
     const preview = await invoke([

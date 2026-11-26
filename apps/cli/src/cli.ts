@@ -631,6 +631,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'prepare text.setStyle <object-id> [--font-size <8..512>] [--color <#RGB|#RRGGBB>]',
         'Prepare bounded title font size and/or solid color',
       ],
+      ['prepare caption.setBurnIn <true|false>', 'Prepare a project-wide caption burn-in change'],
       [
         'prepare caption.setSegmentText --clip <clip-id> <segment-id> <text>',
         'Prepare a caption cue text edit',

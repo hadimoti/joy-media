@@ -55,6 +55,7 @@ describe('JOY editor operation discovery descriptor', () => {
         .filter(({ preparedCli }) => preparedCli !== undefined)
         .map(({ id }) => id),
     ).toEqual([
+      'caption.setBurnIn',
       'caption.setSegmentText',
       'caption.setSegmentTiming',
       'motion.removeKeyframe',

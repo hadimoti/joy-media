@@ -17,6 +17,7 @@ import { compileExpression } from '@joy-media/expression-core';
 import {
   applyCaptionProjectCommand,
   mergeCaptionCueWithPrevious,
+  setCaptionBurnInPreference,
   splitCaptionCue,
 } from '@joy-media/captions-core';
 import {
@@ -288,6 +289,11 @@ interface CaptionTextOperation {
   readonly text: string;
 }
 
+interface CaptionBurnInOperation {
+  readonly kind: 'caption.setBurnIn';
+  readonly enabled: boolean;
+}
+
 interface CaptionTimingOperation {
   readonly kind: 'caption.setSegmentTiming';
   readonly captionClipId: string;
@@ -381,6 +387,7 @@ type EditOperation =
   | ReorderTracksOperation
   | MoveVisualLayerOperation
   | CaptionTextOperation
+  | CaptionBurnInOperation
   | CaptionTimingOperation
   | CaptionSplitCueOperation
   | CaptionJoinCueOperation
@@ -1017,6 +1024,12 @@ function compileEdit(
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
+  if (operation.kind === 'caption.setBurnIn') {
+    return {
+      ...head.bundle,
+      visual: setCaptionBurnInPreference(head.bundle.visual, operation.enabled),
+    };
+  }
   if (operation.kind === 'monitor.moveVisualLayer') {
     const { visual, timeline } = head.bundle;
     const rootId = timeline.rootCompositionId;
@@ -5571,6 +5584,13 @@ function parseOperation(
       'Use edit prepare graph.edge.connect <from-node-id> <from-port-id> <to-node-id> <to-port-id> --project <catalog-id>.',
     );
   }
+  if (kind === 'caption.setBurnIn') {
+    if (args.length === 3 && (args[2] === 'true' || args[2] === 'false'))
+      return { kind, enabled: args[2] === 'true' };
+    throw usageFailure(
+      'Usage: joy-media edit prepare caption.setBurnIn <true|false> --project <catalog-id>.',
+    );
+  }
   if (kind === 'caption.splitCue') {
     const captionClip = findCaptionClip(head, flags.clip);
     const cueId = args[2];
@@ -6057,7 +6077,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -6065,6 +6085,13 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (
+    Object.keys(value).length === 2 &&
+    value.kind === 'caption.setBurnIn' &&
+    typeof value.enabled === 'boolean'
+  )
+    return { kind: value.kind, enabled: value.enabled };
+
   if (
     Object.keys(value).length === 5 &&
     value.kind === 'effect.addClip' &&

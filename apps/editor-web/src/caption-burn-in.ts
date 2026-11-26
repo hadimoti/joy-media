@@ -5,11 +5,16 @@
  * frame so burned-in captions match the Captions panel preview.
  */
 
-import { captionCuesAt, layoutTemplatedCaptionNodes } from '@joy-media/captions-core';
+import {
+  CAPTION_BURN_IN_KEY,
+  captionCuesAt,
+  layoutTemplatedCaptionNodes,
+  setCaptionBurnInPreference,
+} from '@joy-media/captions-core';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { RenderFrameIR, RenderNode, TextNode } from '@joy-media/render-ir';
 
-export const CAPTION_BURN_IN_KEY = 'joy.captions.burnIn' as const;
+export { CAPTION_BURN_IN_KEY } from '@joy-media/captions-core';
 
 export function readCaptionBurnIn(project: JoyProjectV1): boolean {
   return project.pluginData[CAPTION_BURN_IN_KEY] === true;
@@ -17,11 +22,7 @@ export function readCaptionBurnIn(project: JoyProjectV1): boolean {
 
 export function withCaptionBurnIn(project: JoyProjectV1, enabled: boolean): JoyProjectV1 {
   return {
-    ...project,
-    pluginData: {
-      ...project.pluginData,
-      [CAPTION_BURN_IN_KEY]: enabled,
-    },
+    ...setCaptionBurnInPreference(project, enabled),
     updatedAt: new Date().toISOString(),
   };
 }

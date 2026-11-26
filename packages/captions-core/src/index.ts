@@ -16,6 +16,7 @@ import type {
   CaptionSegmentV1,
   CaptionWordV1,
   CompositionV1,
+  JoyProjectV1,
   TimeUs,
 } from '@joy-media/project-schema';
 import {
@@ -33,6 +34,13 @@ import {
 } from '@joy-media/render-ir';
 
 export const PACKAGE_NAME = '@joy-media/captions-core' as const;
+
+/** The persisted project-wide caption delivery preference, shared by editor and CLI. */
+export const CAPTION_BURN_IN_KEY = 'joy.captions.burnIn' as const;
+
+export function setCaptionBurnInPreference(project: JoyProjectV1, enabled: boolean): JoyProjectV1 {
+  return { ...project, pluginData: { ...project.pluginData, [CAPTION_BURN_IN_KEY]: enabled } };
+}
 
 export type {
   CaptionDocumentV1,

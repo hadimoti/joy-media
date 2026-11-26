@@ -2,6 +2,7 @@ import {
   applyCaptionProjectCommand,
   applyCaptionTemplateToClipStyle,
   JOY_CAPTION_TEMPLATES,
+  setCaptionBurnInPreference,
   type CaptionCommand,
 } from '@joy-media/captions-core';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
@@ -29,10 +30,7 @@ export function compileJoyCodeCaptionOperation(
   if (operation.kind === 'caption.setBurnIn') {
     return {
       ok: true,
-      project: {
-        ...input.project,
-        pluginData: { ...input.project.pluginData, [CAPTION_BURN_IN_KEY]: operation.enabled },
-      },
+      project: setCaptionBurnInPreference(input.project, operation.enabled),
       affectedIds: [CAPTION_BURN_IN_KEY],
       summary: `${operation.enabled ? 'Enable' : 'Disable'} caption burn-in`,
     };

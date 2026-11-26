@@ -185,6 +185,10 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     args: '--clip <caption-clip-id> <segment-id> <text>',
     coverage: 'A text override on a segment in the saved caption clip.',
   },
+  'caption.setBurnIn': {
+    args: '<true|false>',
+    coverage: 'Set the saved project-wide caption burn-in preference.',
+  },
   'caption.setSegmentTiming': {
     args: '--clip <caption-clip-id> <segment-id> --start <seconds> --end <seconds>',
     coverage: 'Clip-relative cue timing within a saved caption clip.',
