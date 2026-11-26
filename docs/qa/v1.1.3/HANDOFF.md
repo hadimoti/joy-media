@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 next-session handoff
 
-> **Current continuation - 26 November 2026:** Read [status UI, compact layout and release ownership](STATUS-UI-2026-11-26.md) first, then [policy and recovery progress](POLICY-RECOVERY-2026-11-26.md). The owner explicitly instructed continued plan execution and will perform the release upload themselves. Implementation and offline acceptance remain active. The paused state below is historical; later checkpoints supersede its next-task ordering.
+> **Latest continuation - 26 November 2026:** Read [combined packaged acceptance and audio correction](COMBINED-ACCEPTANCE-2026-11-26.md) first. Packaged UI/privacy/import/native/consent/plugin checks passed on cb63; the reviewed background fix, full CI and complete audio-window journey passed on a959. A05 CLI/Inspector/Motion/Graph work remains active and under review. The owner performs the eventual release upload.
 
 November 25, 2026, Asia/Tehran. The owner paused implementation and requested this handoff. The estimated plan completion was about 70%. Resume with the owner’s go-ahead and finish G3 before the integrated G4 and G5 gates.
 

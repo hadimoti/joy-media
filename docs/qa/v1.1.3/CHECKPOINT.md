@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 implementation checkpoint
 
-> **Latest continuation: 26 November 2026:** Read [status UI, compact layout and release ownership](STATUS-UI-2026-11-26.md), then [policy and recovery progress](POLICY-RECOVERY-2026-11-26.md) and [resumed packaged acceptance](RESUME-2026-11-26.md). Native approval, consent and technical video QC passed on f729; compact correction and policy/import work continue. The owner will perform the eventual release upload from the commands supplied at that step.
+> **Latest continuation - 26 November 2026:** Read [combined packaged acceptance and audio correction](COMBINED-ACCEPTANCE-2026-11-26.md) first. Packaged UI/privacy/import/native/consent/plugin checks passed on cb63; the reviewed background fix, full CI and complete audio-window journey passed on a959. A05 CLI/Inspector/Motion/Graph work remains active and under review. The owner performs the eventual release upload.
 
 Plan: `C:\Users\HadiMoti\.codex\worktrees\joy-media-v113-plan\integration\docs\superpowers\plans\2026-11-24-joy-media-v1.1.3.md`. Implementation branch `codex/joy-media-v113`. Independent review and release decisions are scoped to the exact commits and artifact hashes.
 
