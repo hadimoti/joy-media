@@ -50,16 +50,31 @@ export interface JoyCodeProjectSessionNativeCommitRequest extends JoyCodeProject
   readonly record: JoyCodeProjectSessionContract;
 }
 
+export interface JoyCodeProjectSessionNativeRecoveryRequest extends JoyCodeProjectSessionNativeReadRequest {
+  readonly fingerprint: string;
+  readonly indexRevision: string;
+  readonly operationId: string;
+  readonly record: JoyCodeProjectSessionContract;
+}
+
 /** Project-wide CAS API for ordinary session-index, lifecycle, and event-page writes. */
 export interface JoyCodeProjectSessionNativeTransport {
   readProject(request: JoyCodeProjectSessionNativeReadRequest): Promise<unknown>;
   commitProject(request: JoyCodeProjectSessionNativeCommitRequest): Promise<unknown>;
+  inspectCorruption(request: JoyCodeProjectSessionNativeReadRequest): Promise<unknown>;
+  recoverProject(request: JoyCodeProjectSessionNativeRecoveryRequest): Promise<unknown>;
 }
 
 export interface JoyCodeProjectSessionNativeHost {
   readonly browserProjectId: string;
   readonly catalogProjectId: string;
   readProject(): Promise<unknown>;
+  inspectCorruption(): Promise<{ readonly projectRevision: string; readonly result: unknown }>;
+  recoverProject(
+    request: Omit<JoyCodeProjectSessionNativeRecoveryRequest, 'schemaVersion' | 'projectId'> & {
+      readonly assertSourceCurrent?: () => void;
+    },
+  ): Promise<unknown>;
   commitProject(
     request: Omit<
       JoyCodeProjectSessionNativeCommitRequest,
@@ -88,6 +103,9 @@ export function createDesktopJoyCodeProjectSessionNativeTransport(
   return {
     readProject: (request) => bridge.invoke('desktop.joy-code.project.read', request),
     commitProject: (request) => bridge.invoke('desktop.joy-code.project.commit', request),
+    inspectCorruption: (request) =>
+      bridge.invoke('desktop.joy-code.project.inspect-corruption', request),
+    recoverProject: (request) => bridge.invoke('desktop.joy-code.project.recover', request),
   };
 }
 
@@ -138,6 +156,38 @@ export function createDesktopJoyCodeProjectSessionNativeHost(options: {
         projectId: head.catalogProjectId,
         expectedProjectRevision: head.projectRevision,
         ...request,
+        record: mapContractProjectId(request.record, head.catalogProjectId),
+      });
+    },
+    async inspectCorruption() {
+      const head = await resolveHead();
+      const result = await transport.inspectCorruption({
+        schemaVersion: 1,
+        projectId: head.catalogProjectId,
+        expectedProjectRevision: head.projectRevision,
+      });
+      return { projectRevision: head.projectRevision, result };
+    },
+    async recoverProject(request) {
+      const head = await resolveHead();
+      if (head.projectRevision !== request.expectedProjectRevision)
+        throw new Error('Native project head changed before recovery.');
+      if (
+        !validateJoyCodeProjectSessionRecord(
+          request.record,
+          head.browserProjectId,
+          request.record.activeSessionId,
+        ).valid
+      )
+        throw new Error('Browser session copy is not valid for this project.');
+      request.assertSourceCurrent?.();
+      return transport.recoverProject({
+        schemaVersion: 1,
+        projectId: head.catalogProjectId,
+        expectedProjectRevision: head.projectRevision,
+        fingerprint: request.fingerprint,
+        indexRevision: request.indexRevision,
+        operationId: request.operationId,
         record: mapContractProjectId(request.record, head.catalogProjectId),
       });
     },

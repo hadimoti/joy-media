@@ -4,7 +4,10 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { SqliteJoyCodeSessionStore } from './joy-code-session-store.js';
+import {
+  deleteJoyCodeSessionProjectRowsInTransaction,
+  SqliteJoyCodeSessionStore,
+} from './joy-code-session-store.js';
 import { createJoyCodeSessionNativeHandlers } from './joy-code-session-handler.js';
 import { validateJoyCodeProjectSessionRecord } from './joy-code-session-validation.js';
 
@@ -454,6 +457,480 @@ describe('Joy Code native session handlers', () => {
           .prepare('SELECT payload FROM joy_code_session_records WHERE project_id = ?')
           .get('project-a'),
       ).toMatchObject({ payload: '{corrupt-legacy' });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('recognizes invalid stored UTF-8 even when its decoded text hashes like a valid record', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const value = record();
+    value.sessions[0]!.conversation.messages.push({
+      id: 'message-a',
+      role: 'user',
+      body: '\uFFFD',
+      createdAt: '2026-11-24T10:00:00.000Z',
+    });
+    const payload = JSON.stringify(value);
+    try {
+      store.commitProject({
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'initial',
+        expectedRevision: null,
+        revision: 'index-r1',
+        payload,
+      });
+      const bytes = Buffer.from(payload, 'utf8');
+      const marker = bytes.indexOf(Buffer.from('\uFFFD', 'utf8'));
+      expect(marker).toBeGreaterThanOrEqual(0);
+      const malformed = Buffer.concat([
+        bytes.subarray(0, marker),
+        Buffer.from([0x80]),
+        bytes.subarray(marker + 3),
+      ]);
+      database
+        .prepare(
+          'UPDATE joy_code_session_project_records SET payload = CAST(? AS TEXT) WHERE project_id = ?',
+        )
+        .run(malformed, 'project-a');
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'corrupt',
+      });
+      expect(
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'stale-client',
+          expectedRevision: 'index-r1',
+          revision: 'index-r2',
+          payload,
+        }),
+      ).toEqual({ status: 'corrupt' });
+      expect(
+        database
+          .prepare(
+            'SELECT hex(CAST(payload AS BLOB)) AS bytes FROM joy_code_session_project_records WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+      const inspection = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (inspection.status !== 'corrupt') throw new Error('expected corrupt index');
+      expect(
+        store.recoverProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          fingerprint: inspection.fingerprint,
+          operationId: 'repair-utf8',
+          revision: 'index-r2',
+          payload,
+        }),
+      ).toEqual({ status: 'recovered', revision: 'index-r2' });
+      expect(
+        database
+          .prepare(
+            'SELECT hex(CAST(source_payload AS BLOB)) AS bytes FROM joy_code_session_project_quarantine WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('never promotes or overwrites malformed UTF-8 in a legacy session', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const value = record();
+    value.sessions[0]!.conversation.messages.push({
+      id: 'message-a',
+      role: 'user',
+      body: '\uFFFD',
+      createdAt: '2026-11-24T10:00:00.000Z',
+    });
+    const payload = JSON.stringify(value);
+    try {
+      store.commit({
+        projectId: 'project-a',
+        sessionId: 'session-a',
+        operationId: 'legacy',
+        expectedRevision: null,
+        revision: 'legacy-r1',
+        payload,
+        expectedProjectRevision: 'head-r1',
+      });
+      const bytes = Buffer.from(payload, 'utf8');
+      const marker = bytes.indexOf(Buffer.from('\uFFFD', 'utf8'));
+      const malformed = Buffer.concat([
+        bytes.subarray(0, marker),
+        Buffer.from([0x80]),
+        bytes.subarray(marker + 3),
+      ]);
+      database
+        .prepare(
+          'UPDATE joy_code_session_records SET payload = CAST(? AS TEXT) WHERE project_id = ?',
+        )
+        .run(malformed, 'project-a');
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+        status: 'corrupt',
+      });
+      expect(
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'promote',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        }),
+      ).toEqual({ status: 'corrupt' });
+      expect(() =>
+        store.commit({
+          projectId: 'project-a',
+          sessionId: 'session-a',
+          operationId: 'overwrite',
+          expectedRevision: 'legacy-r1',
+          revision: 'legacy-r2',
+          payload,
+          expectedProjectRevision: 'head-r1',
+        }),
+      ).toThrow(/RECORD_CORRUPT/);
+      expect(
+        database
+          .prepare(
+            'SELECT hex(CAST(payload AS BLOB)) AS bytes FROM joy_code_session_records WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ bytes: malformed.toString('hex').toUpperCase() });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it.each(['oversized', 'unsafe-integer'] as const)(
+    'refuses unreadable legacy session rows without materializing them (%s)',
+    (damage) => {
+      const database = new DatabaseSync(':memory:');
+      database.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+      );
+      database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+      const store = new SqliteJoyCodeSessionStore(database);
+      const payload = JSON.stringify(record());
+      try {
+        store.commit({
+          projectId: 'project-a',
+          sessionId: 'session-a',
+          operationId: 'legacy',
+          expectedRevision: null,
+          revision: 'legacy-r1',
+          payload,
+          expectedProjectRevision: 'head-r1',
+        });
+        if (damage === 'oversized')
+          database
+            .prepare('UPDATE joy_code_session_records SET payload = ? WHERE project_id = ?')
+            .run('x'.repeat(512 * 1024 + 1), 'project-a');
+        else
+          database.exec(
+            "UPDATE joy_code_session_records SET schema_version = 9223372036854775807 WHERE project_id = 'project-a'",
+          );
+        expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+          status: 'corrupt',
+        });
+        expect(
+          store.commitProject({
+            projectId: 'project-a',
+            expectedProjectRevision: 'head-r1',
+            operationId: 'promote',
+            expectedRevision: null,
+            revision: 'index-r1',
+            payload,
+          }),
+        ).toEqual({ status: 'corrupt' });
+        expect(() => store.read('project-a', 'session-a')).toThrow(/RECORD_CORRUPT/);
+        expect(() =>
+          store.commit({
+            projectId: 'project-a',
+            sessionId: 'session-a',
+            operationId: 'overwrite',
+            expectedRevision: 'legacy-r1',
+            revision: 'legacy-r2',
+            payload,
+            expectedProjectRevision: 'head-r1',
+          }),
+        ).toThrow(/RECORD_CORRUPT/);
+      } finally {
+        store.close();
+        database.close();
+      }
+    },
+  );
+
+  it.each(['oversized', 'unsafe-integer'] as const)(
+    'fails closed on an unreadable project index (%s)',
+    (damage) => {
+      const database = new DatabaseSync(':memory:');
+      database.exec(
+        'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+      );
+      database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+      const store = new SqliteJoyCodeSessionStore(database);
+      const payload = JSON.stringify(record());
+      try {
+        store.commitProject({
+          projectId: 'project-a',
+          expectedProjectRevision: 'head-r1',
+          operationId: 'initial',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        });
+        if (damage === 'oversized')
+          database
+            .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+            .run('x'.repeat(512 * 1024 + 1), 'project-a');
+        else
+          database.exec(
+            "UPDATE joy_code_session_project_records SET schema_version = 9223372036854775807 WHERE project_id = 'project-a'",
+          );
+        expect(store.readProjectInProjectScope('project-a', 'head-r1')).toEqual({
+          status: 'corrupt',
+        });
+        expect(store.inspectProjectCorruption('project-a', 'head-r1')).toEqual({
+          status: 'unsupported',
+        });
+        expect(
+          store.commitProject({
+            projectId: 'project-a',
+            expectedProjectRevision: 'head-r1',
+            operationId: 'attempt',
+            expectedRevision: 'index-r1',
+            revision: 'index-r2',
+            payload,
+          }),
+        ).toEqual({ status: 'corrupt' });
+        expect(
+          database
+            .prepare('SELECT revision FROM joy_code_session_project_records WHERE project_id = ?')
+            .get('project-a'),
+        ).toMatchObject({ revision: 'index-r1' });
+      } finally {
+        store.close();
+        database.close();
+      }
+    },
+  );
+
+  it('archives a corrupt index atomically before an explicit, scoped recovery and replays safely', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const payload = JSON.stringify(record());
+    try {
+      store.commitProject({
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'initial',
+        expectedRevision: null,
+        revision: 'index-r1',
+        payload,
+      });
+      const corrupt = '{private-synthetic-corruption';
+      database
+        .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+        .run(corrupt, 'project-a');
+      const inspection = store.inspectProjectCorruption('project-a', 'head-r1');
+      expect(inspection.status).toBe('corrupt');
+      if (inspection.status !== 'corrupt') throw new Error('expected corrupt index');
+      const request = {
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        fingerprint: inspection.fingerprint,
+        operationId: 'repair-one',
+        revision: 'index-r2',
+        payload,
+      };
+      expect(store.recoverProject(request)).toEqual({ status: 'recovered', revision: 'index-r2' });
+      expect(store.recoverProject(request)).toEqual({ status: 'replayed', revision: 'index-r2' });
+      expect(
+        store.recoverProject({ ...request, payload: JSON.stringify({ ...record(), revision: 1 }) }),
+      ).toEqual({ status: 'conflict' });
+      expect(store.readProjectInProjectScope('project-a', 'head-r1')).toMatchObject({
+        status: 'ready',
+        record: { revision: 'index-r2', payload },
+      });
+      expect(
+        database
+          .prepare(
+            'SELECT source_payload FROM joy_code_session_project_quarantine WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ source_payload: corrupt });
+      expect(
+        database
+          .prepare(
+            'SELECT COUNT(*) AS count FROM joy_code_session_project_quarantine WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ count: 1 });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('refuses stale or healthy recovery targets and rolls back when archiving fails', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    const payload = JSON.stringify(record());
+    try {
+      store.commitProject({
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        operationId: 'initial',
+        expectedRevision: null,
+        revision: 'index-r1',
+        payload,
+      });
+      expect(store.inspectProjectCorruption('project-a', 'head-r1')).toEqual({
+        status: 'not-corrupt',
+      });
+      database
+        .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+        .run('{first-corruption', 'project-a');
+      const inspection = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (inspection.status !== 'corrupt') throw new Error('expected corrupt index');
+      const request = {
+        projectId: 'project-a',
+        expectedProjectRevision: 'head-r1',
+        fingerprint: inspection.fingerprint,
+        operationId: 'repair',
+        revision: 'index-r2',
+        payload,
+      };
+      expect(
+        store.recoverProject({ ...request, expectedProjectRevision: 'old-head' }),
+      ).toMatchObject({ status: 'stale-project' });
+      database
+        .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+        .run('{second-corruption', 'project-a');
+      expect(store.recoverProject(request)).toEqual({ status: 'stale' });
+      const refreshed = store.inspectProjectCorruption('project-a', 'head-r1');
+      if (refreshed.status !== 'corrupt') throw new Error('expected corrupt index');
+      database.exec(
+        `CREATE TRIGGER reject_quarantine BEFORE INSERT ON joy_code_session_project_quarantine BEGIN SELECT RAISE(ABORT, 'synthetic archive failure'); END`,
+      );
+      expect(() =>
+        store.recoverProject({ ...request, fingerprint: refreshed.fingerprint }),
+      ).toThrow();
+      expect(
+        database
+          .prepare('SELECT payload FROM joy_code_session_project_records WHERE project_id = ?')
+          .get('project-a'),
+      ).toMatchObject({ payload: '{second-corruption' });
+      expect(
+        database.prepare('SELECT COUNT(*) AS count FROM joy_code_session_project_quarantine').get(),
+      ).toMatchObject({ count: 0 });
+      expect(
+        database
+          .prepare(
+            'SELECT COUNT(*) AS count FROM joy_code_session_project_receipts WHERE project_id = ?',
+          )
+          .get('project-a'),
+      ).toMatchObject({ count: 1 });
+      database.exec('DROP TRIGGER reject_quarantine');
+      database.exec(
+        'CREATE TRIGGER ignore_quarantine BEFORE INSERT ON joy_code_session_project_quarantine BEGIN SELECT RAISE(IGNORE); END',
+      );
+      expect(() =>
+        store.recoverProject({ ...request, fingerprint: refreshed.fingerprint }),
+      ).toThrow(/QUARANTINE_WRITE_FAILED/);
+      expect(
+        database
+          .prepare('SELECT payload FROM joy_code_session_project_records WHERE project_id = ?')
+          .get('project-a'),
+      ).toMatchObject({ payload: '{second-corruption' });
+      database.exec('DROP TRIGGER ignore_quarantine');
+      expect(store.recoverProject({ ...request, fingerprint: refreshed.fingerprint })).toEqual({
+        status: 'recovered',
+        revision: 'index-r2',
+      });
+      expect(
+        store.recoverProject({
+          ...request,
+          operationId: 'other',
+          fingerprint: refreshed.fingerprint,
+          revision: 'index-r3',
+        }),
+      ).toEqual({ status: 'stale' });
+    } finally {
+      store.close();
+      database.close();
+    }
+  });
+
+  it('deletes quarantine only with its own project session data', () => {
+    const database = new DatabaseSync(':memory:');
+    database.exec(
+      'CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL)',
+    );
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-a', 'head-r1');
+    database.prepare('INSERT INTO project_heads VALUES (?, ?)').run('project-b', 'head-r1');
+    const store = new SqliteJoyCodeSessionStore(database);
+    try {
+      for (const projectId of ['project-a', 'project-b']) {
+        const payload = JSON.stringify(record(projectId));
+        store.commitProject({
+          projectId,
+          expectedProjectRevision: 'head-r1',
+          operationId: 'initial',
+          expectedRevision: null,
+          revision: 'index-r1',
+          payload,
+        });
+        database
+          .prepare('UPDATE joy_code_session_project_records SET payload = ? WHERE project_id = ?')
+          .run('{damaged', projectId);
+        const inspection = store.inspectProjectCorruption(projectId, 'head-r1');
+        if (inspection.status !== 'corrupt') throw new Error('expected corrupt index');
+        expect(
+          store.recoverProject({
+            projectId,
+            expectedProjectRevision: 'head-r1',
+            fingerprint: inspection.fingerprint,
+            operationId: 'repair',
+            revision: 'index-r2',
+            payload,
+          }),
+        ).toMatchObject({ status: 'recovered' });
+      }
+      deleteJoyCodeSessionProjectRowsInTransaction(database, 'project-a');
+      expect(
+        database.prepare('SELECT project_id FROM joy_code_session_project_quarantine').all(),
+      ).toEqual([{ project_id: 'project-b' }]);
+      expect(store.readProjectInProjectScope('project-b', 'head-r1')).toMatchObject({
+        status: 'ready',
+      });
     } finally {
       store.close();
       database.close();

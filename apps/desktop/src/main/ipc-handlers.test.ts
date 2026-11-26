@@ -472,6 +472,51 @@ describe('IPC dispatch', () => {
               .prepare('SELECT payload FROM joy_code_session_project_records WHERE project_id = ?')
               .get(projectId),
           ).toMatchObject({ payload: corrupt });
+          const recoveredHandlers = createIpcHandlers({ ...d, localDatabase: reopened });
+          const inspection = await dispatchIpcRequest(recoveredHandlers, {
+            origin: 'joy-media-app://renderer',
+            channel: 'desktop.joy-code.project.inspect-corruption',
+            payload: projectReadRequest,
+          });
+          expect(inspection).toMatchObject({ ok: true, data: { status: 'corrupt' } });
+          const fingerprint = (inspection as { data: { fingerprint: string } }).data.fingerprint;
+          expect(fingerprint).toMatch(/^[a-f0-9]{64}$/);
+          expect(JSON.stringify(inspection)).not.toContain(corrupt);
+          const recovery = {
+            ...projectReadRequest,
+            fingerprint,
+            operationId: 'explicit-synthetic-recovery',
+            indexRevision: 'index-revision-recovered',
+            record: projectCommitRequest.record,
+          };
+          const dispatchRecovery = () =>
+            dispatchIpcRequest(recoveredHandlers, {
+              origin: 'joy-media-app://renderer',
+              channel: 'desktop.joy-code.project.recover',
+              payload: recovery,
+            });
+          expect(await dispatchRecovery()).toMatchObject({
+            ok: true,
+            data: { status: 'recovered', indexRevision: 'index-revision-recovered' },
+          });
+          expect(await dispatchRecovery()).toMatchObject({
+            ok: true,
+            data: { status: 'replayed', indexRevision: 'index-revision-recovered' },
+          });
+          expect(
+            externalWriter
+              .prepare(
+                'SELECT source_payload FROM joy_code_session_project_quarantine WHERE project_id = ?',
+              )
+              .get(projectId),
+          ).toMatchObject({ source_payload: corrupt });
+          expect(
+            await dispatchIpcRequest(recoveredHandlers, {
+              origin: 'https://untrusted.example',
+              channel: 'desktop.joy-code.project.recover',
+              payload: recovery,
+            }),
+          ).toMatchObject({ ok: false });
         } finally {
           externalWriter.close();
         }

@@ -70,6 +70,25 @@ export type JoyCodeSessionCommitResult =
 export type JoyCodeProjectSessionCommitResult =
   JoyCodeSessionCommitResult | { readonly status: 'corrupt' };
 
+export interface JoyCodeProjectSessionRecoveryRequest {
+  readonly projectId: string;
+  readonly expectedProjectRevision: string;
+  readonly fingerprint: string;
+  readonly operationId: string;
+  readonly revision: string;
+  readonly payload: string;
+}
+
+export type JoyCodeProjectSessionCorruptionInspection =
+  | { readonly status: 'project-missing' | 'not-corrupt' | 'unsupported' }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string }
+  | { readonly status: 'corrupt'; readonly fingerprint: string };
+
+export type JoyCodeProjectSessionRecoveryResult =
+  | { readonly status: 'recovered' | 'replayed'; readonly revision: string }
+  | { readonly status: 'conflict' | 'stale' | 'project-missing' | 'unsupported' }
+  | { readonly status: 'stale-project'; readonly currentProjectRevision: string };
+
 export type JoyCodeSessionScopedReadResult =
   | { readonly status: 'missing' }
   | { readonly status: 'project-missing' }
@@ -97,6 +116,7 @@ interface SessionRow {
   readonly session_id: string;
   readonly revision: string;
   readonly payload: string;
+  readonly payload_bytes: Uint8Array;
   readonly payload_sha256: string;
 }
 
@@ -111,6 +131,7 @@ interface ProjectRow {
   readonly project_id: string;
   readonly revision: string;
   readonly payload: string;
+  readonly payload_bytes: Uint8Array;
   readonly payload_sha256: string;
 }
 
@@ -178,6 +199,214 @@ export class SqliteJoyCodeSessionStore {
     this.db.exec(
       'CREATE INDEX IF NOT EXISTS joy_code_session_project_receipts_project ON joy_code_session_project_receipts(project_id)',
     );
+    this.db.exec(
+      `CREATE TABLE IF NOT EXISTS joy_code_session_project_quarantine (
+         project_id TEXT NOT NULL,
+         fingerprint TEXT NOT NULL,
+         source_schema_version,
+         source_revision,
+         source_payload,
+         source_payload_sha256,
+         archived_at TEXT NOT NULL,
+         PRIMARY KEY (project_id, fingerprint)
+       )`,
+    );
+  }
+
+  /** Inspect only a damaged modern index; legacy-only sources need separate recovery. */
+  inspectProjectCorruption(
+    projectId: string,
+    expectedProjectRevision: string,
+  ): JoyCodeProjectSessionCorruptionInspection {
+    assertScope(projectId, 'project ID');
+    if (!isRevision(expectedProjectRevision))
+      throw new Error('JOY_CODE_SESSION_INVALID_PROJECT_REVISION');
+    return this.transaction(() => {
+      const head = this.db
+        .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+        .get(projectId) as { readonly revision: string } | undefined;
+      if (head === undefined) return { status: 'project-missing' } as const;
+      if (head.revision !== expectedProjectRevision)
+        return { status: 'stale-project', currentProjectRevision: head.revision } as const;
+      const readable = this.projectRowReadable(projectId);
+      if (readable !== true) return { status: 'unsupported' } as const;
+      const row = this.db
+        .prepare(
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .get(projectId) as ProjectRow | undefined;
+      if (row === undefined) return { status: 'unsupported' } as const;
+      if (isValidProjectRow(row, projectId)) return { status: 'not-corrupt' } as const;
+      const fingerprint = this.corruptProjectFingerprint(projectId);
+      return fingerprint === undefined
+        ? ({ status: 'unsupported' } as const)
+        : ({ status: 'corrupt', fingerprint } as const);
+    });
+  }
+
+  /** Preserve the damaged index and install a user-selected validated snapshot atomically. */
+  recoverProject(
+    request: JoyCodeProjectSessionRecoveryRequest,
+  ): JoyCodeProjectSessionRecoveryResult {
+    validateProjectRequest({ ...request, expectedRevision: null });
+    if (!isSha256(request.fingerprint)) throw new Error('JOY_CODE_SESSION_INVALID_FINGERPRINT');
+    try {
+      if (
+        !isJoyCodeProjectSessionContract(JSON.parse(request.payload) as unknown, request.projectId)
+      )
+        throw new Error('invalid');
+    } catch {
+      throw new Error('JOY_CODE_SESSION_INVALID_PROJECT_RECORD');
+    }
+    const requestHash = sha256(
+      JSON.stringify({
+        kind: 'joy-code-project-recovery-v1',
+        projectId: request.projectId,
+        expectedProjectRevision: request.expectedProjectRevision,
+        fingerprint: request.fingerprint,
+        operationId: request.operationId,
+        revision: request.revision,
+        payload: request.payload,
+      }),
+    );
+    return this.transaction(() => {
+      const head = this.db
+        .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+        .get(request.projectId) as { readonly revision: string } | undefined;
+      if (head === undefined) return { status: 'project-missing' } as const;
+      if (head.revision !== request.expectedProjectRevision)
+        return { status: 'stale-project', currentProjectRevision: head.revision } as const;
+      const receipt = this.db
+        .prepare(
+          `SELECT schema_version, request_sha256, committed_revision FROM joy_code_session_project_receipts WHERE project_id = ? AND operation_id_sha256 = ?`,
+        )
+        .get(request.projectId, sha256(request.operationId)) as ProjectReceiptRow | undefined;
+      if (receipt !== undefined) {
+        if (
+          receipt.schema_version !== 1 ||
+          !isSha256(receipt.request_sha256) ||
+          !isRevision(receipt.committed_revision)
+        )
+          throw new Error('JOY_CODE_SESSION_RECEIPT_CORRUPT');
+        return receipt.request_sha256 === requestHash
+          ? ({ status: 'replayed', revision: receipt.committed_revision } as const)
+          : ({ status: 'conflict' } as const);
+      }
+      const readable = this.projectRowReadable(request.projectId);
+      if (readable !== true) return { status: 'unsupported' } as const;
+      const row = this.db
+        .prepare(
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .get(request.projectId) as ProjectRow | undefined;
+      if (row === undefined || isValidProjectRow(row, request.projectId))
+        return { status: 'stale' } as const;
+      const fingerprint = this.corruptProjectFingerprint(request.projectId);
+      if (fingerprint === undefined) return { status: 'unsupported' } as const;
+      if (fingerprint !== request.fingerprint) return { status: 'stale' } as const;
+      if (request.revision === row.revision)
+        throw new Error('JOY_CODE_SESSION_REVISION_MUST_CHANGE');
+      if (
+        this.db
+          .prepare(
+            'SELECT 1 AS present FROM joy_code_session_project_receipts WHERE project_id = ? AND committed_revision = ? LIMIT 1',
+          )
+          .get(request.projectId, request.revision) !== undefined
+      )
+        throw new Error('JOY_CODE_SESSION_REVISION_REUSED');
+      const receipts = this.db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM joy_code_session_project_receipts WHERE project_id = ?',
+        )
+        .get(request.projectId) as { readonly count: number };
+      const quarantine = this.db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM joy_code_session_project_quarantine WHERE project_id = ?',
+        )
+        .get(request.projectId) as { readonly count: number };
+      if (receipts.count >= JOY_CODE_SESSION_MAX_RECEIPTS_PER_PROJECT)
+        throw new Error('JOY_CODE_SESSION_PROJECT_RECEIPT_LIMIT');
+      if (quarantine.count >= 16) throw new Error('JOY_CODE_SESSION_QUARANTINE_LIMIT');
+      const archived = this.db
+        .prepare(
+          `INSERT INTO joy_code_session_project_quarantine (project_id,fingerprint,source_schema_version,source_revision,source_payload,source_payload_sha256,archived_at) SELECT project_id,?,schema_version,revision,payload,payload_sha256,? FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .run(fingerprint, new Date().toISOString(), request.projectId);
+      if (archived.changes !== 1) throw new Error('JOY_CODE_SESSION_QUARANTINE_WRITE_FAILED');
+      const updated = this.db
+        .prepare(
+          `UPDATE joy_code_session_project_records SET schema_version = ?, revision = ?, payload = ?, payload_sha256 = ? WHERE project_id = ?`,
+        )
+        .run(
+          JOY_CODE_SESSION_RECORD_VERSION,
+          request.revision,
+          request.payload,
+          sha256(request.payload),
+          request.projectId,
+        );
+      if (updated.changes !== 1) throw new Error('JOY_CODE_SESSION_RECOVERY_WRITE_FAILED');
+      const inserted = this.db
+        .prepare(
+          `INSERT INTO joy_code_session_project_receipts (project_id,operation_id_sha256,schema_version,request_sha256,committed_revision) VALUES (?,?,1,?,?)`,
+        )
+        .run(request.projectId, sha256(request.operationId), requestHash, request.revision);
+      if (inserted.changes !== 1) throw new Error('JOY_CODE_SESSION_RECOVERY_RECEIPT_FAILED');
+      const readback = this.db
+        .prepare(
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes FROM joy_code_session_project_records WHERE project_id = ?`,
+        )
+        .get(request.projectId) as ProjectRow | undefined;
+      if (
+        readback === undefined ||
+        !isValidProjectRow(readback, request.projectId) ||
+        readback.revision !== request.revision ||
+        readback.payload !== request.payload
+      )
+        throw new Error('JOY_CODE_SESSION_READBACK_MISMATCH');
+      return { status: 'recovered', revision: request.revision } as const;
+    });
+  }
+
+  private projectRowReadable(projectId: string): boolean | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT CASE WHEN typeof(schema_version) = 'integer' AND schema_version = 1 AND typeof(revision) = 'text' AND length(CAST(revision AS BLOB)) <= 4096 AND typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ? AND typeof(payload_sha256) = 'text' AND length(CAST(payload_sha256 AS BLOB)) <= 4096 THEN 1 ELSE 0 END AS readable FROM joy_code_session_project_records WHERE project_id = ?`,
+      )
+      .get(JOY_CODE_SESSION_MAX_PAYLOAD_BYTES, projectId) as
+      { readonly readable: number } | undefined;
+    return row === undefined ? undefined : row.readable === 1;
+  }
+
+  private corruptProjectFingerprint(projectId: string): string | undefined {
+    const sizes = this.db
+      .prepare(
+        `SELECT length(CAST(schema_version AS BLOB)) AS schema_size, length(CAST(revision AS BLOB)) AS revision_size, length(CAST(payload AS BLOB)) AS payload_size, length(CAST(payload_sha256 AS BLOB)) AS digest_size FROM joy_code_session_project_records WHERE project_id = ?`,
+      )
+      .get(projectId) as
+      | {
+          schema_size: number | null;
+          revision_size: number | null;
+          payload_size: number | null;
+          digest_size: number | null;
+        }
+      | undefined;
+    if (
+      sizes === undefined ||
+      [sizes.schema_size, sizes.revision_size, sizes.payload_size, sizes.digest_size].some(
+        (size) => size === null || size < 0,
+      ) ||
+      (sizes.schema_size ?? 0) > 4096 ||
+      (sizes.revision_size ?? 0) > 4096 ||
+      (sizes.payload_size ?? 0) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES ||
+      (sizes.digest_size ?? 0) > 4096
+    )
+      return undefined;
+    const raw = this.db
+      .prepare(
+        `SELECT typeof(schema_version) AS schema_type, hex(CAST(schema_version AS BLOB)) AS schema_hex, typeof(revision) AS revision_type, hex(CAST(revision AS BLOB)) AS revision_hex, typeof(payload) AS payload_type, hex(CAST(payload AS BLOB)) AS payload_hex, typeof(payload_sha256) AS digest_type, hex(CAST(payload_sha256 AS BLOB)) AS digest_hex FROM joy_code_session_project_records WHERE project_id = ?`,
+      )
+      .get(projectId);
+    return sha256(JSON.stringify({ kind: 'joy-code-corrupt-project-row-v1', projectId, raw }));
   }
 
   /** Read the durable project contract under the current project-head snapshot. */
@@ -196,9 +425,11 @@ export class SqliteJoyCodeSessionStore {
       if (head.revision !== expectedProjectRevision)
         return { status: 'stale-project', currentProjectRevision: head.revision } as const;
 
+      const readable = this.projectRowReadable(projectId);
+      if (readable === false) return { status: 'corrupt' } as const;
       const row = this.db
         .prepare(
-          `SELECT schema_version, project_id, revision, payload, payload_sha256
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes
            FROM joy_code_session_project_records WHERE project_id = ?`,
         )
         .get(projectId) as ProjectRow | undefined;
@@ -281,9 +512,11 @@ export class SqliteJoyCodeSessionStore {
         return { status: 'replayed', revision: receipt.committed_revision } as const;
       }
 
+      const readable = this.projectRowReadable(request.projectId);
+      if (readable === false) return { status: 'corrupt' } as const;
       const current = this.db
         .prepare(
-          `SELECT schema_version, project_id, revision, payload, payload_sha256
+          `SELECT schema_version, project_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes
            FROM joy_code_session_project_records WHERE project_id = ?`,
         )
         .get(request.projectId) as ProjectRow | undefined;
@@ -344,13 +577,22 @@ export class SqliteJoyCodeSessionStore {
   read(projectId: string, sessionId: string): JoyCodeSessionRecord | undefined {
     assertScope(projectId, 'project ID');
     assertScope(sessionId, 'session ID');
+    const validShape = `typeof(schema_version) = 'integer' AND schema_version = 1 AND typeof(session_id) = 'text' AND length(CAST(session_id AS BLOB)) <= 4096 AND typeof(revision) = 'text' AND length(CAST(revision AS BLOB)) <= 4096 AND typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ${JOY_CODE_SESSION_MAX_PAYLOAD_BYTES} AND typeof(payload_sha256) = 'text' AND length(CAST(payload_sha256 AS BLOB)) <= 4096`;
     const row = this.db
       .prepare(
-        `SELECT schema_version, project_id, session_id, revision, payload, payload_sha256
+        `SELECT CASE WHEN ${validShape} THEN 1 ELSE 0 END AS readable,
+         CASE WHEN ${validShape} THEN schema_version END AS schema_version,
+         project_id, session_id,
+         CASE WHEN ${validShape} THEN revision END AS revision,
+         CASE WHEN ${validShape} THEN payload END AS payload,
+         CASE WHEN ${validShape} THEN payload_sha256 END AS payload_sha256,
+         CASE WHEN ${validShape} THEN CAST(payload AS BLOB) END AS payload_bytes
          FROM joy_code_session_records WHERE project_id = ? AND session_id = ?`,
       )
-      .get(projectId, sessionId) as unknown as SessionRow | undefined;
+      .get(projectId, sessionId) as unknown as
+      (SessionRow & { readonly readable: number }) | undefined;
     if (row === undefined) return undefined;
+    if (row.readable !== 1) throw new Error('JOY_CODE_SESSION_RECORD_CORRUPT');
     if (
       row.schema_version !== JOY_CODE_SESSION_RECORD_VERSION ||
       row.project_id !== projectId ||
@@ -359,7 +601,7 @@ export class SqliteJoyCodeSessionStore {
       typeof row.payload !== 'string' ||
       byteLength(row.payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES ||
       !isSha256(row.payload_sha256) ||
-      sha256(row.payload) !== row.payload_sha256
+      !isValidUtf8Payload(row.payload, row.payload_bytes, row.payload_sha256)
     )
       throw new Error('JOY_CODE_SESSION_RECORD_CORRUPT');
     return {
@@ -525,15 +767,19 @@ export class SqliteJoyCodeSessionStore {
         readonly status: 'found';
         readonly record: string;
       } {
+    if (!this.legacyRowsReadable(projectId)) return { status: 'corrupt' };
     const rows = this.db
       .prepare(
-        `SELECT schema_version, project_id, session_id, revision, payload, payload_sha256
+        `SELECT schema_version, project_id, session_id, revision, payload, payload_sha256, CAST(payload AS BLOB) AS payload_bytes
          FROM joy_code_session_records WHERE project_id = ?`,
       )
-      .all(projectId) as unknown as SessionRow[];
-    if (rows.length === 0) return { status: 'none' };
-    const candidates: Array<{ readonly revision: number; readonly payload: string }> = [];
+      .iterate(projectId) as Iterable<SessionRow>;
+    let sawRow = false;
+    let highestRevision = -1;
+    let newestPayload: string | undefined;
+    let ambiguous = false;
     for (const row of rows) {
+      sawRow = true;
       if (
         row.schema_version !== JOY_CODE_SESSION_RECORD_VERSION ||
         row.project_id !== projectId ||
@@ -542,7 +788,7 @@ export class SqliteJoyCodeSessionStore {
         typeof row.payload !== 'string' ||
         byteLength(row.payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES ||
         !isSha256(row.payload_sha256) ||
-        sha256(row.payload) !== row.payload_sha256
+        !isValidUtf8Payload(row.payload, row.payload_bytes, row.payload_sha256)
       )
         return { status: 'corrupt' };
       try {
@@ -551,16 +797,32 @@ export class SqliteJoyCodeSessionStore {
           isJoyCodeProjectSessionContract(value, projectId) &&
           value.sessions.some((session) => session.id === row.session_id)
         )
-          candidates.push({ revision: value.revision, payload: row.payload });
+          if (value.revision > highestRevision) {
+            highestRevision = value.revision;
+            newestPayload = row.payload;
+            ambiguous = false;
+          } else if (value.revision === highestRevision && newestPayload !== row.payload) {
+            ambiguous = true;
+          }
       } catch {
         // Other rows can still contain a valid committed migration candidate.
       }
     }
-    if (candidates.length === 0) return { status: 'corrupt' };
-    const highestRevision = Math.max(...candidates.map((item) => item.revision));
-    const newest = candidates.filter((item) => item.revision === highestRevision);
-    if (new Set(newest.map((item) => item.payload)).size !== 1) return { status: 'corrupt' };
-    return { status: 'found', record: newest[0]!.payload };
+    if (!sawRow) return { status: 'none' };
+    if (newestPayload === undefined || ambiguous) return { status: 'corrupt' };
+    return { status: 'found', record: newestPayload };
+  }
+
+  private legacyRowsReadable(projectId: string, sessionId?: string): boolean {
+    const filter = sessionId === undefined ? '' : ' AND session_id = ?';
+    const statement = this.db.prepare(
+      `SELECT 1 AS invalid FROM joy_code_session_records WHERE project_id = ?${filter} AND NOT (typeof(schema_version) = 'integer' AND schema_version = 1 AND typeof(session_id) = 'text' AND length(CAST(session_id AS BLOB)) <= 4096 AND typeof(revision) = 'text' AND length(CAST(revision AS BLOB)) <= 4096 AND typeof(payload) = 'text' AND length(CAST(payload AS BLOB)) <= ? AND typeof(payload_sha256) = 'text' AND length(CAST(payload_sha256 AS BLOB)) <= 4096) LIMIT 1`,
+    );
+    return (
+      (sessionId === undefined
+        ? statement.get(projectId, JOY_CODE_SESSION_MAX_PAYLOAD_BYTES)
+        : statement.get(projectId, sessionId, JOY_CODE_SESSION_MAX_PAYLOAD_BYTES)) === undefined
+    );
   }
 
   close(): void {
@@ -618,6 +880,11 @@ export function deleteJoyCodeSessionProjectRowsInTransaction(
   if (table.get('joy_code_session_project_records') !== undefined) {
     db.prepare('DELETE FROM joy_code_session_project_records WHERE project_id = ?').run(projectId);
   }
+  if (table.get('joy_code_session_project_quarantine') !== undefined) {
+    db.prepare('DELETE FROM joy_code_session_project_quarantine WHERE project_id = ?').run(
+      projectId,
+    );
+  }
 }
 
 function validateProjectRequest(request: JoyCodeSessionProjectCommitRequest): void {
@@ -647,7 +914,7 @@ function isValidProjectRow(row: ProjectRow, projectId: string): boolean {
     typeof row.payload !== 'string' ||
     byteLength(row.payload) > JOY_CODE_SESSION_MAX_PAYLOAD_BYTES ||
     !isSha256(row.payload_sha256) ||
-    sha256(row.payload) !== row.payload_sha256
+    !isValidUtf8Payload(row.payload, row.payload_bytes, row.payload_sha256)
   )
     return false;
   try {
@@ -655,6 +922,14 @@ function isValidProjectRow(row: ProjectRow, projectId: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isValidUtf8Payload(payload: string, bytes: Uint8Array, digest: string): boolean {
+  return (
+    bytes instanceof Uint8Array &&
+    Buffer.from(payload, 'utf8').equals(Buffer.from(bytes)) &&
+    createHash('sha256').update(bytes).digest('hex') === digest
+  );
 }
 
 function assertScope(value: string, label: string): void {

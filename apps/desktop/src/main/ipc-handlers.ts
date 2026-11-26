@@ -797,6 +797,10 @@ export function createIpcHandlers(deps: IpcHandlerDeps): Record<IpcChannel, IpcH
       joyCodeProjectSessionRead(deps.localDatabase, payload),
     'desktop.joy-code.project.commit': (payload): IpcResult =>
       joyCodeProjectSessionCommit(deps.localDatabase, payload),
+    'desktop.joy-code.project.inspect-corruption': (payload): IpcResult =>
+      joyCodeProjectSessionInspectCorruption(deps.localDatabase, payload),
+    'desktop.joy-code.project.recover': (payload): IpcResult =>
+      joyCodeProjectSessionRecover(deps.localDatabase, payload),
     'desktop.agent.cancel': (payload): IpcResult => {
       const requestId = asAgentRequestId(
         typeof payload === 'object' && payload !== null
@@ -1391,6 +1395,113 @@ function joyCodeProjectSessionCommit(database: LocalDatabase, payload: unknown):
         indexRevision: result.revision,
       },
     };
+  } catch {
+    return {
+      ok: true,
+      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
+    };
+  }
+}
+
+function joyCodeProjectSessionInspectCorruption(
+  database: LocalDatabase,
+  payload: unknown,
+): IpcResult {
+  if (
+    !isScopedProjectSessionRequest(payload, [
+      'schemaVersion',
+      'projectId',
+      'expectedProjectRevision',
+    ])
+  )
+    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
+  const request = payload as {
+    readonly projectId: string;
+    readonly expectedProjectRevision: string;
+  };
+  try {
+    return {
+      ok: true,
+      data: {
+        schemaVersion: 1,
+        ...database.joyCodeSessions.inspectProjectCorruption(
+          request.projectId,
+          request.expectedProjectRevision,
+        ),
+      },
+    };
+  } catch {
+    return {
+      ok: true,
+      data: { schemaVersion: 1, status: 'unavailable', code: 'STORAGE_UNAVAILABLE' },
+    };
+  }
+}
+
+function joyCodeProjectSessionRecover(database: LocalDatabase, payload: unknown): IpcResult {
+  if (
+    !isScopedProjectSessionRequest(payload, [
+      'schemaVersion',
+      'projectId',
+      'expectedProjectRevision',
+      'fingerprint',
+      'operationId',
+      'indexRevision',
+      'record',
+    ])
+  )
+    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
+  const request = payload as {
+    readonly projectId: string;
+    readonly expectedProjectRevision: string;
+    readonly fingerprint: unknown;
+    readonly operationId: string;
+    readonly indexRevision: string;
+    readonly record: unknown;
+  };
+  if (
+    typeof request.fingerprint !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(request.fingerprint) ||
+    typeof request.record !== 'object' ||
+    request.record === null ||
+    Array.isArray(request.record) ||
+    typeof (request.record as { activeSessionId?: unknown }).activeSessionId !== 'string'
+  )
+    return { ok: true, data: { schemaVersion: 1, status: 'invalid-request' } };
+  const valid = validateJoyCodeProjectSessionRecord(
+    request.record,
+    request.projectId,
+    (request.record as { activeSessionId: string }).activeSessionId,
+  );
+  if (!valid.valid)
+    return {
+      ok: true,
+      data: {
+        schemaVersion: 1,
+        status: 'invalid-record',
+        code: valid.code === 'project-mismatch' ? 'PROJECT_MISMATCH' : 'INVALID_RECORD',
+      },
+    };
+  try {
+    const result = database.joyCodeSessions.recoverProject({
+      projectId: request.projectId,
+      expectedProjectRevision: request.expectedProjectRevision,
+      fingerprint: request.fingerprint,
+      operationId: request.operationId,
+      revision: request.indexRevision,
+      payload: JSON.stringify(valid.record),
+    });
+    if (result.status === 'recovered' || result.status === 'replayed')
+      return {
+        ok: true,
+        data: {
+          schemaVersion: 1,
+          status: result.status,
+          indexRevision: result.revision,
+          projectRevision: request.expectedProjectRevision,
+        },
+      };
+    return { ok: true, data: { schemaVersion: 1, ...result } };
   } catch {
     return {
       ok: true,

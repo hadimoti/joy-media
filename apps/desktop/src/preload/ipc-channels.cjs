@@ -38,6 +38,8 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.joy-code.session.commit',
   'desktop.joy-code.project.read',
   'desktop.joy-code.project.commit',
+  'desktop.joy-code.project.inspect-corruption',
+  'desktop.joy-code.project.recover',
   'desktop.window-minimize',
   'desktop.window-maximize',
   'desktop.window-fullscreen',

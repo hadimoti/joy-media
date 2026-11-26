@@ -580,4 +580,52 @@ describe('native Joy Code session migration adapter', () => {
       record: { projectId: 'catalog-id' },
     });
   });
+
+  it('binds corruption recovery to the inspected native head and maps the selected Browser record', async () => {
+    const calls: Array<{ channel: string; payload: unknown }> = [];
+    let revision = 'head-1';
+    const host = createDesktopJoyCodeProjectSessionNativeHost({
+      bridge: {
+        async invoke(channel, payload) {
+          calls.push({ channel, payload });
+          return channel.endsWith('inspect-corruption')
+            ? { schemaVersion: 1, status: 'corrupt', fingerprint: 'a'.repeat(64) }
+            : { schemaVersion: 1, status: 'recovered', indexRevision: 'index-2' };
+        },
+      },
+      browserProjectId: 'browser-id',
+      catalogProjectId: 'catalog-id',
+      resolveNativeHead: async () => ({
+        browserProjectId: 'browser-id',
+        catalogProjectId: 'catalog-id',
+        projectRevision: revision,
+        mappingVerified: true,
+      }),
+    });
+    const inspected = await host.inspectCorruption();
+    expect(inspected).toMatchObject({
+      projectRevision: 'head-1',
+      result: { status: 'corrupt', fingerprint: 'a'.repeat(64) },
+    });
+    const request = {
+      expectedProjectRevision: 'head-1',
+      fingerprint: 'a'.repeat(64),
+      indexRevision: 'index-2',
+      operationId: 'repair-1',
+      record: createJoyCodeSessionProject('browser-id', 'session-a', '2026-11-24T00:00:00.000Z'),
+    };
+    revision = 'head-2';
+    await expect(host.recoverProject(request)).rejects.toThrow(/head changed/i);
+    expect(calls).toHaveLength(1);
+    revision = 'head-1';
+    await host.recoverProject(request);
+    expect(calls[1]).toMatchObject({
+      channel: 'desktop.joy-code.project.recover',
+      payload: {
+        projectId: 'catalog-id',
+        expectedProjectRevision: 'head-1',
+        record: { projectId: 'catalog-id' },
+      },
+    });
+  });
 });

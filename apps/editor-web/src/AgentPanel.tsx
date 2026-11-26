@@ -861,6 +861,7 @@ export function AgentPanel({
   const sessionTransitionRef = useRef(false);
   const sessionScopeEpochRef = useRef(0);
   const nativeSessionHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
+  const nativeRecoveryHostRef = useRef<JoyCodeProjectSessionNativeHost | undefined>(undefined);
   const nativeIndexRevisionRef = useRef<string | null | undefined>(undefined);
   const nativeLastCommittedRef = useRef<string | undefined>(undefined);
   const nativeCommitQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -868,6 +869,8 @@ export function AgentPanel({
   const nativeSessionReadCompleteRef = useRef(false);
   const [nativeReadyVersion, setNativeReadyVersion] = useState(0);
   const [sessionPersistenceNotice, setSessionPersistenceNotice] = useState<string | undefined>();
+  const [nativeRecoveryAvailable, setNativeRecoveryAvailable] = useState(false);
+  const [nativeRecoveryConfirm, setNativeRecoveryConfirm] = useState(false);
   const localSessionIndexRawRef = useRef(readLocalSessionIndexRaw(storage, project.id));
   const [sessionRenameValue, setSessionRenameValue] = useState('');
   const [sessionRenameOpen, setSessionRenameOpen] = useState(false);
@@ -964,13 +967,19 @@ export function AgentPanel({
   const conversationRef = useRef(conversation);
   conversationRef.current = conversation;
   useEffect(() => {
+    sessionTransitionRef.current = false;
+    setSessionTransition(false);
     nativeSessionHostRef.current = undefined;
+    nativeRecoveryHostRef.current = undefined;
     nativeIndexRevisionRef.current = undefined;
     nativeLastCommittedRef.current = undefined;
     nativeWritesBlockedRef.current = false;
     nativeSessionReadCompleteRef.current = nativeProjectSessionHostFactory === undefined;
+    setNativeRecoveryAvailable(false);
+    setNativeRecoveryConfirm(false);
     if (nativeProjectSessionHostFactory === undefined) return;
     let current = true;
+    let effectHost: JoyCodeProjectSessionNativeHost | undefined;
     const original = JSON.stringify(sessionContractRef.current);
     const originalDraftEpoch = draftEditEpochRef.current;
     void nativeProjectSessionHostFactory()
@@ -981,6 +990,7 @@ export function AgentPanel({
           return;
         }
         nativeSessionHostRef.current = host;
+        effectHost = host;
         const response = await host.readProject();
         if (!current) return;
         if (!isRecord(response)) throw new Error('invalid native session read');
@@ -994,6 +1004,32 @@ export function AgentPanel({
           nativeSessionReadCompleteRef.current = true;
           setNativeReadyVersion((value) => value + 1);
           setSessionPersistenceNotice('Native session store is ready.');
+          return;
+        }
+        if (response.status === 'corrupt' && response.code === 'INVALID_STORED_RECORD') {
+          nativeSessionHostRef.current = undefined;
+          nativeRecoveryHostRef.current = host;
+          nativeWritesBlockedRef.current = true;
+          nativeSessionReadCompleteRef.current = true;
+          const local = loadJoyCodeLocalSessionProject(storage, project.id);
+          setSessionPersistenceNotice(
+            'Native sessions are damaged. Your Browser copy is preserved.',
+          );
+          if (local.status === 'ready' && local.source === 'local-index') {
+            try {
+              const inspection = await host.inspectCorruption();
+              if (!current || nativeRecoveryHostRef.current !== host) return;
+              setNativeRecoveryAvailable(
+                isRecord(inspection.result) &&
+                  inspection.result.schemaVersion === 1 &&
+                  inspection.result.status === 'corrupt' &&
+                  typeof inspection.result.fingerprint === 'string' &&
+                  /^[a-f0-9]{64}$/.test(inspection.result.fingerprint),
+              );
+            } catch {
+              // Unsupported or inaccessible damage stays protected without offering repair.
+            }
+          }
           return;
         }
         if (
@@ -1042,6 +1078,7 @@ export function AgentPanel({
         setSessionPersistenceNotice(undefined);
       })
       .catch(() => {
+        if (!current) return;
         nativeSessionReadCompleteRef.current = true;
         nativeSessionHostRef.current = undefined;
         setSessionPersistenceNotice(
@@ -1050,8 +1087,11 @@ export function AgentPanel({
       });
     return () => {
       current = false;
+      sessionScopeEpochRef.current += 1;
+      if (nativeSessionHostRef.current === effectHost) nativeSessionHostRef.current = undefined;
+      if (nativeRecoveryHostRef.current === effectHost) nativeRecoveryHostRef.current = undefined;
     };
-  }, [nativeProjectSessionHostFactory, project.id]);
+  }, [nativeProjectSessionHostFactory, project.id, storage]);
 
   useEffect(() => {
     const expectedIndexRevision = nativeIndexRevisionRef.current;
@@ -5245,6 +5285,133 @@ export function AgentPanel({
   const isProcessing = (isThinking || liveAgentBusy) && liveAgentPhase !== 'awaiting-approval';
   const activeRunId = selectActiveJoyAgentRunId(agentRunId, presenceState, runLifecycle.run);
 
+  const recoverNativeSessions = async () => {
+    const host = nativeRecoveryHostRef.current;
+    if (host === undefined || sessionTransitionRef.current || isThinking || liveAgentBusy) return;
+    const sourceRaw = readLocalSessionIndexRaw(storage, project.id);
+    let sourceRecord: unknown;
+    try {
+      sourceRecord = sourceRaw === null ? undefined : JSON.parse(sourceRaw);
+    } catch {
+      sourceRecord = undefined;
+    }
+    if (sourceRaw === null || !isJoyCodeProjectSessionContract(sourceRecord, project.id)) {
+      setNativeRecoveryAvailable(false);
+      setSessionPersistenceNotice('The Browser copy is unavailable. No native data was changed.');
+      return;
+    }
+    const sourceActive = sourceRecord.sessions.find(
+      (entry) => entry.id === sourceRecord.activeSessionId,
+    );
+    if (
+      JSON.stringify(sessionContractRef.current) !== JSON.stringify(sourceRecord) ||
+      (sourceActive?.draft ?? '') !== draftRef.current
+    ) {
+      setNativeRecoveryAvailable(false);
+      setSessionPersistenceNotice(
+        'The open session differs from the Browser copy. Reload before recovery; your data is preserved.',
+      );
+      return;
+    }
+    sessionTransitionRef.current = true;
+    const epoch = ++sessionScopeEpochRef.current;
+    setSessionTransition(true);
+    setNativeRecoveryConfirm(false);
+    invalidatePendingGenerationApprovals();
+    cancelActiveSessionRun('JOY run cancelled before session recovery.');
+    discardPreparedModelChange();
+    setPending(undefined);
+    setLastRun(undefined);
+    setAgentRunId(undefined);
+    const assertCurrent = () => {
+      if (
+        generationProjectRef.current !== project.id ||
+        sessionScopeEpochRef.current !== epoch ||
+        nativeRecoveryHostRef.current !== host ||
+        readLocalSessionIndexRaw(storage, project.id) !== sourceRaw ||
+        JSON.stringify(sessionContractRef.current) !== JSON.stringify(sourceRecord) ||
+        (sourceActive?.draft ?? '') !== draftRef.current
+      )
+        throw new Error('Recovery source or project changed.');
+    };
+    try {
+      assertCurrent();
+      const inspection = await host.inspectCorruption();
+      assertCurrent();
+      if (
+        !isRecord(inspection.result) ||
+        inspection.result.schemaVersion !== 1 ||
+        inspection.result.status !== 'corrupt' ||
+        typeof inspection.result.fingerprint !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(inspection.result.fingerprint)
+      )
+        throw new Error('Recovery unavailable.');
+      const indexRevision = `joy-code-index-${Date.now()}-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`;
+      const result = await host.recoverProject({
+        expectedProjectRevision: inspection.projectRevision,
+        fingerprint: inspection.result.fingerprint,
+        indexRevision,
+        operationId: `joy-code-recovery-${globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)}`,
+        record: sourceRecord,
+        assertSourceCurrent: assertCurrent,
+      });
+      assertCurrent();
+      if (
+        !isRecord(result) ||
+        result.schemaVersion !== 1 ||
+        (result.status !== 'recovered' && result.status !== 'replayed') ||
+        result.indexRevision !== indexRevision ||
+        result.projectRevision !== inspection.projectRevision
+      )
+        throw new Error('Recovery receipt could not be verified.');
+      const readback = await host.readProject();
+      assertCurrent();
+      if (
+        !isRecord(readback) ||
+        readback.schemaVersion !== 1 ||
+        readback.status !== 'ready' ||
+        readback.projectId !== host.catalogProjectId ||
+        readback.projectRevision !== inspection.projectRevision ||
+        readback.indexRevision !== indexRevision ||
+        !isJoyCodeProjectSessionContract(readback.record, host.catalogProjectId) ||
+        JSON.stringify(mapContractProjectId(readback.record, host.browserProjectId)) !==
+          JSON.stringify(sourceRecord)
+      )
+        throw new Error('Recovery readback could not be verified.');
+      nativeIndexRevisionRef.current = indexRevision;
+      nativeLastCommittedRef.current = JSON.stringify(sourceRecord);
+      nativeSessionHostRef.current = host;
+      nativeRecoveryHostRef.current = undefined;
+      nativeWritesBlockedRef.current = false;
+      setNativeRecoveryAvailable(false);
+      setNativeReadyVersion((value) => value + 1);
+      setSessionPersistenceNotice(
+        'Native sessions restored. The damaged original is preserved locally.',
+      );
+    } catch {
+      if (
+        sessionScopeEpochRef.current === epoch &&
+        nativeRecoveryHostRef.current === host &&
+        generationProjectRef.current === project.id
+      ) {
+        nativeWritesBlockedRef.current = true;
+        setSessionPersistenceNotice(
+          'Native session recovery could not be verified. Your Browser copy is preserved; reload before retrying.',
+        );
+        setNativeRecoveryAvailable(false);
+      }
+    } finally {
+      if (
+        sessionScopeEpochRef.current === epoch &&
+        (nativeRecoveryHostRef.current === host || nativeSessionHostRef.current === host) &&
+        generationProjectRef.current === project.id
+      ) {
+        sessionTransitionRef.current = false;
+        setSessionTransition(false);
+      }
+    }
+  };
+
   const uploadJoyCodeFiles = async (fileList: FileList | null) => {
     if (
       sessionTransitionRef.current ||
@@ -5408,6 +5575,33 @@ export function AgentPanel({
           {sessionPersistenceNotice !== undefined && (
             <div role="status" className="joy-code-session-notice">
               {sessionPersistenceNotice}
+            </div>
+          )}
+          {nativeRecoveryAvailable && !nativeRecoveryConfirm && (
+            <button
+              type="button"
+              disabled={sessionTransition || isThinking || liveAgentBusy}
+              onClick={() => setNativeRecoveryConfirm(true)}
+            >
+              Restore native sessions from Browser copy
+            </button>
+          )}
+          {nativeRecoveryAvailable && nativeRecoveryConfirm && (
+            <div role="dialog" aria-modal="true" aria-label="Confirm native session recovery">
+              <p>
+                Restore from the current Browser copy? The damaged native original will be preserved
+                locally.
+              </p>
+              <button
+                type="button"
+                disabled={sessionTransition || isThinking || liveAgentBusy}
+                onClick={() => void recoverNativeSessions()}
+              >
+                Confirm restore
+              </button>
+              <button type="button" onClick={() => setNativeRecoveryConfirm(false)}>
+                Cancel restore
+              </button>
             </div>
           )}
           {sessionRenameOpen && (

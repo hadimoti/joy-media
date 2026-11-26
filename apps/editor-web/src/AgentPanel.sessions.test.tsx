@@ -109,6 +109,236 @@ afterEach(() => {
 });
 
 describe('AgentPanel project sessions', () => {
+  it('requires confirmation and verifies recovery from the unchanged Browser index', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const record = updateJoyCodeSessionDraft(
+      createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z'),
+      'saved draft',
+    );
+    const key = joyCodeLocalSessionIndexKey(projectId);
+    const original = JSON.stringify(record);
+    storage.setItem(key, original);
+    let recoveredRevision: string | undefined;
+    const recover = vi.fn(
+      async (request: Parameters<JoyCodeProjectSessionNativeHost['recoverProject']>[0]) => {
+        recoveredRevision = request.indexRevision;
+        return {
+          schemaVersion: 1,
+          status: 'recovered',
+          projectRevision: 'head-1',
+          indexRevision: request.indexRevision,
+        };
+      },
+    );
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return recoveredRevision === undefined
+          ? { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' }
+          : {
+              schemaVersion: 1,
+              status: 'ready',
+              projectId,
+              projectRevision: 'head-1',
+              indexRevision: recoveredRevision,
+              record,
+            };
+      },
+      async inspectCorruption() {
+        return {
+          projectRevision: 'head-1',
+          result: { schemaVersion: 1, status: 'corrupt', fingerprint: 'a'.repeat(64) },
+        };
+      },
+      recoverProject: recover,
+      async commitProject(request) {
+        return { schemaVersion: 1, status: 'committed', indexRevision: request.indexRevision };
+      },
+    };
+    mount(storage, async () => host);
+    await act(async () => Promise.resolve());
+    const button = (label: string) =>
+      [...container!.querySelectorAll('button')].find((item) => item.textContent === label);
+    expect(button('Restore native sessions from Browser copy')).toBeDefined();
+    expect(recover).not.toHaveBeenCalled();
+    await act(async () => button('Restore native sessions from Browser copy')!.click());
+    expect(button('Confirm restore')).toBeDefined();
+    await act(async () => button('Cancel restore')!.click());
+    expect(recover).not.toHaveBeenCalled();
+    await act(async () => button('Restore native sessions from Browser copy')!.click());
+    await act(async () => {
+      button('Confirm restore')!.click();
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(recover).toHaveBeenCalledOnce();
+    expect(storage.getItem(key)).toBe(original);
+    expect(container?.textContent).toContain('Native sessions restored');
+    expect(messageBox().value).toBe('saved draft');
+  });
+
+  it('does not offer recovery without a valid persisted Browser index', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' };
+      },
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
+      async commitProject() {
+        throw new Error('not used');
+      },
+    };
+    mount(storage, async () => host);
+    await act(async () => Promise.resolve());
+    expect(container?.textContent).not.toContain('Restore native sessions from Browser copy');
+  });
+
+  it('allows Browser session creation while native sessions are corrupt', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const record = createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z');
+    storage.setItem(joyCodeLocalSessionIndexKey(projectId), JSON.stringify(record));
+    const nativeCommit = vi.fn();
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' };
+      },
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
+      commitProject: nativeCommit,
+    };
+    mount(storage, async () => host);
+    await act(async () => Promise.resolve());
+    const create = [...container!.querySelectorAll('button')].find(
+      (item) => item.textContent === 'New session',
+    )!;
+    await act(async () => {
+      create.click();
+      await Promise.resolve();
+    });
+    expect(sessionSelect().value).not.toBe('saved');
+    expect(
+      JSON.parse(storage.getItem(joyCodeLocalSessionIndexKey(projectId))!).sessions,
+    ).toHaveLength(2);
+    expect(nativeCommit).not.toHaveBeenCalled();
+  });
+
+  it('refuses recovery when the open draft differs from the captured Browser copy', async () => {
+    const storage = memoryStorage();
+    const projectId = buildReferenceSpikeProject().id;
+    const record = createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z');
+    storage.setItem(joyCodeLocalSessionIndexKey(projectId), JSON.stringify(record));
+    const recover = vi.fn();
+    const host: JoyCodeProjectSessionNativeHost = {
+      browserProjectId: projectId,
+      catalogProjectId: projectId,
+      async readProject() {
+        return { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' };
+      },
+      async inspectCorruption() {
+        return {
+          projectRevision: 'head-1',
+          result: { schemaVersion: 1, status: 'corrupt', fingerprint: 'a'.repeat(64) },
+        };
+      },
+      recoverProject: recover,
+      async commitProject() {
+        throw new Error('must not commit');
+      },
+    };
+    mount(storage, async () => host);
+    await act(async () => Promise.resolve());
+    typeDraft('unsaved draft');
+    const button = (label: string) =>
+      [...container!.querySelectorAll('button')].find((item) => item.textContent === label)!;
+    await act(async () => button('Restore native sessions from Browser copy').click());
+    await act(async () => button('Confirm restore').click());
+    expect(recover).not.toHaveBeenCalled();
+    expect(messageBox().value).toBe('unsaved draft');
+    expect(container?.textContent).toContain('open session differs');
+  });
+
+  it.each(['source changed', 'incorrect readback'] as const)(
+    'preserves the Browser copy and blocks native saves when %s',
+    async (failure) => {
+      const storage = memoryStorage();
+      const projectId = buildReferenceSpikeProject().id;
+      const record = createJoyCodeSessionProject(projectId, 'saved', '2026-11-24T10:00:00.000Z');
+      const key = joyCodeLocalSessionIndexKey(projectId);
+      storage.setItem(key, JSON.stringify(record));
+      let reads = 0;
+      let commits = 0;
+      let recoverCalls = 0;
+      let inspections = 0;
+      const host: JoyCodeProjectSessionNativeHost = {
+        browserProjectId: projectId,
+        catalogProjectId: projectId,
+        async readProject() {
+          reads += 1;
+          return reads === 1
+            ? { schemaVersion: 1, status: 'corrupt', code: 'INVALID_STORED_RECORD' }
+            : {
+                schemaVersion: 1,
+                status: 'ready',
+                projectId,
+                projectRevision: 'head-1',
+                indexRevision: 'wrong',
+                record,
+              };
+        },
+        async inspectCorruption() {
+          inspections += 1;
+          if (failure === 'source changed' && inspections > 1)
+            storage.setItem(key, JSON.stringify({ ...record, revision: 2 }));
+          return {
+            projectRevision: 'head-1',
+            result: { schemaVersion: 1, status: 'corrupt', fingerprint: 'a'.repeat(64) },
+          };
+        },
+        async recoverProject(request) {
+          recoverCalls += 1;
+          return {
+            schemaVersion: 1,
+            status: 'recovered',
+            projectRevision: 'head-1',
+            indexRevision: request.indexRevision,
+          };
+        },
+        async commitProject() {
+          commits += 1;
+          throw new Error('must not write');
+        },
+      };
+      mount(storage, async () => host);
+      await act(async () => Promise.resolve());
+      const button = (label: string) =>
+        [...container!.querySelectorAll('button')].find((item) => item.textContent === label)!;
+      await act(async () => button('Restore native sessions from Browser copy').click());
+      await act(async () => {
+        button('Confirm restore').click();
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+      expect(container?.textContent).toContain('recovery could not be verified');
+      expect(recoverCalls).toBe(failure === 'source changed' ? 0 : 1);
+      expect(commits).toBe(0);
+      expect(JSON.parse(storage.getItem(key)!).revision).toBe(failure === 'source changed' ? 2 : 0);
+    },
+  );
   it('lets each conversation message determine its own text direction', () => {
     const storage = memoryStorage();
     const projectId = buildReferenceSpikeProject().id;
@@ -228,6 +458,12 @@ describe('AgentPanel project sessions', () => {
     mount(storage, async () => ({
       browserProjectId: projectId,
       catalogProjectId: projectId,
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
       async readProject() {
         await new Promise((resolve) => window.setTimeout(resolve, 325));
         return {
@@ -258,6 +494,12 @@ describe('AgentPanel project sessions', () => {
     const host: JoyCodeProjectSessionNativeHost = {
       browserProjectId: projectId,
       catalogProjectId: projectId,
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
       async readProject() {
         return { schemaVersion: 1, status: 'missing', projectId, projectRevision: 'head-1' };
       },
@@ -304,6 +546,12 @@ describe('AgentPanel project sessions', () => {
     const host: JoyCodeProjectSessionNativeHost = {
       browserProjectId: projectId,
       catalogProjectId: projectId,
+      async inspectCorruption() {
+        throw new Error('not used');
+      },
+      async recoverProject() {
+        throw new Error('not used');
+      },
       async readProject() {
         return { schemaVersion: 1, status: 'missing', projectId, projectRevision: 'head-1' };
       },

@@ -31,6 +31,8 @@ export const IPC_CHANNELS = [
   'desktop.joy-code.session.commit',
   'desktop.joy-code.project.read',
   'desktop.joy-code.project.commit',
+  'desktop.joy-code.project.inspect-corruption',
+  'desktop.joy-code.project.recover',
   'desktop.window-minimize',
   'desktop.window-maximize',
   'desktop.window-fullscreen',
@@ -104,7 +106,9 @@ export function isJoyCodeSessionChannel(channel: string): boolean {
     channel === 'desktop.joy-code.session.read' ||
     channel === 'desktop.joy-code.session.commit' ||
     channel === 'desktop.joy-code.project.read' ||
-    channel === 'desktop.joy-code.project.commit'
+    channel === 'desktop.joy-code.project.commit' ||
+    channel === 'desktop.joy-code.project.inspect-corruption' ||
+    channel === 'desktop.joy-code.project.recover'
   );
 }
 
