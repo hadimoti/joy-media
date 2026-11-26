@@ -48,6 +48,7 @@ export interface EditorPluginHost {
   canMountDemoPanel(): boolean;
   /** Opaque namespaced project data — survives disable (non-destructive). */
   getProjectData(pluginId: string): unknown;
+  /** Writes are ignored unless the plugin's UI entrypoint is currently allowed. */
   setProjectData(pluginId: string, value: unknown): void;
 }
 
@@ -141,6 +142,7 @@ export function createEditorPluginHost(storage: BrowserKeyValueStore): EditorPlu
       return persisted.projectData[pluginId];
     },
     setProjectData(pluginId: string, value: unknown) {
+      if (!host.canMount(pluginId, 'ui')) return;
       persisted.projectData[pluginId] = value;
       persist();
     },
