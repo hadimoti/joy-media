@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 implementation checkpoint
 
-> **Latest continuation: 26 November 2026:** Read [resumed packaged acceptance](RESUME-2026-11-26.md), then [the product takeover checkpoint](TAKEOVER-2026-11-26.md) and the final dated section below. Implementation is active; release publication remains HOLD.
+> **Latest continuation: 26 November 2026:** Read [policy, recovery and UI progress](POLICY-RECOVERY-2026-11-26.md), then [resumed packaged acceptance](RESUME-2026-11-26.md) and the final dated section below. Implementation and the owner's new status/GIF UI request are active; release publication remains HOLD.
 
 Plan: `C:\Users\HadiMoti\.codex\worktrees\joy-media-v113-plan\integration\docs\superpowers\plans\2026-11-24-joy-media-v1.1.3.md`. Implementation branch `codex/joy-media-v113`. Independent review and release decisions are scoped to the exact commits and artifact hashes.
 
@@ -625,3 +625,11 @@ Both test revisions passed scoped static checks and independent GPT-6.2 Sol sour
 Gbrain MCP advanced `ops/joy-media-v113-implementation-2026-11-24` from `c6deb6a6-3723-482d-a821-e6e9f2232627` to `5f6a7714-a6c0-44be-9169-88d6577f0a11` with request `08cc4de1-e6de-4e8a-abe6-6389017fe733`, origin inferred. One guarded write and exact full readback preserved the previous prefix. Readback SHA-256: `efd861d1c183034feee09327b6e25ff0db7624d9c76f74f9a953514af6ec1c53`; evidence `resume-gbrain-acceptance-abde33c4-20261126/verified.json`. Embedding is queued; no broad workbench synchronization occurred.
 
 Next concrete work is a packaged red regression for the source-proven C03 stale Apply/preview behavior after timeline permission changes, followed by a minimal immediate-invalidation fix. In parallel, a bounded synthetic SQLite capacity harness is being prepared to test late-transaction rollback and primary-error preservation. No product capacity defect is claimed before reproduction. Continue the original 42-row conformance audit with exact route/candidate scope. Publication, owner-attended/live-provider acceptance and external candidate-specific `APPROVE_FOR_DEPLOY` remain separate gates; HOLD does not stop ordinary implementation.
+
+### 26 November 2026 - Policy invalidation, bounded recovery and Joy Code title
+
+[Current detailed progress](POLICY-RECOVERY-2026-11-26.md) supersedes the earlier next-task ordering. C03 fix `b992f98b` passed clean full CI (1043 files,11671 pass,28 skipped) and all10 packaged native cases including the unchanged permission regression. Two retained-abde bounded capacity cases proved rollback; no error masking was reproduced. The b992 killed-package-import proof preserved atomic state and retry/replay but retained two stages (exit2); cleanup remains open. The first b992 consent attempt failed before preview with an unexplained extra tool turn; its identical rerun passed3. A diagnostic-only test change preserves finite error categories for recurrence.
+
+The owner's title UI request is committed `ff7d9096`: activity outlines and yellow dot removed, existing PNG before Joy Code, rotation only during work. Its fresh portable, actual visual states/reduced motion and three consent cases passed. The new status/GIF/composer/auto-scroll request is being implemented; the transparent90-frame GIF was optimized from2363287 to14352 bytes without changing duration. No completion of that second UI request is claimed here.
+
+Gbrain full readback verified revision `9b32c427-6caa-4229-8403-1d0e7d20cf6d`, request `d2eb0e01-39ac-41b0-8810-43d66c029c83`, body SHA-256 `5684b42c9ae203612909635b520834c653c7464c939f77ac735dc12cbabab0bb`. Prior prefix preserved; local receipt and read-only fast doctor recorded in the detailed checkpoint. Continue the active UI request, then bounded plugin revocation/stage cleanup and remaining offline requirements. Publication remains HOLD; implementation continues.

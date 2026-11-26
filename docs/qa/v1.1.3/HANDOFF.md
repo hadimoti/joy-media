@@ -1,6 +1,6 @@
 # JOY Media v1.1.3 next-session handoff
 
-> **Current continuation - 26 November 2026:** Read [resumed packaged acceptance](RESUME-2026-11-26.md) first, then [the product takeover checkpoint](TAKEOVER-2026-11-26.md). Implementation is active. The 25 November paused state below is historical; subsequent work supersedes its next-task ordering.
+> **Current continuation - 26 November 2026:** Read [policy, recovery and UI progress](POLICY-RECOVERY-2026-11-26.md) first, then [resumed packaged acceptance](RESUME-2026-11-26.md). Implementation and the owner's newer status/GIF/composer UI request are active. The paused state below is historical; later checkpoints supersede its next-task ordering.
 
 November 25, 2026, Asia/Tehran. The owner paused implementation and requested this handoff. The estimated plan completion was about 70%. Resume with the owner’s go-ahead and finish G3 before the integrated G4 and G5 gates.
 
