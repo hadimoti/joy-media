@@ -1983,6 +1983,10 @@ export function AgentPanel({
     modelView !== undefined &&
     runLifecycle.run?.scope.runId === sourceRunIdForPreparedPlan(modelView.planId) &&
     runLifecycle.run.state === 'awaiting-approval';
+  const modelCommitting =
+    modelView !== undefined &&
+    runLifecycle.run?.scope.runId === sourceRunIdForPreparedPlan(modelView.planId) &&
+    runLifecycle.run.state === 'committing';
   const candidateId = modelView?.changeSetId;
   const candidateBrowserRevision = modelView?.baseRevision;
   const nativeHost = nativeApproval?.host;
@@ -5892,11 +5896,13 @@ export function AgentPanel({
                     <strong>Not applied</strong>
                   </div>
                   <span className="agent-decision agent-decision-requires-manual">
-                    {modelAwaitingApproval
-                      ? 'needs approval'
-                      : modelPreviewReady
-                        ? 'awaiting review state'
-                        : 'rendering preview'}
+                    {modelCommitting
+                      ? 'applying approved edit'
+                      : modelAwaitingApproval
+                        ? 'needs approval'
+                        : modelPreviewReady
+                          ? 'awaiting review state'
+                          : 'rendering preview'}
                   </span>
                 </div>
                 <p>{modelView.groups.map((group) => group.summary).join(' · ')}</p>
@@ -5919,7 +5925,7 @@ export function AgentPanel({
                       }}
                       disabled={!canApproveModelDraft}
                       title={
-                        canApproveModelDraft
+                        canApproveModelDraft || modelCommitting
                           ? undefined
                           : modelAwaitingApproval
                             ? 'Waiting to verify the saved project revision'

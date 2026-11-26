@@ -620,6 +620,22 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       expect(staged.kind).toBe('found');
       expect(staged.revision).toBe(before.revision);
 
+      await page.evaluate(() => {
+        const card = document.querySelector('[aria-label="JOY Agent live proposal"]');
+        if (!card) throw new Error('Missing proposal card');
+        (window as unknown as { approvalTransitions: unknown[] }).approvalTransitions = [];
+        const entries = (window as unknown as { approvalTransitions: unknown[] })
+          .approvalTransitions;
+        new MutationObserver(() => {
+          if (card.getAttribute('data-agent-lifecycle-state') !== 'committing') return;
+          const approve = card.querySelector('button.is-primary');
+          entries.push({
+            state: card.querySelector('.agent-decision')?.textContent?.trim(),
+            title: approve?.getAttribute('title'),
+            disabled: approve?.hasAttribute('disabled'),
+          });
+        }).observe(card, { subtree: true, attributes: true, childList: true, characterData: true });
+      });
       await page
         .getByRole('button', { name: /Approve & apply/ })
         .last()
@@ -627,6 +643,17 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled({
         timeout: 30_000,
       });
+      const transitions = await page.evaluate(
+        () => (window as unknown as { approvalTransitions: unknown[] }).approvalTransitions,
+      );
+      expect(transitions.length).toBeGreaterThan(0);
+      for (const transition of transitions) {
+        expect(transition).toEqual({
+          state: 'applying approved edit',
+          title: null,
+          disabled: true,
+        });
+      }
       await expect
         .poll(async () => {
           const head = (await page.evaluate(
