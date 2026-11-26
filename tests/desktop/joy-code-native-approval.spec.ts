@@ -797,4 +797,349 @@ test.describe('packaged Desktop JOY Code native approval', () => {
       rmSync(profile, { recursive: true, force: true });
     }
   });
+
+  test('recovers an unapproved prepared edit after the packaged renderer crashes without replaying it', async () => {
+    test.setTimeout(240_000);
+    const { DatabaseSync } = await import('node:sqlite');
+    const { chromium } = await import('@playwright/test');
+    const profile = mkdtempSync(join(tmpdir(), 'joy-native-renderer-crash-'));
+    let stub: LocalStub | undefined;
+    let app: ElectronApplication | undefined;
+    let recoveryBrowser: Awaited<ReturnType<typeof chromium.connectOverCDP>> | undefined;
+    const attachJson = (name: string, value: unknown) =>
+      test.info().attach(name, {
+        body: JSON.stringify(value, null, 2),
+        contentType: 'application/json',
+      });
+    try {
+      stub = await startLocalStub(profile);
+      app = await launchPackagedEditor(profile);
+      let page = await openEditorPage(app);
+      await createProject(page, 'JoyRendererCrash' + Date.now());
+      const projectId = await page.evaluate(() => {
+        const active = JSON.parse(
+          localStorage.getItem('joy-media.active-project.v1') ?? 'null',
+        ) as { projectId?: unknown } | null;
+        if (typeof active?.projectId !== 'string') throw new Error('Missing native project ID');
+        return active.projectId;
+      });
+      const readHead = () =>
+        page.evaluate(
+          async (id) =>
+            window.joyDesktop!.invoke('desktop.media.project.head.get', {
+              version: 1,
+              projectId: id,
+            }) as Promise<NativeHead>,
+          projectId,
+        );
+      await expect.poll(async () => (await readHead()).kind).toBe('found');
+      // This reader lives in the test process, independently of the renderer.
+      // Session history may persist while preparing: compare only edit state.
+      const readEditState = () => {
+        const db = new DatabaseSync(join(profile, 'joy-media.sqlite3'), { readOnly: true });
+        try {
+          const head = db
+            .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
+            .get(projectId);
+          if (typeof head?.['revision'] !== 'string' || typeof head['bundle_json'] !== 'string')
+            throw new Error('Missing durable native head');
+          const receipts = db
+            .prepare(
+              'SELECT * FROM project_head_receipts WHERE project_id = ? ORDER BY request_key_digest',
+            )
+            .all(projectId);
+          const undo = db
+            .prepare('SELECT * FROM project_head_undo WHERE project_id = ?')
+            .all(projectId);
+          expect(db.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+          return { head, receipts, undo };
+        } finally {
+          db.close();
+        }
+      };
+      const before = readEditState();
+      await attachJson('renderer-crash-before-edit-state', before);
+      await openJoyCode(page);
+      await configureLocalModel(page, stub.baseUrl);
+      const firstPrompt = 'STUB-PLAN PREPARED-BEFORE-CRASH enable captions burn-in.';
+      await page.getByLabel('Message Joy Code').fill(firstPrompt);
+      await page.getByLabel('Message Joy Code').press('Enter');
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toBeEnabled({
+        timeout: 30_000,
+      });
+      const proposal = page.getByRole('region', { name: 'JOY Agent live proposal' });
+      await expect(proposal).toHaveAttribute('data-agent-preview-ready', 'true');
+      await expect(proposal).toHaveAttribute('data-agent-lifecycle-state', 'awaiting-approval');
+      expect(readEditState()).toEqual(before);
+      const sessionId = await page.getByLabel('Project session').inputValue();
+      const requestLog = join(profile, 'stub-requests.jsonl');
+      const countPosts = () =>
+        readFileSync(requestLog, 'utf8')
+          .split(/\r?\n/u)
+          .filter((line) => line.includes('"method":"POST"')).length;
+      const requestsAtCrash = countPosts();
+      await attachJson('renderer-crash-prepared', {
+        projectId,
+        sessionId,
+        requestsAtCrash,
+        editState: readEditState(),
+      });
+
+      const launcherPid = app.process().pid;
+      const mainPid = await app.evaluate(() => process.pid);
+      expect(mainPid).toBeGreaterThan(0);
+      await attachJson('renderer-crash-process-identity', { launcherPid, mainPid });
+      const crash = await app.evaluate(async ({ BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        if (windows.length !== 1) throw new Error('Renderer fault requires one owned window');
+        const contents = windows[0]!.webContents;
+        if (!contents.getURL().startsWith('joy-media-app://renderer/'))
+          throw new Error('Renderer fault refused outside the packaged editor');
+        const rendererPid = contents.getOSProcessId();
+        if (rendererPid <= 0 || rendererPid === process.pid)
+          throw new Error('Renderer process identity is invalid');
+        const webContentsId = contents.id;
+        return new Promise<{
+          mainPid: number;
+          rendererPid: number;
+          webContentsId: number;
+          reason: string;
+          exitCode: number;
+        }>((resolveCrash, rejectCrash) => {
+          const timer = setTimeout(
+            () => rejectCrash(new Error('No render-process-gone event after injected crash')),
+            15_000,
+          );
+          contents.once('render-process-gone', (_event, details) => {
+            clearTimeout(timer);
+            resolveCrash({
+              mainPid: process.pid,
+              rendererPid,
+              webContentsId,
+              reason: details.reason,
+              exitCode: details.exitCode,
+            });
+          });
+          contents.forcefullyCrashRenderer();
+        });
+      });
+      await attachJson('renderer-crash-observed', crash);
+      expect(crash.mainPid).toBe(mainPid);
+      expect(['killed', 'crashed']).toContain(crash.reason);
+      expect(readEditState()).toEqual(before);
+      expect(countPosts()).toBe(requestsAtCrash);
+
+      // Keep native preparation authority in the same main process while the
+      // crashed renderer is replaced; quitting the whole app cannot prove this.
+      const recovered = await app.evaluate(async ({ BrowserWindow }, webContentsId) => {
+        const windows = BrowserWindow.getAllWindows();
+        if (windows.length !== 1) throw new Error('Renderer recovery requires one owned window');
+        const contents = windows[0]!.webContents;
+        if (contents.id !== webContentsId)
+          throw new Error('Renderer recovery lost the owned webContents');
+        return new Promise<{
+          mainPid: number;
+          rendererPid: number;
+          webContentsId: number;
+          url: string;
+        }>((resolveRecovery, rejectRecovery) => {
+          const timer = setTimeout(
+            () => rejectRecovery(new Error('No did-finish-load event after renderer recovery')),
+            30_000,
+          );
+          contents.once('did-finish-load', () => {
+            clearTimeout(timer);
+            resolveRecovery({
+              mainPid: process.pid,
+              rendererPid: contents.getOSProcessId(),
+              webContentsId: contents.id,
+              url: contents.getURL(),
+            });
+          });
+          contents.reload();
+        });
+      }, crash.webContentsId);
+      expect(recovered.mainPid).toBe(crash.mainPid);
+      expect(recovered.webContentsId).toBe(crash.webContentsId);
+      expect(recovered.rendererPid).toBeGreaterThan(0);
+      expect(recovered.rendererPid).not.toBe(crash.rendererPid);
+      expect(recovered.url).toMatch(/^joy-media-app:\/\/renderer\//u);
+      const nativeDocument = await app.evaluate(async ({ webContents }, webContentsId) => {
+        const contents = webContents.fromId(webContentsId);
+        if (contents === undefined || contents.isDestroyed())
+          throw new Error('Recovered webContents is unavailable for native diagnostics');
+        return {
+          mainPid: process.pid,
+          rendererPid: contents.getOSProcessId(),
+          webContentsId: contents.id,
+          document: await contents.executeJavaScript(`({
+            url: location.href,
+            title: document.title,
+            readyState: document.readyState,
+            bodyText: document.body?.innerText.slice(0, 6000) ?? ''
+          })`),
+        };
+      }, crash.webContentsId);
+      await attachJson('renderer-crash-native-reload-document', nativeDocument);
+
+      // Playwright permanently disposes a Page when it crashes. Reattach its
+      // automation connection to the same live native window after recovery.
+      const [portLine, socketPath] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8')
+        .trim()
+        .split(/\r?\n/u);
+      const debugPort = Number(portLine);
+      if (
+        !/^\d{1,5}$/u.test(portLine ?? '') ||
+        debugPort < 1 ||
+        debugPort > 65_535 ||
+        !/^\/devtools\/browser\/[a-f\d-]+$/iu.test(socketPath ?? '')
+      )
+        throw new Error('Invalid debugging endpoint in the isolated profile');
+      recoveryBrowser = await chromium.connectOverCDP(`ws://127.0.0.1:${debugPort}${socketPath}`, {
+        timeout: 15_000,
+        isLocal: true,
+        noDefaults: true,
+      });
+      const recoveredPages = recoveryBrowser.contexts().flatMap((context) => context.pages());
+      expect(recoveredPages).toHaveLength(1);
+      page = recoveredPages[0]!;
+      const targetSession = await page.context().newCDPSession(page);
+      const targetInfo = await targetSession.send('Target.getTargetInfo');
+      await targetSession.detach();
+      const reattached = await app.evaluate(({ webContents }, targetId) => {
+        const contents = webContents.fromDevToolsTargetId(targetId);
+        if (contents === undefined || contents.isDestroyed())
+          throw new Error('Reattached automation target has no live native webContents');
+        return {
+          mainPid: process.pid,
+          rendererPid: contents.getOSProcessId(),
+          webContentsId: contents.id,
+          url: contents.getURL(),
+        };
+      }, targetInfo.targetInfo.targetId);
+      await attachJson('renderer-crash-cdp-reattachment', {
+        ...reattached,
+        targetId: targetInfo.targetInfo.targetId,
+        debugPort,
+      });
+      expect(reattached).toEqual(recovered);
+      await expect(page.getByRole('button', { name: 'File', exact: true })).toBeVisible();
+      await openJoyCode(page);
+      await expect(page.getByLabel('Project session')).toHaveValue(sessionId);
+      await expect(page.getByLabel('Message Joy Code')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      await page.waitForTimeout(6_000);
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      expect(countPosts()).toBe(requestsAtCrash);
+      expect(readEditState()).toEqual(before);
+      await attachJson('renderer-crash-recovered-in-place', {
+        ...recovered,
+        requestsAtCrash,
+        requestsAfterRecovery: countPosts(),
+        editState: readEditState(),
+      });
+
+      await recoveryBrowser.close();
+      recoveryBrowser = undefined;
+      expect(await app.evaluate(() => process.pid)).toBe(crash.mainPid);
+      await app.close();
+      app = undefined;
+      expect(readEditState()).toEqual(before);
+
+      app = await launchPackagedEditor(profile);
+      page = await openEditorPage(app, true);
+      await openJoyCode(page);
+      await expect(page.getByLabel('Project session')).toHaveValue(sessionId);
+      await expect(page.getByLabel('Message Joy Code')).toBeVisible();
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      await page.waitForTimeout(6_000);
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      expect(countPosts()).toBe(requestsAtCrash);
+      expect(readEditState()).toEqual(before);
+      const reopened = await app.evaluate(({ BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        if (windows.length !== 1) throw new Error('Unexpected reopened window count');
+        return {
+          mainPid: process.pid,
+          rendererPid: windows[0]!.webContents.getOSProcessId(),
+          url: windows[0]!.webContents.getURL(),
+        };
+      });
+      expect(reopened.rendererPid).toBeGreaterThan(0);
+      expect(reopened.rendererPid).not.toBe(crash.rendererPid);
+      await attachJson('renderer-crash-reopened', {
+        ...reopened,
+        requestsAtCrash,
+        requestsAfterRestart: countPosts(),
+        editState: readEditState(),
+      });
+
+      // Custom endpoint acknowledgement belongs to the renderer session. Only
+      // restore it after proving that recovery did not replay the prepared edit.
+      await expect(
+        page.getByRole('heading', { name: 'No model connected', exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole('button', { name: 'Connect a model', exact: true }),
+      ).toBeEnabled();
+      await configureLocalModel(page, stub.baseUrl);
+      const requestsAfterReconnect = countPosts();
+      expect(requestsAfterReconnect).toBeGreaterThan(requestsAtCrash);
+      expect(readEditState()).toEqual(before);
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toHaveCount(0);
+      await expect(page.locator('[data-agent-preview="true"]')).toHaveCount(0);
+      await attachJson('renderer-crash-explicit-reconnection', {
+        sessionId,
+        requestsAtCrash,
+        requestsAfterReconnect,
+        editState: readEditState(),
+      });
+
+      // Only a new, explicitly submitted request can create fresh approval
+      // authority. The abandoned preview itself is never resumed or applied.
+      await page
+        .getByLabel('Message Joy Code')
+        .fill('STUB-PLAN FRESH-AFTER-CRASH enable captions burn-in.');
+      await page.getByLabel('Message Joy Code').press('Enter');
+      await expect(page.getByRole('button', { name: /Approve & apply/ })).toBeEnabled({
+        timeout: 30_000,
+      });
+      expect(countPosts()).toBeGreaterThan(requestsAfterReconnect);
+      expect(readEditState()).toEqual(before);
+      await page
+        .getByRole('button', { name: /Approve & apply/ })
+        .last()
+        .click();
+      await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled({
+        timeout: 30_000,
+      });
+      await expect.poll(() => readEditState().head['revision']).not.toBe(before.head['revision']);
+      const applied = readEditState();
+      expect(applied.receipts).toHaveLength(before.receipts.length + 1);
+      expect(
+        JSON.parse(String(applied.head['bundle_json'])).visual.pluginData[CAPTION_BURN_IN_KEY],
+      ).toBe(true);
+      await attachJson('renderer-crash-fresh-approval', applied);
+      await page.getByRole('button', { name: 'Undo', exact: true }).click();
+      await expect.poll(() => readEditState().head['bundle_json']).toBe(before.head['bundle_json']);
+      const undone = readEditState();
+      expect(undone.receipts).toHaveLength(applied.receipts.length + 1);
+      await attachJson('renderer-crash-fresh-undo', undone);
+    } finally {
+      await recoveryBrowser?.close().catch(() => undefined);
+      await app?.close().catch(() => undefined);
+      await stub?.stop().catch(() => undefined);
+      const requestLog = join(profile, 'stub-requests.jsonl');
+      if (existsSync(requestLog))
+        await test.info().attach('renderer-crash-loopback-requests', {
+          body: readFileSync(requestLog),
+          contentType: 'application/x-ndjson',
+        });
+      rmSync(profile, { recursive: true, force: true });
+    }
+  });
 });
