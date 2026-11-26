@@ -598,17 +598,17 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare picture crop with insets from 0 to 0.49',
       ],
       [
-        'prepare motion.setKeyframe --object <id> --property opacity --at <seconds> --value <0..1>',
-        'Prepare a composition-time opacity keyframe',
+        'prepare motion.setKeyframe --object <id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds> --value <number>',
+        'Prepare a root composition-time keyframe: opacity 0..1, x/y ±100000, scale 0.001..1000, rotation ±3600',
       ],
       [
-        'keyframes --object <id> --property opacity',
-        'List exact saved opacity key times and interpolation on one root visual object',
+        'keyframes --object <id> --property <opacity|x|y|scaleX|scaleY|rotationDeg>',
+        'List exact saved key times and interpolation for one root visual property',
       ],
       ['transitions', 'List exact saved transition IDs and their removal support'],
       [
-        'prepare motion.removeKeyframe --object <id> --property opacity --at <seconds>',
-        'Prepare removal of one exact opacity keyframe',
+        'prepare motion.removeKeyframe --object <id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds>',
+        'Prepare removal of one exact root visual keyframe',
       ],
       ['prepare text.setContent <object-id> <text>', 'Emit a frozen plan as JSON'],
       [

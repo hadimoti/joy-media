@@ -22,9 +22,22 @@ import {
 } from '@joy-media/captions-core';
 import {
   applyPropertyAnimationCommand,
+  assertVisualObjectOwnerLocks,
+  visualObjectOwnerTracks,
+  VisualObjectOwnerLockError,
   applyVisualObjectProjectCommand,
   readLegacyPropertyAnimation,
   writeLegacyPropertyAnimation,
+  compileVisualTransformAnimationEdit,
+  isVisualTransformAnimationAuthority,
+  isVisualTransformAnimationProperty,
+  resolveVisualTransformAnimation,
+  VisualTransformAnimationError,
+  visualTransformAnimationAuthoritiesEqual,
+} from '@joy-media/property-system';
+import type {
+  VisualTransformAnimationAuthority,
+  VisualTransformAnimationProperty,
 } from '@joy-media/property-system';
 import type { SpikeCommand } from '@joy-media/commands';
 import type {
@@ -76,6 +89,7 @@ import {
 
 const POLICY = 'joy-media-cli-deterministic-edit-v1';
 const OPACITY_REMOVE_POLICY = 'joy-media-cli-opacity-remove-authoritative-v2';
+const TRANSFORM_KEYFRAME_POLICY = 'joy-media-cli-transform-keyframe-authoritative-v1';
 const TRANSITION_REMOVE_POLICY = 'joy-media-cli-transition-remove-keyframes-v2';
 const CLI_REMOVABLE_TRANSITION_TYPES = ['gl:fade', 'dissolve'] as const;
 const TRANSITION_LIST_TYPES = [
@@ -87,7 +101,11 @@ const TRANSITION_LIST_TYPES = [
   'slide',
   'joy:dipToBlack',
 ] as const;
-type EditPolicy = typeof POLICY | typeof OPACITY_REMOVE_POLICY | typeof TRANSITION_REMOVE_POLICY;
+type EditPolicy =
+  | typeof POLICY
+  | typeof OPACITY_REMOVE_POLICY
+  | typeof TRANSFORM_KEYFRAME_POLICY
+  | typeof TRANSITION_REMOVE_POLICY;
 type TransitionListType = (typeof TRANSITION_LIST_TYPES)[number] | 'unknown';
 type TransitionPrepareEligibility =
   | { readonly state: 'eligible' }
@@ -98,6 +116,11 @@ type TransitionPrepareEligibility =
     };
 
 function policyForOperation(operation: EditOperation): EditPolicy {
+  if (
+    (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') &&
+    isVisualTransformAnimationProperty(operation.propertyId)
+  )
+    return TRANSFORM_KEYFRAME_POLICY;
   if (operation.kind === 'motion.removeKeyframe') return OPACITY_REMOVE_POLICY;
   if (operation.kind === 'transition.remove') return TRANSITION_REMOVE_POLICY;
   return POLICY;
@@ -144,6 +167,7 @@ interface MotionSetKeyframeOperation {
   readonly propertyId: string;
   readonly timeUs: number;
   readonly value: number;
+  readonly transformAuthority?: VisualTransformAnimationAuthority;
 }
 
 interface MotionRemoveKeyframeOperation {
@@ -151,6 +175,7 @@ interface MotionRemoveKeyframeOperation {
   readonly objectId: string;
   readonly propertyId: string;
   readonly timeUs: number;
+  readonly transformAuthority?: VisualTransformAnimationAuthority;
 }
 
 interface StaticPositionOperation {
@@ -459,16 +484,36 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       if (
         args.length !== 1 ||
         !isSafeIdentifier(flags.object) ||
-        flags.property !== 'opacity' ||
+        (flags.property !== 'opacity' && !isVisualTransformAnimationProperty(flags.property)) ||
         flags.apply
       )
         throw usageFailure(
-          'Usage: joy-media edit keyframes --object <id> --property opacity --project <catalog-id> [--expected-revision <revision>] [--format json].',
+          'Usage: joy-media edit keyframes --object <id> --property opacity|x|y|scaleX|scaleY|rotationDeg --project <catalog-id> [--expected-revision <revision>] [--format json].',
         );
       const head = readHead(database, projectId);
       requireRevision(head, flags.expectedRevision);
       // Check every owning scope without invoking the Set route's binding writer.
-      validateOpacityKeyframeScope(head, flags.object);
+      validateRootKeyframeScope(
+        head,
+        flags.object,
+        undefined,
+        isVisualTransformAnimationProperty(flags.property),
+      );
+      if (isVisualTransformAnimationProperty(flags.property)) {
+        const result = readTransformKeyframes(head, projectId, flags.object, flags.property);
+        if (flags.json) emitJson(result);
+        else {
+          logStep('Saved revision', head.revision);
+          logStep('Transform channel', result.propertyId + ' (' + result.units + ')');
+          for (const keyframe of result.keyframes)
+            logStep(
+              keyframe.id,
+              keyframe.timeUs + ' μs · ' + keyframe.value + ' · ' + keyframe.interpolation,
+            );
+          if (result.keyframes.length === 0) logStep('Transform keys', 'none');
+        }
+        return 0;
+      }
       const normalized = normalizePropertyAnimations(head.bundle.visual.propertyAnimations);
       if (normalized.diagnostics.length > 0)
         throw new CommandFailure(
@@ -1245,12 +1290,18 @@ function compileEdit(
     return compileMediaCrop(head, operation);
   }
 
-  if (operation.kind === 'motion.setKeyframe') {
-    return compileOpacityKeyframe(head, operation);
-  }
-
-  if (operation.kind === 'motion.removeKeyframe') {
-    return compileOpacityKeyframeRemoval(head, operation, policyDigest);
+  if (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') {
+    if (isVisualTransformAnimationProperty(operation.propertyId))
+      return compileTransformKeyframe(head, operation, policyDigest);
+    if (operation.transformAuthority !== undefined || policyDigest === TRANSFORM_KEYFRAME_POLICY)
+      throw new CommandFailure(
+        'EDIT_PLAN_INVALID',
+        'Transform authority does not match this motion operation.',
+        2,
+      );
+    return operation.kind === 'motion.setKeyframe'
+      ? compileOpacityKeyframe(head, operation)
+      : compileOpacityKeyframeRemoval(head, operation, policyDigest);
   }
 
   if (operation.kind === 'caption.splitCue' || operation.kind === 'caption.joinCue') {
@@ -2241,7 +2292,7 @@ function compileStaticPosition(head: ProjectHead, operation: StaticPositionOpera
   };
 }
 
-function opacityTargetObject(head: ProjectHead, objectId: string): VisualObjectV1 {
+function keyframeTargetObject(head: ProjectHead, objectId: string): VisualObjectV1 {
   const object = head.bundle.visual.visualObjects[objectId];
   if (object === undefined) {
     throw new CommandFailure(
@@ -2260,126 +2311,218 @@ function opacityTargetObject(head: ProjectHead, objectId: string): VisualObjectV
   if (object.kind === 'null' || object.kind === 'camera') {
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
-      'Null and camera controllers are not rendered opacity targets.',
+      'Null and camera controllers are not rendered keyframe targets.',
       2,
     );
   }
   return object;
 }
 
-function validateOpacityKeyframeScope(
+function validateRootKeyframeScope(
   head: ProjectHead,
   objectId: string,
-  object: VisualObjectV1 = opacityTargetObject(head, objectId),
+  object: VisualObjectV1 = keyframeTargetObject(head, objectId),
+  requireOwner = false,
 ): void {
   const visual = head.bundle.visual;
   const rootCompositionId = visual.rootCompositionId;
   if (
+    object.id !== objectId ||
     rootCompositionId !== head.bundle.timeline.rootCompositionId ||
     visual.compositions[rootCompositionId] === undefined ||
     head.bundle.timeline.compositions[rootCompositionId] === undefined
-  ) {
+  )
     throw new CommandFailure(
       'EDIT_MOTION_SCOPE_MISMATCH',
       'The saved render and timeline roots do not match.',
       2,
     );
-  }
-  const objectItems = normalizeUniversalTimeline(visual).document.items.filter(
-    (item) => item.source.kind === 'object' && item.source.id === objectId,
-  );
-  if (objectItems.some((item) => item.compositionId !== rootCompositionId)) {
+  const documents = { visual, timeline: head.bundle.timeline };
+  const owners = visualObjectOwnerTracks(documents, objectId);
+  if (owners.some((owner) => owner.compositionId !== rootCompositionId))
     throw new CommandFailure(
       'EDIT_MOTION_SCOPE_MISMATCH',
       'The visual object is used outside the root composition.',
       2,
     );
+  try {
+    assertVisualObjectOwnerLocks(documents, objectId);
+  } catch (error) {
+    if (error instanceof VisualObjectOwnerLockError)
+      throw new CommandFailure(
+        error.code === 'locked' ? 'EDIT_TRACK_LOCKED' : 'EDIT_MOTION_TARGET_MISSING',
+        error.message,
+        2,
+      );
+    throw error;
   }
-  const objectUses = new Map<string, { compositionId: string; trackId: string }>();
-  for (const item of objectItems) {
-    objectUses.set(`${item.compositionId}\u0000${item.trackId}`, {
-      compositionId: item.compositionId,
-      trackId: item.trackId,
-    });
-  }
-  const clipObjects = stringRecord(visual.pluginData['joy.clipObjects']);
-  if (Reflect.get(object as object, 'locked') === true)
-    throw new CommandFailure('EDIT_TRACK_LOCKED', 'The target visual object is locked.', 2);
-  for (const [clipId, boundObjectId] of Object.entries(clipObjects)) {
-    if (boundObjectId !== objectId) continue;
-    const creativeUses: { compositionId: string; trackId: string }[] = [];
-    for (const [compositionId, composition] of Object.entries(visual.compositions)) {
-      for (const track of composition.tracks) {
-        if (!track.clips.some((clip) => clip.id === clipId)) continue;
-        if (track.locked === true)
-          throw new CommandFailure(
-            'EDIT_TRACK_LOCKED',
-            `Unlock track "${track.id}" before editing its object opacity.`,
-            2,
-          );
-        if (compositionId !== rootCompositionId)
-          throw new CommandFailure(
-            'EDIT_MOTION_SCOPE_MISMATCH',
-            'The visual object is used outside the root composition.',
-            2,
-          );
-        creativeUses.push({ compositionId, trackId: track.id });
-      }
-    }
+
+  // The native route additionally requires each mapped clip to have one
+  // available Classic root owner. Desktop's shared lock fence has no such
+  // root-only policy and remains usable for nested/project-only authoring.
+  for (const [clipId, ownerId] of Object.entries(
+    stringRecord(visual.pluginData['joy.clipObjects']),
+  )) {
+    if (ownerId !== objectId) continue;
     const clipUse = findTimelineClip(head, clipId);
-    if (clipUse === undefined || clipUse.compositionId !== rootCompositionId) {
+    if (clipUse === undefined || clipUse.compositionId !== rootCompositionId)
       throw new CommandFailure(
         'EDIT_MOTION_SCOPE_MISMATCH',
         'The object is bound to an unavailable clip or a non-root composition.',
         2,
       );
-    }
-    objectUses.set(`${clipUse.compositionId}\u0000${clipUse.trackId}`, {
-      compositionId: clipUse.compositionId,
-      trackId: clipUse.trackId,
-    });
-    for (const use of creativeUses) objectUses.set(`${use.compositionId}\u0000${use.trackId}`, use);
   }
-  if ([...objectUses.values()].some((use) => use.compositionId !== rootCompositionId)) {
-    throw new CommandFailure(
-      'EDIT_MOTION_SCOPE_MISMATCH',
-      'The visual object is used outside the root composition.',
-      2,
+  for (const owner of owners) {
+    const timelineTrack = head.bundle.timeline.compositions[owner.compositionId]?.tracks.find(
+      (track) => track.id === owner.trackId,
     );
-  }
-  for (const use of objectUses.values()) {
-    const timelineTrack = head.bundle.timeline.compositions[use.compositionId]?.tracks.find(
-      (track) => track.id === use.trackId,
-    );
-    const visualTrack = visual.compositions[use.compositionId]?.tracks.find(
-      (track) => track.id === use.trackId,
-    );
-    const deckRow = visual.timelineTrackDeck?.rows.find(
-      (row) => row.compositionId === use.compositionId && row.trackId === use.trackId,
-    );
-    if (timelineTrack?.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
-      throw new CommandFailure(
-        'EDIT_TRACK_LOCKED',
-        `Unlock track "${use.trackId}" before editing its object opacity.`,
-        2,
-      );
-    if (timelineTrack === undefined) {
+    if (timelineTrack === undefined)
       throw new CommandFailure(
         'EDIT_MOTION_SCOPE_MISMATCH',
         'The object’s timeline track is unavailable.',
         2,
       );
-    }
   }
+  if (requireOwner && owners.length === 0)
+    throw new CommandFailure(
+      'EDIT_MOTION_SCOPE_MISMATCH',
+      'The transform target has no rendered root owner.',
+      2,
+    );
+}
+
+function withTransformAnimationErrors<T>(work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    if (error instanceof VisualTransformAnimationError) {
+      const codes = {
+        'target-missing': 'EDIT_MOTION_TARGET_MISSING',
+        unsupported: 'EDIT_MOTION_UNSUPPORTED',
+        'range-invalid': 'EDIT_MOTION_RANGE_INVALID',
+        'keyframe-not-found': 'EDIT_MOTION_KEYFRAME_NOT_FOUND',
+        'alias-reactivation': 'EDIT_MOTION_ALIAS_REACTIVATION',
+      } as const;
+      throw new CommandFailure(codes[error.code], error.message, 2);
+    }
+    if (error instanceof CommandFailure) throw error;
+    throw new CommandFailure(
+      'EDIT_MOTION_UNSUPPORTED',
+      error instanceof Error
+        ? error.message
+        : 'The transform animation could not be edited safely.',
+      2,
+    );
+  }
+}
+
+function transformAuthorityFor(
+  head: ProjectHead,
+  objectId: string,
+  property: VisualTransformAnimationProperty,
+): VisualTransformAnimationAuthority {
+  validateRootKeyframeScope(head, objectId, undefined, true);
+  return withTransformAnimationErrors(
+    () => resolveVisualTransformAnimation(head.bundle.visual, objectId, property).authority,
+  );
+}
+
+function readTransformKeyframes(
+  head: ProjectHead,
+  projectId: string,
+  objectId: string,
+  property: VisualTransformAnimationProperty,
+) {
+  const resolved = withTransformAnimationErrors(() =>
+    resolveVisualTransformAnimation(head.bundle.visual, objectId, property),
+  );
+  const keyframes = [...(resolved.curve?.keyframes ?? [])].sort((a, b) => a.timeUs - b.timeUs);
+  if (keyframes.length > 512)
+    throw new CommandFailure(
+      'EDIT_MOTION_KEYFRAME_LIMIT',
+      'The transform curve exceeds the 512-key read limit.',
+      2,
+    );
+  return {
+    version: 1,
+    kind: 'property-keyframe-list',
+    projectId,
+    objectId,
+    propertyId: property,
+    baseRevision: head.revision,
+    authority: resolved.authority,
+    valueKind: resolved.valueKind,
+    units:
+      property === 'x' || property === 'y'
+        ? 'pixels'
+        : property === 'rotationDeg'
+          ? 'degrees'
+          : 'factor',
+    bounds:
+      property === 'x' || property === 'y'
+        ? { min: -100000, max: 100000 }
+        : property === 'rotationDeg'
+          ? { min: -3600, max: 3600 }
+          : { min: 0.001, max: 1000 },
+    keyframes: keyframes.map((keyframe) => ({
+      id: property + '@' + keyframe.timeUs,
+      timeUs: keyframe.timeUs,
+      value: keyframe.value,
+      interpolation: keyframe.interpolation,
+      ...(keyframe.bezier === undefined ? {} : { bezier: keyframe.bezier }),
+    })),
+  };
+}
+
+function compileTransformKeyframe(
+  head: ProjectHead,
+  operation: MotionSetKeyframeOperation | MotionRemoveKeyframeOperation,
+  policyDigest: EditPolicy,
+) {
+  if (
+    policyDigest !== TRANSFORM_KEYFRAME_POLICY ||
+    !isVisualTransformAnimationProperty(operation.propertyId) ||
+    !isVisualTransformAnimationAuthority(operation.transformAuthority)
+  )
+    throw new CommandFailure(
+      'EDIT_PLAN_INVALID',
+      'A transform keyframe needs its reviewed target authority and policy.',
+      2,
+    );
+  validateRootKeyframeScope(head, operation.objectId, undefined, true);
+  const property = operation.propertyId;
+  return withTransformAnimationErrors(() => {
+    const compiled = compileVisualTransformAnimationEdit(
+      head.bundle.visual,
+      operation.objectId,
+      property,
+      operation.kind === 'motion.setKeyframe'
+        ? { kind: 'set', timeUs: operation.timeUs, value: operation.value }
+        : { kind: 'remove', timeUs: operation.timeUs },
+    );
+    if (
+      !visualTransformAnimationAuthoritiesEqual(compiled.authority, operation.transformAuthority!)
+    )
+      throw new CommandFailure(
+        'EDIT_PLAN_INVALID',
+        'The reviewed transform target no longer matches its effective saved binding.',
+        2,
+      );
+    const visual = compiled.commands.reduce(
+      (current, command) => applyVisualObjectProjectCommand(current, command).project,
+      head.bundle.visual,
+    );
+    return { ...head.bundle, visual };
+  });
 }
 
 function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeOperation) {
   const visual = head.bundle.visual;
-  const object = opacityTargetObject(head, operation.objectId);
+  const object = keyframeTargetObject(head, operation.objectId);
   if (operation.propertyId !== 'opacity') {
     throw new CommandFailure(
       'EDIT_MOTION_UNSUPPORTED',
-      'This native route supports the opacity property only.',
+      'This native route supports opacity, x, y, scaleX, scaleY, and rotationDeg keyframes.',
       2,
     );
   }
@@ -2397,7 +2540,7 @@ function compileOpacityKeyframe(head: ProjectHead, operation: MotionSetKeyframeO
       2,
     );
 
-  validateOpacityKeyframeScope(head, operation.objectId, object);
+  validateRootKeyframeScope(head, operation.objectId, object);
 
   const bindings = opacityBindings(operation.objectId);
   const binding = bindings.short;
@@ -2480,7 +2623,7 @@ function compileOpacityKeyframeRemoval(
       'Opacity keyframes require a time from 0 to 86400 seconds.',
       2,
     );
-  validateOpacityKeyframeScope(head, operation.objectId);
+  validateRootKeyframeScope(head, operation.objectId);
   const bindings = opacityBindings(operation.objectId);
   const visual = head.bundle.visual;
   const normalized = normalizePropertyAnimations(visual.propertyAnimations);
@@ -5407,6 +5550,7 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     value.projectId === projectId &&
     (value.policyDigest === POLICY ||
       value.policyDigest === OPACITY_REMOVE_POLICY ||
+      value.policyDigest === TRANSFORM_KEYFRAME_POLICY ||
       value.policyDigest === TRANSITION_REMOVE_POLICY) &&
     typeof value.baseRevision === 'string' &&
     value.baseRevision.length > 0 &&
@@ -5418,9 +5562,20 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     const operation = operationFromPlan(value.operation, value.requestKey);
     const validPolicy =
       operation !== undefined &&
-      ((value.policyDigest === POLICY && operation.kind !== 'transition.remove') ||
+      ((value.policyDigest === POLICY &&
+        operation.kind !== 'transition.remove' &&
+        !(
+          (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') &&
+          (operation.propertyId !== 'opacity' || operation.transformAuthority !== undefined)
+        )) ||
         (value.policyDigest === OPACITY_REMOVE_POLICY &&
-          operation.kind === 'motion.removeKeyframe') ||
+          operation.kind === 'motion.removeKeyframe' &&
+          operation.propertyId === 'opacity' &&
+          operation.transformAuthority === undefined) ||
+        (value.policyDigest === TRANSFORM_KEYFRAME_POLICY &&
+          (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') &&
+          isVisualTransformAnimationProperty(operation.propertyId) &&
+          operation.transformAuthority !== undefined) ||
         (value.policyDigest === TRANSITION_REMOVE_POLICY &&
           operation.kind === 'transition.remove'));
     if (operation !== undefined && validPolicy) {
@@ -5832,9 +5987,18 @@ function parseOperation(
       value !== undefined &&
       Number.isFinite(value)
     )
-      return { kind, objectId, propertyId: flags.property, timeUs, value };
+      return {
+        kind,
+        objectId,
+        propertyId: flags.property,
+        timeUs,
+        value,
+        ...(isVisualTransformAnimationProperty(flags.property)
+          ? { transformAuthority: transformAuthorityFor(head, objectId, flags.property) }
+          : {}),
+      };
     throw usageFailure(
-      'Usage: joy-media edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1> --project <catalog-id>.',
+      'Usage: joy-media edit prepare motion.setKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg --at <0..86400-seconds> --value <property-bounds> --project <catalog-id>.',
     );
   }
   if (kind === 'motion.removeKeyframe') {
@@ -5843,12 +6007,20 @@ function parseOperation(
     if (
       args.length === 2 &&
       isSafeIdentifier(objectId) &&
-      flags.property === 'opacity' &&
+      (flags.property === 'opacity' || isVisualTransformAnimationProperty(flags.property)) &&
       timeUs !== undefined
     )
-      return { kind, objectId, propertyId: 'opacity', timeUs };
+      return {
+        kind,
+        objectId,
+        propertyId: flags.property,
+        timeUs,
+        ...(isVisualTransformAnimationProperty(flags.property)
+          ? { transformAuthority: transformAuthorityFor(head, objectId, flags.property) }
+          : {}),
+      };
     throw usageFailure(
-      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity --at <seconds> --project <catalog-id>.',
+      'Usage: joy-media edit prepare motion.removeKeyframe --object <root-object-id> --property opacity|x|y|scaleX|scaleY|rotationDeg --at <0..86400-seconds> --project <catalog-id>.',
     );
   }
   if (kind === 'text.setContent') {
@@ -6373,10 +6545,42 @@ function operationFromPlan(
     };
 
   if (
+    (value.kind === 'motion.setKeyframe' || value.kind === 'motion.removeKeyframe') &&
+    Object.keys(value).length === (value.kind === 'motion.setKeyframe' ? 6 : 5) &&
+    isSafeIdentifier(value.objectId) &&
+    isVisualTransformAnimationProperty(value.propertyId) &&
+    isNonNegativeInteger(value.timeUs) &&
+    value.timeUs <= 86_400_000_000 &&
+    isVisualTransformAnimationAuthority(value.transformAuthority) &&
+    (value.kind === 'motion.removeKeyframe' ||
+      (typeof value.value === 'number' &&
+        Number.isFinite(value.value) &&
+        (value.propertyId === 'x' || value.propertyId === 'y'
+          ? Math.abs(value.value) <= 100000
+          : value.propertyId === 'rotationDeg'
+            ? Math.abs(value.value) <= 3600
+            : value.value >= 0.001 && value.value <= 1000)))
+  ) {
+    const common = {
+      objectId: value.objectId,
+      propertyId: value.propertyId,
+      timeUs: value.timeUs,
+    };
+    return value.kind === 'motion.setKeyframe'
+      ? {
+          kind: value.kind,
+          ...common,
+          value: value.value as number,
+          transformAuthority: value.transformAuthority,
+        }
+      : { kind: value.kind, ...common, transformAuthority: value.transformAuthority };
+  }
+
+  if (
     Object.keys(value).length === 5 &&
     value.kind === 'motion.setKeyframe' &&
     isSafeIdentifier(value.objectId) &&
-    isSafeIdentifier(value.propertyId) &&
+    value.propertyId === 'opacity' &&
     isNonNegativeInteger(value.timeUs) &&
     value.timeUs <= 86_400_000_000 &&
     typeof value.value === 'number' &&

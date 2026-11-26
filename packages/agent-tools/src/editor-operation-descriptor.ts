@@ -173,13 +173,14 @@ interface PreparedCliArguments {
 
 const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   'motion.setKeyframe': {
-    args: '--object <root-object-id> --property opacity --at <seconds> --value <0..1>',
+    args: '--object <root-object-id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds> --value <number>',
     coverage:
-      'One composition-time opacity key on a root visual object; other properties are unsupported.',
+      'One composition-time key on an editable root visual object. Opacity 0..1; x/y -100000..100000 px; scaleX/scaleY 0.001..1000; rotationDeg -3600..3600 deg; time 0..86400 seconds. Transform edits preserve the effective legacy, scalar, angle, or selected vector-component authority; expressions, active paths, nested targets, and ambiguous aliases are refused.',
   },
   'motion.removeKeyframe': {
-    args: '--object <root-object-id> --property opacity --at <seconds>',
-    coverage: 'Remove one exact composition-time key from a root visual opacity curve.',
+    args: '--object <root-object-id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds>',
+    coverage:
+      'Remove one exact composition-time key from an editable root visual opacity or x/y/scaleX/scaleY/rotationDeg curve. Preserve independent companion curves; refuse removal that would reveal a hidden animation or path.',
   },
   'caption.setSegmentText': {
     args: '--clip <caption-clip-id> <segment-id> <text>',
@@ -417,6 +418,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         availability: 'available',
         example:
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
+      },
+      {
+        id: 'motion.keyframes.transform',
+        availability: 'available',
+        example:
+          'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property <x|y|scaleX|scaleY|rotationDeg> --format json',
       },
       {
         id: 'transition.list',

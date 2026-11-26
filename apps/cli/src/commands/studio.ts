@@ -268,7 +268,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> — list opacity keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -464,8 +464,10 @@ export async function handleStudioCommand(
       }
       if (action === 'keyframes') {
         const tokens = studioEditTokens(value.replace(/^keyframes\s*/iu, ''));
-        if (tokens === undefined || tokens.length > 1) {
-          say('Use keyframes with one root visual object ID.');
+        if (tokens === undefined || tokens.length > 2) {
+          say(
+            'Use keyframes with one root visual object ID and an optional property: opacity, x, y, scaleX, scaleY, or rotationDeg.',
+          );
           continue;
         }
         const objectId = tokens[0] ?? (await ask('Visual object ID: '))?.trim();
@@ -482,12 +484,12 @@ export async function handleStudioCommand(
           handleEditCommand(['keyframes'], {
             ...baseFlags,
             object: objectId,
-            property: 'opacity',
+            property: tokens[1] ?? 'opacity',
             json: true,
             expectedRevision: queryHead.revision,
           }),
         );
-        showOpacityKeyframes(result, say);
+        showPropertyKeyframes(result, say);
         continue;
       }
       if (action === 'effects') {
@@ -1256,35 +1258,36 @@ function showClipEffects(
   });
 }
 
-function showOpacityKeyframes(
+function showPropertyKeyframes(
   result: { readonly code: number; readonly output: string },
   say: (value: string) => void,
 ): void {
   if (result.code !== 0) {
     const message = safeMessage(result.output);
-    say(`Could not inspect opacity keyframes: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
+    say(`Could not inspect keyframes: ${message}${/[.!?]$/u.test(message) ? '' : '.'}`);
     return;
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(result.output);
   } catch {
-    say('The saved opacity keyframes were malformed; no project data was changed.');
+    say('The saved keyframes were malformed; no project data was changed.');
     return;
   }
   if (
     !isRecord(parsed) ||
-    parsed.kind !== 'opacity-keyframe-list' ||
+    (parsed.kind !== 'opacity-keyframe-list' && parsed.kind !== 'property-keyframe-list') ||
+    typeof parsed.propertyId !== 'string' ||
     typeof parsed.baseRevision !== 'string' ||
     typeof parsed.objectId !== 'string' ||
     !Array.isArray(parsed.keyframes)
   ) {
-    say('The saved opacity keyframes were incomplete; no project data was changed.');
+    say('The saved keyframes were incomplete; no project data was changed.');
     return;
   }
-  say(`Saved opacity keys · ${parsed.objectId} · revision ${parsed.baseRevision}`);
+  say(`Saved ${parsed.propertyId} keys · ${parsed.objectId} · revision ${parsed.baseRevision}`);
   if (parsed.keyframes.length === 0) {
-    say('No opacity keyframes are set.');
+    say(`No ${parsed.propertyId} keyframes are set.`);
     return;
   }
   for (const keyframe of parsed.keyframes) {

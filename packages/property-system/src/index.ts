@@ -723,3 +723,31 @@ export {
   benchmarkScalarChannelSampling,
 } from './property-animation-lifecycle.js';
 export type { ScalarSamplingBenchmark } from './property-animation-lifecycle.js';
+
+export {
+  VisualTransformAnimationError,
+  isVisualTransformAnimationProperty,
+  isVisualTransformAnimationAuthority,
+  visualTransformAnimationAuthoritiesEqual,
+  resolveVisualTransformAnimation,
+  sampleVisualTransformAnimation,
+  compileVisualTransformAnimationEdit,
+} from './visual-transform-animation.js';
+export type {
+  VisualTransformAnimationProperty,
+  VisualTransformAnimationErrorCode,
+  VisualTransformAnimationAuthority,
+  ResolvedVisualTransformAnimation,
+  VisualTransformAnimationEdit,
+  CompiledVisualTransformAnimationEdit,
+} from './visual-transform-animation.js';
+
+export {
+  assertVisualObjectOwnerLocks,
+  visualObjectOwnerTracks,
+  VisualObjectOwnerLockError,
+} from './visual-object-owner-locks.js';
+export type {
+  VisualObjectOwnerDocuments,
+  VisualObjectOwnerTrack,
+} from './visual-object-owner-locks.js';

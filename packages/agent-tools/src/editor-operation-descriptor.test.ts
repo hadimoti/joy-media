@@ -189,6 +189,12 @@ describe('JOY editor operation discovery descriptor', () => {
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property opacity --format json',
       },
       {
+        id: 'motion.keyframes.transform',
+        availability: 'available',
+        example:
+          'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property <x|y|scaleX|scaleY|rotationDeg> --format json',
+      },
+      {
         id: 'transition.list',
         availability: 'available',
         example: 'joy-media edit transitions --project <catalog-id> --format json',
@@ -201,25 +207,30 @@ describe('JOY editor operation discovery descriptor', () => {
     ]);
   });
 
-  it('discovers the deterministic native opacity keyframe route', () => {
+  it('discovers the bounded native opacity and five-channel transform keyframe route', () => {
     const operation = createJoyEditorOperationDescriptor().operations.find(
       (entry) => entry.id === 'motion.setKeyframe',
     );
     expect(operation?.availability.deterministicCli).toBe('prepared-native');
     expect(operation?.preparedCli?.prepare).toContain(
-      'edit prepare motion.setKeyframe --object <root-object-id> --property opacity --at <seconds> --value <0..1>',
+      'edit prepare motion.setKeyframe --object <root-object-id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds> --value <number>',
+    );
+    expect(operation?.preparedCli?.coverage).toContain('scaleX/scaleY 0.001..1000');
+    expect(operation?.preparedCli?.coverage).toContain('time 0..86400 seconds');
+    expect(operation?.preparedCli?.coverage).toContain(
+      'expressions, active paths, nested targets, and ambiguous aliases are refused',
     );
     expect(operation?.preparedCli?.apply).toContain('edit apply <plan.json>');
     expect(operation?.preparedCli?.undo).toContain('edit undo <plan.json>');
   });
 
-  it('discovers the deterministic native exact opacity keyframe removal route', () => {
+  it('discovers exact removal without hidden-authority reactivation', () => {
     const operation = createJoyEditorOperationDescriptor().operations.find(
       (entry) => entry.id === 'motion.removeKeyframe',
     );
     expect(operation?.availability.deterministicCli).toBe('prepared-native');
     expect(operation?.preparedCli?.prepare).toContain(
-      'edit prepare motion.removeKeyframe --object <root-object-id> --property opacity --at <seconds>',
+      'edit prepare motion.removeKeyframe --object <root-object-id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds>',
     );
     expect(operation?.preparedCli?.undo).toContain('edit undo <plan.json>');
   });

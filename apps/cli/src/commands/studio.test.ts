@@ -669,6 +669,55 @@ describe('joy-media studio', () => {
     expect(before.revision).toBe(seeded.resultingRevision);
   });
 
+  it.each([
+    { property: 'x', value: 42 },
+    { property: 'y', value: -24 },
+    { property: 'scaleX', value: 1.6 },
+    { property: 'scaleY', value: 0.75 },
+    { property: 'rotationDeg', value: 30 },
+  ])(
+    'lists, reviews, applies, and exactly undoes the $property key in Studio',
+    async ({ property, value }) => {
+      profile = mkdtempSync(join(tmpdir(), `joy-studio-transform-${property}-`));
+      const database = join(profile, 'projects.sqlite3');
+      const store = new SqliteProjectHeadStore(database);
+      store.commit({
+        projectId,
+        requestKey: 'seed-studio-transform',
+        expectedRevision: null,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-studio-transform',
+        bundle: bundle(),
+      });
+      store.close();
+      const titleIo = streams('title\nTransform fixture\n0\n2\napply\nquit\n', true);
+      expect(await handleStudioCommand([], flags(database), titleIo), titleIo.text()).toBe(0);
+      const before = readSavedProjectHead(database, projectId)!;
+      const object = Object.values(before.bundle.visual.visualObjects).find(
+        (candidate) => candidate.kind === 'text' && candidate.text === 'Transform fixture',
+      )!;
+      expect(object).toBeDefined();
+      const listIo = streams(`keyframes ${object.id} ${property}\nquit\n`, true);
+      expect(await handleStudioCommand([], flags(database), listIo), listIo.text()).toBe(0);
+      expect(listIo.text()).toContain(`No ${property} keyframes are set.`);
+      expect(readSavedProjectHead(database, projectId)).toEqual(before);
+
+      const io = streams(
+        `edit motion.setKeyframe --object ${object.id} --property ${property} --at 1 --value ${value}\napply\napply\nkeyframes ${object.id} ${property}\nundo\nundo\nquit\n`,
+        true,
+      );
+      expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+      const output = io.text().replace(/\s+/gu, ' ');
+      expect(output).toContain('Apply the retained reviewed plan?');
+      expect(output).toContain(`Saved ${property} keys`);
+      expect(output).toContain(`${property}@1000000 · 1000000 μs · ${value} · linear`);
+      expect(output).toContain('Undo saved at revision');
+      const restored = readSavedProjectHead(database, projectId)!;
+      expect(restored.revision).not.toBe(before.revision);
+      expect(restored.bundle).toEqual(before.bundle);
+    },
+  );
+
   it('lists and inspects bundled first-party workflows directly without editing the project', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-workflows-'));
     const database = join(profile, 'projects.sqlite3');

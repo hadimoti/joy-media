@@ -18,7 +18,13 @@ import {
   normalizePropertyAnimations,
   monitorVisualLayerOrder,
 } from '@joy-media/project-schema';
-import type { JoyProjectV1, ProjectAudioV1 } from '@joy-media/project-schema';
+import type {
+  JoyProjectV1,
+  ProjectAudioV1,
+  AnimationCurveV1,
+  PropertyAnimationV2,
+  PropertyBindingV2,
+} from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
@@ -3462,6 +3468,793 @@ describe('native edit command', () => {
     };
   }
 
+  it.each(
+    (['title', 'image'] as const).flatMap((kind) =>
+      [
+        { property: 'x' as const, value: 42 },
+        { property: 'y' as const, value: -24 },
+        { property: 'scaleX' as const, value: 1.6 },
+        { property: 'scaleY' as const, value: 0.75 },
+        { property: 'rotationDeg' as const, value: 30 },
+      ].map((entry) => ({ ...entry, kind })),
+    ),
+  )(
+    'non-opacity transform keyframe roundtrip $property on $kind',
+    async ({ kind, property, value }) => {
+      const targetProject = `native-transform-${kind}-${property}`;
+      const { before, objectId } = await seedDesktopMotionProject(targetProject, kind);
+      const { DatabaseSync } = await import('node:sqlite');
+      const readCounts = () => {
+        const databaseReader = new DatabaseSync(database, { readOnly: true });
+        try {
+          return {
+            receipts: Number(
+              databaseReader
+                .prepare('SELECT COUNT(*) AS count FROM project_head_receipts WHERE project_id = ?')
+                .get(targetProject)!.count,
+            ),
+            undo: Number(
+              databaseReader
+                .prepare('SELECT COUNT(*) AS count FROM project_head_undo WHERE project_id = ?')
+                .get(targetProject)!.count,
+            ),
+          };
+        } finally {
+          databaseReader.close();
+        }
+      };
+      const countsBefore = readCounts();
+      const preview = await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          property,
+          '--at',
+          '1',
+          '--value',
+          String(value),
+        ],
+        targetProject,
+      );
+      expect(preview, JSON.stringify(preview.value)).toMatchObject({
+        code: 0,
+        value: {
+          kind: 'prepared-edit',
+          policyDigest: 'joy-media-cli-transform-keyframe-authoritative-v1',
+          baseRevision: before.revision,
+          operation: {
+            kind: 'motion.setKeyframe',
+            objectId,
+            propertyId: property,
+            timeUs: 1_000_000,
+            value,
+          },
+        },
+      });
+      expect(store.readHead(targetProject)).toEqual(before);
+      expect(readCounts()).toEqual(countsBefore);
+      expect(store.readReceipt(targetProject, preview.value.requestKey)).toBeUndefined();
+      writeFileSync(planFile, JSON.stringify(preview.value));
+      expect(await invoke(['apply', planFile], targetProject)).toMatchObject({ code: 2 });
+      expect(store.readHead(targetProject)).toEqual(before);
+      expect(readCounts()).toEqual(countsBefore);
+
+      const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+      expect(applied.code).toBe(0);
+      const saved = store.readHead(targetProject)!;
+      expect(saved.revision).toBe(applied.value.receipt.resultingRevision);
+      expect(readCounts()).toEqual({ receipts: countsBefore.receipts + 1, undo: 1 });
+      expect(
+        evaluateUniversalObjectTransform(
+          saved.bundle.visual.visualObjects[objectId]!,
+          saved.bundle.visual.visualObjects,
+          500_000,
+          normalizePropertyAnimations(saved.bundle.visual.propertyAnimations).animations,
+        ).transform[property],
+      ).toBeCloseTo(value, 10);
+      const listed = await invoke(
+        ['keyframes', '--object', objectId, '--property', property],
+        targetProject,
+      );
+      expect(listed).toMatchObject({
+        code: 0,
+        value: {
+          kind: 'property-keyframe-list',
+          propertyId: property,
+          baseRevision: saved.revision,
+          keyframes: [
+            { id: `${property}@1000000`, timeUs: 1_000_000, value, interpolation: 'linear' },
+          ],
+        },
+      });
+      expect(store.readHead(targetProject)).toEqual(saved);
+      expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+      expect(store.readHead(targetProject)).toEqual(saved);
+      expect(readCounts()).toEqual({ receipts: countsBefore.receipts + 1, undo: 1 });
+      const undone = await invoke(['undo', planFile, '--apply'], targetProject);
+      expect(undone.code).toBe(0);
+      expect(store.readHead(targetProject)).toEqual({
+        ...before,
+        revision: undone.value.receipt.resultingRevision,
+      });
+      expect(readCounts()).toEqual({ receipts: countsBefore.receipts + 2, undo: 0 });
+    },
+  );
+
+  async function nativeTransformSnapshot(targetProject: string) {
+    const { DatabaseSync } = await import('node:sqlite');
+    const reader = new DatabaseSync(database, { readOnly: true });
+    try {
+      return {
+        head: store.readHead(targetProject),
+        receipts: reader
+          .prepare(
+            'SELECT * FROM project_head_receipts WHERE project_id = ? ORDER BY request_key_digest',
+          )
+          .all(targetProject),
+        undo: reader
+          .prepare('SELECT * FROM project_head_undo WHERE project_id = ?')
+          .all(targetProject),
+      };
+    } finally {
+      reader.close();
+    }
+  }
+
+  function saveTransformFixture(targetProject: string, fixture: ProjectDocumentBundle) {
+    const current = store.readHead(targetProject)!;
+    store.commit({
+      projectId: targetProject,
+      requestKey: `transform-fixture-${current.revision}`,
+      expectedRevision: current.revision,
+      policyDigest: 'fixture',
+      operationDigest: `transform-fixture-${current.revision}`,
+      bundle: fixture,
+    });
+    return store.readHead(targetProject)!;
+  }
+
+  it.each(
+    (['legacy', 'short', 'canonical'] as const).flatMap((representation) =>
+      (['x', 'y', 'scaleX', 'scaleY', 'rotationDeg'] as const).map((property) => ({
+        representation,
+        property,
+      })),
+    ),
+  )(
+    'preserves $representation $property storage, companion curves, replay, and full native Undo',
+    async ({ representation, property }) => {
+      const targetProject = `native-transform-${representation}-${property}`;
+      const {
+        before: initial,
+        objectId,
+        binding: opacityBinding,
+      } = await seedDesktopMotionProject(targetProject, 'image');
+      const scale = property === 'scaleX' || property === 'scaleY';
+      const selected: AnimationCurveV1 = {
+        keyframes: [
+          {
+            timeUs: 0,
+            value: scale ? 1 : 10,
+            interpolation: 'bezier',
+            bezier: { x1: 0.2, y1: 0.1, x2: 0.7, y2: 0.9 },
+          },
+          { timeUs: 1_000_000, value: scale ? 2 : 40, interpolation: 'hold' },
+          { timeUs: 2_000_000, value: scale ? 3 : 80, interpolation: 'linear' },
+        ],
+      };
+      const companion = (
+        { x: 'y', y: 'x', scaleX: 'scaleY', scaleY: 'scaleX', rotationDeg: 'x' } as const
+      )[property];
+      const companionCurve: AnimationCurveV1 = {
+        keyframes: [
+          { timeUs: 0, value: 1.25, interpolation: 'linear' },
+          { timeUs: 350_000, value: 1.75, interpolation: 'hold' },
+          { timeUs: 1_800_000, value: 0.8, interpolation: 'linear' },
+        ],
+      };
+      const binding: PropertyBindingV2 = {
+        ...opacityBinding,
+        propertyId:
+          representation === 'canonical'
+            ? property === 'rotationDeg'
+              ? 'visual.transform.rotation'
+              : scale
+                ? 'visual.transform.scale'
+                : 'visual.transform.position'
+            : property,
+      };
+      const valueFor = (curve: AnimationCurveV1): PropertyAnimationV2['value'] =>
+        representation === 'canonical' && property !== 'rotationDeg'
+          ? { kind: 'vector', curve: { [property]: curve, [companion]: companionCurve } }
+          : { kind: representation === 'canonical' ? 'angle' : 'scalar', curve };
+      const visualWith = (curve: AnimationCurveV1): JoyProjectV1 =>
+        representation === 'legacy'
+          ? {
+              ...initial.bundle.visual,
+              visualObjects: {
+                ...initial.bundle.visual.visualObjects,
+                [objectId]: {
+                  ...initial.bundle.visual.visualObjects[objectId]!,
+                  animations: {
+                    ...initial.bundle.visual.visualObjects[objectId]!.animations,
+                    [property]: curve,
+                  },
+                },
+              },
+            }
+          : {
+              ...initial.bundle.visual,
+              propertyAnimations: {
+                ...initial.bundle.visual.propertyAnimations,
+                [canonicalBindingKey(binding)]: { binding, value: valueFor(curve) },
+              },
+            };
+      const seeded = saveTransformFixture(targetProject, {
+        ...initial.bundle,
+        visual: visualWith(selected),
+      });
+      const listedBefore = await invoke(
+        [
+          'keyframes',
+          '--object',
+          objectId,
+          '--property',
+          property,
+          '--expected-revision',
+          seeded.revision,
+        ],
+        targetProject,
+      );
+      expect(listedBefore).toMatchObject({
+        code: 0,
+        value: {
+          ok: true,
+          baseRevision: seeded.revision,
+          result: {
+            baseRevision: seeded.revision,
+            propertyId: property,
+            authority: { source: representation === 'legacy' ? 'legacy' : 'v2', binding },
+            keyframes: selected.keyframes.map((key) => ({
+              ...key,
+              id: `${property}@${key.timeUs}`,
+            })),
+          },
+        },
+      });
+
+      for (const action of ['set', 'remove'] as const) {
+        const before = await nativeTransformSnapshot(targetProject);
+        const replacement = scale ? 2.5 : 55;
+        const prepared = await invoke(
+          [
+            'prepare',
+            action === 'set' ? 'motion.setKeyframe' : 'motion.removeKeyframe',
+            '--object',
+            objectId,
+            '--property',
+            property,
+            '--at',
+            '1',
+            ...(action === 'set' ? ['--value', String(replacement)] : []),
+          ],
+          targetProject,
+        );
+        expect(prepared.code, JSON.stringify(prepared.value)).toBe(0);
+        expect(prepared.value.operation.transformAuthority).toMatchObject({
+          source: representation === 'legacy' ? 'legacy' : 'v2',
+          storage: representation === 'legacy' ? 'object.animations' : 'propertyAnimations',
+          binding,
+        });
+        expect(await nativeTransformSnapshot(targetProject)).toEqual(before);
+        writeFileSync(planFile, JSON.stringify(prepared.value));
+        const applied = await invoke(['apply', planFile, '--apply'], targetProject);
+        expect(applied.code, JSON.stringify(applied.value)).toBe(0);
+        const expectedCurve: AnimationCurveV1 = {
+          keyframes:
+            action === 'set'
+              ? selected.keyframes.map((key) =>
+                  key.timeUs === 1_000_000 ? { ...key, value: replacement } : key,
+                )
+              : selected.keyframes.filter((key) => key.timeUs !== 1_000_000),
+        };
+        const after = await nativeTransformSnapshot(targetProject);
+        expect(after.head!.bundle).toEqual({ ...seeded.bundle, visual: visualWith(expectedCurve) });
+        expect(after.receipts).toHaveLength(before.receipts.length + 1);
+        expect(after.undo).toHaveLength(1);
+        expect(await invoke(['apply', planFile, '--apply'], targetProject)).toEqual(applied);
+        expect(await nativeTransformSnapshot(targetProject)).toEqual(after);
+        expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+        const restored = await nativeTransformSnapshot(targetProject);
+        expect(restored.head!.bundle).toEqual(before.head!.bundle);
+        expect(restored.receipts).toHaveLength(before.receipts.length + 2);
+        expect(restored.undo).toHaveLength(0);
+      }
+    },
+  );
+
+  it('rejects re-signed transform plans with forged authority, historical policy, wrong project, or stale revision without writes', async () => {
+    const targetProject = 'native-transform-plan-authority';
+    const { before, objectId } = await seedDesktopMotionProject(targetProject, 'title');
+    const prepared = await invoke(
+      [
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'x',
+        '--at',
+        '1',
+        '--value',
+        '12',
+      ],
+      targetProject,
+    );
+    expect(prepared.code, JSON.stringify(prepared.value)).toBe(0);
+    const operation = prepared.value.operation;
+    const authority = operation.transformAuthority;
+    const withoutAuthority = { ...operation };
+    delete withoutAuthority.transformAuthority;
+    const variants = [
+      {
+        operation: {
+          ...operation,
+          transformAuthority: {
+            ...authority,
+            binding: { ...authority.binding, ownerId: 'other-object' },
+          },
+        },
+      },
+      { operation: { ...operation, transformAuthority: { ...authority, component: 'y' } } },
+      {
+        operation: {
+          ...operation,
+          transformAuthority: {
+            ...authority,
+            binding: { ...authority.binding, timeDomain: 'clip' },
+          },
+        },
+      },
+      { operation: { ...operation, transformAuthority: { ...authority, source: 'v2' } } },
+      { operation: { ...operation, propertyId: 'y' } },
+      { operation: { ...operation, transformAuthority: { ...authority, hiddenAuthority: true } } },
+      { operation: withoutAuthority, policyDigest: 'joy-media-cli-deterministic-edit-v1' },
+      { operation, policyDigest: 'joy-media-cli-opacity-remove-authoritative-v2' },
+    ];
+    const original = await nativeTransformSnapshot(targetProject);
+    for (const variant of variants) {
+      const { operationDigest: _ignored, ...intent } = { ...prepared.value, ...variant };
+      writeFileSync(
+        planFile,
+        JSON.stringify({
+          ...intent,
+          operationDigest: createHash('sha256').update(JSON.stringify(intent)).digest('hex'),
+        }),
+      );
+      expect(await invoke(['apply', planFile, '--apply'], targetProject)).toMatchObject({
+        code: 2,
+        value: { code: 'EDIT_PLAN_INVALID' },
+      });
+      expect(await nativeTransformSnapshot(targetProject)).toEqual(original);
+    }
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const otherBefore = await nativeTransformSnapshot(projectId);
+    expect(await invoke(['apply', planFile, '--apply'], projectId)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_PLAN_INVALID' },
+    });
+    expect(await nativeTransformSnapshot(projectId)).toEqual(otherBefore);
+    const newer = saveTransformFixture(targetProject, {
+      ...before.bundle,
+      visual: { ...before.bundle.visual, title: 'Newer saved edit' },
+    });
+    const current = await nativeTransformSnapshot(targetProject);
+    expect(await invoke(['apply', planFile, '--apply'], targetProject)).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    expect(
+      await invoke(
+        [
+          'keyframes',
+          '--object',
+          objectId,
+          '--property',
+          'x',
+          '--expected-revision',
+          before.revision,
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({ code: 1, value: { error: { code: 'STALE_REVISION' } } });
+    expect(await nativeTransformSnapshot(targetProject)).toEqual(current);
+    expect(current.head!.revision).toBe(newer.revision);
+  });
+
+  it.each(['object', 'timeline', 'visual', 'deck', 'parent', 'other-owner', 'unowned'] as const)(
+    'refuses transform query and preparation for the %s scope without receipts or Undo changes',
+    async (scope) => {
+      const targetProject = `native-transform-scope-${scope}`;
+      const { before, objectId, trackId } = await seedDesktopMotionProject(targetProject, 'title');
+      const visual = before.bundle.visual;
+      const root = visual.compositions.root!;
+      const timelineRoot = before.bundle.timeline.compositions.root!;
+      let fixture = before.bundle;
+      if (scope === 'object' || scope === 'parent') {
+        fixture = {
+          ...fixture,
+          visual: {
+            ...visual,
+            visualObjects: {
+              ...visual.visualObjects,
+              ...(scope === 'parent'
+                ? {
+                    'parent-controller': {
+                      id: 'parent-controller',
+                      kind: 'null' as const,
+                      transform: visual.visualObjects[objectId]!.transform,
+                    },
+                  }
+                : {}),
+              [objectId]: {
+                ...visual.visualObjects[objectId]!,
+                ...(scope === 'parent' ? { parentId: 'parent-controller' } : { locked: true }),
+              },
+            },
+          },
+        };
+      } else if (scope === 'timeline') {
+        fixture = {
+          ...fixture,
+          timeline: {
+            ...fixture.timeline,
+            compositions: {
+              ...fixture.timeline.compositions,
+              root: {
+                ...timelineRoot,
+                tracks: timelineRoot.tracks.map((track) =>
+                  track.id === trackId ? { ...track, locked: true } : track,
+                ),
+              },
+            },
+          },
+        };
+      } else if (scope === 'visual') {
+        fixture = {
+          ...fixture,
+          visual: {
+            ...visual,
+            compositions: {
+              ...visual.compositions,
+              root: {
+                ...root,
+                tracks: root.tracks.map((track) =>
+                  track.id === trackId ? { ...track, locked: true } : track,
+                ),
+              },
+            },
+          },
+        };
+      } else if (scope === 'deck') {
+        const track = timelineRoot.tracks.find((entry) => entry.id === trackId)!;
+        fixture = {
+          ...fixture,
+          visual: {
+            ...visual,
+            timelineTrackDeck: {
+              schemaVersion: 1,
+              rows: [
+                {
+                  compositionId: 'root',
+                  trackId,
+                  family: track.family ?? 'visual',
+                  name: track.name ?? trackId,
+                  order: track.order,
+                  enabled: track.enabled,
+                  locked: true,
+                },
+              ],
+            },
+          },
+        };
+      } else {
+        const universal = normalizeUniversalTimeline(visual).document;
+        const items = universal.items.filter(
+          (item) => item.source.kind === 'object' && item.source.id === objectId,
+        );
+        expect(items).not.toHaveLength(0);
+        fixture = {
+          ...fixture,
+          visual: {
+            ...visual,
+            universalTimeline: {
+              ...universal,
+              items:
+                scope === 'other-owner'
+                  ? [
+                      ...universal.items,
+                      { ...items[0]!, id: 'external-owner', compositionId: 'other' },
+                    ]
+                  : universal.items.filter((item) => !items.includes(item)),
+            },
+            ...(scope === 'unowned'
+              ? {
+                  pluginData: {
+                    ...visual.pluginData,
+                    'joy.clipObjects': Object.fromEntries(
+                      Object.entries(
+                        (visual.pluginData['joy.clipObjects'] as Record<string, string>) ?? {},
+                      ).filter(([, value]) => value !== objectId),
+                    ),
+                  },
+                }
+              : {}),
+          },
+        };
+      }
+      saveTransformFixture(targetProject, fixture);
+      const snapshot = await nativeTransformSnapshot(targetProject);
+      const code = ['object', 'timeline', 'visual', 'deck'].includes(scope)
+        ? 'EDIT_TRACK_LOCKED'
+        : 'EDIT_MOTION_SCOPE_MISMATCH';
+      for (const args of [
+        ['keyframes', '--object', objectId, '--property', 'x'],
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'x',
+          '--at',
+          '1',
+          '--value',
+          '12',
+        ],
+      ]) {
+        expect(await invoke(args, targetProject)).toMatchObject({ code: 2, value: { code } });
+        expect(await nativeTransformSnapshot(targetProject)).toEqual(snapshot);
+      }
+    },
+  );
+
+  it.each([
+    { property: 'x', value: '100001' },
+    { property: 'y', value: '-100001' },
+    { property: 'scaleX', value: '0' },
+    { property: 'scaleY', value: '1001' },
+    { property: 'rotationDeg', value: '3601' },
+  ])(
+    'refuses out-of-range $property keys and a missing exact key without writes',
+    async ({ property, value }) => {
+      const targetProject = `native-transform-bounds-${property}`;
+      const { objectId } = await seedDesktopMotionProject(targetProject, 'image');
+      const before = await nativeTransformSnapshot(targetProject);
+      expect(
+        await invoke(
+          [
+            'prepare',
+            'motion.setKeyframe',
+            '--object',
+            objectId,
+            '--property',
+            property,
+            '--at',
+            '1',
+            '--value',
+            value,
+          ],
+          targetProject,
+        ),
+      ).toMatchObject({
+        code: 2,
+        value: { code: 'EDIT_MOTION_RANGE_INVALID' },
+      });
+      expect(
+        await invoke(
+          [
+            'prepare',
+            'motion.removeKeyframe',
+            '--object',
+            objectId,
+            '--property',
+            property,
+            '--at',
+            '1',
+          ],
+          targetProject,
+        ),
+      ).toMatchObject({
+        code: 2,
+        value: { code: 'EDIT_MOTION_KEYFRAME_NOT_FOUND' },
+      });
+      expect(await nativeTransformSnapshot(targetProject)).toEqual(before);
+    },
+  );
+
+  it('edits a shared root object and refuses a lock on any additional owning track', async () => {
+    const targetProject = 'native-transform-shared-root';
+    const { before, objectId, trackId } = await seedDesktopMotionProject(targetProject, 'title');
+    const visual = before.bundle.visual;
+    const universal = normalizeUniversalTimeline(visual).document;
+    const item = universal.items.find(
+      (entry) => entry.source.kind === 'object' && entry.source.id === objectId,
+    )!;
+    const timelineRoot = before.bundle.timeline.compositions.root!;
+    const sourceTrack = timelineRoot.tracks.find((entry) => entry.id === trackId)!;
+    const secondTrackId = `${trackId}-shared`;
+    const secondTrack = {
+      ...sourceTrack,
+      id: secondTrackId,
+      name: 'Shared owner',
+      order: sourceTrack.order + 1,
+      clips: [],
+    };
+    const shared = saveTransformFixture(targetProject, {
+      ...before.bundle,
+      timeline: {
+        ...before.bundle.timeline,
+        compositions: {
+          ...before.bundle.timeline.compositions,
+          root: { ...timelineRoot, tracks: [...timelineRoot.tracks, secondTrack] },
+        },
+      },
+      visual: {
+        ...visual,
+        compositions: {
+          ...visual.compositions,
+          root: {
+            ...visual.compositions.root!,
+            tracks: [
+              ...visual.compositions.root!.tracks,
+              { ...secondTrack, name: 'Shared owner', family: 'visual', locked: false },
+            ],
+          },
+        },
+        universalTimeline: {
+          ...universal,
+          items: [...universal.items, { ...item, id: 'shared-root-use', trackId: secondTrackId }],
+        },
+      },
+    });
+    const prepared = await invoke(
+      [
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'x',
+        '--at',
+        '1',
+        '--value',
+        '12',
+      ],
+      targetProject,
+    );
+    expect(prepared.code, JSON.stringify(prepared.value)).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'], targetProject)).code).toBe(0);
+    const applied = store.readHead(targetProject)!;
+    expect(applied.bundle.timeline).toEqual(shared.bundle.timeline);
+    expect(applied.bundle.visual.universalTimeline).toEqual(shared.bundle.visual.universalTimeline);
+    expect((await invoke(['undo', planFile, '--apply'], targetProject)).code).toBe(0);
+    expect(store.readHead(targetProject)!.bundle).toEqual(shared.bundle);
+    saveTransformFixture(targetProject, {
+      ...shared.bundle,
+      timeline: {
+        ...shared.bundle.timeline,
+        compositions: {
+          ...shared.bundle.timeline.compositions,
+          root: {
+            ...shared.bundle.timeline.compositions.root!,
+            tracks: shared.bundle.timeline.compositions.root!.tracks.map((track) =>
+              track.id === secondTrackId ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    });
+    const locked = await nativeTransformSnapshot(targetProject);
+    for (const args of [
+      ['keyframes', '--object', objectId, '--property', 'x'],
+      [
+        'prepare',
+        'motion.setKeyframe',
+        '--object',
+        objectId,
+        '--property',
+        'x',
+        '--at',
+        '1',
+        '--value',
+        '12',
+      ],
+    ]) {
+      expect(await invoke(args, targetProject)).toMatchObject({
+        code: 2,
+        value: { code: 'EDIT_TRACK_LOCKED' },
+      });
+      expect(await nativeTransformSnapshot(targetProject)).toEqual(locked);
+    }
+  });
+
+  it('bounds transform key queries and refuses requested expressions without changing native state', async () => {
+    const targetProject = 'native-transform-query-bound';
+    const { before, objectId } = await seedDesktopMotionProject(targetProject, 'title');
+    const visual = before.bundle.visual;
+    const object = visual.visualObjects[objectId]!;
+    saveTransformFixture(targetProject, {
+      ...before.bundle,
+      visual: {
+        ...visual,
+        visualObjects: {
+          ...visual.visualObjects,
+          [objectId]: {
+            ...object,
+            animations: {
+              ...object.animations,
+              x: {
+                keyframes: Array.from({ length: 513 }, (_, index) => ({
+                  timeUs: index * 1000,
+                  value: index,
+                  interpolation: 'linear' as const,
+                })),
+              },
+            },
+          },
+        },
+      },
+    });
+    const large = await nativeTransformSnapshot(targetProject);
+    expect(
+      await invoke(['keyframes', '--object', objectId, '--property', 'x'], targetProject),
+    ).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_MOTION_KEYFRAME_LIMIT' },
+    });
+    expect(await nativeTransformSnapshot(targetProject)).toEqual(large);
+    saveTransformFixture(targetProject, {
+      ...before.bundle,
+      visual: {
+        ...visual,
+        visualObjects: {
+          ...visual.visualObjects,
+          [objectId]: {
+            ...object,
+            expressions: { ...object.expressions, x: 'time * 2' },
+          },
+        },
+      },
+    });
+    const expression = await nativeTransformSnapshot(targetProject);
+    expect(
+      await invoke(
+        [
+          'prepare',
+          'motion.setKeyframe',
+          '--object',
+          objectId,
+          '--property',
+          'x',
+          '--at',
+          '1',
+          '--value',
+          '12',
+        ],
+        targetProject,
+      ),
+    ).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_MOTION_UNSUPPORTED' },
+    });
+    expect(await nativeTransformSnapshot(targetProject)).toEqual(expression);
+  });
+
   it('prepares and applies a native opacity keyframe while preserving neighboring keys and evaluator output', async () => {
     const before = store.readHead(projectId)!;
     const binding = {
@@ -3591,7 +4384,7 @@ describe('native edit command', () => {
         '--object',
         'title',
         '--property',
-        'scaleX',
+        'positionZ',
         '--at',
         '1',
         '--value',
