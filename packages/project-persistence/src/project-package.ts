@@ -70,11 +70,14 @@ export function remapPortableProjectDocuments(
     readonly title: string;
     readonly timestamp: string;
     readonly assetIdMap: Readonly<Record<string, string>>;
+    /** Resolve a typed asset reference that was absent from the supplied map. */
+    readonly resolveUnmappedAssetId?: (id: string) => string;
   },
 ): PortableProjectDocumentBundle {
   const { timeline, visual, graph, artifacts, lookInstances } = pkg.documents;
   const { projectId, title, timestamp, assetIdMap } = target;
-  const remapAssetId = (id: string) => (Object.hasOwn(assetIdMap, id) ? assetIdMap[id]! : id);
+  const remapAssetId = (id: string) =>
+    Object.hasOwn(assetIdMap, id) ? assetIdMap[id]! : (target.resolveUnmappedAssetId?.(id) ?? id);
   const remappedTimeline: SpikeProject = {
     ...timeline,
     id: projectId,

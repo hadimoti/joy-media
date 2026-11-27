@@ -123,6 +123,158 @@ describe('portable project packages', () => {
     expect(imported.missingAssetIds).toHaveLength(1);
   });
 
+  it('reports and remaps a document asset omitted from the package media manifest', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage);
+    const incomplete = { ...pkg, media: [] };
+    const imported = await importProjectPackage(storage, incomplete, {
+      createId: () => 'incomplete-manifest-project',
+    });
+    const mappedId = imported.assetIdMap['asset-original'];
+    expect(mappedId).toBeDefined();
+    expect(mappedId).not.toBe('asset-original');
+    expect(imported.missingAssetIds).toContain(mappedId);
+    const reopened = readProjectBundle(storage, imported.entry);
+    expect(reopened.visual.assets[mappedId!]?.id).toBe(mappedId);
+    expect(reopened.visual.assets['asset-original']).toBeUndefined();
+  });
+
+  it('reports malformed visual assets before reading the media manifest or writing', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage);
+    const malformed = parseProjectPackage({
+      ...pkg,
+      documents: { ...pkg.documents, visual: { ...pkg.documents.visual, assets: undefined } },
+    });
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, malformed, {
+        createId: () => 'malformed-assets-project',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('visual.');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'malformed-assets-project')).toBeUndefined();
+  });
+
+  it('remaps and reports typed references whose asset records are absent', async () => {
+    const source = memoryStorage();
+    const entry = createEntry(source);
+    const original = readProjectBundle(source, entry);
+    const root = original.visual.rootCompositionId;
+    const makeTrack = (id: string, assetId: string) => ({
+      id: 'review-track',
+      kind: 'video',
+      name: 'Review',
+      order: 0,
+      enabled: true,
+      locked: false,
+      clips: [{ id, kind: 'video', assetId, startUs: 0, durationUs: 1000, sourceInUs: 0 }],
+    });
+    const lut = (assetId: string) => ({
+      version: 2,
+      enabled: true,
+      lut: { assetId, sha256: 'a'.repeat(64), intensity: 1 },
+    });
+    const docs = {
+      ...original,
+      timeline: {
+        ...original.timeline,
+        compositions: {
+          [root]: {
+            ...original.timeline.compositions[root],
+            durationUs: 1000,
+            tracks: [makeTrack('timeline-clip', 'absent-timeline')],
+          },
+        },
+      },
+      visual: {
+        ...original.visual,
+        assets: {},
+        compositions: {
+          [root]: {
+            ...original.visual.compositions[root],
+            durationUs: 1000,
+            tracks: [makeTrack('visual-clip', 'absent-visual-clip')],
+          },
+        },
+        visualObjects: {
+          object: {
+            id: 'object',
+            kind: 'image',
+            assetId: 'absent-visual-object',
+            transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
+          },
+          shared: {
+            id: 'shared',
+            kind: 'image',
+            assetId: 'absent-timeline',
+            transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
+          },
+        },
+        audio: {
+          clips: {
+            clip: { sourceAssetId: 'absent-audio', gain: 1, pan: 0, mute: false, solo: false },
+          },
+          buses: [],
+          effects: [],
+        },
+        universalTimeline: {
+          schemaVersion: 1,
+          items: [
+            {
+              id: 'u',
+              compositionId: root,
+              trackId: 'review-track',
+              elementKind: 'image',
+              startUs: 0,
+              durationUs: 1000,
+              withinTrackOrder: 0,
+              source: { kind: 'asset', id: 'absent-universal' },
+            },
+          ],
+        },
+        colorGrade: lut('absent-project-lut'),
+        clipColorGrades: { clip: lut('absent-clip-lut') },
+      },
+    } as unknown as typeof original;
+    const pkg = await createProjectPackageFromBundle(entry, docs);
+    const storage = memoryStorage();
+    const imported = await importProjectPackage(
+      storage,
+      parseProjectPackage(JSON.parse(serializeProjectPackage(pkg))),
+    );
+    const saved = readProjectBundle(storage, imported.entry);
+    const ids = [
+      'absent-timeline',
+      'absent-visual-clip',
+      'absent-visual-object',
+      'absent-audio',
+      'absent-universal',
+      'absent-project-lut',
+      'absent-clip-lut',
+    ];
+    const mapped = ids.map((id) => imported.assetIdMap[id]);
+    expect(mapped.every((id, i) => id !== undefined && id !== ids[i])).toBe(true);
+    expect(new Set(imported.missingAssetIds)).toEqual(new Set(mapped));
+    expect(saved.timeline.compositions[root]!.tracks[0]!.clips[0]).toMatchObject({
+      assetId: mapped[0],
+    });
+    expect(saved.visual.compositions[root]!.tracks[0]!.clips[0]).toMatchObject({
+      assetId: mapped[1],
+    });
+    expect(saved.visual.visualObjects.object).toMatchObject({ assetId: mapped[2] });
+    expect(saved.visual.visualObjects.shared).toMatchObject({ assetId: mapped[0] });
+    expect(saved.visual.audio?.clips.clip).toMatchObject({ sourceAssetId: mapped[3] });
+    expect(saved.visual.universalTimeline?.items[0]?.source).toMatchObject({ id: mapped[4] });
+    expect(saved.visual.colorGrade).toMatchObject({ lut: { assetId: mapped[5] } });
+    expect(saved.visual.clipColorGrades?.clip).toMatchObject({ lut: { assetId: mapped[6] } });
+  });
+
   it('handles collisions explicitly and rejects malformed packages', async () => {
     const storage = memoryStorage();
     const entry = createEntry(storage);

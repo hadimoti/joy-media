@@ -266,10 +266,31 @@ export async function importProjectPackage(
   if (!isSafeJoyAgentRunOpaqueId(id)) throw new Error('Could not allocate a valid project ID.');
   assertImportTargetAvailable(storage, id);
 
+  const visualDiagnostic = validateJoyProjectV1({
+    ...pkg.documents.visual,
+    id,
+    title,
+    createdAt: now,
+    updatedAt: now,
+  })[0];
+  if (visualDiagnostic !== undefined) {
+    throw new Error(`visual.${visualDiagnostic.path}: ${visualDiagnostic.message}`);
+  }
+
+  // Allocate a fresh identity for every document asset, including assets omitted
+  // from an incomplete manifest. Otherwise an old ID can resolve to unrelated
+  // cached media in the destination, without appearing in the missing list.
+  const documentAssetIds = Object.values(pkg.documents.visual.assets).map((asset) => asset.id);
+  const manifestAssetIds = new Set(pkg.media.map((media) => media.asset.id));
   const assetIdMap = Object.fromEntries(
-    pkg.media.map((media) => [media.asset.id, createProjectId('asset')]),
+    [...new Set([...documentAssetIds, ...manifestAssetIds])].map((id) => [
+      id,
+      createProjectId('asset'),
+    ]),
   );
-  const missingAssetIds: string[] = [];
+  const missingAssetIds: string[] = documentAssetIds
+    .filter((id) => !manifestAssetIds.has(id))
+    .map((id) => assetIdMap[id]!);
   const verifiedAssets: ImportedProjectAsset[] = [];
   for (const media of pkg.media) {
     const mappedId = assetIdMap[media.asset.id]!;
@@ -320,16 +341,6 @@ export async function importProjectPackage(
   ) {
     throw new Error('timeline.compositions: invalid timeline containers');
   }
-  const visualDiagnostic = validateJoyProjectV1({
-    ...pkg.documents.visual,
-    id,
-    title,
-    createdAt: now,
-    updatedAt: now,
-  })[0];
-  if (visualDiagnostic !== undefined) {
-    throw new Error(`visual.${visualDiagnostic.path}: ${visualDiagnostic.message}`);
-  }
   const audio = pkg.documents.visual.audio;
   if (
     audio !== undefined &&
@@ -366,6 +377,17 @@ export async function importProjectPackage(
     title,
     timestamp: now,
     assetIdMap,
+    resolveUnmappedAssetId: (sourceId) => {
+      const mappedId = createProjectId('asset');
+      Object.defineProperty(assetIdMap, sourceId, {
+        value: mappedId,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      missingAssetIds.push(mappedId);
+      return mappedId;
+    },
   });
   // Validate every document before any replacement purge or private-cache write.
   // EditorSession performs the same checks while persisting, but doing them at
