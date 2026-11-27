@@ -652,6 +652,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare removal of one exact Sepia entry',
       ],
       [
+        'prepare media.replaceAsset <old-asset-id> <imported-replacement-id>',
+        'Review a verified same-kind media substitution; retain original records and unsupported history references',
+      ],
+      [
         'prepare scene.setCamera <scene-id> <position-json> <target-json>',
         'Update saved 3D viewer camera; does not regenerate image-backed layers or enable 3D MP4 export',
       ],

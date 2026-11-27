@@ -1,11 +1,8 @@
 import {
-  decodeColorLutReference,
   type AssetRecordV1,
   type JoyProjectV1,
   type SpikeProject,
-  type WorkflowGraphV2,
 } from '@joy-media/project-schema';
-import type { ArtifactStore } from '@joy-media/commands';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 import { readTimelineElementKindMap } from './timeline-element-kind.js';
 import { textTemplateById } from './text-template-catalog.js';
@@ -229,91 +226,4 @@ export function kindForUses(uses: readonly AssetUse[]): MediaKind | undefined {
   return narrowest?.accepts.find((kind) => fitting.includes(kind)) ?? fitting[0];
 }
 
-/**
- * Every place recovery re-points for an asset id, over the whole documents (every timeline
- * composition and track, not only what is reachable): the exact scope of repointClipsTransaction
- * and repointVisualDocument, so a recovery result can say what moved.
- */
-export function repointableUseLabels(
-  timeline: SpikeProject,
-  visual: JoyProjectV1,
-  assetId: string,
-): readonly string[] {
-  const labels: string[] = [];
-  for (const composition of Object.values(timeline.compositions ?? {}))
-    for (const track of composition.tracks)
-      for (const clip of track.clips)
-        if (clip.kind === 'video' && clip.assetId === assetId)
-          labels.push(`timeline-clip:${clip.id}`);
-  for (const object of Object.values(visual.visualObjects ?? {}))
-    if (object.assetId === assetId) labels.push(`visual-object:${object.id}`);
-  for (const composition of Object.values(visual.compositions ?? {}))
-    for (const track of composition.tracks)
-      for (const clip of track.clips)
-        if (clip.kind === 'video' && clip.assetId === assetId)
-          labels.push(`visual-composition-clip:${clip.id}`);
-  for (const [clipId, config] of Object.entries(visual.audio?.clips ?? {}))
-    if (config.sourceAssetId === assetId) labels.push(`audio-source:${clipId}`);
-  for (const item of visual.universalTimeline?.items ?? [])
-    if (item.source.kind === 'asset' && item.source.id === assetId)
-      labels.push(`universal-item:${item.id}`);
-  return labels;
-}
-
-/** True when a value (a graph node's free-form config) holds the id as a string anywhere inside. */
-function holdsString(value: unknown, needle: string, depth = 0): boolean {
-  if (depth > 8) return false;
-  if (typeof value === 'string') return value === needle;
-  if (Array.isArray(value)) return value.some((item) => holdsString(item, needle, depth + 1));
-  if (typeof value === 'object' && value !== null)
-    return Object.values(value).some((item) => holdsString(item, needle, depth + 1));
-  return false;
-}
-
-/**
- * Uses of an asset id that recovery deliberately does not re-point: LUT references (the project
- * grade, clip grades and LUT animation keys), artifact content references (current and version
- * history) and workflow-graph node configuration. They record what was produced or graded from the
- * original, so they keep naming it; the list and the recovery result report them so nothing is
- * changed silently. Generation provenance is not a use elsewhere: the schema binds it to its own
- * record (generatedAssetId must equal the record's id), so it stays with the original record.
- */
-export function unsupportedUseLabels(
-  assetId: string,
-  visual: JoyProjectV1,
-  artifacts?: ArtifactStore,
-  graph?: WorkflowGraphV2,
-): readonly string[] {
-  const labels: string[] = [];
-  const gradeLut = (grade: JoyProjectV1['colorGrade']): string | undefined =>
-    grade !== undefined && 'version' in grade && grade.version === 2
-      ? grade.lut?.assetId
-      : undefined;
-  if (gradeLut(visual.colorGrade) === assetId) labels.push('lut:project-grade');
-  for (const [clipId, grade] of Object.entries(visual.clipColorGrades ?? {}))
-    if (gradeLut(grade) === assetId) labels.push(`lut:clip-grade:${clipId}`);
-  for (const [animationId, animation] of Object.entries(visual.propertyAnimations ?? {})) {
-    if (animation.binding.propertyId !== 'lut.reference' || animation.value.kind !== 'string')
-      continue;
-    if (
-      animation.value.keys.some(
-        (key) =>
-          typeof key.value === 'string' && decodeColorLutReference(key.value)?.assetId === assetId,
-      )
-    )
-      labels.push(`lut:animation:${animationId}`);
-  }
-  for (const [key, artifact] of Object.entries(artifacts?.artifacts ?? {}))
-    if (artifact.contentRef.type === 'asset' && artifact.contentRef.assetId === assetId)
-      labels.push(`artifact:${key}`);
-  for (const [key, versions] of Object.entries(artifacts?.versions ?? {}))
-    if (
-      versions.some(
-        (version) => version.contentRef.type === 'asset' && version.contentRef.assetId === assetId,
-      )
-    )
-      labels.push(`artifact-version:${key}`);
-  for (const node of graph?.nodes ?? [])
-    if (holdsString(node.config, assetId)) labels.push(`graph:${node.id}`);
-  return labels;
-}
+export { repointableUseLabels, unsupportedUseLabels } from '@joy-media/commands';

@@ -101,3 +101,10 @@ export {
   invalidateDownstream,
   reportStaleness,
 } from './graph-cache.js';
+
+export {
+  repointClipsTransaction,
+  repointVisualDocument,
+  repointableUseLabels,
+  unsupportedUseLabels,
+} from './media-replacement.js';

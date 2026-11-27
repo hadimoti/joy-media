@@ -1,3 +1,10 @@
+import {
+  compileMediaReplacement,
+  prepareMediaReplacement,
+  readMediaReplacementOperation,
+  verifyMediaReplacementOriginal,
+  type MediaReplaceAssetOperation,
+} from './media-replacement-edit.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { applyGraphCommand, applyTransaction, GraphCommandError } from '@joy-media/commands';
@@ -76,6 +83,7 @@ import {
   ProjectHeadTrashedError,
   ProjectLifecycleUnsupportedError,
   readSavedProjectLifecycle,
+  readSavedProjectOperationReceipt,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
@@ -453,6 +461,7 @@ interface TransitionRemoveOperation {
 }
 
 type EditOperation =
+  | MediaReplaceAssetOperation
   | ClipEffectOperation
   | StaticPositionOperation
   | MediaCropOperation
@@ -755,6 +764,8 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       const requestKey = randomUUID();
       const operation = parseOperation(args, flags, head, requestKey);
       const policyDigest = policyForOperation(operation);
+      if (operation.kind === 'media.replaceAsset')
+        verifyMediaReplacementOriginal(database, head, operation);
       compileEdit(head, operation, requestKey, policyDigest);
       const intent: EditIntent = {
         version: 1,
@@ -783,6 +794,8 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         const head = readHead(database, projectId);
         requireRevision(head, flags.expectedRevision);
         if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+        if (plan.operation.kind === 'media.replaceAsset')
+          verifyMediaReplacementOriginal(database, head, plan.operation);
         compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
         emitJson({
           kind: 'edit-validation',
@@ -1137,6 +1150,7 @@ function compileEdit(
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
+  if (operation.kind === 'media.replaceAsset') return compileMediaReplacement(head, operation);
   if (operation.kind === 'caption.setBurnIn') {
     return {
       ...head.bundle,
@@ -6564,8 +6578,8 @@ function commitEdit(
   };
   let store: SqliteProjectHeadStore | undefined;
   try {
-    store = new SqliteProjectHeadStore(database);
-    const existing = store.readOperationReceipt(identity);
+    // Refused edits and exact receipt replays must not provision or upgrade the catalog.
+    const existing = readSavedProjectOperationReceipt(database, identity);
     if (action === 'undo') {
       if (existing === undefined) {
         throw new CommandFailure('EDIT_NOT_APPLIED', 'This edit plan has no committed receipt.');
@@ -6581,9 +6595,10 @@ function commitEdit(
       if (expectedRevision !== undefined && expectedRevision !== undo.expectedRevision) {
         throw new StaleProjectHeadError(head.revision);
       }
-      const previousUndo = store.readOperationReceipt(undo);
+      const previousUndo = readSavedProjectOperationReceipt(database, undo);
       if (previousUndo !== undefined) return previousUndo;
       if (head.revision !== undo.expectedRevision) throw new StaleProjectHeadError(head.revision);
+      store = new SqliteProjectHeadStore(database);
       const inverse = store.readUndoHead(plan.projectId, undo.expectedRevision);
       if (inverse === undefined || inverse.revision !== existing.baseRevision) {
         const replay = store.readOperationReceipt(undo);
@@ -6604,10 +6619,12 @@ function commitEdit(
     }
     if (existing !== undefined) return existing;
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-    return store.commitWithUndo({
-      ...identity,
-      bundle: compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest),
-    });
+    if (plan.operation.kind === 'media.replaceAsset')
+      verifyMediaReplacementOriginal(database, head, plan.operation);
+    const bundle = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+    store = new SqliteProjectHeadStore(database);
+    // The store still checks the revision and request identity inside its commit transaction.
+    return store.commitWithUndo({ ...identity, bundle });
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (error instanceof StaleProjectHeadError && machine) throw error;
@@ -6743,6 +6760,13 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'media.replaceAsset') {
+    if (args.length !== 4 || !isSafeIdentifier(args[2]) || !isSafeIdentifier(args[3]))
+      throw usageFailure(
+        'Usage: joy-media edit prepare media.replaceAsset <old-asset-id> <imported-replacement-id> --project <catalog-id>.',
+      );
+    return prepareMediaReplacement(head, args[2], args[3]);
+  }
   if (kind === 'scene.setCamera') {
     const position = readCameraVector(args[3]);
     const target = readCameraVector(args[4]);
@@ -7504,7 +7528,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -7512,6 +7536,7 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (value.kind === 'media.replaceAsset') return readMediaReplacementOperation(value);
   if (
     Object.keys(value).length === 2 &&
     value.kind === 'caption.setBurnIn' &&

@@ -95,6 +95,60 @@ describe('repointClipsTransaction', () => {
     expect(validateSpikeProject(result)).toEqual([]);
   });
 
+  it('preserves clip order when replacing an overlapping middle clip and when undoing', () => {
+    const project = withClips(emptySpikeProject(), 'track-0', [
+      makeVideoClip('before', 0, SECOND_US, { assetId: 'asset-other' }),
+      makeVideoClip('middle', 0, SECOND_US, { assetId: 'asset-clip-a' }),
+      makeVideoClip('after', 0, SECOND_US, { assetId: 'asset-other' }),
+    ]);
+    const result = applyTransaction(
+      project,
+      repointClipsTransaction(project, 'asset-clip-a', 'new-asset', 'Replace'),
+    );
+    expect(result.project.compositions['root']!.tracks[0]!.clips.map((clip) => clip.id)).toEqual([
+      'before',
+      'middle',
+      'after',
+    ]);
+    const undone = applyTransaction(result.project, {
+      label: 'Undo',
+      commands: result.record.inverses,
+    }).project;
+    expect(undone.compositions['root']!.tracks[0]!.clips).toEqual(
+      project.compositions['root']!.tracks[0]!.clips,
+    );
+  });
+
+  it('preserves a valid unsorted track with distinct starts through replacement and its inverse', () => {
+    const base = emptySpikeProject();
+    const root = base.compositions['root']!;
+    const clips = [
+      makeVideoClip('late', 2 * SECOND_US, SECOND_US, { assetId: 'asset-other' }),
+      makeVideoClip('early', 0, SECOND_US, { assetId: 'asset-clip-a' }),
+      makeVideoClip('middle', SECOND_US, SECOND_US, { assetId: 'asset-other' }),
+    ];
+    const project = {
+      ...base,
+      compositions: {
+        ...base.compositions,
+        root: { ...root, tracks: [{ ...root.tracks[0]!, clips }] },
+      },
+    };
+    expect(validateSpikeProject(project)).toEqual([]);
+    const result = applyTransaction(
+      project,
+      repointClipsTransaction(project, 'asset-clip-a', 'new-asset', 'Replace'),
+    );
+    expect(result.project.compositions['root']!.tracks[0]!.clips).toEqual(
+      clips.map((clip) => (clip.id === 'early' ? { ...clip, assetId: 'new-asset' } : clip)),
+    );
+    const undone = applyTransaction(result.project, {
+      label: 'Undo',
+      commands: result.record.inverses,
+    });
+    expect(undone.project.compositions['root']!.tracks[0]!.clips).toEqual(clips);
+  });
+
   it('is empty when no clip uses the original', () => {
     const project = withClips(emptySpikeProject(), 'track-0', [
       makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-other' }),

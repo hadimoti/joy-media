@@ -1008,11 +1008,25 @@ function applySetClipAsset(project: SpikeProject, payload: SetClipAssetPayload):
   if (clip.assetId === payload.assetId)
     return { project, inverse: { type: 'timeline.setClipAsset', payload } };
   const updated = { ...clip, assetId: payload.assetId };
+  const composition = project.compositions[payload.compositionId]!;
   return {
-    project: withTrackClips(project, payload, [
-      ...track.clips.filter((c) => c.id !== clip.id),
-      updated,
-    ]),
+    project: {
+      ...project,
+      compositions: {
+        ...project.compositions,
+        [payload.compositionId]: {
+          ...composition,
+          tracks: composition.tracks.map((current) =>
+            current.id === track.id
+              ? {
+                  ...current,
+                  clips: track.clips.map((entry) => (entry.id === clip.id ? updated : entry)),
+                }
+              : current,
+          ),
+        },
+      },
+    },
     inverse: {
       type: 'timeline.setClipAsset',
       payload: {

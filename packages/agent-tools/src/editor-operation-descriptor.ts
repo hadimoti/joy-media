@@ -247,6 +247,11 @@ function preparedCliRoute(
 
 const NATIVE_ONLY_CLI = [
   [
+    'media.replaceAsset',
+    '<old-asset-id> <imported-replacement-id>',
+    'Replace all supported media uses with an already imported, verified same-kind asset. Review counts and retained scopes, apply once, and undo the document substitution. Original records, LUTs, graph references and artifact history stay unchanged.',
+  ],
+  [
     'monitor.moveVisualLayer',
     '<forward|backward> --clip <clip-id> --object <root-object-id> --track <visual-track-id>',
     'Move one exact top-level visible root object by one adjacent step within an overlapping same-track pair; shared, nested, or unsupported bindings are refused.',
