@@ -407,24 +407,45 @@ export function buildTimelinePastePlan(input: TimelinePasteInput): TimelinePaste
     }
     return { targets, occupiedAfter: trialOccupied };
   };
-  const laterShifts = [
-    ...new Set(
-      [...occupied.values()]
-        .flat()
-        .flatMap((interval) =>
-          clipboard.items.map((item) => interval.endUs - basePlayheadUs - item.offsetUs),
-        )
-        .filter((shiftUs) => shiftUs > 0),
-    ),
-  ].sort((left, right) => left - right);
+  // A conservative budget bounds both one placement attempt and the subsequent
+  // obstacle/offset search. Refuse explicitly rather than silently skipping a
+  // candidate or freezing the editor on a very large multi-clip paste.
+  const searchWorkLimit = 5_000_000;
+  const occupiedCount = [...occupied.values()].reduce((total, items) => total + items.length, 0);
+  const trackCount = input.composition.tracks.length;
+  const attemptWork =
+    occupiedCount +
+    trackCount +
+    groupOrder.length * trackCount +
+    clipboard.items.length * (occupiedCount + clipboard.items.length * trackCount);
+  const tooManyPositions = {
+    ok: false as const,
+    reason:
+      'Too many possible paste positions to search safely. Reduce the selection or choose a free playhead position.',
+  };
+  if (attemptWork > searchWorkLimit) return tooManyPositions;
   let assignment: ReturnType<typeof assignAt> = assignAt(0);
   let pasteShiftUs = 0;
-  for (const shiftUs of laterShifts) {
-    if (typeof assignment !== 'string') break;
-    const trial = assignAt(shiftUs);
-    if (typeof trial !== 'string') {
-      assignment = trial;
-      pasteShiftUs = shiftUs;
+  if (typeof assignment === 'string') {
+    const potentialCandidates = occupiedCount * clipboard.items.length;
+    if (potentialCandidates * (attemptWork + 1) > searchWorkLimit) return tooManyPositions;
+    const laterShifts = [
+      ...new Set(
+        [...occupied.values()]
+          .flat()
+          .flatMap((interval) =>
+            clipboard.items.map((item) => interval.endUs - basePlayheadUs - item.offsetUs),
+          )
+          .filter((shiftUs) => shiftUs > 0),
+      ),
+    ].sort((left, right) => left - right);
+    for (const shiftUs of laterShifts) {
+      const trial = assignAt(shiftUs);
+      if (typeof trial !== 'string') {
+        assignment = trial;
+        pasteShiftUs = shiftUs;
+        break;
+      }
     }
   }
   if (typeof assignment === 'string') {

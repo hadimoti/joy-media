@@ -370,6 +370,51 @@ describe('timeline-clip-clipboard', () => {
       expect(undone.project).toEqual(original);
     });
 
+    it.each([
+      { busy: false, expected: true },
+      { busy: true, expected: false },
+    ])(
+      'handles a large paste with busy=$busy without an unbounded search',
+      ({ busy, expected }) => {
+        const { comp } = createSampleComposition();
+        const clip = comp.tracks[0]!.clips[0]!;
+        const target = {
+          ...comp,
+          tracks: [
+            {
+              ...comp.tracks[0]!,
+              clips: Array.from({ length: 500 }, (_, index) => ({
+                ...clip,
+                id: `obstacle-${index}`,
+                startUs: busy && index === 0 ? 0 : 10_000_000 + index * 2_000,
+                durationUs: 1_000,
+              })),
+            },
+          ],
+        };
+        const clipboard = {
+          items: Array.from({ length: 400 }, (_, index) => ({
+            trackId: 'V1',
+            clip: { ...clip, id: `copied-${index}`, durationUs: 1_000 },
+            offsetUs: index * 2_000,
+          })),
+        };
+        const plan = buildTimelinePastePlan({
+          composition: target,
+          clipboard,
+          playheadUs: 0,
+          idGenerator: (id) => `${id}-paste`,
+        });
+        expect(plan.ok).toBe(expected);
+        if (plan.ok) {
+          expect(plan.pastes).toHaveLength(400);
+          expect(plan.pastes[0]?.clip.startUs).toBe(0);
+        } else {
+          expect(plan.reason).toMatch(/too many.*positions/i);
+        }
+      },
+    );
+
     describe('track choice (pure plan)', () => {
       const withSecondVisualTrack = (comp: Composition): Composition => ({
         ...comp,
