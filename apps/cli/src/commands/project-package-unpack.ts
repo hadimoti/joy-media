@@ -96,7 +96,12 @@ export function unpackProjectPackageFile(
       'PROJECT_PACKAGE_DIGEST_MISMATCH',
       'The package bytes changed after preparation. Review the package again before applying.',
     );
-  const packagePlan = prepareImportPlan(verified, options.projectId);
+  // Existing receipts are bound to the package digest and these embedded IDs.
+  // Compute that identity before normalizing new imports so a request already
+  // committed by an older version can be replayed without writing again.
+  const embeddedAssetIds = verified.media
+    .map((entry) => deterministicAssetId(options.projectId, entry.asset.id))
+    .sort();
   const base = {
     version: 1 as const,
     projectId: options.projectId,
@@ -104,11 +109,12 @@ export function unpackProjectPackageFile(
     media: verified.inspection.media,
     documents: {
       ...verified.inspection.documents,
-      lookInstances: Object.keys(packagePlan.bundle.lookInstances.instances).length,
+      lookInstances: Object.keys(verified.pkg.documents.lookInstances?.instances ?? {}).length,
     },
   };
 
   if (!options.apply) {
+    prepareImportPlan(verified, options.projectId);
     return { ...base, kind: 'project-package-unpack-prepared', approvalRequired: true };
   }
 
@@ -125,7 +131,7 @@ export function unpackProjectPackageFile(
     requestKey: options.requestKey,
     expectedRevision: null,
     policyDigest: PACKAGE_IMPORT_POLICY_DIGEST,
-    operationDigest: packageImportOperationDigest(verified.contentDigest, packagePlan.assetIds),
+    operationDigest: packageImportOperationDigest(verified.contentDigest, embeddedAssetIds),
   };
   try {
     const preflight = readSavedProjectPackageImportPreflight(databasePath, commitIdentity);
@@ -161,6 +167,9 @@ export function unpackProjectPackageFile(
     );
   }
 
+  // A replay returned above; genuinely new imports must pass current safety
+  // validation before creating a database, publishing media, or committing.
+  const packagePlan = prepareImportPlan(verified, options.projectId);
   let store: SqliteProjectHeadStore;
   try {
     mkdirSync(dirname(databasePath), { recursive: true });
@@ -288,6 +297,12 @@ function prepareImportPlan(
     title,
     timestamp: verified.pkg.exportedAt,
     assetIdMap,
+    resolveUnmappedAssetId: () => {
+      throw new ProjectPackageUnpackError(
+        'PROJECT_PACKAGE_INVALID',
+        'The package references media absent from its asset records. Relink the media in the source project and export the package again.',
+      );
+    },
   });
   const assets = { ...remapped.visual.assets };
   for (const media of verified.media) {
