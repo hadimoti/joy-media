@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
+import { writeFreshStaticFiles } from './fresh-static-files.mjs';
 
 /**
  * `tsc -b` only emits compiled output for `src/**\/*.ts`; the hand-written CommonJS preload
@@ -45,24 +46,39 @@ const inlinedPreload = preloadSource.replace(
   () => `${destructured} = Object.freeze(${JSON.stringify(ipcChannelsModule)});`,
 );
 
-await mkdir(distPreloadDir, { recursive: true });
-await copyFile(
-  resolve(srcPreloadDir, 'headless-render.cjs'),
-  resolve(distPreloadDir, 'headless-render.cjs'),
-);
-await writeFile(resolve(distPreloadDir, 'preload.cjs'), inlinedPreload, 'utf8');
-await writeFile(
-  resolve(distPreloadDir, 'ipc-channels.cjs'),
-  await readFile(resolve(srcPreloadDir, 'ipc-channels.cjs')),
-);
-process.stdout.write(`Wrote self-contained preload bridge into ${distPreloadDir}\n`);
-
-// The JOY mark as a window icon (electron-entry.ts reads dist/assets/joy-media.ico for every window).
 const distAssetsDir = resolve(desktopRoot, 'dist', 'assets');
-await mkdir(distAssetsDir, { recursive: true });
-await copyFile(
-  resolve(desktopRoot, 'build', 'joy-media.ico'),
-  resolve(distAssetsDir, 'joy-media.ico'),
-);
-process.stdout.write(`Copied the JOY window icon into ${distAssetsDir}
-`);
+if (process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1') {
+  await writeFreshStaticFiles(resolve(desktopRoot, 'dist'), [
+    {
+      relativePath: 'preload/headless-render.cjs',
+      content: await readFile(resolve(srcPreloadDir, 'headless-render.cjs')),
+    },
+    { relativePath: 'preload/preload.cjs', content: inlinedPreload },
+    {
+      relativePath: 'preload/ipc-channels.cjs',
+      content: await readFile(resolve(srcPreloadDir, 'ipc-channels.cjs')),
+    },
+    {
+      relativePath: 'assets/joy-media.ico',
+      content: await readFile(resolve(desktopRoot, 'build', 'joy-media.ico')),
+    },
+  ]);
+} else {
+  await mkdir(distPreloadDir, { recursive: true });
+  await copyFile(
+    resolve(srcPreloadDir, 'headless-render.cjs'),
+    resolve(distPreloadDir, 'headless-render.cjs'),
+  );
+  await writeFile(resolve(distPreloadDir, 'preload.cjs'), inlinedPreload, 'utf8');
+  await writeFile(
+    resolve(distPreloadDir, 'ipc-channels.cjs'),
+    await readFile(resolve(srcPreloadDir, 'ipc-channels.cjs')),
+  );
+  await mkdir(distAssetsDir, { recursive: true });
+  await copyFile(
+    resolve(desktopRoot, 'build', 'joy-media.ico'),
+    resolve(distAssetsDir, 'joy-media.ico'),
+  );
+}
+process.stdout.write(`Wrote self-contained preload bridge into ${distPreloadDir}\n`);
+process.stdout.write(`Copied the JOY window icon into ${distAssetsDir}\n`);
