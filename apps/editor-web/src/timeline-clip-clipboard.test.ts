@@ -687,6 +687,52 @@ describe('timeline-clip-clipboard', () => {
       expect(getTimelineClipClipboard()).toBe(before);
     });
 
+    it('restores a typed clip to its unchanged neutral lane after cutting its last item', () => {
+      const { comp, project } = createSampleComposition();
+      const lane = {
+        ...comp.tracks[0]!,
+        id: 'layer-42',
+        name: 'Layer 42',
+        clips: [comp.tracks[0]!.clips[0]!],
+      };
+      const source = { ...comp, tracks: [lane] };
+      const original = { ...project, compositions: { ...project.compositions, [comp.id]: source } };
+      const visual = {
+        ...INITIAL_EDITOR_PROJECT,
+        pluginData: {
+          ...INITIAL_EDITOR_PROJECT.pluginData,
+          'joy.timelineElementKinds': { 'clip-v1-a': 'text' },
+        },
+      };
+      const cut = buildTimelineCutPlan({
+        composition: source,
+        selectedClipIds: ['clip-v1-a'],
+        visualProject: visual,
+      });
+      expect(cut.ok).toBe(true);
+      if (!cut.ok) return;
+      const afterCut = applyTransaction(original, cut.transaction).project;
+      const empty = afterCut.compositions[comp.id]!;
+      expect(empty.tracks[0]!.clips).toHaveLength(0);
+      const input = {
+        composition: empty,
+        clipboard: cut.clipboard,
+        targetProjectId: visual.id,
+        playheadUs: 5_000_000,
+        idGenerator: () => 'restored-clip',
+      };
+      const pasted = buildTimelinePastePlan(input);
+      expect(pasted.ok && pasted.pastes[0]?.trackId).toBe('layer-42');
+      if (!pasted.ok) return;
+      const applied = applyTransaction(afterCut, pasted.transaction).project;
+      expect(applied.compositions[comp.id]!.tracks[0]!.clips[0]!.id).toBe('restored-clip');
+      const changedLane = { ...empty, tracks: [{ ...empty.tracks[0]!, family: 'audio' as const }] };
+      expect(buildTimelinePastePlan({ ...input, composition: changedLane }).ok).toBe(false);
+      const renamedLane = { ...empty, tracks: [{ ...empty.tracks[0]!, name: 'Other lane' }] };
+      expect(buildTimelinePastePlan({ ...input, composition: renamedLane }).ok).toBe(false);
+      expect(buildTimelinePastePlan({ ...input, targetProjectId: 'other-project' }).ok).toBe(false);
+    });
+
     it('cuts the whole selection across tracks in one transaction', () => {
       const { comp } = createSampleComposition();
       const plan = buildTimelineCutPlan({

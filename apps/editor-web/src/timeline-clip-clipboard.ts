@@ -6,6 +6,7 @@ import type {
   JoyProjectV1,
   PropertyAnimationV2,
   SpikeProject,
+  Track,
   VisualObjectV1,
 } from '@joy-media/project-schema';
 import {
@@ -113,6 +114,8 @@ export interface TimelineClipboardClip {
   readonly trackId: string;
   /** Semantic source lane kind captured at copy time, even if the lane later changes. */
   readonly sourceTrackKind?: TimelineTrackKind;
+  /** Cut-only lane identity, captured before removal. */
+  readonly cutSourceLane?: Pick<Track, 'kind' | 'family' | 'name'>;
   readonly clip: Clip;
   readonly offsetUs: number; // Offset relative to the earliest clip in the selection
   /** Present when the copy or cut had the project to read the clip's state from. */
@@ -138,6 +141,7 @@ function clipboardFromSelection(
   composition: Composition,
   selectedClipIds: readonly string[],
   visualProject?: JoyProjectV1,
+  captureCutLane = false,
 ): TimelineClipClipboardData | undefined {
   if (selectedClipIds.length === 0) return undefined;
   const selectedSet = new Set(selectedClipIds);
@@ -156,15 +160,27 @@ function clipboardFromSelection(
   const minStartUs = Math.min(...matched.map((m) => m.clip.startUs));
   const kinds = visualProject === undefined ? {} : readTimelineElementKindMap(visualProject);
   const sourceTracks = new Map(composition.tracks.map((track) => [track.id, track]));
-  const items: TimelineClipboardClip[] = matched.map((m) => ({
-    trackId: m.trackId,
-    sourceTrackKind: timelineTrackKind(sourceTracks.get(m.trackId)!, kinds),
-    clip: JSON.parse(JSON.stringify(m.clip)) as Clip,
-    offsetUs: m.clip.startUs - minStartUs,
-    ...(visualProject === undefined
-      ? {}
-      : { state: captureTimelineClipState(visualProject, m.clip.id) }),
-  }));
+  const items: TimelineClipboardClip[] = matched.map((m) => {
+    const track = sourceTracks.get(m.trackId)!;
+    return {
+      trackId: m.trackId,
+      sourceTrackKind: timelineTrackKind(track, kinds),
+      ...(captureCutLane
+        ? {
+            cutSourceLane: {
+              kind: track.kind,
+              ...(track.family === undefined ? {} : { family: track.family }),
+              ...(track.name === undefined ? {} : { name: track.name }),
+            },
+          }
+        : {}),
+      clip: JSON.parse(JSON.stringify(m.clip)) as Clip,
+      offsetUs: m.clip.startUs - minStartUs,
+      ...(visualProject === undefined
+        ? {}
+        : { state: captureTimelineClipState(visualProject, m.clip.id) }),
+    };
+  });
 
   return { ...(visualProject === undefined ? {} : { sourceProjectId: visualProject.id }), items };
 }
@@ -240,6 +256,7 @@ export function buildTimelineCutPlan(input: {
     input.composition,
     input.selectedClipIds,
     input.visualProject,
+    true,
   );
   if (!clipboard || clipboard.items.length === 0) {
     return { ok: false, reason: 'Select one or more clips to cut.' };
@@ -403,9 +420,26 @@ export function buildTimelinePastePlan(input: TimelinePasteInput): TimelinePaste
         startUs: basePlayheadUs + shiftUs + item.offsetUs,
         endUs: basePlayheadUs + shiftUs + item.offsetUs + item.clip.durationUs,
       }));
+      // An emptied cut lane loses the clip-based inferred kind. Restore it only
+      // to the same project and unchanged lane identity, never to an audio lane.
+      const sourceTrack = trackById.get(sourceTrackId);
+      const cutLane = group[0]!.cutSourceLane;
+      const restoresEmptyCutLane =
+        sourceTrack !== undefined &&
+        sourceTrack.clips.length === 0 &&
+        sourceTrack.family !== 'audio' &&
+        sourceKind(sourceTrackId) === 'video' &&
+        kind !== 'video' &&
+        cutLane !== undefined &&
+        sourceTrack.kind === cutLane.kind &&
+        sourceTrack.family === cutLane.family &&
+        sourceTrack.name === cutLane.name &&
+        clipboard.sourceProjectId !== undefined &&
+        input.targetProjectId === clipboard.sourceProjectId;
       // The source track first, then the other tracks of the same kind in display order.
       const candidates = [
-        ...(trackById.has(sourceTrackId) && sourceKind(sourceTrackId) === kind
+        ...(trackById.has(sourceTrackId) &&
+        (sourceKind(sourceTrackId) === kind || restoresEmptyCutLane)
           ? [sourceTrackId]
           : []),
         ...displayTracks
