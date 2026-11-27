@@ -5216,6 +5216,7 @@ function EditorWorkspace({
       session.timelineProject.compositions[session.timelineProject.rootCompositionId];
     if (composition === undefined) return;
     const plan = buildTimelinePastePlan({
+      targetProjectId: session.visualProject.id,
       composition,
       playheadUs: current.playheadUs,
       tracks: timelineTrackFlags,

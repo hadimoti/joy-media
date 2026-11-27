@@ -120,6 +120,8 @@ export interface TimelineClipboardClip {
 }
 
 export interface TimelineClipClipboardData {
+  /** Owner used to prevent accidental cross-project media aliasing. */
+  readonly sourceProjectId?: string;
   readonly items: readonly TimelineClipboardClip[];
 }
 
@@ -164,7 +166,7 @@ function clipboardFromSelection(
       : { state: captureTimelineClipState(visualProject, m.clip.id) }),
   }));
 
-  return { items };
+  return { ...(visualProject === undefined ? {} : { sourceProjectId: visualProject.id }), items };
 }
 
 /**
@@ -295,6 +297,8 @@ export type TimelinePastePlan =
   | { readonly ok: false; readonly reason: string };
 
 export interface TimelinePasteInput {
+  /** When provided, clipboard ownership must match the target project. */
+  readonly targetProjectId?: string;
   readonly composition: Composition;
   readonly clipboard?: TimelineClipClipboardData;
   readonly playheadUs: number;
@@ -333,6 +337,13 @@ export function buildTimelinePastePlan(input: TimelinePasteInput): TimelinePaste
   const clipboard = input.clipboard ?? getTimelineClipClipboard();
   if (!clipboard || clipboard.items.length === 0) {
     return { ok: false, reason: 'Nothing on the clipboard to paste.' };
+  }
+  if (input.targetProjectId !== undefined && clipboard.sourceProjectId !== input.targetProjectId) {
+    return {
+      ok: false,
+      reason:
+        'These clips were copied from another project or their source is unknown. Copy them again in this project.',
+    };
   }
 
   const elementKinds = input.elementKinds ?? {};

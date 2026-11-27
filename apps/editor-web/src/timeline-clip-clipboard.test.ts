@@ -88,6 +88,36 @@ describe('timeline-clip-clipboard', () => {
     return { comp, project };
   };
 
+  it('refuses a cross-project or unknown clipboard before creating paste commands', () => {
+    const { comp } = createSampleComposition();
+    const source = { ...INITIAL_EDITOR_PROJECT, id: 'source-project' };
+    const data = copyTimelineClips(comp, ['clip-v1-a'], source)!;
+    const targetBefore = JSON.stringify(comp);
+    const wrong = buildTimelinePastePlan({
+      composition: comp,
+      clipboard: data,
+      targetProjectId: 'other-project',
+      playheadUs: 0,
+    });
+    expect(wrong.ok).toBe(false);
+    if (!wrong.ok) expect(wrong.reason).toMatch(/another project/);
+    const unknown = buildTimelinePastePlan({
+      composition: comp,
+      clipboard: { items: data.items },
+      targetProjectId: 'source-project',
+      playheadUs: 0,
+    });
+    expect(unknown.ok).toBe(false);
+    const same = buildTimelinePastePlan({
+      composition: comp,
+      clipboard: data,
+      targetProjectId: 'source-project',
+      playheadUs: 10_000_000,
+    });
+    expect(same.ok).toBe(true);
+    expect(JSON.stringify(comp)).toBe(targetBefore);
+  });
+
   describe('copyTimelineClips', () => {
     it('returns undefined when selection is empty', () => {
       const { comp } = createSampleComposition();
