@@ -526,6 +526,7 @@ describe('SpeechGenerationPanel', () => {
     expect(onGenerate.mock.calls[0]?.[1].referenceAssetId).toBe('asset-voice-one');
     expect(view.textContent).toContain('Generating');
     await clickButton('Cancel generation');
+    expect(view.textContent).toContain('Cancellation requested. Check Jobs for the final status.');
     expect(onGenerate.mock.calls[0]?.[1].signal.aborted).toBe(true);
     await act(async () => finish?.({ availability: 'ready' }));
   });

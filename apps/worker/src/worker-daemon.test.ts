@@ -593,6 +593,45 @@ describe('WorkerDaemon', () => {
     expect(calls).toEqual(['upload', 'fail:canceled']);
   });
 
+  it('reports unverified speech cleanup even when cancellation was requested', async () => {
+    let stop = false;
+    let leased = false;
+    const errors: string[] = [];
+    const client = {
+      hello: async () => undefined,
+      lease: async () => {
+        if (leased) return undefined;
+        leased = true;
+        return { id: 'speech-unverified', projectId: 'project-1', type: 'speech.synthesize' };
+      },
+      heartbeat: async () => ({ cancelRequested: true }),
+      complete: async () => {
+        throw new Error('unexpected completion');
+      },
+      fail: async (_jobId: string, error: string) => {
+        errors.push(error);
+        stop = true;
+      },
+    } as unknown as WorkerControlPlaneClient;
+    const runtime = {
+      hello: () => ({ capabilities: [] }),
+      localAssetIds: () => [],
+      log: { write: () => undefined },
+      run: async (_job: unknown, options: { progress: (value: number) => Promise<void> }) => {
+        await options.progress(50);
+        throw Object.assign(new Error('private work was preserved'), {
+          code: 'CLEANUP_UNVERIFIED',
+        });
+      },
+    } as unknown as WorkerRuntime;
+    await new WorkerDaemon(client, runtime).run({
+      pollIntervalMs: 1,
+      heartbeatIntervalMs: 1000,
+      stopped: () => stop,
+    });
+    expect(errors).toEqual(['CLEANUP_UNVERIFIED']);
+  });
+
   it('reports a failure after a cancel request as canceled', async () => {
     let stop = false;
     let leased = false;

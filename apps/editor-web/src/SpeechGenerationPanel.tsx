@@ -97,6 +97,8 @@ function errorMessage(error: unknown): string {
       return 'Speech generation needs your explicit purpose and consent choices.';
     case 'CANCELED':
       return 'Generation canceled.';
+    case 'CLEANUP_UNVERIFIED':
+      return 'Speech process shutdown could not be verified. Private work was preserved; check Jobs before retrying.';
     default:
       return error instanceof Error ? error.message : 'Speech generation failed. Try again.';
   }
@@ -175,7 +177,7 @@ export function SpeechGenerationPanel({
     currentJob.current?.abort();
     currentJob.current = undefined;
     setPending(false);
-    setStatus('Generation canceled.');
+    setStatus('Cancellation requested. Check Jobs for the final status.');
   };
 
   const generate = async (event: FormEvent<HTMLFormElement>) => {

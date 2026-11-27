@@ -603,6 +603,27 @@ describe('job orchestrator', () => {
       expect(existsSync(path)).toBe(false);
     });
 
+    it('records unverified speech cleanup as failure after cancellation', () => {
+      const orchestrator = orchestratorFor(database);
+      orchestrator.hello(WORKER, ['speech.synthesize', 'speech.model.kokoro-82m']);
+      const submitted = orchestrator.submit({
+        jobType: 'speech.synthesize',
+        refId: 'speech-output',
+        kind: 'speech.synthesize',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'kokoro-82m', text: 'Hello' },
+      });
+      if (!submitted.ok) throw new Error('expected synthesis job');
+      const leased = orchestrator.lease(WORKER);
+      if (leased === undefined) throw new Error('expected speech lease');
+      orchestrator.requestCancel(submitted.jobId);
+      orchestrator.fail(WORKER, submitted.jobId, leased.leaseToken, 'CLEANUP_UNVERIFIED');
+      expect(orchestrator.get(submitted.jobId)).toMatchObject({
+        status: 'failed',
+        error: 'CLEANUP_UNVERIFIED',
+        derivative: undefined,
+      });
+    });
+
     it('retries a failed speech derivative deletion on the next sweep', () => {
       let failFirstDelete = true;
       const orchestrator = orchestratorFor(database, 3_000, (path) => {

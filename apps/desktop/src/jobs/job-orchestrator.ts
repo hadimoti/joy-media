@@ -712,7 +712,9 @@ export function createJobOrchestrator(options: JobOrchestratorOptions): JobOrche
     fail(workerId, jobId, leaseToken, error) {
       store.transaction(() => {
         const job = assertHolder(workerId, jobId, leaseToken);
-        if (job.cancelRequested || error === 'canceled') {
+        const cleanupUnverified =
+          job.jobType.startsWith('speech.') && error === 'CLEANUP_UNVERIFIED';
+        if (!cleanupUnverified && (job.cancelRequested || error === 'canceled')) {
           finish(
             job,
             'cancelled',

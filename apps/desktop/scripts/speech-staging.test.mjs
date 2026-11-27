@@ -5,11 +5,17 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { stageSpeechRunners } from './speech-staging.mjs';
 
-test('stages only the three allowed JOY speech entrypoints', async () => {
+test('stages only JOY speech entrypoints and the owned process controller', async () => {
   const root = await mkdtemp(join(tmpdir(), 'joy-speech-stage-'));
   const source = join(root, 'source');
   const destination = join(root, 'unpacked', 'speech');
-  const expected = ['synthesize_chatterbox.py', 'synthesize_kokoro.py', 'transcribe.py'];
+  const expected = [
+    'owned_speech_controller.py',
+    'owned_speech_linux.py',
+    'synthesize_chatterbox.py',
+    'synthesize_kokoro.py',
+    'transcribe.py',
+  ];
   try {
     await mkdir(source);
     for (const folder of ['__pycache__', '.venv']) await mkdir(join(source, folder));

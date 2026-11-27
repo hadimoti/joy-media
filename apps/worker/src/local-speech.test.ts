@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
@@ -12,6 +13,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as ChildProcess from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import {
   readSpeechDerivative,
@@ -33,11 +37,39 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
+function resolveTestPython(): string | undefined {
+  if (process.env.JOY_MEDIA_TEST_PYTHON) return process.env.JOY_MEDIA_TEST_PYTHON;
+  const launchers = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3']];
+  for (const [command, ...prefix] of launchers) {
+    try {
+      const candidate = execFileSync(
+        command!,
+        [...prefix, '-I', '-S', '-c', 'import sys;print(sys.executable)'],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 3000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        },
+      ).trim();
+      if (candidate && existsSync(candidate)) return candidate;
+    } catch {
+      /* Try the next local interpreter. */
+    }
+  }
+  return undefined;
+}
+const testPython = resolveTestPython();
+
 const noCancel = () => false;
 const noProgress = async () => undefined;
 
 function fixtureRunner(script: string) {
-  return { command: process.execPath, prefixArgs: ['-e', script, '--'] };
+  return {
+    command: process.execPath,
+    prefixArgs: ['-e', script, '--'],
+    ...(testPython ? { supervisorPython: testPython } : {}),
+  };
 }
 
 function wavBytes(durationMs = 100) {
@@ -73,6 +105,62 @@ function availability(value: SpeechAvailability): SpeechAvailability {
 }
 
 describe('local speech worker runner', () => {
+  it('reports unverified cleanup when an owned runner never closes after cancellation', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-cancel-stuck-'));
+    const source = join(root, 'source.wav');
+    writeFileSync(source, wavBytes());
+    const jobId = 'unverified-' + randomUUID();
+    const prefix = 'joy-speech-' + jobId + '-';
+    const before = new Set(readdirSync(tmpdir()).filter((entry) => entry.startsWith(prefix)));
+    const fake = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      pid: undefined,
+      kill: vi.fn(),
+      unref: vi.fn(),
+    });
+    let started = false;
+    const spy = vi.spyOn(ChildProcess, 'spawn').mockImplementation(() => {
+      started = true;
+      return fake as unknown as ReturnType<typeof ChildProcess.spawn>;
+    });
+    const fallback = setTimeout(() => fake.emit('close', null), 4500);
+    try {
+      const began = Date.now();
+      await expect(
+        runSpeechJob({
+          jobId,
+          jobType: 'speech.transcribe',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+          sourcePath: source,
+          availability: { transcribe: modelRunner(fixtureRunner(''), root), synthesis: {} },
+          derivativeDirectory: join(root, 'derivatives'),
+          cancelled: () => started,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'CLEANUP_UNVERIFIED' });
+      expect(Date.now() - began).toBeLessThan(4000);
+      expect(fake.unref).toHaveBeenCalled();
+    } finally {
+      clearTimeout(fallback);
+      fake.emit('close', null);
+      fake.stdin.destroy();
+      fake.stdout.destroy();
+      fake.stderr.destroy();
+      spy.mockRestore();
+      for (const entry of readdirSync(tmpdir()).filter(
+        (item) => item.startsWith(prefix) && !before.has(item),
+      ))
+        rmSync(join(tmpdir(), entry), { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 8000);
+
   it('finds Worker scripts beside a portable CLI bundle or in the source workspace', () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-root-layout-'));
     const portableBundle = join(root, 'resources', 'app', 'cli', 'joy-media-bundle.mjs');
@@ -291,10 +379,21 @@ describe('local speech worker runner', () => {
       "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'native',words:[]}));",
     ].join('');
     const config = availability({
-      transcribe: modelRunner({ command: sttPython, prefixArgs: ['-e', sttScript, '--'] }, root),
+      transcribe: modelRunner(
+        {
+          command: sttPython,
+          prefixArgs: ['-e', sttScript, '--'],
+          ...(testPython ? { supervisorPython: testPython } : {}),
+        },
+        root,
+      ),
       synthesis: {
         'kokoro-82m': modelRunner(
-          { command: ttsPython, prefixArgs: ['-e', ttsScript, '--'] },
+          {
+            command: ttsPython,
+            prefixArgs: ['-e', ttsScript, '--'],
+            ...(testPython ? { supervisorPython: testPython } : {}),
+          },
           root,
         ),
       },
@@ -500,6 +599,50 @@ describe('local speech worker runner', () => {
     }
   });
 
+  it.skipIf(!['win32', 'linux'].includes(process.platform) || !testPython)(
+    'preserves private work when optional alignment cannot verify its process tree',
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), 'joy-speech-align-unverified-'));
+      const jobId = 'alignment-unverified-' + randomUUID();
+      const runner = fixtureRunner(
+        [
+          "const fs=require('node:fs');const a=process.argv;const o=a[a.indexOf('--output-dir')+1];",
+          `fs.writeFileSync(o+'/voice.wav',Buffer.from(${JSON.stringify(wavBytes().toString('base64'))},'base64'));`,
+          "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'unavailable',words:[]}));",
+        ].join(''),
+      );
+      const badAlignment = {
+        command: process.execPath,
+        prefixArgs: ['-e', 'process.exit(0)'],
+        supervisorPython: join(root, 'missing-python.exe'),
+      };
+      try {
+        await expect(
+          runSpeechJob({
+            jobId,
+            jobType: 'speech.synthesize',
+            payload: { schemaVersion: 1, language: 'en-US', modelId: 'kokoro-82m', text: 'Hello' },
+            availability: {
+              transcribe: modelRunner(badAlignment, root),
+              synthesis: { 'kokoro-82m': modelRunner(runner, root) },
+            },
+            derivativeDirectory: join(root, 'derivatives'),
+            consent: { acknowledged: true, purpose: 'general' },
+            cancelled: noCancel,
+            progress: noProgress,
+          }),
+        ).rejects.toMatchObject({ code: 'CLEANUP_UNVERIFIED' });
+        expect(existsSync(join(root, 'derivatives'))).toBe(false);
+        expect(
+          readdirSync(tmpdir()).some((entry) => entry.startsWith(`joy-speech-${jobId}-`)),
+        ).toBe(true);
+      } finally {
+        // Preserve the synthetic root when the failure outcome is unverified.
+      }
+    },
+    10000,
+  );
+
   it('returns unavailable alignment when no local STT model is ready', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-align-'));
     const runner = fixtureRunner(
@@ -630,7 +773,11 @@ describe('local speech worker runner', () => {
           cancelled: () => fallbackCancellation,
           progress: noProgress,
         }),
-      ).rejects.toThrow('speech runner failed');
+      ).rejects.toMatchObject(
+        ['win32', 'linux'].includes(process.platform)
+          ? { code: 'CLEANUP_UNVERIFIED' }
+          : { message: expect.stringContaining('speech runner failed') },
+      );
       expect(observedClose).toEqual({ code: null, signal: 'SIGTERM' });
       expect(fallbackCancellation).toBe(false);
       expect(existsSync(derivatives)).toBe(false);
@@ -664,7 +811,11 @@ describe('local speech worker runner', () => {
           sourcePath: source,
           availability: availability({
             transcribe: modelRunner(
-              { command: join(root, 'missing-runner.exe'), prefixArgs: [] },
+              {
+                command: join(root, 'missing-runner.exe'),
+                prefixArgs: [],
+                ...(testPython ? { supervisorPython: testPython } : {}),
+              },
               root,
             ),
             synthesis: {},
@@ -673,7 +824,11 @@ describe('local speech worker runner', () => {
           cancelled: () => fallbackCancellation,
           progress: noProgress,
         }),
-      ).rejects.toMatchObject({ code: 'ENOENT' });
+      ).rejects.toMatchObject(
+        ['win32', 'linux'].includes(process.platform)
+          ? { message: expect.stringContaining('speech runner failed') }
+          : { code: 'ENOENT' },
+      );
       expect(fallbackCancellation).toBe(false);
       expect(existsSync(derivatives)).toBe(false);
     } finally {

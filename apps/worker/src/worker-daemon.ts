@@ -162,10 +162,16 @@ export class WorkerDaemon {
         this.runtime.log.write(`Worker job failed: ${message.slice(0, 240)}`);
         if (leasedJobId !== undefined) {
           try {
-            // A job whose cancel was requested still ends CANCELED, whatever failure followed it.
+            // An unverified speech process must not be reported as safely canceled.
+            const cleanupUnverified =
+              error instanceof Error && 'code' in error && error.code === 'CLEANUP_UNVERIFIED';
             await this.client.fail(
               leasedJobId,
-              cancelRequested ? 'canceled' : message.slice(0, 240),
+              cleanupUnverified
+                ? 'CLEANUP_UNVERIFIED'
+                : cancelRequested
+                  ? 'canceled'
+                  : message.slice(0, 240),
               leasedJobToken,
             );
           } catch (failError) {

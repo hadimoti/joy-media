@@ -214,6 +214,24 @@ describe('BrowserControlPlaneClient local speech jobs', () => {
     ).toHaveLength(1);
   });
 
+  it('preserves an unverified speech cleanup as a typed failure', async () => {
+    const invoke = vi.fn(async (channel: string) => {
+      if (channel === 'desktop.media.speech.run') return { jobId: 'speech-unverified' };
+      if (channel === 'desktop.media.job.status')
+        return {
+          status: 'failed',
+          progress: 50,
+          cancelRequested: false,
+          error: 'CLEANUP_UNVERIFIED',
+        };
+      return {};
+    });
+    const client = new BrowserControlPlaneClient({ invoke } as DesktopMediaBridge);
+    await expect(
+      client.runLocalTranscription('project-fail', 'asset-fail', request),
+    ).rejects.toMatchObject({ code: 'CLEANUP_UNVERIFIED' });
+  });
+
   it('reports speech models and omits the reference for built-in synthesis', async () => {
     const audioBytes = new Uint8Array([82, 73, 70, 70]);
     const timing = { durationUs: 1_000_000, timingSource: 'unavailable', words: [] } as const;

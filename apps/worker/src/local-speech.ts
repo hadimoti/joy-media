@@ -22,6 +22,11 @@ import {
   parseSpeechTranscribeV1,
 } from '@joy-media/job-protocol';
 import { killProcessTree } from './local-masking.js';
+import {
+  runLinuxOwnedSpeechProcess,
+  runWindowsOwnedSpeechProcess,
+  SpeechOwnershipUnverified,
+} from './speech-owned-process.js';
 
 export const SPEECH_WAV_MAX_BYTES = 32 * 1024 * 1024;
 export const SPEECH_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024;
@@ -29,6 +34,7 @@ export const SPEECH_TRANSCRIPT_MAX_BYTES = 8 * 1024 * 1024;
 export interface SpeechRunner {
   readonly command: string;
   readonly prefixArgs: readonly string[];
+  readonly supervisorPython?: string;
 }
 
 export interface SpeechModelRunner {
@@ -90,7 +96,12 @@ export interface SpeechRunnerOptions {
 
 export class SpeechWorkerError extends Error {
   constructor(
-    readonly code: 'SETUP_REQUIRED' | 'SOURCE_UNAVAILABLE' | 'CONSENT_DENIED' | 'CANCELED',
+    readonly code:
+      | 'SETUP_REQUIRED'
+      | 'SOURCE_UNAVAILABLE'
+      | 'CONSENT_DENIED'
+      | 'CANCELED'
+      | 'CLEANUP_UNVERIFIED',
     message: string,
   ) {
     super(message);
@@ -327,6 +338,7 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
   mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   let retainedPath: string | undefined;
   let committed = false;
+  let preservePrivate = false;
   try {
     const sourcePath =
       transcribe !== undefined
@@ -441,9 +453,15 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       descriptor,
       ...(speech === undefined ? {} : { speech }),
     };
+  } catch (error) {
+    if (error instanceof SpeechWorkerError && error.code === 'CLEANUP_UNVERIFIED')
+      preservePrivate = true;
+    throw error;
   } finally {
-    if (!committed && retainedPath !== undefined) rmSync(retainedPath, { force: true });
-    rmSync(privateDir, { recursive: true, force: true });
+    if (!preservePrivate) {
+      if (!committed && retainedPath !== undefined) rmSync(retainedPath, { force: true });
+      rmSync(privateDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -518,7 +536,11 @@ async function alignSpeech(
       words: transcript.words,
     });
   } catch (error) {
-    if (options.cancelled()) throw error;
+    if (
+      options.cancelled() ||
+      (error instanceof SpeechWorkerError && error.code === 'CLEANUP_UNVERIFIED')
+    )
+      throw error;
     return undefined;
   }
 }
@@ -529,9 +551,54 @@ async function runRunner(
   cancelled: () => boolean,
   progress: (progress: number) => Promise<void>,
 ): Promise<boolean> {
+  if (process.platform === 'win32' || process.platform === 'linux') {
+    const progressTasks: Promise<void>[] = [];
+    let lastProgress = 0;
+    try {
+      const runOwned =
+        process.platform === 'win32' ? runWindowsOwnedSpeechProcess : runLinuxOwnedSpeechProcess;
+      const result = await runOwned({
+        python: runner.supervisorPython ?? runner.command,
+        command: runner.command,
+        args: [...runner.prefixArgs, ...args],
+        cancelled,
+        progress: (line) => {
+          try {
+            const item: unknown = JSON.parse(line);
+            if (
+              isRecord(item) &&
+              item.type === 'progress' &&
+              typeof item.percent === 'number' &&
+              Number.isFinite(item.percent)
+            ) {
+              const value = Math.max(5, Math.min(85, Math.round(item.percent * 0.8 + 5)));
+              if (value > lastProgress && progressTasks.length < 100) {
+                lastProgress = value;
+                progressTasks.push(progress(value));
+              }
+            }
+          } catch {
+            /* Ignore non-progress output. */
+          }
+        },
+      });
+      await Promise.all(progressTasks);
+      if (result.outcome === 'cancelled') return false;
+      if (result.outcome !== 'completed')
+        throw new Error('speech runner failed or left child processes');
+      return true;
+    } catch (error) {
+      if (error instanceof SpeechOwnershipUnverified)
+        throw new SpeechWorkerError(
+          'CLEANUP_UNVERIFIED',
+          'The local speech process did not confirm termination; private work was preserved.',
+        );
+      throw error;
+    }
+  }
   const child = spawn(runner.command, [...runner.prefixArgs, ...args], {
     shell: false,
-    detached: process.platform !== 'win32',
+    detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderrBytes = 0;

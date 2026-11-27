@@ -64,7 +64,7 @@ export type SpeechLanguage = 'fa-IR' | 'en-US';
 export type SpeechModel =
   'faster-whisper-large-v3-turbo' | 'kokoro-82m' | 'chatterbox-en' | 'chatterbox-fa';
 export type SpeechErrorCode =
-  'SETUP_REQUIRED' | 'SOURCE_UNAVAILABLE' | 'CONSENT_DENIED' | 'CANCELED';
+  'SETUP_REQUIRED' | 'SOURCE_UNAVAILABLE' | 'CONSENT_DENIED' | 'CANCELED' | 'CLEANUP_UNVERIFIED';
 
 export interface SpeechWord {
   readonly text: string;
@@ -249,13 +249,14 @@ function speechErrorFrom(error: unknown): DesktopSpeechError | undefined {
           ? candidate.message
           : '';
   const code = rawCode.match(
-    /\b(SETUP_REQUIRED|SOURCE_UNAVAILABLE|CONSENT_DENIED|CANCELED)\b/,
+    /\b(SETUP_REQUIRED|SOURCE_UNAVAILABLE|CONSENT_DENIED|CANCELED|CLEANUP_UNVERIFIED)\b/,
   )?.[1];
   if (
     code === 'SETUP_REQUIRED' ||
     code === 'SOURCE_UNAVAILABLE' ||
     code === 'CONSENT_DENIED' ||
-    code === 'CANCELED'
+    code === 'CANCELED' ||
+    code === 'CLEANUP_UNVERIFIED'
   ) {
     return new DesktopSpeechError(
       code,
