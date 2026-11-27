@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { Readable, Transform } from 'node:stream';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DerivativeReceipt } from './job-dispatch.js';
+import { isUnresolvedImportAssetId } from '@joy-media/project-schema';
 import {
   BUILTIN_SPEECH_OUTPUT_REF_ID,
   JobProtocolError,
@@ -193,6 +194,10 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     if (action === 'source' && method === 'GET') {
       const leaseToken = headerValue(request, 'x-joy-lease-token');
       const job = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+      // Jobs carry a source ID with no project scope. An unresolved import may
+      // use this ID in a document but can never borrow a shared original.
+      if (isUnresolvedImportAssetId(job.refId))
+        throw new JobProtocolError(409, 'source is unavailable');
       if (job.jobType === 'speech.synthesize' && job.refId === BUILTIN_SPEECH_OUTPUT_REF_ID)
         throw new JobProtocolError(409, 'built-in speech output does not have a source file');
       const limit = options.maxSourceBytes ?? MAX_LOCAL_SOURCE_BYTES;

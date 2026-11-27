@@ -16,6 +16,7 @@ import {
   parseSpeechSynthesizeV1,
   parseSpeechTranscribeV1,
 } from '@joy-media/job-protocol';
+import { isUnresolvedImportAssetId } from '@joy-media/project-schema';
 import type { DispatchJob, JobDispatchStore } from '../jobs/job-dispatch.js';
 import type { CancelResult, JobOrchestrator, SubmitResult } from '../jobs/job-orchestrator.js';
 import { BUILTIN_SPEECH_OUTPUT_REF_ID } from '../jobs/job-orchestrator.js';
@@ -797,6 +798,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   const submitJob = (jobType: string, payload: unknown): MediaResult => {
     const request = asRequest(payload);
     if (request === undefined) return { ok: false, error: 'Invalid media request' };
+    if (isUnresolvedImportAssetId(request.refId)) return { ok: false, error: 'SOURCE_UNAVAILABLE' };
     return fromSubmit(
       deps.orchestrator.submit({
         jobType,
@@ -1119,7 +1121,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     let sourceAsset: LocalAsset | undefined;
     if (jobType === 'speech.transcribe' || refId !== undefined) {
       const sourceId = asId(refId);
-      sourceAsset = sourceId === undefined ? undefined : deps.assets.get(sourceId);
+      if (sourceId === undefined || isUnresolvedImportAssetId(sourceId))
+        return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      sourceAsset = deps.assets.get(sourceId);
       const validKind =
         jobType === 'speech.transcribe'
           ? sourceAsset?.kind === 'audio' || sourceAsset?.kind === 'video'

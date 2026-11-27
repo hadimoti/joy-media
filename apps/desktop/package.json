@@ -21,6 +21,7 @@
   "dependencies": {
     "@joy-media/job-protocol": "workspace:*",
     "@joy-media/project-persistence": "workspace:*",
+    "@joy-media/project-schema": "workspace:*",
     "@joy-media/provider-oauth": "workspace:*",
     "@joy-media/provider-sdk": "workspace:*"
   },
