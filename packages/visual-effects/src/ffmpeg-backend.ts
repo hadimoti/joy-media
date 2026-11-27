@@ -28,11 +28,17 @@ export function effectToFfmpegFilter(
 
   switch (effect.effectId) {
     case 'brightness-contrast': {
-      const brightness = numParam(effect.params, 'brightness', 0);
-      const contrast = numParam(effect.params, 'contrast', 0);
-      const b = (brightness * 255).toFixed(2);
-      const c = (contrast + 1).toFixed(2);
-      return `[${inputLabel}]eq=brightness=${b}:contrast=${c}[${outputLabel}]`;
+      // Match the RGB color matrix used by preview/headless: contrast scales
+      // each color around mid-grey, then brightness adds a normalized offset.
+      // FFmpeg's `eq` brightness is normalized and applies in YUV; multiplying
+      // it by 255 both clamps ordinary values and changes colored pixels wrongly.
+      const brightness = Math.max(-1, Math.min(1, numParam(effect.params, 'brightness', 0)));
+      const contrast = Math.max(-1, Math.min(1, numParam(effect.params, 'contrast', 0)));
+      const scale = 1 + contrast;
+      const offset = brightness + 0.5 * (1 - scale);
+      const sign = offset < 0 ? '-' : '+';
+      const expression = `clip(val*${scale.toFixed(8)}${sign}${Math.abs(offset).toFixed(8)}*maxval,0,maxval)`;
+      return `[${inputLabel}]lutrgb=r='${expression}':g='${expression}':b='${expression}'[${outputLabel}]`;
     }
 
     case 'sepia': {

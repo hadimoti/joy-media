@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { effectToFfmpegFilter, effectStackToFfmpegFiltergraph } from './ffmpeg-backend.js';
 
 describe('ffmpeg-backend', () => {
-  it('brightness-contrast produces eq filter', () => {
+  it('brightness-contrast emits an identity RGB filter for neutral inputs', () => {
     const result = effectToFfmpegFilter(
       {
         id: 'e1',
@@ -13,7 +13,8 @@ describe('ffmpeg-backend', () => {
       '0:v',
       'e1',
     );
-    expect(result).toBe('[0:v]eq=brightness=0.00:contrast=1.00[e1]');
+    expect(result).toContain('lutrgb');
+    expect(result).toContain('val*1.00000000+0.00000000*maxval');
   });
 
   it('brightness-contrast with non-zero params', () => {
@@ -22,13 +23,29 @@ describe('ffmpeg-backend', () => {
         id: 'e1',
         effectId: 'brightness-contrast',
         enabled: true,
-        params: { brightness: 0.1, contrast: 0.2 },
+        params: { brightness: 0.15, contrast: 0.2 },
       },
       '0:v',
       'e1',
     );
-    expect(result).toContain('brightness=25.50');
-    expect(result).toContain('contrast=1.20');
+    expect(result).toContain('lutrgb');
+    expect(result).toContain('val*1.20000000+0.05000000*maxval');
+  });
+
+  it('bounds brightness and contrast to the same numeric range as the preview', () => {
+    const result = effectToFfmpegFilter(
+      {
+        id: 'e1',
+        effectId: 'brightness-contrast',
+        enabled: true,
+        params: { brightness: 2, contrast: -2 },
+      },
+      'in',
+      'out',
+    );
+    expect(result).toContain('val*0.00000000+1.50000000*maxval');
+    expect(result).toContain('[in]');
+    expect(result).toContain('[out]');
   });
 
   it('sepia produces colorchannelmixer filter', () => {
@@ -101,7 +118,7 @@ describe('ffmpeg-backend', () => {
       { id: 'e2', effectId: 'gaussian-blur', enabled: true, params: { amount: 3 } },
     ]);
     expect(result).toBeDefined();
-    expect(result).toContain('eq=brightness');
+    expect(result).toContain('lutrgb');
     expect(result).toContain('gblur');
   });
 
