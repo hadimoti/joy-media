@@ -330,6 +330,46 @@ describe('timeline-clip-clipboard', () => {
       }
     });
 
+    it('finds the earliest free placement when a later copied clip meets an obstacle', () => {
+      const { comp, project } = createSampleComposition();
+      const video = comp.tracks[0]!.clips[0]!;
+      const audio = comp.tracks[1]!.clips[0]!;
+      const target = {
+        ...comp,
+        tracks: [
+          { ...comp.tracks[0]!, clips: [] },
+          {
+            ...comp.tracks[1]!,
+            clips: [{ ...audio, id: 'obstacle', startUs: 2_000_000, durationUs: 2_000_000 }],
+          },
+        ],
+      };
+      const original = { ...project, compositions: { ...project.compositions, [comp.id]: target } };
+      const plan = buildTimelinePastePlan({
+        composition: target,
+        clipboard: {
+          items: [
+            { trackId: 'V1', clip: video, offsetUs: 0 },
+            { trackId: 'A1', clip: audio, offsetUs: 1_000_000 },
+          ],
+        },
+        playheadUs: 0,
+        idGenerator: (id) => `${id}-paste`,
+      });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) return;
+      expect(plan.pastes.map((paste) => [paste.trackId, paste.clip.startUs])).toEqual([
+        ['V1', 3_000_000],
+        ['A1', 4_000_000],
+      ]);
+      const applied = applyTransaction(original, plan.transaction);
+      const undone = applyTransaction(applied.project, {
+        label: 'Undo paste',
+        commands: applied.record.inverses,
+      });
+      expect(undone.project).toEqual(original);
+    });
+
     describe('track choice (pure plan)', () => {
       const withSecondVisualTrack = (comp: Composition): Composition => ({
         ...comp,

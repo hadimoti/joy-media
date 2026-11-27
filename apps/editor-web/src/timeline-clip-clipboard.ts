@@ -411,7 +411,9 @@ export function buildTimelinePastePlan(input: TimelinePasteInput): TimelinePaste
     ...new Set(
       [...occupied.values()]
         .flat()
-        .map((interval) => interval.endUs - basePlayheadUs)
+        .flatMap((interval) =>
+          clipboard.items.map((item) => interval.endUs - basePlayheadUs - item.offsetUs),
+        )
         .filter((shiftUs) => shiftUs > 0),
     ),
   ].sort((left, right) => left - right);
