@@ -182,7 +182,15 @@ describe('unresolved imported media', () => {
           id: 'object',
           kind: 'image',
           assetId: id,
-          transform: { x: 0, y: 0, scaleX: 1, scaleY: 1, rotationDeg: 0, opacity: 1 },
+          transform: {
+            x: 0,
+            y: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            opacity: 1,
+            crop: { left: 0, top: 0, right: 0, bottom: 0 },
+          },
         },
       },
     } as typeof seeds.visual;
