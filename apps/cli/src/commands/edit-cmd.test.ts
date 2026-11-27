@@ -24,6 +24,7 @@ import type {
   AnimationCurveV1,
   PropertyAnimationV2,
   PropertyBindingV2,
+  TextStyleV1,
 } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
@@ -9785,8 +9786,12 @@ describe('native edit command', () => {
     'inserts the desktop %s template with editable content and supports undo',
     async (templateId) => {
       const { textTemplateById } = await loadEditorPlacementModules();
-      const template = (textTemplateById as (id: string) => { style: unknown })(templateId);
+      const template = (textTemplateById as (id: string) => { style: TextStyleV1 })(templateId);
       const before = store.readHead(projectId)!;
+      const canvas = before.bundle.visual.compositions.root!;
+      const scale = Math.min(canvas.width / 1920, canvas.height / 1080);
+      expect(canvas).toMatchObject({ width: 1080, height: 1920 });
+      expect(scale).toBe(0.5625);
       const preview = await invoke([
         'prepare',
         'text.insertTemplate',
@@ -9808,7 +9813,11 @@ describe('native edit command', () => {
       expect(saved.bundle.visual.visualObjects[objectId]).toMatchObject({
         kind: 'text',
         text: 'New title / عنوان',
-        textStyle: template.style,
+        textStyle: {
+          ...template.style,
+          fontSizePx: template.style.fontSizePx * scale,
+          tracking: template.style.tracking * scale,
+        },
         textDocument: {
           version: 1,
           blocks: [{ id: `${objectId}-block`, runs: [{ text: 'New title / عنوان' }] }],
