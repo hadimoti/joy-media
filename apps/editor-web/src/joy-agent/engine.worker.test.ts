@@ -1056,6 +1056,43 @@ describe('JOY Agent Engine Worker V2', () => {
     expect(JSON.stringify(worker.output)).not.toContain('fixture-only');
   });
 
+  it('continues a structured run when the system clock moves backwards', async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      const worker = await mountedWorker(
+        structuredProvider((_body, index) => {
+          if (index === 0) {
+            clock.mockReturnValue(now - 1_000);
+            return providerToolResponse('clock-read', 'read_project_context', {
+              domain: 'overview',
+            });
+          }
+          return providerToolResponse('clock-preview', 'validate_proposal', {
+            summary: 'Caption pass',
+            operations: [{ kind: 'caption.setBurnIn', enabled: true }],
+          });
+        }),
+      );
+      await verifyStructuredConnection(worker);
+      run(worker, {
+        runId: 'clock-rollback',
+        runEpoch: 1,
+        prompt: 'Update captions',
+        mode: 'tool-loop',
+      });
+      await waitForRunFinished(worker, 'clock-rollback', 1);
+      expect(worker.output).toContainEqual(
+        expect.objectContaining({
+          type: 'event',
+          event: expect.objectContaining({ runId: 'clock-rollback', phase: 'awaiting-approval' }),
+        }),
+      );
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('uses the exact host-approved observation catalog and marks its reads as inspecting', async () => {
     let advertisedNames: unknown;
     const parse = (value: HostRpcJson): HostRpcJson => value;
@@ -1943,6 +1980,96 @@ describe('private observation run revocation', () => {
     } finally {
       encoder?.mockRestore();
       clock?.mockRestore();
+      f.close();
+    }
+  });
+
+  it('expires observation authority on monotonic elapsed time after the wall clock rolls back', async () => {
+    const f = await fixture();
+    let wall: ReturnType<typeof vi.spyOn> | undefined;
+    let monotonic: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const scope = await f.begin(
+        'monotonic-deadline-run',
+        1,
+        DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs * 2,
+      );
+      f.start(scope, 'monotonic-deadline-transfer');
+      await f.needEvidence('monotonic-deadline-transfer');
+      const before = f.worker.fetcher.mock.calls.length;
+      const elapsed = performance.now();
+      wall = vi.spyOn(Date, 'now').mockReturnValue(scope.heldAtMs - 1_000);
+      monotonic = vi
+        .spyOn(performance, 'now')
+        .mockReturnValue(elapsed + DEFAULT_JOY_AGENT_RUN_BUDGET.maxWallTimeMs + 1);
+      f.evidence('monotonic-deadline-transfer');
+      await f.barrier();
+      expect(f.worker.fetcher).toHaveBeenCalledTimes(before);
+      await f.result('monotonic-deadline-transfer', { ok: false, code: 'cancelled' });
+    } finally {
+      monotonic?.mockRestore();
+      wall?.mockRestore();
+      f.close();
+    }
+  });
+
+  it('does not extend a completed review lease when the wall clock rolls back', async () => {
+    const f = await fixture();
+    let wall: ReturnType<typeof vi.spyOn> | undefined;
+    let monotonic: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const scope = await f.begin('completed-lease-clock-rollback', 1, 10_000);
+      await f.finish(scope, 'complete');
+      const elapsed = performance.now();
+      wall = vi.spyOn(Date, 'now').mockReturnValue(scope.heldAtMs - 1_000);
+      monotonic = vi.spyOn(performance, 'now').mockReturnValue(elapsed + 10_001);
+      f.start(scope, 'expired-completed-lease');
+      await f.result('expired-completed-lease', { ok: false, code: 'consent-denied' });
+    } finally {
+      monotonic?.mockRestore();
+      wall?.mockRestore();
+      f.close();
+    }
+  });
+
+  it('expires a lease issued after a forward clock jump even if the clock rolls back', async () => {
+    const f = await fixture();
+    let wall: ReturnType<typeof vi.spyOn> | undefined;
+    let monotonic: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      const scope = await f.begin('forward-then-rollback', 1, 50_000);
+      const forward = scope.heldAtMs + 20_000;
+      const elapsed = performance.now();
+      wall = vi.spyOn(Date, 'now').mockReturnValue(forward);
+      monotonic = vi.spyOn(performance, 'now').mockReturnValue(elapsed);
+      const expiresAtMs = forward + 10_000;
+      f.port.send({
+        type: 'register-review-lease',
+        requestId: 'forward-lease',
+        sessionEpoch: 1,
+        authority: scope.authority,
+        manifestId: 'manifest-1',
+        range: scope.range,
+        evidenceIds: scope.evidenceIds,
+        expiresAtMs,
+      });
+      await vi.waitFor(() =>
+        expect(f.port.output).toContainEqual(
+          expect.objectContaining({ type: 'lease-registered', requestId: 'forward-lease' }),
+        ),
+      );
+      const registered = f.port.output.find(
+        (message) => message.type === 'lease-registered' && message.requestId === 'forward-lease',
+      );
+      if (registered?.type !== 'lease-registered') throw new Error('Expected review lease');
+      await f.finish(scope, 'complete');
+      wall.mockReturnValue(scope.heldAtMs - 1_000);
+      monotonic.mockReturnValue(elapsed + 10_001);
+      f.start({ ...scope, expiresAtMs, leaseId: registered.leaseId }, 'forward-lease-expired');
+      await f.result('forward-lease-expired', { ok: false, code: 'consent-denied' });
+    } finally {
+      monotonic?.mockRestore();
+      wall?.mockRestore();
       f.close();
     }
   });

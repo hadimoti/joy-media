@@ -129,6 +129,7 @@ interface ObservationRunAuthorization {
   readonly run: HostRpcRun;
   readonly signal: AbortSignal;
   readonly deadlineAtMs: number;
+  readonly now: () => number;
   state: 'running' | 'completed' | 'revoked';
 }
 
@@ -137,6 +138,7 @@ interface ActiveRun {
   readonly observationAuthorization: ObservationRunAuthorization;
   readonly controller: AbortController;
   readonly rpcRun: HostRpcRun;
+  readonly now: () => number;
   seq: number;
   budget: JoyAgentRunBudgetStateV1;
   deadlineTimer: ReturnType<typeof setTimeout>;
@@ -298,7 +300,7 @@ function isObservationAuthorizationCurrent(
   if (authorization.state === 'completed') return true;
   return (
     runs.get(authorization.run.runId)?.observationAuthorization === authorization &&
-    now < authorization.deadlineAtMs
+    Math.max(now, authorization.now()) < authorization.deadlineAtMs
   );
 }
 
@@ -344,7 +346,10 @@ function createObservationLeaseId(): string {
 
 function pruneObservationReviewLeases(now = Date.now()): void {
   for (const [leaseId, lease] of observationReviewLeases) {
-    if (lease.expiresAtMs <= now || lease.sessionEpoch !== observationSessionEpoch)
+    if (
+      lease.expiresAtMs <= Math.max(now, lease.authorization.now()) ||
+      lease.sessionEpoch !== observationSessionEpoch
+    )
       observationReviewLeases.delete(leaseId);
   }
 }
@@ -359,9 +364,9 @@ function registerObservationReviewLease(
     { readonly type: 'register-review-lease' }
   >,
 ): void {
-  const now = Date.now();
-  pruneObservationReviewLeases(now);
   const activeRun = runs.get(message.authority.run.runId);
+  const now = Math.max(Date.now(), activeRun?.observationAuthorization.now() ?? 0);
+  pruneObservationReviewLeases(now);
   if (
     session === undefined ||
     message.sessionEpoch !== observationSessionEpoch ||
@@ -415,10 +420,10 @@ function rejectObservationTransfer(
 function startObservationTransfer(
   message: Extract<PrivateObservationMainToWorkerMessage, { readonly type: 'start' }>,
 ): void {
-  const now = Date.now();
-  pruneObservationReviewLeases(now);
+  pruneObservationReviewLeases();
   const currentSession = session;
   const lease = observationReviewLeases.get(message.leaseId);
+  const now = Math.max(Date.now(), lease?.authorization.now() ?? 0);
   const cached = cachedMediaCapabilities;
   if (
     currentSession === undefined ||
@@ -535,7 +540,7 @@ async function sendObservationEvidence(
   }
   if (
     !isObservationAuthorizationCurrent(active.authorization) ||
-    Date.now() >= active.expiresAtMs
+    active.authorization.now() >= active.expiresAtMs
   ) {
     finishObservationTransfer(active, { ok: false, code: 'cancelled' });
     wipeObservationEvidence(message.evidence);
@@ -578,7 +583,7 @@ async function sendObservationEvidence(
     const endpointOrigin = new URL(connection.baseUrl).origin;
     transport = createMultimodalTransport({
       providerCall: ({ connection: call, body, signal }) => {
-        const now = Date.now();
+        const now = active.authorization.now();
         if (
           activeObservationTransfers.get(active.transferId) !== active ||
           !isObservationAuthorizationCurrent(active.authorization, now) ||
@@ -645,7 +650,7 @@ async function sendObservationEvidence(
       return;
     if (
       !isObservationAuthorizationCurrent(active.authorization) ||
-      Date.now() >= active.expiresAtMs
+      active.authorization.now() >= active.expiresAtMs
     ) {
       finishObservationTransfer(active, { ok: false, code: 'cancelled' });
       return;
@@ -1278,11 +1283,24 @@ function budgetError(reason: JoyAgentRunBudgetCancellationReason): JoyAgentWorke
   );
 }
 
+/** Preserve the wall-clock deadline while measuring elapsed time on a monotonic clock. */
+function createRunClock(): () => number {
+  let last = Date.now();
+  let previousMonotonic = performance.now();
+  return () => {
+    const monotonic = performance.now();
+    const elapsed = Math.max(0, monotonic - previousMonotonic);
+    previousMonotonic = Math.max(previousMonotonic, monotonic);
+    last = Math.max(last + elapsed, Date.now());
+    return Math.floor(last);
+  };
+}
+
 function consumeBudget(
   active: ActiveRun,
   action: 'check' | 'tool-step' | 'repair-attempt' | 'cancel' | { readonly outputBytes: number },
 ): void {
-  const atMs = Date.now();
+  const atMs = active.now();
   const decision = consumeJoyAgentRunBudget(
     active.budget,
     typeof action === 'object'
@@ -1301,7 +1319,7 @@ function consumeBudget(
 function abortForCancellation(active: ActiveRun, userInitiated: boolean): void {
   if (userInitiated) active.cancelledByUser = true;
   try {
-    const atMs = Date.now();
+    const atMs = active.now();
     const decision = consumeJoyAgentRunBudget(active.budget, { kind: 'cancel', atMs });
     active.budget = decision.state;
     if (decision.kind === 'cancel') active.budgetCancellation = decision.reason;
@@ -1592,13 +1610,15 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
   revokeEarlierObservationRuns(rpcRun);
   const prior = runs.get(request.runId);
   if (prior !== undefined) abortForCancellation(prior, false);
-  const startedAtMs = Date.now();
+  const now = createRunClock();
+  const startedAtMs = now();
   const controller = new AbortController();
   const budget = createJoyAgentRunBudgetState(DEFAULT_JOY_AGENT_RUN_BUDGET, startedAtMs);
   const observationAuthorization: ObservationRunAuthorization = {
     run: rpcRun,
     signal: controller.signal,
     deadlineAtMs: budget.deadlineAtMs,
+    now,
     state: 'running',
   };
   const active: ActiveRun = {
@@ -1606,6 +1626,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
     observationAuthorization,
     controller,
     rpcRun,
+    now,
     seq: 0,
     budget,
     deadlineTimer: undefined as unknown as ReturnType<typeof setTimeout>,
@@ -1626,7 +1647,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
       if (runs.get(request.runId) !== active) return;
       abortForDeadline(active);
     },
-    Math.max(1, active.budget.deadlineAtMs - Date.now()),
+    Math.max(1, active.budget.deadlineAtMs - active.now()),
   );
   runs.set(request.runId, active);
   emit(active, 'connecting');
@@ -1707,7 +1728,7 @@ async function run(request: JoyAgentRunRequest): Promise<void> {
         exchange,
         async (method, args: HostRpcJson) => {
           consumeBudget(active, 'check');
-          const remainingMs = active.budget.deadlineAtMs - Date.now();
+          const remainingMs = active.budget.deadlineAtMs - active.now();
           if (remainingMs <= 0) consumeBudget(active, 'check');
           const maxMethodDeadlineMs =
             method === 'qc_report_read' ||
