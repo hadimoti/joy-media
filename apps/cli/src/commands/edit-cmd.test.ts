@@ -9903,6 +9903,11 @@ describe('native edit command', () => {
       ...seededBundle,
       visual: {
         ...seededBundle.visual,
+        universalTimeline: {
+          ...seededBundle.visual.universalTimeline!,
+          schemaVersion: 2 as const,
+          extensionData: { preserve: 'freeze' },
+        },
         pluginData: {
           ...seededBundle.visual.pluginData,
           'joy.timelineElementKinds': { 'freeze-footage': 'video', 'other-clip': 'audio' },
@@ -9938,6 +9943,10 @@ describe('native edit command', () => {
     const applied = await invoke(['apply', planFile, '--apply']);
     expect(applied.code).toBe(0);
     const saved = store.readHead(projectId)!;
+    expect(saved.bundle.visual.universalTimeline).toMatchObject({
+      schemaVersion: 2,
+      extensionData: { preserve: 'freeze' },
+    });
     const timelineClips = saved.bundle.timeline.compositions.root!.tracks.find(
       (track) => track.id === 'movie-track',
     )!.clips;
@@ -10292,7 +10301,18 @@ describe('native edit command', () => {
 
   it('retimes one uniquely bound root media clip with source range, replay, and exact Undo', async () => {
     const before = store.readHead(projectId)!;
-    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'speed-footage');
+    const seeded = bundleWithRenamedRootMovieClip(before.bundle, 'speed-footage');
+    const bundle = {
+      ...seeded,
+      visual: {
+        ...seeded.visual,
+        universalTimeline: {
+          ...seeded.visual.universalTimeline!,
+          schemaVersion: 2 as const,
+          extensionData: { preserve: 'speed' },
+        },
+      },
+    };
     store.commit({
       projectId,
       expectedRevision: before.revision,
@@ -10318,6 +10338,10 @@ describe('native edit command', () => {
     const applied = await invoke(['apply', planFile, '--apply']);
     expect(applied.code).toBe(0);
     const head = store.readHead(projectId)!;
+    expect(head.bundle.visual.universalTimeline).toMatchObject({
+      schemaVersion: 2,
+      extensionData: { preserve: 'speed' },
+    });
     const clip = head.bundle.timeline.compositions.root!.tracks.find(
       (track) => track.id === 'movie-track',
     )!.clips[0];

@@ -293,7 +293,9 @@ export function normalizeUniversalTimeline(
       left.id.localeCompare(right.id),
   );
   return {
-    document: { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
+    document: usePersisted
+      ? { ...persisted!, items }
+      : { schemaVersion: UNIVERSAL_TIMELINE_SCHEMA_VERSION, items },
     items: normalized,
     diagnostics,
     usedLegacyFallback: !usePersisted,

@@ -107,6 +107,13 @@ const v1Project: JoyProjectV1 = {
 };
 
 describe('universal Timeline projection', () => {
+  it('preserves a persisted v2 document and its extension metadata in the projection', () => {
+    const persisted = { schemaVersion: 2 as const, items: [], extensionData: { future: 'keep' } };
+    const projected = normalizeUniversalTimeline({ ...v1Project, universalTimeline: persisted });
+    expect(projected.usedLegacyFallback).toBe(false);
+    expect(projected.document).toEqual(persisted);
+  });
+
   it('projects schema-0 clips without rewriting the legacy project', () => {
     const result = normalizeUniversalTimeline(spikeProject);
     expect(result.usedLegacyFallback).toBe(true);
