@@ -111,6 +111,7 @@ export interface CliFlags {
   system: boolean;
   'media-engine': boolean;
   ripple?: boolean | undefined;
+  timelineRelative?: boolean | undefined;
   /** `render`: render even when a used clip's file is missing (black and silent). */
   allowMissing?: boolean | undefined;
   slot?: string | undefined;
@@ -203,6 +204,7 @@ export const CLI_OPTIONS = {
   system: { type: 'boolean' },
   'media-engine': { type: 'boolean' },
   ripple: { type: 'boolean' },
+  'timeline-relative': { type: 'boolean' },
   'allow-missing': { type: 'boolean' },
   slot: { type: 'string' },
   'accept-public-endpoint': { type: 'boolean' },
@@ -581,8 +583,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Read bounded clip-relative cues and stable cue IDs',
       ],
       [
-        'export --project <id> --clip <id> --output <file.srt|file.vtt>',
-        'Write clip-relative caption text and timing',
+        'export --project <id> --clip <id> --output <file.srt|file.vtt> [--timeline-relative]',
+        'Write clip-relative captions or root-timeline timestamps',
       ],
       [
         'import <file.srt|file.vtt> --project <id> --start <sec> --expected-revision <rev> --idempotency-key <key> --apply',
@@ -925,6 +927,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     system: v.system === true,
     'media-engine': v['media-engine'] === true,
     ripple: v.ripple === true,
+    timelineRelative: v['timeline-relative'] === true,
     allowMissing: v['allow-missing'] === true,
     slot: str('slot'),
     acceptPublicEndpoint: v['accept-public-endpoint'] === true,

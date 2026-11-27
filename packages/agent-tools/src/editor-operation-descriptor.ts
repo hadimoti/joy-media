@@ -486,7 +486,7 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         id: 'caption.export-subtitles',
         example:
           'joy-media caption export --project <catalog-id> --clip <id> --output captions.srt --format json',
-        use: 'Write the saved caption clip as SRT or WebVTT with clip-relative times.',
+        use: 'Write saved SRT or WebVTT with clip-relative times, or use --timeline-relative for root-timeline times.',
       },
       {
         id: 'monitor.frame-png',

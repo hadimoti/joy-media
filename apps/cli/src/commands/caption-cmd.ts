@@ -42,6 +42,8 @@ const IMPORT_POLICY_DIGEST = createHash('sha256')
 /** Interchanges saved caption documents using the Desktop parsers and formatters. */
 export async function handleCaptionCommand(args: string[], flags: CliFlags): Promise<number> {
   try {
+    if (flags.timelineRelative === true && args[0] !== 'export')
+      throw usageFailure('The --timeline-relative option is only available for caption export.');
     if (args[0] === 'cues') return queryCaptionCues(args.slice(1), flags);
     if (args[0] === 'import') return await importCaptionFile(args.slice(1), flags);
     if (args[0] === 'undo') return undoCaptionImport(args.slice(1), flags);
@@ -74,10 +76,15 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
     const visual = head.bundle.visual;
     const matches = Object.values(visual.compositions).flatMap((composition) =>
       composition.tracks.flatMap((track) =>
-        track.clips.filter((item) => item.kind === 'caption' && item.id === clip),
+        track.clips.flatMap((item) =>
+          item.kind === 'caption' && item.id === clip
+            ? [{ item, compositionId: composition.id }]
+            : [],
+        ),
       ),
     );
-    const target = matches.length === 1 ? matches[0] : undefined;
+    const match = matches.length === 1 ? matches[0] : undefined;
+    const target = match?.item;
     if (target === undefined || target.kind !== 'caption')
       throw new CommandFailure(
         'CAPTION_CLIP_NOT_FOUND',
@@ -90,9 +97,48 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
         'The selected clip has no saved captions to export.',
       );
 
+    let exportDocument = document;
+    if (flags.timelineRelative === true) {
+      if (match?.compositionId !== visual.rootCompositionId)
+        throw new CommandFailure(
+          'CAPTION_EXPORT_TIMELINE_SCOPE',
+          'Timeline-relative export supports caption clips on the root timeline only.',
+        );
+      if (
+        !Number.isSafeInteger(target.startUs) ||
+        target.startUs < 0 ||
+        !Number.isSafeInteger(target.durationUs) ||
+        target.durationUs <= 0
+      )
+        throw new CommandFailure(
+          'CAPTION_EXPORT_TIMING_INVALID',
+          'The saved caption clip has an invalid time range.',
+        );
+      const segments = document.segments.map((segment) => {
+        const startUs = target.startUs + segment.startUs;
+        const endUs = target.startUs + segment.endUs;
+        if (
+          !Number.isSafeInteger(segment.startUs) ||
+          !Number.isSafeInteger(segment.endUs) ||
+          segment.startUs < 0 ||
+          segment.endUs <= segment.startUs ||
+          segment.endUs > target.durationUs ||
+          !Number.isSafeInteger(startUs) ||
+          !Number.isSafeInteger(endUs) ||
+          Math.round(endUs / 1_000) >= 360_000_000 ||
+          Math.round(endUs / 1_000) <= Math.round(startUs / 1_000)
+        )
+          throw new CommandFailure(
+            'CAPTION_EXPORT_TIMING_INVALID',
+            'A caption cue is outside the clip or cannot be represented at subtitle millisecond precision.',
+          );
+        return { ...segment, startUs, endUs };
+      });
+      exportDocument = { ...document, segments };
+    }
     const format = extension === '.srt' ? 'srt' : 'vtt';
     const bytes = Buffer.from(
-      format === 'srt' ? formatSrt(document) : formatWebVtt(document),
+      format === 'srt' ? formatSrt(exportDocument) : formatWebVtt(exportDocument),
       'utf8',
     );
     if (bytes.length > MAX_EXPORT_BYTES)
@@ -139,7 +185,7 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
         clipId: target.id,
         documentId: document.id,
         format,
-        timeBase: 'clip-relative',
+        timeBase: flags.timelineRelative === true ? 'timeline-relative' : 'clip-relative',
         cueCount: document.segments.length,
         output,
         bytes: bytes.length,
