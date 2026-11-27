@@ -459,6 +459,23 @@ export async function getDesktopAssetLibraryCatalog(): Promise<DesktopAssetCatal
   return (await requireBridge().invoke('desktop.asset-library.get-catalog')) as DesktopAssetCatalog;
 }
 
+/** Stores a checksum-bound WAV project reference without changing the shared library catalog. */
+export async function storeDesktopSpeechReference(input: {
+  readonly id: string;
+  readonly displayName: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly descriptor: object;
+  readonly original: Uint8Array;
+}): Promise<void> {
+  const value = await requireBridge().invoke('desktop.media.asset.store-speech-reference', {
+    ...input,
+    kind: 'audio',
+  });
+  if (typeof value !== 'object' || value === null || !('id' in value) || value.id !== input.id)
+    throw new Error('The selected reference could not be imported.');
+}
+
 /**
  * Opens the asset library folder in the OS file browser. The desktop decides
  * which folder that is; the renderer never names a path.

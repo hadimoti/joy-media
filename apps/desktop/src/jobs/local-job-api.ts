@@ -201,6 +201,40 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       const size = await options.sourceSize(job.refId);
       if (size > limit)
         throw new JobProtocolError(413, 'source is larger than the local route allows');
+      if (job.jobType === 'speech.synthesize' && job.refId.startsWith('joylib-')) {
+        const match = /^joylib-([a-f0-9]{64})$/u.exec(job.refId);
+        if (
+          match === null ||
+          !Number.isSafeInteger(size) ||
+          size < 1 ||
+          size > MAX_SPEECH_WAV_BYTES
+        )
+          throw new JobProtocolError(409, 'speech reference is invalid');
+        const hash = createHash('sha256');
+        const chunks: Buffer[] = [];
+        let read = 0;
+        try {
+          for await (const chunk of options.openSource(job.refId)) {
+            // Own the checked bytes: a stream may reuse or mutate its source buffer.
+            const bytes = Buffer.from(chunk as Uint8Array);
+            read += bytes.length;
+            if (read > size) throw new Error('source is larger than its registration');
+            hash.update(bytes);
+            chunks.push(bytes);
+          }
+        } catch {
+          throw new JobProtocolError(409, 'speech reference is unavailable or changed');
+        }
+        if (read !== size || hash.digest('hex') !== match[1])
+          throw new JobProtocolError(409, 'speech reference is unavailable or changed');
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': read,
+          'cache-control': 'no-store',
+        });
+        response.end(Buffer.concat(chunks, read));
+        return;
+      }
       const source = options.openSource(job.refId);
       response.writeHead(200, {
         'content-type': 'application/octet-stream',

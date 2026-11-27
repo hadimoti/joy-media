@@ -273,6 +273,7 @@ export async function handleStudioCommand(
             'speech-model',
             'text-file',
             'consent',
+            'library-reference',
             'purpose',
             'output',
             'start',

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SpeechLibraryReference } from './speech-library-reference.js';
 import {
   SpeechGenerationPanel,
   type SpeechGenerationPanelProps,
@@ -93,6 +94,106 @@ afterEach(async () => {
 });
 
 describe('SpeechGenerationPanel', () => {
+  it('imports a library reference into the project, selects it, and requires fresh consent', async () => {
+    const selected = {
+      id: `joylib-${'a'.repeat(64)}`,
+      label: 'Voice.wav',
+      sha256: 'a'.repeat(64),
+      bytes: 8,
+      mimeType: 'audio/wav',
+    };
+    const onGenerate = vi.fn<SpeechGenerationPanelProps['onGenerate']>(async () => ({
+      availability: 'ready' as const,
+    }));
+    const onImport = vi.fn(async (_reference: SpeechLibraryReference) => ({
+      id: selected.id,
+      label: selected.label,
+    }));
+    const onLoad = async () => [selected];
+    function Harness() {
+      const [projectRefs, setProjectRefs] = useState<readonly { id: string; label: string }[]>([]);
+      return (
+        <SpeechGenerationPanel
+          {...makeProps({ referenceAssets: projectRefs, onGenerate })}
+          onLoadLibraryReferences={onLoad}
+          onImportLibraryReference={async (ref) => {
+            const value = await onImport(ref);
+            setProjectRefs([value]);
+            return value;
+          }}
+        />
+      );
+    }
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root?.render(<Harness />));
+    const view = container;
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    await setValue(view.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!, 'سلام');
+    await setCheckbox('permission', true);
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="libraryReference"]')!,
+      selected.id,
+    );
+    await clickButton('Import reference');
+    expect(onImport).toHaveBeenCalledWith(selected);
+    expect(view.querySelector<HTMLSelectElement>('select[name="referenceAssetId"]')?.value).toBe(
+      selected.id,
+    );
+    const consent = view.querySelector<HTMLInputElement>('.speech-consent-group input')!;
+    expect(consent.checked).toBe(false);
+    expect(onGenerate).not.toHaveBeenCalled();
+    await setCheckbox('permission', true);
+    await act(async () => view.querySelector<HTMLFormElement>('form')!.requestSubmit());
+    expect(onGenerate).toHaveBeenCalledOnce();
+    expect(onGenerate.mock.calls[0]?.[1]).toMatchObject({
+      referenceAssetId: selected.id,
+      consent: { acknowledged: true, purpose: 'personal-noncommercial' },
+    });
+  });
+
+  it('keeps existing selection and denies generation when a library import fails', async () => {
+    const selected = {
+      id: `joylib-${'a'.repeat(64)}`,
+      label: 'Voice.wav',
+      sha256: 'a'.repeat(64),
+      bytes: 8,
+      mimeType: 'audio/wav',
+    };
+    const onGenerate = vi.fn<SpeechGenerationPanelProps['onGenerate']>(async () => ({
+      availability: 'ready' as const,
+    }));
+    const view = await render(
+      makeProps({
+        onGenerate,
+        onLoadLibraryReferences: async () => [selected],
+        onImportLibraryReference: async () => {
+          throw new Error('The library audio changed.');
+        },
+      }),
+    );
+    await setValue(view.querySelector<HTMLSelectElement>('select[name="language"]')!, 'fa-IR');
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="referenceAssetId"]')!,
+      'asset-voice-one',
+    );
+    await setCheckbox('permission', true);
+    await setValue(
+      view.querySelector<HTMLSelectElement>('select[name="libraryReference"]')!,
+      selected.id,
+    );
+    await clickButton('Import reference');
+    expect(view.querySelector('[role="alert"]')?.textContent).toContain('audio changed');
+    expect(view.querySelector<HTMLSelectElement>('select[name="referenceAssetId"]')?.value).toBe(
+      'asset-voice-one',
+    );
+    expect(view.querySelector<HTMLInputElement>('.speech-consent-group input')?.checked).toBe(
+      false,
+    );
+    expect(onGenerate).not.toHaveBeenCalled();
+  });
+
   it('selects a compatible ready engine when the default engine needs setup', async () => {
     const view = await render(
       makeProps({
@@ -230,7 +331,7 @@ describe('SpeechGenerationPanel', () => {
       language.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(view.textContent).toContain('Persian needs a reference voice');
-    expect(view.textContent).toContain('to the timeline');
+    expect(view.textContent).toContain('to the project');
   });
 
   it('advises a 5 to 10 second reference for engines that clone, not for Kokoro', async () => {
@@ -532,7 +633,9 @@ describe('SpeechGenerationPanel', () => {
   });
 
   it('keeps IME composition text intact and does not submit while composing', async () => {
-    const onGenerate = vi.fn(async () => ({ availability: 'ready' as const }));
+    const onGenerate = vi.fn<SpeechGenerationPanelProps['onGenerate']>(async () => ({
+      availability: 'ready' as const,
+    }));
     const view = await render(makeProps({ onGenerate }));
     const text = view.querySelector<HTMLTextAreaElement>('textarea')!;
     await act(async () => {

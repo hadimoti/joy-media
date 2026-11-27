@@ -53,6 +53,7 @@ const DISPATCH_FLAGS = new Set([
   'speechModel',
   'textFile',
   'consent',
+  'libraryReference',
   'purpose',
   'start',
   'end',
@@ -159,6 +160,11 @@ export async function handleSpeechCommand(
     signal.throwIfAborted();
 
     const synthesis = action === 'synthesize';
+    if (
+      flags.libraryReference === true &&
+      (!synthesis || flags.project === undefined || flags.asset === undefined)
+    )
+      usage('--library-reference requires synthesis with an explicit project and audio asset.');
     const modelId =
       flags.speechModel ??
       (synthesis
@@ -250,6 +256,7 @@ export async function handleSpeechCommand(
             flags.asset,
             synthesis,
             flags.expectedRevision,
+            { allowUnplacedReference: flags.libraryReference === true },
           );
     let projectInfo: { projectId: string; baseRevision: string } | undefined;
     if (binding !== undefined)

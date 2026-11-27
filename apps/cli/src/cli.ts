@@ -130,6 +130,7 @@ export interface CliFlags {
   speechModel?: string | undefined;
   textFile?: string | undefined;
   consent?: boolean | undefined;
+  libraryReference?: boolean | undefined;
   purpose?: string | undefined;
 }
 
@@ -164,6 +165,7 @@ export const CLI_OPTIONS = {
   'speech-model': { type: 'string' },
   'text-file': { type: 'string' },
   consent: { type: 'boolean' },
+  'library-reference': { type: 'boolean' },
   purpose: { type: 'string' },
   'api-key': { type: 'string' },
   'base-url': { type: 'string' },
@@ -231,7 +233,7 @@ interface CommandHelp {
 const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   [
     '--project <catalog-id> --asset <asset-id>',
-    'Registered original; a synthesis reference must be audio placed on the root timeline',
+    'Registered project original; synthesis references normally require a root timeline placement',
   ],
   ['--language en-US|fa-IR', 'Speech language'],
   [
@@ -240,6 +242,10 @@ const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
   ],
   ['--text-file <utf8.txt>', 'Synthesis text: at most 1,000 graphemes and 16 KiB'],
   ['--consent', 'Explicit generation and reference-voice rights acknowledgement'],
+  [
+    '--library-reference',
+    'Allow the selected registered project audio without a timeline placement',
+  ],
   [
     '--purpose general|personal-noncommercial',
     'Persian requires explicit personal-noncommercial purpose',
@@ -891,6 +897,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     speechModel: str('speech-model'),
     textFile: str('text-file'),
     consent: v.consent === true,
+    libraryReference: v['library-reference'] === true,
     purpose: str('purpose'),
     apiKey: str('api-key'),
     baseUrl: str('base-url') ?? str('url'),

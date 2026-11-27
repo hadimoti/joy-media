@@ -145,7 +145,7 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'The requested speech source is not an eligible available project original.',
     retryable: false,
     remediation:
-      'Select a registered project original; a voice reference must be placed on the root timeline.',
+      'Select a registered project original; place a voice reference on the root timeline or explicitly use --library-reference.',
   },
   source_changed: {
     code: 'SOURCE_CHANGED',

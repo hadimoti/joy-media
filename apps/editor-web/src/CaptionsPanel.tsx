@@ -52,7 +52,12 @@ import {
 } from '@joy-media/captions-core';
 import './CaptionsTranscript.css';
 import { SpeechGenerationPanel } from './SpeechGenerationPanel.js';
-import type { SpeechModelStatus, SpeechGenerationOptions } from './SpeechGenerationPanel.js';
+import type {
+  SpeechModelStatus,
+  SpeechGenerationOptions,
+  SpeechReferenceAsset,
+} from './SpeechGenerationPanel.js';
+import type { SpeechLibraryReference } from './speech-library-reference.js';
 import type { SpeechSynthesizeV1 } from '@joy-media/job-protocol';
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import { buildSpeechCaptionCues } from './speech-caption-cues.js';
@@ -151,6 +156,8 @@ export function CaptionsPanel({
   onCreateCaptionTrack,
   speechModelStatus,
   onGenerateSpeech,
+  onLoadSpeechLibraryReferences,
+  onImportSpeechLibraryReference,
   onAddSpeechCaptions,
   onOpenLocalAssets,
 }: {
@@ -172,6 +179,10 @@ export function CaptionsPanel({
     timing?: SpeechSynthesisTiming;
     insertionStartUs: number;
   }>;
+  readonly onLoadSpeechLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
+  readonly onImportSpeechLibraryReference?: (
+    reference: SpeechLibraryReference,
+  ) => Promise<SpeechReferenceAsset>;
   readonly onAddSpeechCaptions?: (
     documentId: string,
     document: CaptionDocumentV1,
@@ -277,6 +288,12 @@ export function CaptionsPanel({
             onAddSpeechCaptions !== undefined && (
               <SpeechGenerationPanel
                 modelStatus={speechModelStatus}
+                {...(onLoadSpeechLibraryReferences === undefined
+                  ? {}
+                  : { onLoadLibraryReferences: onLoadSpeechLibraryReferences })}
+                {...(onImportSpeechLibraryReference === undefined
+                  ? {}
+                  : { onImportLibraryReference: onImportSpeechLibraryReference })}
                 referenceAssets={Object.values(project.assets)
                   .filter((asset) => asset.kind === 'audio')
                   .map((asset) => ({ id: asset.id, label: asset.displayName }))}

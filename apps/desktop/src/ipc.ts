@@ -47,6 +47,7 @@ export const IPC_CHANNELS = [
   'desktop.asset-library.remove-entry',
   'desktop.asset-library.open-directory',
   'desktop.media.asset.register',
+  'desktop.media.asset.store-speech-reference',
   'desktop.media.asset.remove-internal',
   'desktop.media.asset.upload-original',
   'desktop.media.asset.upload-original-chunk',

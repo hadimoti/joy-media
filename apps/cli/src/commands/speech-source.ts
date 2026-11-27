@@ -31,7 +31,7 @@ export interface SpeechSourceBinding {
 function unavailable(): never {
   throw new SpeechSourceError(
     'SOURCE_UNAVAILABLE',
-    'Choose an available, registered project audio or video original; a reference must be placed on the root timeline.',
+    'Choose an available, registered project original; place reference audio on the root timeline or explicitly select a library reference.',
   );
 }
 
@@ -105,6 +105,7 @@ export function bindSpeechSource(
   assetId: string,
   reference: boolean,
   expectedRevision?: string,
+  options: { readonly allowUnplacedReference?: boolean } = {},
 ): SpeechSourceBinding {
   let head;
   try {
@@ -124,7 +125,12 @@ export function bindSpeechSource(
   const asset = head.bundle.visual.assets[assetId]!;
   if (reference ? asset.kind !== 'audio' : asset.kind !== 'audio' && asset.kind !== 'video')
     unavailable();
-  if (reference && !hasRootAudioPlacement(head.bundle, assetId)) unavailable();
+  if (
+    reference &&
+    options.allowUnplacedReference !== true &&
+    !hasRootAudioPlacement(head.bundle, assetId)
+  )
+    unavailable();
   const source = resolveNativeProjectOriginal(databasePath, asset);
   if (source.status !== 'ready') unavailable();
   assertPublicRegistration(databasePath, assetId, source, asset.kind as 'audio' | 'video');
@@ -135,7 +141,14 @@ export function bindSpeechSource(
     assetId,
     source: { path: source.path, sha256: source.sha256, bytes: source.bytes },
     revalidate() {
-      const latest = bindSpeechSource(databasePath, projectId, assetId, reference, baseRevision);
+      const latest = bindSpeechSource(
+        databasePath,
+        projectId,
+        assetId,
+        reference,
+        baseRevision,
+        options,
+      );
       if (
         latest.source.sha256 !== source.sha256 ||
         latest.source.bytes !== source.bytes ||

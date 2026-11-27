@@ -417,7 +417,7 @@ import { ASSET_LIBRARY_CHANGED_EVENT, AssetLibraryPanel } from './AssetLibraryPa
 import { BrowserControlPlaneRequestError, type BrowserJob } from './control-plane-client.js';
 import { ProjectDocumentAutosync } from './project-document-autosync.js';
 import { createStorageFlushNotifier, type StorageFlushNotifier } from './storage-flush.js';
-import { importDroppedMediaFiles, importMediaFile } from './media-import.js';
+import { importDroppedMediaFiles, importMediaFile, describeMedia } from './media-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
 import { FiltersPanel } from './FiltersPanel.js';
@@ -440,7 +440,16 @@ import {
 } from './masking.js';
 import { writeUpscaleSettings, type UpscaleSettings, type UpscaleTarget } from './upscaling.js';
 import { isSingleVideoClipSelected } from './effects-apply-state.js';
-import { openOpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
+import {
+  openOpfsOriginalAssetCache,
+  sha256Hex as hashOriginalBlob,
+} from './opfs-original-asset-cache.js';
+import {
+  listSpeechLibraryReferences,
+  importSpeechLibraryReference,
+  loadSpeechLibraryReference,
+  type SpeechLibraryReference,
+} from './speech-library-reference.js';
 import {
   ensureClipAudio,
   loadAudioState,
@@ -471,6 +480,8 @@ import { ModelDrawer } from './ModelDrawer.js';
 import { AssetLibrarySettingsDialog } from './AssetLibrarySettingsDialog.js';
 import {
   isDesktopHost,
+  getDesktopAssetLibraryCatalog,
+  storeDesktopSpeechReference,
   listDesktopAgentSlots,
   listDesktopProviderProfiles,
   isDesktopWindowMaximized,
@@ -2355,6 +2366,20 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  const speechReferenceScopeRef = useRef<
+    { readonly projectId: string; readonly session: EditorSession } | undefined
+  >(undefined);
+  useEffect(() => {
+    const scope = { projectId, session };
+    speechReferenceScopeRef.current = scope;
+    return () => {
+      if (speechReferenceScopeRef.current === scope) speechReferenceScopeRef.current = undefined;
+    };
+  }, [projectId, session]);
+  const loadSpeechLibraryReferences = useCallback(async () => {
+    if (!isDesktopHost()) return [];
+    return listSpeechLibraryReferences(await getDesktopAssetLibraryCatalog());
+  }, []);
   const readProjectAudio = useCallback(
     () =>
       loadAudioStateFromProject(storage, projectId, session.visualProject, {
@@ -8121,6 +8146,96 @@ function EditorWorkspace({
           onCreateCaptionTrack={context.addCaptionLayer}
           speechModelStatus={context.speechModelStatus}
           onGenerateSpeech={context.generateSpeech}
+          {...(!isDesktopHost()
+            ? {}
+            : {
+                onLoadSpeechLibraryReferences: loadSpeechLibraryReferences,
+                onImportSpeechLibraryReference: async (reference: SpeechLibraryReference) => {
+                  const activeSession = context.session;
+                  const expectedRevision = activeSession.historyCursorSequence;
+                  const assertActiveProject = () => {
+                    if (
+                      speechReferenceScopeRef.current?.session !== activeSession ||
+                      speechReferenceScopeRef.current.projectId !== projectId ||
+                      activeSession.historyCursorSequence !== expectedRevision
+                    )
+                      throw new Error(
+                        'The project changed while importing the reference. Choose it again.',
+                      );
+                  };
+                  const existing = activeSession.visualProject.assets[reference.id];
+                  if (
+                    existing !== undefined &&
+                    (existing.kind !== 'audio' ||
+                      existing.sha256 !== reference.sha256 ||
+                      existing.bytes !== reference.bytes)
+                  )
+                    throw new Error(
+                      'The selected reference conflicts with an existing project asset.',
+                    );
+                  let imported:
+                    | {
+                        id: string;
+                        kind: 'audio';
+                        displayName: string;
+                        sha256: string;
+                        bytes: number;
+                        descriptor: Awaited<ReturnType<typeof describeMedia>>;
+                      }
+                    | undefined;
+                  const selected = await importSpeechLibraryReference(reference, {
+                    load: (safe) => loadSpeechLibraryReference(safe),
+                    hash: hashOriginalBlob,
+                    store: async (safe, blob) => {
+                      assertActiveProject();
+                      const file = new File([blob], safe.label, { type: safe.mimeType });
+                      const descriptor = await describeMedia(file, 'audio', safe.mimeType);
+                      assertActiveProject();
+                      const cache = await originalAssetCachePromise;
+                      await cache.put(
+                        {
+                          assetId: safe.id,
+                          sha256: safe.sha256,
+                          bytes: safe.bytes,
+                          mimeType: safe.mimeType,
+                        },
+                        blob,
+                      );
+                      assertActiveProject();
+                      await storeDesktopSpeechReference({
+                        id: safe.id,
+                        displayName: safe.label,
+                        sha256: safe.sha256,
+                        bytes: safe.bytes,
+                        descriptor,
+                        original: new Uint8Array(await blob.arrayBuffer()),
+                      });
+                      imported = {
+                        id: safe.id,
+                        kind: 'audio',
+                        displayName: safe.label,
+                        sha256: safe.sha256,
+                        bytes: safe.bytes,
+                        descriptor,
+                      };
+                      return {
+                        id: safe.id,
+                        label: safe.label,
+                        kind: 'audio' as const,
+                        sha256: safe.sha256,
+                        bytes: safe.bytes,
+                      };
+                    },
+                  });
+                  assertActiveProject();
+                  if (imported === undefined)
+                    throw new Error('The reference could not be imported.');
+                  context.replaceVisualProject(
+                    projectWithImportedAsset(activeSession.visualProject, imported),
+                  );
+                  return { id: selected.id, label: selected.label };
+                },
+              })}
           onAddSpeechCaptions={(documentId, document, clipId, clipStartUs, clipEndUs) => {
             const placedProject = withSpeechCaptionClipPlacement(
               session.visualProject,

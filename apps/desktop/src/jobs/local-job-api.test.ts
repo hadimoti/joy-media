@@ -19,6 +19,7 @@ import {
 const WORKER = 'worker-http';
 const TOKEN = 'test-token-0123456789';
 const SOURCE = Buffer.from('source-bytes');
+const CONTENT_REFERENCE = `joylib-${createHash('sha256').update(SOURCE).digest('hex')}`;
 const DERIVATIVE = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 
 describe('local job API', () => {
@@ -29,6 +30,8 @@ describe('local job API', () => {
   let orchestrator: JobOrchestrator;
 
   let reportedSourceSize: number;
+  let sourceContent: Buffer;
+  let mutateSourceChunk: boolean;
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
@@ -39,6 +42,8 @@ describe('local job API', () => {
     derivativeDirectory = join(dir, 'derivatives');
     database = new LocalDatabase({ filePath: join(dir, 'jobs.sqlite') });
     reportedSourceSize = SOURCE.length;
+    sourceContent = Buffer.from(SOURCE);
+    mutateSourceChunk = false;
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
@@ -50,8 +55,17 @@ describe('local job API', () => {
       derivativeDirectory,
       sourceSize: async () => reportedSourceSize,
       openSource: (refId) => {
-        if (refId !== 'ref-1' && refId !== 'voice-reference') throw new Error('unknown ref');
-        return Readable.from([Buffer.from(SOURCE)]);
+        if (refId !== 'ref-1' && refId !== 'voice-reference' && refId !== CONTENT_REFERENCE)
+          throw new Error('unknown ref');
+        if (mutateSourceChunk)
+          return Readable.from(
+            (async function* () {
+              const shared = Buffer.from(sourceContent);
+              yield shared;
+              shared.fill(0);
+            })(),
+          );
+        return Readable.from([Buffer.from(sourceContent)]);
       },
       completeAi: async (request) => {
         aiRequests.push(request);
@@ -433,6 +447,25 @@ describe('local job API', () => {
         headers: { 'x-joy-lease-token': synthesis.leaseToken },
       });
       expect(builtIn.status).toBe(409);
+    });
+
+    it('verifies content-addressed speech reference bytes before sending any to the worker', async () => {
+      const synthesis = await queueSpeechAndLease('speech.synthesize', CONTENT_REFERENCE);
+      const path = `/v1/workers/${WORKER}/jobs/${synthesis.jobId}/source`;
+      const init = { headers: { 'x-joy-lease-token': synthesis.leaseToken } };
+      const valid = await call(path, init);
+      expect(valid.status).toBe(200);
+      expect(Buffer.from(await valid.arrayBuffer())).toEqual(SOURCE);
+      mutateSourceChunk = true;
+      const mutable = await call(path, init);
+      if (mutable.status === 200) expect(Buffer.from(await mutable.arrayBuffer())).toEqual(SOURCE);
+      else expect(mutable.status).toBe(409);
+      mutateSourceChunk = false;
+      sourceContent = Buffer.from(SOURCE);
+      sourceContent[0] = sourceContent[0]! ^ 1;
+      const changed = await call(path, init);
+      expect(changed.status).toBe(409);
+      expect(await changed.text()).not.toContain(sourceContent.toString());
     });
 
     it('serves the selected reference bytes for English synthesis', async () => {

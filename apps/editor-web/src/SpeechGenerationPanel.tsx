@@ -6,6 +6,7 @@ import type {
   SpeechSynthesizeV1,
 } from '@joy-media/job-protocol';
 import { parseSpeechSynthesisTiming } from '@joy-media/job-protocol';
+import type { SpeechLibraryReference } from './speech-library-reference.js';
 import './SpeechGenerationPanel.css';
 
 export type SpeechModelId = SpeechSynthesizeV1['modelId'] | 'faster-whisper-large-v3-turbo';
@@ -45,6 +46,10 @@ export interface SpeechGenerationPanelProps {
     options: SpeechGenerationOptions,
   ) => Promise<SpeechGenerationResult>;
   readonly onAddCaptions?: (timing: SpeechSynthesisTiming) => void;
+  readonly onLoadLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
+  readonly onImportLibraryReference?: (
+    reference: SpeechLibraryReference,
+  ) => Promise<SpeechReferenceAsset>;
   readonly onOpenLocalAssets: () => void;
   readonly onOpenSavedSetup?: () => void;
   readonly progress?: number;
@@ -109,6 +114,8 @@ export function SpeechGenerationPanel({
   referenceAssets,
   onGenerate,
   onAddCaptions,
+  onLoadLibraryReferences,
+  onImportLibraryReference,
   onOpenLocalAssets,
   onOpenSavedSetup,
   progress,
@@ -126,6 +133,26 @@ export function SpeechGenerationPanel({
   const [referenceAssetId, setReferenceAssetId] = useState('');
   const [consent, setConsent] = useState(false);
   const [pending, setPending] = useState(false);
+  const [libraryPending, setLibraryPending] = useState(false);
+  const [libraryReferences, setLibraryReferences] = useState<readonly SpeechLibraryReference[]>([]);
+  const [librarySelection, setLibrarySelection] = useState('');
+  const libraryRequest = useRef(0);
+  const busy = pending || libraryPending;
+  useEffect(() => {
+    if (onLoadLibraryReferences === undefined) return;
+    let active = true;
+    void onLoadLibraryReferences()
+      .then((items) => {
+        if (active) setLibraryReferences(items);
+      })
+      .catch(() => {
+        if (active) setLibraryReferences([]);
+      });
+    return () => {
+      active = false;
+      libraryRequest.current += 1;
+    };
+  }, [onLoadLibraryReferences]);
   const [status, setStatus] = useState('Ready to generate speech locally.');
   const [error, setError] = useState<string>();
   const [captionTiming, setCaptionTiming] = useState<SpeechSynthesisTiming>();
@@ -162,7 +189,7 @@ export function SpeechGenerationPanel({
   const validReference =
     selectedAssetIsRegistered && (!referenceRequired || referenceAssetId.length > 0);
   const canGenerate =
-    !pending &&
+    !busy &&
     !composing.current &&
     text.trim().length > 0 &&
     validReference &&
@@ -321,7 +348,7 @@ export function SpeechGenerationPanel({
             id={languageId}
             name="language"
             value={language}
-            disabled={pending}
+            disabled={busy}
             onChange={(event) => {
               const next = event.currentTarget.value as SpeechLanguage;
               setLanguage(next);
@@ -342,7 +369,7 @@ export function SpeechGenerationPanel({
             id={engineId}
             name="engine"
             value={selectedEngine ?? ''}
-            disabled={pending}
+            disabled={busy}
             onChange={(event) => {
               const next = event.currentTarget.value as SpeechModelId;
               setEngineChoice(next);
@@ -387,7 +414,7 @@ export function SpeechGenerationPanel({
             id={referenceId}
             name="referenceAssetId"
             value={referenceAssetId}
-            disabled={pending || selectedEngine === 'kokoro-82m'}
+            disabled={busy || selectedEngine === 'kokoro-82m'}
             required={referenceRequired}
             onChange={(event) => {
               setReferenceAssetId(event.currentTarget.value);
@@ -402,10 +429,68 @@ export function SpeechGenerationPanel({
             ))}
           </select>
         </div>
+        {selectedEngine !== 'kokoro-82m' &&
+          onImportLibraryReference !== undefined &&
+          onLoadLibraryReferences !== undefined && (
+            <div className="speech-field-row">
+              <label htmlFor={`${referenceId}-library`}>Choose WAV audio from media library</label>
+              <select
+                id={`${referenceId}-library`}
+                name="libraryReference"
+                value={librarySelection}
+                disabled={busy}
+                onChange={(event) => {
+                  setLibrarySelection(event.currentTarget.value);
+                  setConsent(false);
+                }}
+              >
+                <option value="">Choose library WAV</option>
+                {libraryReferences.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={busy || !libraryReferences.some((item) => item.id === librarySelection)}
+                onClick={() => {
+                  const selected = libraryReferences.find((item) => item.id === librarySelection);
+                  if (selected === undefined) return;
+                  const request = ++libraryRequest.current;
+                  setConsent(false);
+                  setError(undefined);
+                  setLibraryPending(true);
+                  setStatus('Importing the selected reference into this project.');
+                  void onImportLibraryReference(selected)
+                    .then((asset) => {
+                      if (request !== libraryRequest.current) return;
+                      setReferenceAssetId(asset.id);
+                      setConsent(false);
+                      setStatus('Reference imported. Confirm permission before generating speech.');
+                    })
+                    .catch((caught: unknown) => {
+                      if (request !== libraryRequest.current) return;
+                      const message =
+                        caught instanceof Error
+                          ? caught.message
+                          : 'Could not import library audio.';
+                      setError(message);
+                      setStatus(message);
+                    })
+                    .finally(() => {
+                      if (request === libraryRequest.current) setLibraryPending(false);
+                    });
+                }}
+              >
+                Import reference
+              </button>
+            </div>
+          )}
         {selectedEngine !== 'kokoro-82m' && (
           <p className="speech-setup-hint" role="status">
             {referenceAssets.length === 0
-              ? `${referenceRequired ? 'Persian needs a reference voice: ' : 'To clone a voice: '}add a short, clean recording of that voice to the timeline, then choose it here. `
+              ? `${referenceRequired ? 'Persian needs a reference voice: ' : 'To clone a voice: '}import a short, clean recording from the media library or add it to the project, then choose it here. `
               : ''}
             A clean recording of 5 to 10 seconds works best; a much longer clip can make the cloned
             speech less clear.
@@ -422,7 +507,7 @@ export function SpeechGenerationPanel({
           dir={language === 'fa-IR' ? 'rtl' : 'auto'}
           lang={language}
           rows={5}
-          disabled={pending}
+          disabled={busy}
           onCompositionStart={() => {
             composing.current = true;
           }}
@@ -433,7 +518,7 @@ export function SpeechGenerationPanel({
           onChange={(event) => setText(event.currentTarget.value)}
         />
 
-        <fieldset className="speech-consent-group" disabled={pending}>
+        <fieldset className="speech-consent-group" disabled={busy}>
           <legend>Purpose and consent</legend>
           <label>
             <input

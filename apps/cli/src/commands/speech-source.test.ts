@@ -133,6 +133,11 @@ describe('speech source saved-head binding', () => {
     const head = importedStore.readHead(projectId)!;
     expect(bindSpeechSource(database, projectId, assetId, false).source.bytes).toBe(bytes.length);
     expect(() => bindSpeechSource(database, projectId, assetId, true)).toThrow();
+    const libraryReference = bindSpeechSource(database, projectId, assetId, true, head.revision, {
+      allowUnplacedReference: true,
+    });
+    expect(libraryReference.source.bytes).toBe(bytes.length);
+    libraryReference.revalidate();
     expect(() =>
       bindSpeechSource(database, projectId, assetId, false, initial.resultingRevision),
     ).toThrow();
@@ -174,6 +179,7 @@ describe('speech source saved-head binding', () => {
       bundle: { ...head.bundle, timeline },
     });
     importedStore.close();
+    expect(() => libraryReference.revalidate()).toThrow();
     const binding = bindSpeechSource(database, projectId, assetId, true, placed.resultingRevision);
     expect(readFileSync(binding.source.path)).toEqual(bytes);
     const marker = join(root, 'runner.json');
@@ -238,7 +244,50 @@ describe('speech source saved-head binding', () => {
     expect(readFileSync(binding.source.path)).toEqual(bytes);
     const unchangedStore = new SqliteProjectHeadStore(database);
     expect(unchangedStore.readHead(projectId)?.revision).toBe(placed.resultingRevision);
+    const noPlacement = unchangedStore.commit({
+      projectId,
+      requestKey: 'remove-audio-placement',
+      expectedRevision: placed.resultingRevision,
+      policyDigest: 'fixture-policy',
+      operationDigest: 'remove-audio-placement',
+      bundle: { ...unchangedStore.readHead(projectId)!.bundle, timeline: head.bundle.timeline },
+    });
     unchangedStore.close();
+    const unplacedArgs = {
+      language: 'fa-IR',
+      textFile: text,
+      purpose: 'personal-noncommercial',
+      expectedRevision: noPlacement.resultingRevision,
+    };
+    expect(
+      await run('synthesize', {
+        ...unplacedArgs,
+        consent: true,
+        output: join(root, 'must-refuse.wav'),
+      }),
+    ).toBe(1);
+    expect(
+      await run('synthesize', {
+        ...unplacedArgs,
+        libraryReference: true,
+        output: join(root, 'no-consent.wav'),
+      }),
+    ).toBe(1);
+    expect(
+      parseStudioEditArguments(['--library-reference'], ['library-reference']).flags
+        .libraryReference,
+    ).toBe(true);
+    expect(
+      await run('synthesize', {
+        ...unplacedArgs,
+        libraryReference: true,
+        consent: true,
+        output: join(root, 'library-voice.wav'),
+      }),
+    ).toBe(0);
+    const finalStore = new SqliteProjectHeadStore(database);
+    expect(finalStore.readHead(projectId)?.revision).toBe(noPlacement.resultingRevision);
+    finalStore.close();
     const catalog = new DatabaseSync(database);
     const hasInternal = catalog
       .prepare('PRAGMA table_info(local_assets)')

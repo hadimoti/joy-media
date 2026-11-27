@@ -79,6 +79,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.speech.run',
   'desktop.media.speech.status',
   'desktop.media.asset.register',
+  'desktop.media.asset.store-speech-reference',
   'desktop.media.asset.upload-original',
   'desktop.media.asset.upload-original-chunk',
   'desktop.media.asset.upload-original-finish',
@@ -1131,6 +1132,17 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       ) {
         return { ok: false, error: 'SOURCE_UNAVAILABLE' };
       }
+      if (jobType === 'speech.synthesize' && sourceAsset.id.startsWith('joylib-')) {
+        const id = /^joylib-([a-f0-9]{64})$/u.exec(sourceAsset.id);
+        if (
+          id === null ||
+          id[1] !== sourceAsset.sha256 ||
+          !Number.isSafeInteger(sourceAsset.bytes) ||
+          sourceAsset.bytes < 1 ||
+          sourceAsset.bytes > 32 * 1024 * 1024
+        )
+          return { ok: false, error: 'SOURCE_UNAVAILABLE' };
+      }
     }
 
     const presence = deps.jobStore.presence();
@@ -1239,6 +1251,94 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (deps.assets.register(registration).kind === 'conflict') {
       return { ok: false, error: 'Asset ID is already registered with other content' };
     }
+    return { ok: true, data: { id: registration.id } };
+  };
+
+  // Copy a selected content-addressed WAV into managed originals without rewriting the user's catalog.
+  const storeSpeechReference = async (payload: unknown): Promise<MediaResult> => {
+    if (!isPlainObject(payload)) return { ok: false, error: 'Invalid speech reference' };
+    const registration = asAssetRegistration(payload);
+    const original =
+      payload['original'] instanceof Uint8Array
+        ? payload['original']
+        : payload['original'] instanceof ArrayBuffer
+          ? new Uint8Array(payload['original'])
+          : undefined;
+    if (
+      registration === undefined ||
+      registration.internal === true ||
+      registration.kind !== 'audio' ||
+      registration.displayName.length === 0 ||
+      /[/\\\p{C}]/u.test(registration.displayName) ||
+      registration.descriptor === undefined ||
+      typeof registration.descriptor['mimeType'] !== 'string' ||
+      !/^audio\/(?:wav|x-wav|wave)$/iu.test(registration.descriptor['mimeType']) ||
+      (registration.descriptor['durationUs'] !== undefined &&
+        (!Number.isSafeInteger(registration.descriptor['durationUs']) ||
+          Number(registration.descriptor['durationUs']) < 1)) ||
+      registration.id !== `joylib-${registration.sha256}` ||
+      registration.bytes < 44 ||
+      registration.bytes > 32 * 1024 * 1024 ||
+      original === undefined ||
+      original.byteLength !== registration.bytes ||
+      Buffer.from(original.subarray(0, 4)).toString('ascii') !== 'RIFF' ||
+      Buffer.from(original.subarray(8, 12)).toString('ascii') !== 'WAVE' ||
+      createHash('sha256').update(original).digest('hex') !== registration.sha256
+    )
+      return { ok: false, error: 'Invalid or changed speech reference' };
+    const existing = deps.assets.get(registration.id);
+    if (
+      existing !== undefined &&
+      (existing.internal === true ||
+        existing.kind !== 'audio' ||
+        existing.sha256 !== registration.sha256 ||
+        existing.bytes !== registration.bytes)
+    )
+      return { ok: false, error: 'Speech reference registration conflicts with existing media' };
+    const descriptor = registration.descriptor!;
+    const safeRegistration: LocalAssetRegistration = {
+      ...registration,
+      descriptor: {
+        mimeType: descriptor['mimeType'],
+        ...(descriptor['durationUs'] === undefined ? {} : { durationUs: descriptor['durationUs'] }),
+      },
+    };
+    if (deps.assets.register(safeRegistration).kind === 'conflict')
+      return { ok: false, error: 'Speech reference registration conflicts with existing media' };
+    const saved = await deps.originals.storeOriginal(registration.id, original);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    const stored = deps.assets.get(registration.id);
+    if (
+      stored?.storedPath === undefined ||
+      stored.internal === true ||
+      stored.kind !== 'audio' ||
+      stored.sha256 !== registration.sha256 ||
+      stored.bytes !== registration.bytes
+    )
+      return { ok: false, error: 'Speech reference is unavailable or changed' };
+    let read = 0;
+    const hash = createHash('sha256');
+    try {
+      for await (const chunk of createReadStream(stored.storedPath)) {
+        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        read += bytes.length;
+        if (read > registration.bytes) throw new Error('changed');
+        hash.update(bytes);
+      }
+    } catch {
+      return { ok: false, error: 'Speech reference is unavailable or changed' };
+    }
+    const latest = deps.assets.get(registration.id);
+    if (
+      read !== registration.bytes ||
+      hash.digest('hex') !== registration.sha256 ||
+      latest?.storedPath !== stored.storedPath ||
+      latest.internal === true ||
+      latest.kind !== 'audio' ||
+      latest.sha256 !== registration.sha256 ||
+      latest.bytes !== registration.bytes
+    )
+      return { ok: false, error: 'Speech reference is unavailable or changed' };
     return { ok: true, data: { id: registration.id } };
   };
 
@@ -1716,6 +1816,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.speech.run': runSpeech,
     'desktop.media.speech.status': speechModels,
     'desktop.media.asset.register': registerAsset,
+    'desktop.media.asset.store-speech-reference': storeSpeechReference,
     'desktop.media.asset.upload-original': storeOriginal,
     'desktop.media.asset.upload-original-chunk': appendOriginalChunk,
     'desktop.media.asset.upload-original-finish': finishOriginalUpload,

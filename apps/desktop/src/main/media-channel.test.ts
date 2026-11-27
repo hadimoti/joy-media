@@ -146,8 +146,9 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(42);
+    expect(MEDIA_CHANNELS).toHaveLength(43);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
+    expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
     expect(MEDIA_CHANNELS).toContain('desktop.media.qc.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.mask.run');
@@ -823,6 +824,77 @@ describe('desktop.media channels', () => {
       }),
     ).resolves.toMatchObject({ ok: false, error: 'CONSENT_DENIED' });
     expect(db.jobDispatch.get('job-2')).toBeUndefined();
+  });
+
+  it('imports a verified WAV reference without writing the shared library catalog', async () => {
+    const addAsset = vi.fn(async () => ({ ok: true as const }));
+    const library: AssetLibraryPort = {
+      addAsset,
+      removeEntry: async () => ({ removed: false }),
+      removeInternalAsset: async () => ({ removed: false }),
+      removeInternalEntries: async () => undefined,
+    };
+    const { db, handlers } = setup(library);
+    const bytes = new Uint8Array(44);
+    bytes.set([82, 73, 70, 70], 0);
+    bytes.set([87, 65, 86, 69], 8);
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const id = `joylib-${sha256}`;
+    const input = {
+      id,
+      kind: 'audio',
+      displayName: 'Reference.wav',
+      sha256,
+      bytes: bytes.length,
+      descriptor: { mimeType: 'audio/wav' },
+      original: bytes,
+    };
+    expect(await handlers['desktop.media.asset.store-speech-reference'](input)).toMatchObject({
+      ok: true,
+      data: { id },
+    });
+    expect(readFileSync(db.localAssets.storedPath(id)!)).toEqual(Buffer.from(bytes));
+    expect(addAsset).not.toHaveBeenCalled();
+    const changed = new Uint8Array(bytes);
+    changed[changed.length - 1] = 1;
+    expect(
+      await handlers['desktop.media.asset.store-speech-reference']({ ...input, original: changed }),
+    ).toMatchObject({ ok: false });
+    expect(addAsset).not.toHaveBeenCalled();
+    writeFileSync(db.localAssets.storedPath(id)!, changed);
+    expect(await handlers['desktop.media.asset.store-speech-reference'](input)).toMatchObject({
+      ok: false,
+      error: 'Speech reference is unavailable or changed',
+    });
+    expect(addAsset).not.toHaveBeenCalled();
+  });
+
+  it('refuses a content-addressed reference when its registered checksum does not match the selected ID', async () => {
+    const { db, handlers } = setup();
+    const bytes = new Uint8Array([1, 2, 3]);
+    const id = `joylib-${'a'.repeat(64)}`;
+    handlers['desktop.media.asset.register']({
+      id,
+      kind: 'audio',
+      displayName: 'Reference',
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      bytes: bytes.length,
+    });
+    await handlers['desktop.media.asset.upload-original']({ assetId: id, bytes });
+    db.jobDispatch.savePresence({
+      workerId: 'worker-1',
+      capabilities: ['speech.synthesize', 'speech.model.chatterbox-en'],
+      lastHelloAt: 'T0',
+    });
+    await expect(
+      handlers['desktop.media.speech.run']({
+        jobType: 'speech.synthesize',
+        refId: id,
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'chatterbox-en', text: 'Hello' },
+        consent: { acknowledged: true, purpose: 'general' },
+      }),
+    ).resolves.toMatchObject({ ok: false, error: 'SOURCE_UNAVAILABLE' });
+    expect(db.jobDispatch.get('job-1')).toBeUndefined();
   });
 
   it('denies Persian synthesis without reference voice rights consent', async () => {
