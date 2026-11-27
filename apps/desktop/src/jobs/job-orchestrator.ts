@@ -45,7 +45,9 @@ type CleanupPathResult =
 
 function isSpeechDerivativeFileName(jobId: string, fileName: string): boolean {
   const escapedJobId = jobId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`^${escapedJobId}-[a-f0-9]{16}\\.(?:wav|json)$`).test(fileName);
+  return new RegExp(`^${escapedJobId}-[a-f0-9]{16}(?:-[a-f0-9]{24})?\\.(?:wav|json)$`).test(
+    fileName,
+  );
 }
 
 let realpathForCleanup: typeof realpathSync = realpathSync;

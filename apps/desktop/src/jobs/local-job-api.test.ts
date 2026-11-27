@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { get as httpGet } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { get as httpGet, request as httpRequest } from 'node:http';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LocalDatabase } from '../store/local-database.js';
@@ -673,6 +673,60 @@ describe('local job API', () => {
       });
       expect(failed.status).toBe(200);
       expect(readdirSync(derivativeDirectory)).toEqual([]);
+    });
+
+    it('preserves an accepted derivative when a duplicate upload is cancelled while streaming', async () => {
+      const job = await queueSpeechAndLease('speech.synthesize');
+      const bytes = Buffer.from('previously accepted speech audio');
+      const first = await uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', bytes);
+      expect(first.response.status).toBe(200);
+      const prior = database.jobDispatch.get(job.jobId)!.derivative!;
+      expect(readFileSync(prior.path)).toEqual(bytes);
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const watcher = watch(derivativeDirectory, (_event, name) => {
+        if (name?.toString().endsWith('.tmp')) signalStarted();
+      });
+      let resolveResponse!: (status: number | undefined) => void;
+      let rejectResponse!: (error: Error) => void;
+      const response = new Promise<number | undefined>((resolve, reject) => {
+        resolveResponse = resolve;
+        rejectResponse = reject;
+      });
+      const upload = httpRequest(
+        `${api.url}/v1/workers/${WORKER}/jobs/${job.jobId}/derivative`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${TOKEN}`,
+            'content-type': 'audio/wav',
+            'x-joy-lease-token': job.leaseToken,
+            'x-joy-sha256': first.sha256,
+            'x-joy-bytes': String(bytes.length),
+            'content-length': String(bytes.length),
+          },
+        },
+        (result) => {
+          result.resume();
+          result.on('end', () => resolveResponse(result.statusCode));
+        },
+      );
+      upload.on('error', rejectResponse);
+      upload.write(bytes.subarray(0, 1));
+      try {
+        await started;
+        expect(orchestrator.requestCancel(job.jobId).ok).toBe(true);
+        upload.end(bytes.subarray(1));
+        expect(await response).toBe(409);
+        expect(readFileSync(prior.path)).toEqual(bytes);
+        expect(readdirSync(derivativeDirectory)).toEqual([basename(prior.path)]);
+        expect(database.jobDispatch.get(job.jobId)?.derivative?.path).toBe(prior.path);
+      } finally {
+        watcher.close();
+        upload.destroy();
+      }
     });
 
     it('accepts JSON only for transcription and WAV only for synthesis', async () => {

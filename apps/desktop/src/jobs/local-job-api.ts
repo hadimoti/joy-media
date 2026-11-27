@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, rename, rm } from 'node:fs/promises';
+import { link, mkdir, readFile, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { Readable, Transform } from 'node:stream';
 import { join } from 'node:path';
@@ -467,9 +467,17 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       throw new JobProtocolError(422, 'derivative bytes do not match their digest');
     }
     const { sha256 } = received;
-    const path = join(options.derivativeDirectory, `${jobId}-${sha256.slice(0, 16)}.${extension}`);
+    // Each upload owns a unique destination; failure cleanup must never unlink a previous receipt.
+    const path = join(
+      options.derivativeDirectory,
+      `${jobId}-${sha256.slice(0, 16)}-${randomBytes(12).toString('hex')}.${extension}`,
+    );
+    let published = false;
     try {
-      await rename(temporary, path);
+      // A hard link fails if the destination exists instead of replacing another upload's file.
+      await link(temporary, path);
+      published = true;
+      await rm(temporary, { force: true });
       const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
       if (current.jobType.startsWith('speech.') && current.cancelRequested)
         throw new JobProtocolError(409, 'the speech job was cancelled');
@@ -481,7 +489,7 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       });
     } catch (error) {
       await rm(temporary, { force: true });
-      await rm(path, { force: true });
+      if (published) await rm(path, { force: true });
       throw error;
     }
     sendData(response, null);
@@ -551,9 +559,12 @@ async function receiveDerivative(
   tooLargeStatus: 413 | 422 = 422,
 ): Promise<{ readonly sha256: string; readonly bytes: number }> {
   const hash = createHash('sha256');
-  const file = createWriteStream(path, { mode: 0o600 });
+  const file = createWriteStream(path, { mode: 0o600, flags: 'wx' });
   let total = 0;
+  let owned = false;
   try {
+    await once(file, 'open');
+    owned = true;
     for await (const chunk of request) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
       total += buffer.length;
@@ -565,7 +576,10 @@ async function receiveDerivative(
     await once(file, 'finish');
   } catch (error) {
     file.destroy();
-    await rm(path, { force: true }).catch(() => undefined);
+    if (owned) {
+      if (!file.closed) await once(file, 'close').catch(() => undefined);
+      await rm(path, { force: true }).catch(() => undefined);
+    }
     throw error;
   }
   return { sha256: hash.digest('hex'), bytes: total };
