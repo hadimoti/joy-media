@@ -10,7 +10,11 @@ import {
   StaleProjectHeadError,
   readSavedProjectPackageImportPreflight,
 } from '@joy-media/project-persistence/desktop';
-import { emptyLookInstancesDocument, type AssetRecordV1 } from '@joy-media/project-schema';
+import {
+  emptyLookInstancesDocument,
+  isUnresolvedImportAssetId,
+  type AssetRecordV1,
+} from '@joy-media/project-schema';
 import {
   remapPortableProjectDocuments,
   type ProjectDocumentBundle,
@@ -286,7 +290,13 @@ function prepareImportPlan(
       'PROJECT_PACKAGE_INVALID',
       'The project package has an unsupported project title.',
     );
-  if (verified.media.some((entry) => entry.asset.originalIdentity?.state === 'unresolved-import'))
+  if (
+    verified.media.some(
+      (entry) =>
+        entry.asset.originalIdentity?.state === 'unresolved-import' ||
+        isUnresolvedImportAssetId(entry.asset.id),
+    )
+  )
     throw new ProjectPackageUnpackError(
       'PROJECT_PACKAGE_INVALID',
       'The package embeds media whose original identity is unresolved. Replace or relink it in the source project before exporting again.',
@@ -298,10 +308,10 @@ function prepareImportPlan(
       const fileBacked = ['audio', 'image', 'video'].includes(source.kind);
       const unresolved =
         entry.status === 'missing' &&
-        fileBacked &&
         (source.originalIdentity?.state === 'unresolved-import' ||
-          typeof source.sha256 !== 'string' ||
-          !/^[a-f0-9]{64}$/u.test(source.sha256));
+          isUnresolvedImportAssetId(source.id) ||
+          (fileBacked &&
+            (typeof source.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(source.sha256))));
       const id = deterministicAssetId(projectId, entry.asset.id, unresolved);
       if (unresolved) unresolvedIds.add(id);
       return [entry.asset.id, id];

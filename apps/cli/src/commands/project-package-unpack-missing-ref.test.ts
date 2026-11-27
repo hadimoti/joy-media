@@ -138,11 +138,26 @@ describe('editable package unresolved references', () => {
       path,
       '2026-11-27',
     );
+    db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      'legacy-image',
+      'image',
+      'unrelated',
+      sha256,
+      bytes.length,
+      path,
+      '2026-11-27',
+    );
     db.close();
     expect(resolveNativeProjectOriginal(options.databasePath, asset).status).toBe('unregistered');
     const { originalIdentity: ignored, ...legacyAsset } = asset;
     void ignored;
-    expect(resolveNativeProjectOriginal(options.databasePath, legacyAsset).status).toBe('ready');
+    expect(resolveNativeProjectOriginal(options.databasePath, legacyAsset).status).toBe(
+      'unregistered',
+    );
+    expect(
+      resolveNativeProjectOriginal(options.databasePath, { ...legacyAsset, id: 'legacy-image' })
+        .status,
+    ).toBe('ready');
 
     const duplicateStore = new SqliteProjectHeadStore(options.databasePath);
     duplicateStore.duplicateProjectFromSource({
@@ -187,8 +202,11 @@ describe('editable package unresolved references', () => {
 
   it('preserves a prior unresolved marker on a missing asset even if a hash was added', () => {
     const { digest: _oldDigest, ...options } = makePackage(true, 'a'.repeat(64));
-    const pkg = JSON.parse(readFileSync(options.packagePath, 'utf8'));
-    const source = pkg.documents.visual.assets['foreign-missing-id'];
+    const sourceId = 'unresolved-import-' + 'c'.repeat(64);
+    const pkg = JSON.parse(
+      readFileSync(options.packagePath, 'utf8').replaceAll('foreign-missing-id', sourceId),
+    );
+    const source = pkg.documents.visual.assets[sourceId];
     source.originalIdentity = { state: 'unresolved-import' };
     pkg.media[0].asset.originalIdentity = { state: 'unresolved-import' };
     const serialized = JSON.stringify(pkg);
@@ -204,10 +222,76 @@ describe('editable package unresolved references', () => {
     });
   });
 
+  it('preserves a prefix-only unresolved identity even if a hash was later added', () => {
+    const { digest: _oldDigest, ...options } = makePackage(true, 'a'.repeat(64));
+    const sourceId = 'unresolved-import-' + 'c'.repeat(64);
+    const serialized = readFileSync(options.packagePath, 'utf8').replaceAll(
+      'foreign-missing-id',
+      sourceId,
+    );
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    unpackProjectPackageFile({ ...options, apply: true, expectedPackageDigest: digest });
+    const reopened = readSavedProjectHead(options.databasePath, options.projectId)!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    expect(id).toMatch(/^unresolved-import-/);
+    expect(reopened.bundle.visual.assets[id]).toMatchObject({
+      sha256: 'a'.repeat(64),
+      originalIdentity: { state: 'unresolved-import' },
+    });
+  });
+
+  it('does not launder a reserved ID through a missing non-file record', () => {
+    const { digest: _oldDigest, ...options } = makePackage(true, 'a'.repeat(64));
+    const sourceId = 'unresolved-import-' + 'e'.repeat(64);
+    const pkg = JSON.parse(
+      readFileSync(options.packagePath, 'utf8').replaceAll('foreign-missing-id', sourceId),
+    );
+    pkg.documents.visual.assets[sourceId].kind = 'other';
+    pkg.media[0].asset.kind = 'other';
+    const serialized = JSON.stringify(pkg);
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    unpackProjectPackageFile({ ...options, apply: true, expectedPackageDigest: digest });
+    const reopened = readSavedProjectHead(options.databasePath, options.projectId)!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    expect(id).toMatch(/^unresolved-import-/);
+    expect(reopened.bundle.visual.assets[id]?.originalIdentity).toEqual({
+      state: 'unresolved-import',
+    });
+  });
+
+  it('refuses embedded bytes carrying only the unresolved ID prefix before writing', () => {
+    const bytes = Buffer.from('unverified original');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const { digest: _oldDigest, ...options } = makePackage(true, hash);
+    const sourceId = 'unresolved-import-' + 'd'.repeat(64);
+    const pkg = JSON.parse(
+      readFileSync(options.packagePath, 'utf8').replaceAll('foreign-missing-id', sourceId),
+    );
+    pkg.media[0] = {
+      asset: pkg.documents.visual.assets[sourceId],
+      status: 'embedded',
+      dataBase64: bytes.toString('base64'),
+    };
+    const serialized = JSON.stringify(pkg);
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    for (const apply of [false, true]) {
+      expect(() =>
+        unpackProjectPackageFile({ ...options, apply, expectedPackageDigest: digest }),
+      ).toThrowError(expect.objectContaining({ code: 'PROJECT_PACKAGE_INVALID' }));
+      expect(existsSync(options.databasePath)).toBe(false);
+    }
+  });
+
   it('refuses embedded bytes that claim to resolve an unverified original identity', () => {
     const { digest: _oldDigest, ...options } = makePackage(true);
-    const pkg = JSON.parse(readFileSync(options.packagePath, 'utf8'));
-    const source = pkg.documents.visual.assets['foreign-missing-id'];
+    const sourceId = 'unresolved-import-' + 'c'.repeat(64);
+    const pkg = JSON.parse(
+      readFileSync(options.packagePath, 'utf8').replaceAll('foreign-missing-id', sourceId),
+    );
+    const source = pkg.documents.visual.assets[sourceId];
     source.originalIdentity = { state: 'unresolved-import' };
     const bytes = Buffer.from('verified embedded image');
     pkg.media[0] = {

@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { AssetRecordV1 } from '@joy-media/project-schema';
+import { isUnresolvedImportAssetId, type AssetRecordV1 } from '@joy-media/project-schema';
 
 interface LocalAssetRow {
   readonly kind: string;
@@ -28,7 +28,8 @@ export function resolveNativeProjectOriginal(
 ): NativeOriginalResolution {
   // An unhashed missing import has no proven relationship to an existing
   // globally registered asset, even if both happen to have the same ID.
-  if (asset.originalIdentity?.state === 'unresolved-import') return { status: 'unregistered' };
+  if (asset.originalIdentity?.state === 'unresolved-import' || isUnresolvedImportAssetId(asset.id))
+    return { status: 'unregistered' };
   let row: LocalAssetRow | undefined;
   let actualDatabase: string;
   let database: DatabaseSync | undefined;

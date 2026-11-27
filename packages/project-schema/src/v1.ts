@@ -863,7 +863,8 @@ function validateAsset(
     value.originalIdentity !== undefined &&
     (!isRecord(value.originalIdentity) ||
       value.originalIdentity.state !== 'unresolved-import' ||
-      Object.keys(value.originalIdentity).length !== 1)
+      Object.keys(value.originalIdentity).length !== 1 ||
+      !isUnresolvedImportAssetId(assetId))
   ) {
     diagnostics.push(
       diagnostic(

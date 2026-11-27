@@ -10,24 +10,26 @@ describe('unresolved imported original identity', () => {
     height: 360,
     fps: 30,
   }).visual;
-  const validate = (originalIdentity: unknown) =>
+  const validate = (originalIdentity: unknown, id = 'asset') =>
     schema
       .validateJoyProjectV1({
         ...source,
         assets: {
-          asset: {
-            id: 'asset',
+          [id]: {
+            id,
             kind: 'image',
             displayName: 'Image',
             ...(originalIdentity === undefined ? {} : { originalIdentity }),
           },
         },
       })
-      .filter((item) => item.path === 'assets.asset.originalIdentity');
+      .filter((item) => item.path === `assets.${id}.originalIdentity`);
 
   it('accepts the exact marker and existing legacy records while rejecting invalid markers', () => {
     expect(validate(undefined)).toEqual([]);
-    expect(validate({ state: 'unresolved-import' })).toEqual([]);
+    expect(validate({ state: 'unresolved-import' })).not.toEqual([]);
+    expect(validate({ state: 'unresolved-import' }, 'unresolved-import-123')).toEqual([]);
+    expect(validate(undefined, 'unresolved-import-123')).toEqual([]);
     for (const invalid of [null, {}, { state: 'ready' }, { state: 'unresolved-import', extra: 1 }])
       expect(validate(invalid)).not.toEqual([]);
   });
