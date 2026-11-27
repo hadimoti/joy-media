@@ -2541,7 +2541,7 @@ describe('versioned machine interface at the normal process entry point', () => 
     });
   });
 
-  it('routes saved effect discovery and reviewed Sepia stack edits through the machine process', async () => {
+  it('routes reviewed effect stack edits and clip rate through the machine process', async () => {
     const sqlitePath = sandbox.path('sepia-stack-machine.sqlite3');
     const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
     const { projectId } = await makeProject(sqlitePath);
@@ -2718,6 +2718,24 @@ describe('versioned machine interface at the normal process entry point', () => 
       exitCode: 2,
     });
 
+    const invalidPosition = await run([
+      'edit',
+      'prepare',
+      'effect.reorderClip',
+      ...scope,
+      '--effect-instance',
+      'sepia-last',
+      '--index',
+      '3',
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+    ]);
+    expect(invalidPosition.code, invalidPosition.all).toBe(2);
+    expect(invalidPosition.json()).toMatchObject({
+      error: { code: 'EDIT_EFFECT_INDEX_OUT_OF_RANGE' },
+    });
+
     const readStack = () => {
       const reader = new SqliteProjectHeadStore(sqlitePath);
       try {
@@ -2877,6 +2895,162 @@ describe('versioned machine interface at the normal process entry point', () => 
       kind: 'clip-effect-list',
       effects: stack.map((effect) => ({ id: effect.id, effectId: effect.effectId })),
     });
+
+    const rateStore = new SqliteProjectHeadStore(sqlitePath);
+    const rateBefore = rateStore.readHead(projectId)!;
+    const savedVisual = rateBefore.bundle.visual;
+    const visualRoot = savedVisual.compositions[root.id]!;
+    const controller = savedVisual.visualObjects[objectId]!;
+    rateStore.commit({
+      projectId,
+      expectedRevision: rateBefore.revision,
+      requestKey: 'seed-machine-speed',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-machine-speed',
+      bundle: {
+        ...rateBefore.bundle,
+        visual: {
+          ...savedVisual,
+          visualObjects: {
+            ...savedVisual.visualObjects,
+            [objectId]: { ...controller, effects: [] },
+          },
+          compositions: {
+            ...savedVisual.compositions,
+            [root.id]: {
+              ...visualRoot,
+              tracks: visualRoot.tracks.some((track) => track.id === visualTrack.id)
+                ? visualRoot.tracks.map((track) =>
+                    track.id === visualTrack.id
+                      ? { ...track, clips: [...track.clips, clip] }
+                      : track,
+                  )
+                : [
+                    ...visualRoot.tracks,
+                    {
+                      id: visualTrack.id,
+                      kind: 'video' as const,
+                      family: 'visual' as const,
+                      name: visualTrack.name ?? 'Video',
+                      order: visualTrack.order,
+                      enabled: visualTrack.enabled,
+                      locked: false,
+                      clips: [clip],
+                    },
+                  ],
+            },
+          },
+        },
+      },
+    });
+    const rateHead = rateStore.readHead(projectId)!;
+    rateStore.close();
+    expect({
+      timelineRoot: rateHead.bundle.timeline.rootCompositionId,
+      visualRoot: rateHead.bundle.visual.rootCompositionId,
+      timelineSize: [
+        rateHead.bundle.timeline.compositions[root.id]?.width,
+        rateHead.bundle.timeline.compositions[root.id]?.height,
+        rateHead.bundle.timeline.compositions[root.id]?.durationUs,
+      ],
+      visualSize: [
+        rateHead.bundle.visual.compositions[root.id]?.width,
+        rateHead.bundle.visual.compositions[root.id]?.height,
+        rateHead.bundle.visual.compositions[root.id]?.durationUs,
+      ],
+      timelineClips: rateHead.bundle.timeline.compositions[root.id]?.tracks
+        .filter((track) => track.id === visualTrack.id)
+        .flatMap((track) => track.clips.map((entry) => entry.id)),
+      visualClips: rateHead.bundle.visual.compositions[root.id]?.tracks
+        .filter((track) => track.id === visualTrack.id)
+        .flatMap((track) => track.clips.map((entry) => entry.id)),
+    }).toMatchObject({
+      timelineRoot: root.id,
+      visualRoot: root.id,
+      visualSize: [root.width, root.height, root.durationUs],
+      timelineClips: [clipId],
+      visualClips: [clipId],
+    });
+    const ratePlan = await run([
+      'edit',
+      'prepare',
+      'timeline.setClipRate',
+      ...scope,
+      '--value',
+      '2',
+      '--expected-revision',
+      rateHead.revision,
+      '--format=json',
+    ]);
+    expect(ratePlan.code, ratePlan.all).toBe(0);
+    expect(ratePlan.json()).toMatchObject({
+      command: 'edit prepare',
+      result: { kind: 'prepared-edit', operation: { kind: 'timeline.setClipRate', rate: 2 } },
+    });
+    const ratePlanPath = sandbox.path('reviewed clip rate.json');
+    writeFileSync(ratePlanPath, ratePlan.stdout);
+    const rateApplyArgs = [
+      'edit',
+      'apply',
+      '--input',
+      ratePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      rateHead.revision,
+      '--apply',
+      '--format=json',
+    ];
+    const rateApply = await run(rateApplyArgs);
+    expect(rateApply.code, rateApply.all).toBe(0);
+    const rateReceipt = rateApply.json<{ result: { receipt: { resultingRevision: string } } }>();
+    const appliedStore = new SqliteProjectHeadStore(sqlitePath);
+    const changed = appliedStore.readHead(projectId)!;
+    appliedStore.close();
+    expect(
+      changed.bundle.timeline.compositions[root.id]!.tracks.find(
+        (track) => track.id === visualTrack.id,
+      )!.clips.find((entry) => entry.id === clipId),
+    ).toMatchObject({ durationUs: 1_000_000, playbackRate: 2 });
+    expect(
+      changed.bundle.visual.compositions[root.id]!.tracks.find(
+        (track) => track.id === visualTrack.id,
+      )!.clips.find((entry) => entry.id === clipId),
+    ).toMatchObject({ durationUs: 1_000_000, playbackRate: 2 });
+    expect((await run(rateApplyArgs)).code).toBe(0);
+    const unchangedRate = await run([
+      'edit',
+      'prepare',
+      'timeline.setClipRate',
+      ...scope,
+      '--value',
+      '2',
+      '--expected-revision',
+      rateReceipt.result.receipt.resultingRevision,
+      '--format=json',
+    ]);
+    expect(unchangedRate.code, unchangedRate.all).toBe(2);
+    expect(unchangedRate.json()).toMatchObject({ error: { code: 'EDIT_RATE_UNCHANGED' } });
+    const rateUndo = await run([
+      'edit',
+      'undo',
+      '--input',
+      ratePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      rateReceipt.result.receipt.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(rateUndo.code, rateUndo.all).toBe(0);
+    const undoneStore = new SqliteProjectHeadStore(sqlitePath);
+    expect(undoneStore.readHead(projectId)!.bundle).toEqual(rateHead.bundle);
+    undoneStore.close();
   });
 
   it('routes revision-bound opacity keyframe read, removal, replay and Undo through the machine process', async () => {

@@ -376,6 +376,14 @@ interface ClipEffectRemoveOperation {
   readonly effectInstanceId: string;
 }
 
+interface ClipRateOperation {
+  readonly kind: 'timeline.setClipRate';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly rate: number;
+}
+
 interface ClipEffectEnabledOperation {
   readonly kind: 'effect.setClipEnabled';
   readonly clipId: string;
@@ -437,6 +445,7 @@ type EditOperation =
   | ClipEffectRemoveOperation
   | ClipEffectReorderOperation
   | ClipEffectEnabledOperation
+  | ClipRateOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
 
@@ -1523,6 +1532,8 @@ function compileEdit(
   if (operation.kind === 'timeline.removeClip') {
     return compileTimelineRemove(head, operation);
   }
+
+  if (operation.kind === 'timeline.setClipRate') return compileTimelineRate(head, operation);
 
   if (operation.kind === 'timeline.trimClip') {
     if (operation.newEndUs <= operation.newStartUs)
@@ -4610,6 +4621,230 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   };
 }
 
+function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
+  const { timeline, visual } = head.bundle;
+  const composition = timeline.compositions[operation.compositionId];
+  const visualComposition = visual.compositions[operation.compositionId];
+  const track = composition?.tracks.find((entry) => entry.id === operation.trackId);
+  const visualTrack = visualComposition?.tracks.find((entry) => entry.id === operation.trackId);
+  const clip = track?.clips.find((entry) => entry.id === operation.clipId);
+  const visualClip = visualTrack?.clips.find((entry) => entry.id === operation.clipId);
+  const timelineMatches = Object.values(timeline.compositions).flatMap((entry) =>
+    entry.tracks.flatMap((row) => row.clips.filter((item) => item.id === operation.clipId)),
+  );
+  const visualMatches = Object.values(visual.compositions).flatMap((entry) =>
+    entry.tracks.flatMap((row) => row.clips.filter((item) => item.id === operation.clipId)),
+  );
+  if (
+    operation.compositionId !== timeline.rootCompositionId ||
+    operation.compositionId !== visual.rootCompositionId ||
+    composition === undefined ||
+    visualComposition === undefined ||
+    track === undefined ||
+    visualTrack === undefined ||
+    clip === undefined ||
+    visualClip === undefined ||
+    clip.kind !== 'video' ||
+    visualClip.kind !== 'video' ||
+    timelineMatches.length !== 1 ||
+    visualMatches.length !== 1 ||
+    composition.tracks.filter((entry) => entry.id === operation.trackId).length !== 1 ||
+    visualComposition.tracks.filter((entry) => entry.id === operation.trackId).length !== 1 ||
+    composition.width !== visualComposition.width ||
+    composition.height !== visualComposition.height ||
+    composition.durationUs !== visualComposition.durationUs ||
+    (track.family ?? 'visual') !== 'visual' ||
+    (visualTrack.family ?? (visualTrack.kind === 'audio' ? 'audio' : 'visual')) !== 'visual' ||
+    clip.assetId !== visualClip.assetId ||
+    clip.startUs !== visualClip.startUs ||
+    clip.durationUs !== visualClip.durationUs ||
+    clip.sourceInUs !== visualClip.sourceInUs ||
+    (clip.playbackRate ?? 1) !== (visualClip.playbackRate ?? 1) ||
+    (clip.reversed === true) !== (visualClip.reversed === true)
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The saved timeline and render project must identify one matching root visual clip.',
+      2,
+    );
+  assertTimelineTrackEditable(head, operation.compositionId, operation.trackId);
+  const deckRows = (visual.timelineTrackDeck?.rows ?? []).filter(
+    (row) => row.compositionId === operation.compositionId && row.trackId === operation.trackId,
+  );
+  if (visualTrack.locked === true || deckRows.some((row) => row.locked === true))
+    throw new CommandFailure(
+      'EDIT_TRACK_LOCKED',
+      `Unlock track "${operation.trackId}" before editing it.`,
+      2,
+    );
+  const deck = deckRows[0];
+  if (
+    deckRows.length > 1 ||
+    track.order !== visualTrack.order ||
+    track.enabled !== visualTrack.enabled ||
+    (deck !== undefined &&
+      (deck.family !== 'visual' || deck.order !== track.order || deck.enabled !== track.enabled))
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The saved track projections disagree.',
+      2,
+    );
+  const items = normalizeUniversalTimeline(visual).document.items.filter(
+    (item) => item.id === clip.id,
+  );
+  const item = items[0];
+  if (
+    items.length !== 1 ||
+    item?.compositionId !== operation.compositionId ||
+    item.trackId !== operation.trackId ||
+    item.elementKind !== 'video' ||
+    item.source.kind !== 'asset' ||
+    item.source.id !== clip.assetId ||
+    item.startUs !== clip.startUs ||
+    item.durationUs !== clip.durationUs ||
+    item.sourceInUs !== clip.sourceInUs ||
+    visual.assets[clip.assetId]?.kind !== 'video'
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The clip has no exact video asset and universal timeline binding.',
+      2,
+    );
+  if (
+    clip.timeRemap !== undefined ||
+    Reflect.get(visualClip as object, 'timeRemap') !== undefined ||
+    clip.reversed === true ||
+    (clip.playbackRate ?? 1) === 0
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_DEPENDENCY_UNSUPPORTED',
+      'Reverse, freeze and custom time remapping require Desktop editing.',
+      2,
+    );
+  const rawBindings = visual.pluginData['joy.clipObjects'];
+  const mappedBindings = projectMetadataRecord(rawBindings);
+  if (
+    (rawBindings !== undefined && mappedBindings === undefined) ||
+    (Object.hasOwn(mappedBindings ?? {}, clip.id) && typeof mappedBindings?.[clip.id] !== 'string')
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The clip controller bindings are malformed.',
+      2,
+    );
+  const bindings = stringRecord(mappedBindings);
+  const controllerId = bindings[clip.id];
+  const controller = controllerId === undefined ? undefined : visual.visualObjects[controllerId];
+  if (
+    controllerId !== undefined &&
+    (controller === undefined ||
+      controller.id !== controllerId ||
+      controller.assetId !== clip.assetId ||
+      Object.entries(bindings).some(([id, owner]) => id !== clip.id && owner === controllerId))
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The clip controller is missing or shared with another clip.',
+      2,
+    );
+  const hasDependentAnimation = Object.values(visual.propertyAnimations ?? {}).some(
+    (animation) =>
+      animation.binding.ownerId === clip.id ||
+      (controllerId !== undefined && animation.binding.ownerId === controllerId),
+  );
+  const hasTransition = (visual.transitions ?? []).some(
+    (transition) => transition.leftClipId === clip.id || transition.rightClipId === clip.id,
+  );
+  const hasLook = Object.values(head.bundle.lookInstances.instances).some(
+    (look) =>
+      Object.values(look.entityBindings).some((id) => id === clip.id || id === controllerId) ||
+      look.createdEntityIds.some((id) => id === clip.id || id === controllerId),
+  );
+  const graphText = JSON.stringify(head.bundle.graph ?? {});
+  if (
+    visual.audio?.clips?.[clip.id] !== undefined ||
+    (visual.audio?.effects ?? []).some(
+      (effect) => effect.targetId === clip.id || effect.targetId === controllerId,
+    ) ||
+    hasDependentAnimation ||
+    hasTransition ||
+    hasLook ||
+    (controller?.effects?.length ?? 0) > 0 ||
+    Object.keys(controller?.animations ?? {}).length > 0 ||
+    Object.keys(controller?.expressions ?? {}).length > 0 ||
+    graphText.includes(JSON.stringify(clip.id)) ||
+    (controllerId !== undefined && graphText.includes(JSON.stringify(controllerId)))
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_DEPENDENCY_UNSUPPORTED',
+      'The clip has timing-dependent audio, effects, animation, transition, Look, or graph data.',
+      2,
+    );
+  if ((clip.playbackRate ?? 1) === operation.rate)
+    throw new CommandFailure('EDIT_RATE_UNCHANGED', 'The clip already has that playback rate.', 2);
+  const result = applyEditTransaction(head, `Set speed of ${clip.id}`, [
+    {
+      type: 'timeline.setClipRate',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: operation.clipId,
+        playbackRate: operation.rate,
+        preserveSourceRange: true,
+      },
+    },
+  ]);
+  const updated = result.compositions[operation.compositionId]?.tracks
+    .find((row) => row.id === operation.trackId)
+    ?.clips.find((entry) => entry.id === clip.id);
+  if (
+    updated === undefined ||
+    updated.startUs + updated.durationUs > composition.durationUs ||
+    visualTrack.clips.some(
+      (other) =>
+        other.id !== clip.id &&
+        other.startUs < updated.startUs + updated.durationUs &&
+        updated.startUs < other.startUs + other.durationUs,
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SCOPE_MISMATCH',
+      'The updated range conflicts with another saved visual clip.',
+      2,
+    );
+  const assetDuration = visual.assets[clip.assetId]?.descriptor?.durationUs;
+  const oldSpan = clip.durationUs * (clip.playbackRate ?? 1);
+  const newSpan = updated.durationUs * operation.rate;
+  const tolerance = Number.EPSILON * Math.max(1, oldSpan, newSpan) * 16;
+  if (
+    !Number.isSafeInteger(assetDuration) ||
+    assetDuration === undefined ||
+    assetDuration <= 0 ||
+    !Number.isFinite(oldSpan) ||
+    !Number.isFinite(newSpan) ||
+    Math.abs(newSpan - oldSpan) > tolerance ||
+    clip.sourceInUs + oldSpan > assetDuration + tolerance ||
+    clip.sourceInUs + newSpan > assetDuration + tolerance
+  )
+    throw new CommandFailure(
+      'EDIT_RATE_SOURCE_RANGE',
+      'This rate cannot preserve a source range within the known media duration at microsecond precision.',
+      2,
+    );
+  return {
+    ...head.bundle,
+    timeline: result,
+    visual: updateVisualClipTiming(
+      visual,
+      result,
+      operation.compositionId,
+      operation.trackId,
+      operation.clipId,
+    ),
+  };
+}
+
 function compileTimelineSplit(head: ProjectHead, operation: TimelineSplitOperation) {
   const timelineComposition = head.bundle.timeline.compositions[operation.compositionId];
   const visualComposition = head.bundle.visual.compositions[operation.compositionId];
@@ -6289,6 +6524,27 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.setClipRate') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    if (
+      args.length === 2 &&
+      target !== undefined &&
+      flags.value !== undefined &&
+      Number.isFinite(flags.value) &&
+      flags.value >= 0.1 &&
+      flags.value <= 8
+    )
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        rate: flags.value,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.setClipRate --clip <clip-id> --track <track-id> --value <0.1..8> --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.trimClip') {
     const startUs = secondsToMicroseconds(flags.start);
     const endUs = secondsToMicroseconds(flags.end);
@@ -6424,7 +6680,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -6894,6 +7150,25 @@ function operationFromPlan(
       clipId: value.clipId,
       ripple: value.ripple,
     };
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'timeline.setClipRate' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    typeof value.rate === 'number' &&
+    Number.isFinite(value.rate) &&
+    value.rate >= 0.1 &&
+    value.rate <= 8
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      rate: value.rate,
+    };
+
   if (
     Object.keys(value).length === 6 &&
     value.kind === 'timeline.trimClip' &&

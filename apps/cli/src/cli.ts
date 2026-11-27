@@ -639,6 +639,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare removal of one exact Sepia entry',
       ],
       [
+        'prepare timeline.setClipRate --clip <id> --track <id> --value <0.1..8>',
+        'Prepare a source-range-preserving speed change on a supported root video clip',
+      ],
+      [
         'prepare effect.setClipEnabled --clip <id> --track <id> --effect-instance <id> --enabled true|false',
         'Prepare an effect enabled-state change',
       ],

@@ -9786,6 +9786,254 @@ describe('native edit command', () => {
     });
   });
 
+  it('retimes one uniquely bound root media clip with source range, replay, and exact Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'speed-footage');
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-speed',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-speed',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.setClipRate',
+      '--clip',
+      'speed-footage',
+      '--track',
+      'movie-track',
+      '--value',
+      '4',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const head = store.readHead(projectId)!;
+    const clip = head.bundle.timeline.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips[0];
+    const rendered = head.bundle.visual.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips[0];
+    expect(clip).toMatchObject({
+      id: 'speed-footage',
+      startUs: 2_000_000,
+      durationUs: 1_500_000,
+      sourceInUs: 1_000_000,
+      playbackRate: 4,
+    });
+    expect(rendered).toMatchObject({
+      id: 'speed-footage',
+      startUs: 2_000_000,
+      durationUs: 1_500_000,
+      sourceInUs: 1_000_000,
+      playbackRate: 4,
+    });
+    expect(head.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: 'speed-footage',
+        durationUs: 1_500_000,
+        sourceInUs: 1_000_000,
+      }),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
+  it('refuses stale, locked, mismatched, and animated clip rate edits without a write', async () => {
+    const initial = store.readHead(projectId)!;
+    const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'speed-footage');
+    const command = [
+      'prepare',
+      'timeline.setClipRate',
+      '--clip',
+      'speed-footage',
+      '--track',
+      'movie-track',
+      '--value',
+      '4',
+    ];
+    const seed = (requestKey: string, bundle: ProjectDocumentBundle) => {
+      const before = store.readHead(projectId)!;
+      store.commit({
+        projectId,
+        expectedRevision: before.revision,
+        requestKey,
+        policyDigest: 'fixture',
+        operationDigest: requestKey,
+        bundle,
+      });
+      return store.readHead(projectId)!;
+    };
+    const base = seed('speed-guard-seed', clean);
+    expect(await invoke([...command, '--expected-revision', initial.revision])).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(store.readHead(projectId)).toEqual(base);
+    const root = clean.timeline.compositions.root!;
+    const locked = seed('speed-guard-lock', {
+      ...clean,
+      timeline: {
+        ...clean.timeline,
+        compositions: {
+          ...clean.timeline.compositions,
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(locked);
+    const visualRoot = clean.visual.compositions.root!;
+    const visualLocked = seed('speed-guard-visual-lock', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(visualLocked);
+    const row = {
+      compositionId: 'root',
+      trackId: 'movie-track',
+      family: 'visual' as const,
+      name: 'Movie',
+      order: 0,
+      enabled: true,
+      locked: true,
+    };
+    const deckLocked = seed('speed-guard-deck-lock', {
+      ...clean,
+      visual: { ...clean.visual, timelineTrackDeck: { schemaVersion: 1, rows: [row] } },
+    });
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(deckLocked);
+    const mismatch = seed('speed-guard-mismatch', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track'
+                ? {
+                    ...track,
+                    clips: track.clips.map((clip) =>
+                      clip.id === 'speed-footage' && clip.kind === 'video'
+                        ? { ...clip, playbackRate: 1 }
+                        : clip,
+                    ),
+                  }
+                : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_RATE_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(projectId)).toEqual(mismatch);
+    const binding = {
+      ownerKind: 'clip' as const,
+      ownerId: 'speed-footage',
+      propertyId: 'opacity',
+      timeDomain: 'composition' as const,
+    };
+    const animated = seed('speed-guard-animation', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        propertyAnimations: {
+          [canonicalBindingKey(binding)]: {
+            binding,
+            value: {
+              kind: 'scalar',
+              curve: { keyframes: [{ timeUs: 0, value: 1, interpolation: 'linear' }] },
+            },
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_RATE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(store.readHead(projectId)).toEqual(animated);
+    const tinyClip = (clip: (typeof root.tracks)[number]['clips'][number]) =>
+      clip.id === 'speed-footage' && clip.kind === 'video'
+        ? { ...clip, durationUs: 1, sourceInUs: 9_999_999, playbackRate: 1 }
+        : clip;
+    const tiny = seed('speed-guard-rounding', {
+      ...clean,
+      timeline: {
+        ...clean.timeline,
+        compositions: {
+          ...clean.timeline.compositions,
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) => ({ ...track, clips: track.clips.map(tinyClip) })),
+          },
+        },
+      },
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'speed-footage' && clip.kind === 'video'
+                  ? { ...clip, durationUs: 1, sourceInUs: 9_999_999, playbackRate: 1 }
+                  : clip,
+              ),
+            })),
+          },
+        },
+        universalTimeline: {
+          ...clean.visual.universalTimeline!,
+          items: clean.visual.universalTimeline!.items.map((item) =>
+            item.id === 'speed-footage' ? { ...item, durationUs: 1, sourceInUs: 9_999_999 } : item,
+          ),
+        },
+      },
+    });
+    expect(await invoke([...command.slice(0, -1), '8'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_RATE_SOURCE_RANGE' },
+    });
+    expect(await invoke([...command.slice(0, -1), '0.6'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_RATE_SOURCE_RANGE' },
+    });
+    expect(store.readHead(projectId)).toEqual(tiny);
+  });
+
   it('creates a saved audio row in the timeline and editor deck with exact replay and Undo', async () => {
     const before = store.readHead(projectId)!;
     const command = [

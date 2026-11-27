@@ -296,6 +296,11 @@ const NATIVE_ONLY_CLI = [
     'Update the amount of one exact saved Sepia effect instance.',
   ],
   [
+    'timeline.setClipRate',
+    '--clip <clip-id> --track <track-id> --value <0.1..8>',
+    'Set the speed of a uniquely bound root video clip, preserving its source range; timing-dependent data and reverse, freeze or remap are refused.',
+  ],
+  [
     'effect.setClipEnabled',
     '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id> --enabled true|false',
     'Enable or disable one saved effect while preserving its data and ordered stack.',
