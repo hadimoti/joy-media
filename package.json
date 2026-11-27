@@ -18,6 +18,7 @@
     "test:fixtures:media": "node tooling/generate-media-fixtures.mjs",
     "build:previews": "node tooling/previews/build-previews.mjs",
     "worker:exe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-worker-exe.ps1",
+    "worker:exe:node": "node scripts/build-worker-exe.mjs",
     "desktop:package": "pnpm --filter @joy-media/desktop build && pnpm --filter @joy-media/desktop package:dev",
     "cli": "node apps/cli/bin/joy-media.mjs",
     "cli:build": "pnpm --filter @joy-media/cli build",
