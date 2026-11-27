@@ -63,8 +63,13 @@ export function effectToFfmpegFilter(
     }
 
     case 'hue-saturation': {
-      const hue = numParam(effect.params, 'hue', 0) * 180;
-      const sat = (numParam(effect.params, 'saturation', 0) + 1).toFixed(2);
+      const hueAmount = numParam(effect.params, 'hue', 0);
+      const saturation = numParam(effect.params, 'saturation', 0);
+      // The neutral color operation is an exact no-op; routing through FFmpeg's
+      // hue filter needlessly converts pixel formats and changes RGB/alpha values.
+      if (hueAmount === 0 && saturation === 0) return `[${inputLabel}]null[${outputLabel}]`;
+      const hue = hueAmount * 180;
+      const sat = (saturation + 1).toFixed(2);
       return `[${inputLabel}]hue=h=${hue.toFixed(1)}:s=${sat}[${outputLabel}]`;
     }
 

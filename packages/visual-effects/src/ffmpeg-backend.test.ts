@@ -77,6 +77,19 @@ describe('ffmpeg-backend', () => {
     expect(result).toBe('[0:v]gblur=sigma=4.0[blurred]');
   });
 
+  it.each([{ hue: 0, saturation: 0 }, {}] as Record<string, number>[])(
+    'uses an exact identity for neutral hue and saturation: %j',
+    (params) => {
+      expect(
+        effectToFfmpegFilter(
+          { id: 'e1', effectId: 'hue-saturation', enabled: true, params },
+          'in',
+          'out',
+        ),
+      ).toBe('[in]null[out]');
+    },
+  );
+
   it('hue-saturation produces hue filter', () => {
     const result = effectToFfmpegFilter(
       {
