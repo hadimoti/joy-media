@@ -30,6 +30,30 @@ function controlledWriter(fence = 1): {
 }
 
 describe('EditorSession', () => {
+  it('persists and reopens an undone lock with the original optional field shape', () => {
+    const storage = memoryStorage();
+    const initial = buildReferenceSpikeProject();
+    const target = initial.compositions.root!.tracks[0]!;
+    expect(Object.hasOwn(target, 'locked')).toBe(false);
+    const session = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT);
+    session.dispatchTimeline({
+      label: 'Lock track',
+      commands: [
+        {
+          type: 'timeline.setTrackLocked',
+          payload: { compositionId: 'root', trackId: target.id, locked: true },
+        },
+      ],
+    });
+    session.undo();
+    expect(session.timelineProject).toStrictEqual(initial);
+    const reopened = new EditorSession(storage, initial, INITIAL_EDITOR_PROJECT);
+    expect(reopened.timelineProject).toStrictEqual(initial);
+    const row = reopened.visualProject.timelineTrackDeck?.rows.find(
+      (item) => item.trackId === target.id,
+    );
+    if (row !== undefined) expect(row.locked).toBe(false);
+  });
   it('records a Program Monitor layer step as one undoable visual-document operation', () => {
     const initialOrder = { version: 1, tracks: { 'visual-track': ['picture', 'title'] } };
     const storage = memoryStorage();

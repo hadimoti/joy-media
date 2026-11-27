@@ -134,7 +134,7 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
         if (command.type === 'property.setTrackEnabled' && command.payload.trackId === track.id)
           next = { ...next, enabled: command.payload.enabled };
         if (command.type === 'timeline.setTrackLocked' && command.payload.trackId === track.id)
-          next = { ...next, locked: command.payload.locked };
+          next = { ...next, locked: command.payload.locked ?? false };
         if (command.type === 'timeline.setTrackMuted' && command.payload.trackId === track.id)
           next = { ...next, muted: command.payload.muted };
       }

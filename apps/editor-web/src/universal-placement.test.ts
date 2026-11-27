@@ -8,6 +8,42 @@ import {
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 
 describe('universal placement binding', () => {
+  it('projects a serialized absent-lock inverse as unlocked on required boolean tracks', () => {
+    const track = INITIAL_EDITOR_PROJECT.compositions.root!.tracks[0]!;
+    const lock: CommandTransaction = {
+      label: 'Lock track',
+      commands: [
+        {
+          type: 'timeline.setTrackLocked',
+          payload: {
+            compositionId: 'root',
+            trackId: track.id,
+            locked: true,
+          },
+        },
+      ],
+    };
+    const inverse: CommandTransaction = JSON.parse(
+      JSON.stringify({
+        label: 'Undo lock',
+        commands: [
+          {
+            type: 'timeline.setTrackLocked',
+            payload: {
+              compositionId: 'root',
+              trackId: track.id,
+            },
+          },
+        ],
+      }),
+    );
+    const locked = updateUniversalTimelineForTransaction(INITIAL_EDITOR_PROJECT, lock);
+    const restored = updateUniversalTimelineForTransaction(locked, inverse);
+    expect(restored.compositions.root!.tracks[0]!.locked).toBe(false);
+    expect(restored.timelineTrackDeck?.rows.find((row) => row.trackId === track.id)?.locked).toBe(
+      false,
+    );
+  });
   it('preserves Classic metadata when Solo first creates a Deck row', () => {
     const timeline = buildReferenceSpikeProject();
     const root = timeline.compositions.root!;

@@ -113,7 +113,8 @@ export interface SetTrackFamilyPayload extends TrackTarget {
   readonly family?: TimelineTrackFamily;
 }
 export interface SetTrackLockedPayload extends TrackTarget {
-  readonly locked: boolean;
+  /** Omit to restore a track whose optional lock field was absent. */
+  readonly locked?: boolean;
 }
 export interface SetTrackMutedPayload extends TrackTarget {
   readonly muted: boolean;
@@ -1724,9 +1725,15 @@ function applySetTrackFamily(project: SpikeProject, payload: SetTrackFamilyPaylo
 function applySetTrackLocked(project: SpikeProject, payload: SetTrackLockedPayload): ApplyResult {
   const track = getTrack(project, payload);
   const comp = project.compositions[payload.compositionId]!;
-  const tracks = comp.tracks.map((item) =>
-    item.id === track.id ? { ...item, locked: payload.locked } : item,
-  );
+  const tracks = comp.tracks.map((item) => {
+    if (item.id !== track.id) return item;
+    if (payload.locked === undefined) {
+      const next = { ...item };
+      Reflect.deleteProperty(next, 'locked');
+      return next;
+    }
+    return { ...item, locked: payload.locked };
+  });
   return {
     project: {
       ...project,
@@ -1734,7 +1741,11 @@ function applySetTrackLocked(project: SpikeProject, payload: SetTrackLockedPaylo
     },
     inverse: {
       type: 'timeline.setTrackLocked',
-      payload: { ...payload, locked: track.locked === true },
+      payload: {
+        compositionId: payload.compositionId,
+        trackId: payload.trackId,
+        ...(track.locked === undefined ? {} : { locked: track.locked }),
+      },
     },
   };
 }

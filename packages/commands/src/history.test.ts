@@ -53,6 +53,49 @@ describe('applyTransaction', () => {
 });
 
 describe('ProjectHistory', () => {
+  it('restores absent, false, and true track locks exactly after undo and redo', () => {
+    for (const initialLock of [undefined, false, true] as const) {
+      const initial = emptySpikeProject();
+      const comp = initial.compositions.root!;
+      const project = {
+        ...initial,
+        compositions: {
+          ...initial.compositions,
+          root: {
+            ...comp,
+            tracks: comp.tracks.map((track) =>
+              track.id === TARGET.trackId && initialLock !== undefined
+                ? { ...track, locked: initialLock }
+                : track,
+            ),
+          },
+        },
+      };
+      expect(Object.hasOwn(project.compositions.root.tracks[0]!, 'locked')).toBe(
+        initialLock !== undefined,
+      );
+      const history = new ProjectHistory(project);
+      history.apply({
+        label: 'Lock track',
+        commands: [
+          { type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: initialLock !== true } },
+        ],
+      });
+      expect(history.undo()).toStrictEqual(project);
+      expect(history.redo()?.compositions.root?.tracks[0]?.locked).toBe(initialLock !== true);
+      expect(history.undo()).toStrictEqual(project);
+    }
+  });
+  it('replays a JSON-serialized inverse that restores an absent track lock', () => {
+    const initial = emptySpikeProject();
+    const applied = applyTransaction(initial, {
+      label: 'Lock track',
+      commands: [{ type: 'timeline.setTrackLocked', payload: { ...TARGET, locked: true } }],
+    });
+    const inverse: SpikeCommand = JSON.parse(JSON.stringify(applied.record.inverses[0]));
+    expect(applyCommand(applied.project, inverse).project).toStrictEqual(initial);
+  });
+
   it('undoes and redoes a track Solo command without losing explicit false', () => {
     const initial = emptySpikeProject();
     const comp = initial.compositions.root!;

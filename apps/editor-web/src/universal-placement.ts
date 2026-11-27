@@ -508,7 +508,7 @@ export function updateUniversalTimelineForTransaction(
                   return next;
                 }
                 if (command.type === 'timeline.setTrackLocked')
-                  return { ...track, locked: command.payload.locked };
+                  return { ...track, locked: command.payload.locked ?? false };
                 return { ...track, solo: command.payload.solo };
               }),
             },
@@ -699,7 +699,7 @@ function syncTrackDeckMetadata(
       }
     } else if (command.type === 'timeline.setTrackLocked')
       upsert(command.payload.compositionId, command.payload.trackId, {
-        locked: command.payload.locked,
+        locked: command.payload.locked ?? false,
       });
     else if (command.type === 'timeline.setTrackSolo')
       upsert(command.payload.compositionId, command.payload.trackId, {
