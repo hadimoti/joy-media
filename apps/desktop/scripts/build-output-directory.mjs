@@ -1,4 +1,4 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 /** Preserve mode requires a fresh destination and never recursively removes it. */
@@ -16,4 +16,9 @@ export async function prepareBuildOutputDirectory(path, preserve, io = { mkdir, 
     }
     throw error;
   }
+}
+
+/** Refuse to replace an existing release plan in preserve mode. */
+export async function writeBuildPlan(path, content, preserve) {
+  await writeFile(path, content, { encoding: 'utf8', flag: preserve ? 'wx' : 'w' });
 }

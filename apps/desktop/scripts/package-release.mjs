@@ -13,7 +13,7 @@ import {
   workspaceRuntimeClosure,
 } from './workspace-staging.mjs';
 import { stageSpeechRunners } from './speech-staging.mjs';
-import { prepareBuildOutputDirectory } from './build-output-directory.mjs';
+import { prepareBuildOutputDirectory, writeBuildPlan } from './build-output-directory.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
@@ -332,7 +332,7 @@ if (isStagingUnpacked) {
     ],
   };
   await mkdir(dirname(output), { recursive: true });
-  await writeFile(output, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+  await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
   process.stderr.write(`Staging/unpacked release plan written to ${output}\n`);
   process.exitCode = 0;
 } else {
@@ -359,7 +359,7 @@ if (isStagingUnpacked) {
     reasons: [...missingReasons, 'unsigned release: the Windows binaries carry no code signature'],
   };
   await mkdir(dirname(output), { recursive: true });
-  await writeFile(output, `${JSON.stringify(plan, null, 2)}\n`, 'utf8');
+  await writeBuildPlan(output, `${JSON.stringify(plan, null, 2)}\n`, preserveBuildOutputs);
   process.stderr.write(
     `Release plan is unsigned-release (no release files produced here); wrote plan to ${output}\n`,
   );
