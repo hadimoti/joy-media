@@ -5182,8 +5182,8 @@ function compileTimelineDuplicate(head: ProjectHead, operation: ClipDuplicateOpe
       'The source clip must have a fully bounded video window.',
       2,
     );
-  const normalized = normalizeUniversalTimeline(visual).document;
-  const sameTrack = normalized.items.filter(
+  const universal = visual.universalTimeline ?? normalizeUniversalTimeline(visual).document;
+  const sameTrack = universal.items.filter(
     (item) => item.compositionId === operation.compositionId && item.trackId === operation.trackId,
   );
   const source = sameTrack.find((item) => item.id === clip.id)!;
@@ -5269,9 +5269,9 @@ function compileTimelineDuplicate(head: ProjectHead, operation: ClipDuplicateOpe
         },
       },
       universalTimeline: {
-        ...normalized,
+        ...universal,
         items: [
-          ...normalized.items,
+          ...universal.items,
           {
             ...source,
             id: operation.newClipId,

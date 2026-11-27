@@ -9981,6 +9981,50 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
   });
 
+  it('preserves the persisted v2 universal document when duplicating a clip', async () => {
+    const initial = store.readHead(projectId)!;
+    const seeded = bundleWithRenamedRootMovieClip(initial.bundle, 'copy-footage');
+    const universalTimeline = {
+      ...seeded.visual.universalTimeline!,
+      schemaVersion: 2 as const,
+      extensionMetadata: { nested: ['preserve', { value: 7 }] },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'seed-copy-v2',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-copy-v2',
+      bundle: { ...seeded, visual: { ...seeded.visual, universalTimeline } },
+    });
+    const original = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.duplicateClip',
+      '--clip',
+      'copy-footage',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!.bundle.visual.universalTimeline!;
+    expect(saved).toEqual({
+      ...universalTimeline,
+      items: [
+        ...universalTimeline.items,
+        expect.objectContaining({ id: prepared.value.operation.newClipId, startUs: 6_000_000 }),
+      ],
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
   it('refuses duplicate on stale, locked, conflicting, dependent and out-of-bounds targets without writes', async () => {
     const initial = store.readHead(projectId)!;
     const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'copy-footage');
