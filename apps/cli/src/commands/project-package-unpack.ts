@@ -286,11 +286,26 @@ function prepareImportPlan(
       'PROJECT_PACKAGE_INVALID',
       'The project package has an unsupported project title.',
     );
+  if (verified.media.some((entry) => entry.asset.originalIdentity?.state === 'unresolved-import'))
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_INVALID',
+      'The package embeds media whose original identity is unresolved. Replace or relink it in the source project before exporting again.',
+    );
+  const unresolvedIds = new Set<string>();
   const assetIdMap = Object.fromEntries(
-    verified.pkg.media.map((entry) => [
-      entry.asset.id,
-      deterministicAssetId(projectId, entry.asset.id),
-    ]),
+    verified.pkg.media.map((entry) => {
+      const source = verified.pkg.documents.visual.assets[entry.asset.id]!;
+      const fileBacked = ['audio', 'image', 'video'].includes(source.kind);
+      const unresolved =
+        entry.status === 'missing' &&
+        fileBacked &&
+        (source.originalIdentity?.state === 'unresolved-import' ||
+          typeof source.sha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/u.test(source.sha256));
+      const id = deterministicAssetId(projectId, entry.asset.id, unresolved);
+      if (unresolved) unresolvedIds.add(id);
+      return [entry.asset.id, id];
+    }),
   );
   const remapped = remapPortableProjectDocuments(verified.pkg, {
     projectId,
@@ -305,6 +320,8 @@ function prepareImportPlan(
     },
   });
   const assets = { ...remapped.visual.assets };
+  for (const id of unresolvedIds)
+    assets[id] = { ...assets[id]!, originalIdentity: { state: 'unresolved-import' } };
   for (const media of verified.media) {
     const id = assetIdMap[media.asset.id]!;
     const mediaProvenance = media.asset.generationProvenance;
@@ -360,11 +377,15 @@ function assertPublisherInputLimits(
   }
 }
 
-function deterministicAssetId(projectId: string, sourceAssetId: string): string {
+function deterministicAssetId(
+  projectId: string,
+  sourceAssetId: string,
+  unresolved = false,
+): string {
   const digest = createHash('sha256')
     .update(JSON.stringify([projectId, sourceAssetId]), 'utf8')
     .digest('hex');
-  return `asset-${digest}`;
+  return `${unresolved ? 'unresolved-import-' : 'asset-'}${digest}`;
 }
 
 function hasControlCharacters(value: string): boolean {

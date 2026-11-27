@@ -372,9 +372,16 @@ export interface AssetRecordV1 {
   /** Safe integrity metadata copied from the owner catalog when available. */
   readonly sha256?: string;
   readonly bytes?: number;
+  /** A missing imported original whose bytes have no recorded cryptographic identity. */
+  readonly originalIdentity?: { readonly state: 'unresolved-import' };
   readonly descriptor?: AssetDescriptorV1;
   /** Reproducibility record for provider/Worker-generated media. */
   readonly generationProvenance?: GenerationProvenanceV1;
+}
+
+/** IDs in this namespace must not resolve through an unscoped local source registry. */
+export function isUnresolvedImportAssetId(id: string): boolean {
+  return id.startsWith('unresolved-import-');
 }
 
 /** Asset kinds that describe metadata or color controls rather than source files. */
@@ -849,6 +856,20 @@ function validateAsset(
         'PROJECT_SCHEMA_V1_ASSET_METADATA',
         'asset bytes must be a positive integer',
         `${path}.bytes`,
+      ),
+    );
+  }
+  if (
+    value.originalIdentity !== undefined &&
+    (!isRecord(value.originalIdentity) ||
+      value.originalIdentity.state !== 'unresolved-import' ||
+      Object.keys(value.originalIdentity).length !== 1)
+  ) {
+    diagnostics.push(
+      diagnostic(
+        'PROJECT_SCHEMA_V1_ASSET_METADATA',
+        'asset original identity marker is invalid',
+        `${path}.originalIdentity`,
       ),
     );
   }

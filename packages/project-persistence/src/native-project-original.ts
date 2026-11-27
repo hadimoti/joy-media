@@ -26,6 +26,9 @@ export function resolveNativeProjectOriginal(
   databasePath: string,
   asset: AssetRecordV1,
 ): NativeOriginalResolution {
+  // An unhashed missing import has no proven relationship to an existing
+  // globally registered asset, even if both happen to have the same ID.
+  if (asset.originalIdentity?.state === 'unresolved-import') return { status: 'unregistered' };
   let row: LocalAssetRow | undefined;
   let actualDatabase: string;
   let database: DatabaseSync | undefined;

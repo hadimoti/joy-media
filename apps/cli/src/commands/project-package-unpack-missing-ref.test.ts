@@ -1,17 +1,26 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import {
   SqliteProjectHeadStore,
   readSavedProjectHead,
+  resolveNativeProjectOriginal,
 } from '@joy-media/project-persistence/desktop';
 import { parseProjectPackage, remapPortableProjectDocuments } from '@joy-media/project-persistence';
 import { unpackProjectPackageFile } from './project-package-unpack.js';
 
-function makePackage(declared: boolean) {
+function makePackage(declared: boolean, sha256?: string) {
   // Retain this fresh synthetic directory; no test cleanup runs on user files.
   const dir = mkdtempSync(join(tmpdir(), 'joy-cli-unlisted-asset-'));
   const time = '2026-11-27T00:00:00.000Z';
@@ -23,7 +32,12 @@ function makePackage(declared: boolean) {
     height: 1080,
     fps: 30,
   });
-  const asset = { id: 'foreign-missing-id', kind: 'image', displayName: 'Missing image' };
+  const asset = {
+    id: 'foreign-missing-id',
+    kind: 'image',
+    displayName: 'Missing image',
+    ...(sha256 === undefined ? {} : { sha256 }),
+  };
   const pkg = {
     format: 'joy-media-project',
     schemaVersion: 1,
@@ -86,10 +100,130 @@ describe('editable package unresolved references', () => {
     const reopened = readSavedProjectHead(options.databasePath, 'target');
     const mappedId = reopened?.bundle.visual.visualObjects.object?.assetId;
     expect(applied.media.missing).toBe(1);
-    expect(mappedId).toMatch(/^asset-/);
+    expect(mappedId).toMatch(/^unresolved-import-/);
     expect(mappedId).not.toBe('foreign-missing-id');
     expect(reopened?.bundle.visual.visualObjects.other?.assetId).toBe(mappedId);
     expect(unpackProjectPackageFile(approved).resultingRevision).toBe(applied.resultingRevision);
+  });
+
+  it('keeps an unhashed missing import unresolved even when a same-ID native row exists', () => {
+    const { digest, ...options } = makePackage(true);
+    const approved = { ...options, apply: true, expectedPackageDigest: digest };
+    const applied = unpackProjectPackageFile(approved);
+    const reopened = readSavedProjectHead(options.databasePath, 'target')!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    const asset = reopened.bundle.visual.assets[id]!;
+    expect(id).toMatch(/^unresolved-import-[a-f0-9]{64}$/);
+    expect(asset.originalIdentity).toEqual({ state: 'unresolved-import' });
+    expect(reopened.bundle.visual.visualObjects.other?.assetId).toBe(id);
+    expect(unpackProjectPackageFile(approved).resultingRevision).toBe(applied.resultingRevision);
+
+    const bytes = Buffer.from('synthetic unrelated image');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const originals = join(dirname(realpathSync(options.databasePath)), 'media', 'originals');
+    mkdirSync(originals, { recursive: true });
+    const path = join(originals, `${sha256}.bin`);
+    writeFileSync(path, bytes, { flag: 'wx' });
+    const db = new DatabaseSync(options.databasePath);
+    db.exec(`CREATE TABLE IF NOT EXISTS local_assets (
+      asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL,
+      sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, stored_path TEXT, created_at TEXT NOT NULL
+    )`);
+    db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      id,
+      'image',
+      'unrelated',
+      sha256,
+      bytes.length,
+      path,
+      '2026-11-27',
+    );
+    db.close();
+    expect(resolveNativeProjectOriginal(options.databasePath, asset).status).toBe('unregistered');
+    const { originalIdentity: ignored, ...legacyAsset } = asset;
+    void ignored;
+    expect(resolveNativeProjectOriginal(options.databasePath, legacyAsset).status).toBe('ready');
+
+    const duplicateStore = new SqliteProjectHeadStore(options.databasePath);
+    duplicateStore.duplicateProjectFromSource({
+      sourceProjectId: options.projectId,
+      expectedSourceRevision: reopened.revision,
+      projectId: 'duplicate',
+      title: 'Duplicate',
+      requestKey: 'duplicate-request',
+    });
+    duplicateStore.close();
+    expect(
+      readSavedProjectHead(options.databasePath, 'duplicate')?.bundle.visual.assets[id],
+    ).toEqual(asset);
+  });
+
+  it('retains normal hash-bound missing media without requiring a size', () => {
+    const hash = 'a'.repeat(64);
+    const { digest, ...options } = makePackage(true, hash);
+    unpackProjectPackageFile({ ...options, apply: true, expectedPackageDigest: digest });
+    const reopened = readSavedProjectHead(options.databasePath, 'target')!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    expect(id).toMatch(/^asset-[a-f0-9]{64}$/);
+    expect(reopened.bundle.visual.assets[id]).toMatchObject({ sha256: hash });
+    expect(reopened.bundle.visual.assets[id]!.originalIdentity).toBeUndefined();
+  });
+
+  it('does not trust an unhashed project record merely because its missing manifest has a hash', () => {
+    const { digest: _oldDigest, ...options } = makePackage(true);
+    const pkg = JSON.parse(readFileSync(options.packagePath, 'utf8'));
+    pkg.media[0].asset.sha256 = 'b'.repeat(64);
+    const serialized = JSON.stringify(pkg);
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    unpackProjectPackageFile({ ...options, apply: true, expectedPackageDigest: digest });
+    const reopened = readSavedProjectHead(options.databasePath, options.projectId)!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    expect(id).toMatch(/^unresolved-import-/);
+    expect(reopened.bundle.visual.assets[id]).toMatchObject({
+      originalIdentity: { state: 'unresolved-import' },
+    });
+  });
+
+  it('preserves a prior unresolved marker on a missing asset even if a hash was added', () => {
+    const { digest: _oldDigest, ...options } = makePackage(true, 'a'.repeat(64));
+    const pkg = JSON.parse(readFileSync(options.packagePath, 'utf8'));
+    const source = pkg.documents.visual.assets['foreign-missing-id'];
+    source.originalIdentity = { state: 'unresolved-import' };
+    pkg.media[0].asset.originalIdentity = { state: 'unresolved-import' };
+    const serialized = JSON.stringify(pkg);
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    unpackProjectPackageFile({ ...options, apply: true, expectedPackageDigest: digest });
+    const reopened = readSavedProjectHead(options.databasePath, options.projectId)!;
+    const id = reopened.bundle.visual.visualObjects.object!.assetId!;
+    expect(id).toMatch(/^unresolved-import-/);
+    expect(reopened.bundle.visual.assets[id]).toMatchObject({
+      sha256: 'a'.repeat(64),
+      originalIdentity: { state: 'unresolved-import' },
+    });
+  });
+
+  it('refuses embedded bytes that claim to resolve an unverified original identity', () => {
+    const { digest: _oldDigest, ...options } = makePackage(true);
+    const pkg = JSON.parse(readFileSync(options.packagePath, 'utf8'));
+    const source = pkg.documents.visual.assets['foreign-missing-id'];
+    source.originalIdentity = { state: 'unresolved-import' };
+    const bytes = Buffer.from('verified embedded image');
+    pkg.media[0] = {
+      asset: { ...source },
+      status: 'embedded',
+      dataBase64: bytes.toString('base64'),
+    };
+    const serialized = JSON.stringify(pkg);
+    writeFileSync(options.packagePath, serialized);
+    const digest = createHash('sha256').update(serialized).digest('hex');
+    for (const apply of [false, true]) {
+      expect(() =>
+        unpackProjectPackageFile({ ...options, apply, expectedPackageDigest: digest }),
+      ).toThrowError(expect.objectContaining({ code: 'PROJECT_PACKAGE_INVALID' }));
+      expect(existsSync(options.databasePath)).toBe(false);
+    }
   });
 
   it('replays a previously committed legacy request without reopening its unsafe write path', () => {
