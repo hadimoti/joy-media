@@ -103,6 +103,7 @@ describe('timeline-clip-clipboard', () => {
       expect(result?.items).toHaveLength(1);
       expect(result?.items[0]).toEqual({
         trackId: 'V1',
+        sourceTrackKind: 'video',
         clip: comp.tracks[0]!.clips[0],
         offsetUs: 0,
       });
@@ -482,6 +483,21 @@ describe('timeline-clip-clipboard', () => {
           idGenerator: idByIndex,
         });
         expect(plan.ok && plan.pastes.map((p) => p.trackId)).toEqual(['V2']);
+      });
+
+      it('does not use a reused source track ID whose kind has changed', () => {
+        const { comp } = createSampleComposition();
+        const clipboard = copyTimelineClips(comp, ['clip-v1-a'])!;
+        const destination = {
+          ...comp,
+          tracks: [
+            { ...comp.tracks[0]!, family: 'audio' as const, clips: [] },
+            { ...comp.tracks[1]!, clips: [] },
+            { ...comp.tracks[0]!, id: 'V2', family: 'visual' as const, clips: [] },
+          ],
+        };
+        const plan = buildTimelinePastePlan({ composition: destination, clipboard, playheadUs: 0 });
+        expect(plan.ok && plan.pastes.map((paste) => paste.trackId)).toEqual(['V2']);
       });
 
       it('never moves a clip onto a track of another kind', () => {

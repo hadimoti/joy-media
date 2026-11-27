@@ -111,6 +111,8 @@ function shiftKeys<T extends { readonly timeUs: number }>(
 
 export interface TimelineClipboardClip {
   readonly trackId: string;
+  /** Semantic source lane kind captured at copy time, even if the lane later changes. */
+  readonly sourceTrackKind?: TimelineTrackKind;
   readonly clip: Clip;
   readonly offsetUs: number; // Offset relative to the earliest clip in the selection
   /** Present when the copy or cut had the project to read the clip's state from. */
@@ -150,8 +152,11 @@ function clipboardFromSelection(
   if (matched.length === 0) return undefined;
 
   const minStartUs = Math.min(...matched.map((m) => m.clip.startUs));
+  const kinds = visualProject === undefined ? {} : readTimelineElementKindMap(visualProject);
+  const sourceTracks = new Map(composition.tracks.map((track) => [track.id, track]));
   const items: TimelineClipboardClip[] = matched.map((m) => ({
     trackId: m.trackId,
+    sourceTrackKind: timelineTrackKind(sourceTracks.get(m.trackId)!, kinds),
     clip: JSON.parse(JSON.stringify(m.clip)) as Clip,
     offsetUs: m.clip.startUs - minStartUs,
     ...(visualProject === undefined
@@ -381,14 +386,17 @@ export function buildTimelinePastePlan(input: TimelinePasteInput): TimelinePaste
     for (const sourceTrackId of groupOrder) {
       const group = groups.get(sourceTrackId)!;
       const fallbackKind = timelineElementKindForClip(group[0]!.clip, elementKinds);
-      const kind: TimelineTrackKind = sourceKind(sourceTrackId) ?? fallbackKind;
+      const kind: TimelineTrackKind =
+        group[0]!.sourceTrackKind ?? sourceKind(sourceTrackId) ?? fallbackKind;
       const intervals = group.map((item) => ({
         startUs: basePlayheadUs + shiftUs + item.offsetUs,
         endUs: basePlayheadUs + shiftUs + item.offsetUs + item.clip.durationUs,
       }));
       // The source track first, then the other tracks of the same kind in display order.
       const candidates = [
-        ...(trackById.has(sourceTrackId) ? [sourceTrackId] : []),
+        ...(trackById.has(sourceTrackId) && sourceKind(sourceTrackId) === kind
+          ? [sourceTrackId]
+          : []),
         ...displayTracks
           .filter(
             (track) =>
