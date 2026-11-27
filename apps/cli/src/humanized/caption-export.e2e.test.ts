@@ -735,6 +735,34 @@ it('imports a bounded UTF-8 SRT file through saved-head CAS and preserves unrela
     expect(malformed.code).toBe(1);
     expect(malformed.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_INVALID' } });
 
+    const invalidTimingSource = sandbox.path('invalid-timing.srt');
+    writeFileSync(
+      invalidTimingSource,
+      '1\n00:00:61,000 --> 00:01:02,000\ninvalid\n\n2\n00:01:03,000 --> 00:01:04,000\nمی‌رویم\n',
+      'utf8',
+    );
+    const beforeInvalidTiming = store.readHead(projectId)!;
+    const invalidTiming = await sandbox.run([
+      'caption',
+      'import',
+      invalidTimingSource,
+      '--project',
+      projectId,
+      '--start',
+      '5',
+      '--expected-revision',
+      beforeInvalidTiming.revision,
+      '--idempotency-key',
+      'invalid-timing',
+      '--apply',
+      '--sqlite-path',
+      database,
+      '--format=json',
+    ]);
+    expect(invalidTiming.code, invalidTiming.all).toBe(1);
+    expect(invalidTiming.json()).toMatchObject({ error: { code: 'CAPTION_IMPORT_INVALID' } });
+    expect(store.readHead(projectId)).toEqual(beforeInvalidTiming);
+
     const longSource = sandbox.path('too-long.srt');
     writeFileSync(longSource, '1\n00:00:00,000 --> 03:00:00,001\nToo long\n', 'utf8');
     const tooLong = await sandbox.run([
