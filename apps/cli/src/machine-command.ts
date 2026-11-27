@@ -638,6 +638,7 @@ export async function runMachineCommand(
     const pagedRead =
       timelineRead ||
       graphRead ||
+      command === 'assets list' ||
       (command === 'project list' && values.native === true) ||
       command === 'job list';
     const assetInspect = command === 'assets inspect';
