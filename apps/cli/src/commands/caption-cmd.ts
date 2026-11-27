@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { linkSync, rmSync } from 'node:fs';
-import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { linkSync } from 'node:fs';
+import { mkdtemp, open, realpath } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   parseSrt,
@@ -22,6 +22,12 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import { readBoundedEditPlanFile } from './edit-cmd.js';
 import { canRepresentSubtitleTimes } from './caption-export-timing.js';
+import {
+  captureStageIdentity,
+  cleanCaptionStage,
+  stageIdentityFromStats,
+  type StageIdentity,
+} from './caption-stage-cleanup.js';
 import type { CliFlags } from '../cli.js';
 import { logSuccess } from '../utils/logger.js';
 import {
@@ -182,9 +188,17 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
     const staging = await mkdtemp(join(parent, '.joy-caption-')).catch(() => undefined);
     if (staging === undefined)
       throw new CommandFailure('CAPTION_EXPORT_FAILED', 'The caption export could not be staged.');
+    const directoryIdentity = captureStageIdentity(staging, 'directory');
+    let stagedIdentity: StageIdentity | undefined;
     try {
       const pending = join(staging, 'captions');
-      await writeFile(pending, bytes, { flag: 'wx', ...(signal === undefined ? {} : { signal }) });
+      const handle = await open(pending, 'wx');
+      try {
+        stagedIdentity = stageIdentityFromStats(await handle.stat({ bigint: true }), 'file');
+        await handle.writeFile(bytes, signal === undefined ? {} : { signal });
+      } finally {
+        await handle.close();
+      }
       signal?.throwIfAborted();
       // One publication step, with no await between the cancellation check and the final link.
       linkSync(pending, output);
@@ -194,11 +208,7 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
         throw new CommandFailure('OUTPUT_EXISTS', 'Choose a new caption output file.');
       throw new CommandFailure('CAPTION_EXPORT_FAILED', 'The caption export could not be saved.');
     } finally {
-      try {
-        rmSync(staging, { force: true, recursive: true });
-      } catch {
-        /* The user output is independently published. */
-      }
+      cleanCaptionStage(staging, directoryIdentity, stagedIdentity);
     }
 
     if (flags.json) {
