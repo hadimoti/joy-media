@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { openOpfsOriginalAssetCache, OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
+import { cacheSpeechLibraryReference } from './speech-library-reference.js';
+import { sha256OfBlob } from './blob-sha256.js';
 import type { OpfsDirectoryHandle, WritableOpfsFile } from './opfs-asset-cache.js';
 
 const immediateLocks = { request: async <T>(_name: string, action: () => Promise<T>) => action() };
@@ -96,6 +98,44 @@ describe('OPFS original asset cache availability and removal', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('speech reference cache protection', () => {
+  it('preserves conflicting cached media and refuses import before desktop persistence or project mutation', async () => {
+    const { root, files, writable } = makeCacheRoot();
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const existing = new Blob([new Uint8Array([4, 3, 2, 1])]);
+    const expected = descriptor(
+      bytes,
+      `joylib-${createHash('sha256').update(bytes).digest('hex')}`,
+    );
+    files.set(`${expected.assetId}.bin`, existing);
+    const cache = new OpfsOriginalAssetCache(root, immediateLocks);
+    const persist = vi.fn();
+    const project = { assets: [] as string[] };
+    const attempt = async () => {
+      await cacheSpeechLibraryReference(
+        cache,
+        {
+          id: expected.assetId,
+          label: 'voice.wav',
+          sha256: expected.sha256,
+          bytes: expected.bytes,
+          mimeType: 'audio/wav',
+        },
+        new Blob([bytes]),
+        sha256OfBlob,
+        () => undefined,
+      );
+      persist();
+      project.assets.push(expected.assetId);
+    };
+    await expect(attempt()).rejects.toThrow('conflicts');
+    expect(files.get(`${expected.assetId}.bin`)).toBe(existing);
+    expect(writable.write).not.toHaveBeenCalled();
+    expect(persist).not.toHaveBeenCalled();
+    expect(project.assets).toEqual([]);
   });
 });
 

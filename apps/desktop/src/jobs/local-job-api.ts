@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
-import type { Readable } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { join } from 'node:path';
 import {
   BUILTIN_SPEECH_OUTPUT_REF_ID,
@@ -235,6 +235,13 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         response.end(Buffer.concat(chunks, read));
         return;
       }
+      const speechSource = job.jobType.startsWith('speech.');
+      const assertSpeechLease = () => {
+        const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+        if (current.cancelRequested)
+          throw new JobProtocolError(409, 'the speech job was cancelled');
+      };
+      if (speechSource) assertSpeechLease();
       const source = options.openSource(job.refId);
       response.writeHead(200, {
         'content-type': 'application/octet-stream',
@@ -242,7 +249,28 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         'cache-control': 'no-store',
       });
       source.on('error', () => response.destroy());
-      source.pipe(response);
+      if (speechSource) {
+        // Each chunk gets a fresh authorization check. Already-sent bytes cannot be recalled.
+        const guard = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            try {
+              assertSpeechLease();
+              callback(null, chunk);
+            } catch (error) {
+              callback(error as Error);
+            }
+          },
+        });
+        guard.on('error', () => {
+          source.destroy();
+          response.destroy();
+        });
+        response.on('close', () => {
+          source.destroy();
+          guard.destroy();
+        });
+        source.pipe(guard).pipe(response);
+      } else source.pipe(response);
       return;
     }
     if (action === 'derivative' && method === 'POST') {

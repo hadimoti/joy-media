@@ -1,3 +1,5 @@
+import type { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
+
 /** Safe metadata needed to copy one public library original into this project. */
 export interface SpeechLibraryReference {
   readonly id: string;
@@ -122,6 +124,47 @@ export async function importSpeechLibraryReference(
   )
     throw new Error('The library audio could not be registered safely.');
   return stored;
+}
+
+/** Preserve an existing origin-wide cache entry; only reuse it after checking its bytes. */
+export async function cacheSpeechLibraryReference(
+  cache: Pick<OpfsOriginalAssetCache, 'supportsGuardedWrite' | 'putIfAbsent' | 'get'>,
+  reference: SpeechLibraryReference,
+  blob: Blob,
+  hash: (blob: Blob) => Promise<string>,
+  assertActive: () => void,
+): Promise<void> {
+  if (!cache.supportsGuardedWrite())
+    throw new Error('Safe reference caching is unavailable in this browser.');
+  assertActive();
+  await cache.putIfAbsent(
+    {
+      assetId: reference.id,
+      sha256: reference.sha256,
+      bytes: reference.bytes,
+      mimeType: reference.mimeType,
+    },
+    blob,
+    {
+      stillWanted: () => {
+        try {
+          assertActive();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    },
+  );
+  assertActive();
+  const existing = await cache.get(reference.id);
+  if (
+    existing === undefined ||
+    existing.size !== reference.bytes ||
+    (await hash(existing)) !== reference.sha256
+  )
+    throw new Error('The cached reference conflicts with existing media.');
+  assertActive();
 }
 
 /** Recheck project ownership after materializing bytes and immediately before persistence. */

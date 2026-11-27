@@ -449,8 +449,10 @@ import {
   importSpeechLibraryReference,
   loadSpeechLibraryReference,
   storeMaterializedSpeechReference,
+  cacheSpeechLibraryReference,
   type SpeechLibraryReference,
 } from './speech-library-reference.js';
+import { useSpeechReferenceScope } from './speech-reference-scope.js';
 import {
   ensureClipAudio,
   loadAudioState,
@@ -2367,16 +2369,7 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
-  const speechReferenceScopeRef = useRef<
-    { readonly projectId: string; readonly session: EditorSession } | undefined
-  >(undefined);
-  useEffect(() => {
-    const scope = { projectId, session };
-    speechReferenceScopeRef.current = scope;
-    return () => {
-      if (speechReferenceScopeRef.current === scope) speechReferenceScopeRef.current = undefined;
-    };
-  }, [projectId, session]);
+  const isSpeechReferenceScopeActive = useSpeechReferenceScope(projectId, session);
   const loadSpeechLibraryReferences = useCallback(async () => {
     if (!isDesktopHost()) return [];
     return listSpeechLibraryReferences(await getDesktopAssetLibraryCatalog());
@@ -8160,8 +8153,7 @@ function EditorWorkspace({
                   const assertActiveProject = () => {
                     if (
                       signal.aborted ||
-                      speechReferenceScopeRef.current?.session !== activeSession ||
-                      speechReferenceScopeRef.current.projectId !== projectId ||
+                      !isSpeechReferenceScopeActive() ||
                       activeSession.historyCursorSequence !== expectedRevision
                     )
                       throw new Error(
@@ -8197,14 +8189,12 @@ function EditorWorkspace({
                       const descriptor = await describeMedia(file, 'audio', safe.mimeType);
                       assertActiveProject();
                       const cache = await originalAssetCachePromise;
-                      await cache.put(
-                        {
-                          assetId: safe.id,
-                          sha256: safe.sha256,
-                          bytes: safe.bytes,
-                          mimeType: safe.mimeType,
-                        },
+                      await cacheSpeechLibraryReference(
+                        cache,
+                        safe,
                         blob,
+                        hashOriginalBlob,
+                        assertActiveProject,
                       );
                       assertActiveProject();
                       await storeMaterializedSpeechReference(

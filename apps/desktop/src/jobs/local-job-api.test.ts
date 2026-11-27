@@ -33,6 +33,8 @@ describe('local job API', () => {
   let sourceContent: Buffer;
   let mutateSourceChunk: boolean;
   let holdSource: (() => Promise<void>) | undefined;
+  let holdSize: (() => Promise<void>) | undefined;
+  let sourceFactory: (() => Readable) | undefined;
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
@@ -46,6 +48,8 @@ describe('local job API', () => {
     sourceContent = Buffer.from(SOURCE);
     mutateSourceChunk = false;
     holdSource = undefined;
+    holdSize = undefined;
+    sourceFactory = undefined;
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
@@ -55,10 +59,14 @@ describe('local job API', () => {
       orchestrator,
       currentWorkerRunNonce: () => currentWorkerRunNonce,
       derivativeDirectory,
-      sourceSize: async () => reportedSourceSize,
+      sourceSize: async () => {
+        await holdSize?.();
+        return reportedSourceSize;
+      },
       openSource: (refId) => {
         if (refId !== 'ref-1' && refId !== 'voice-reference' && refId !== CONTENT_REFERENCE)
           throw new Error('unknown ref');
+        if (sourceFactory !== undefined) return sourceFactory();
         if (holdSource !== undefined)
           return Readable.from(
             (async function* () {
@@ -526,6 +534,71 @@ describe('local job API', () => {
       const response = await pending;
       expect(response.status).toBe(409);
       expect(await response.text()).not.toContain(SOURCE.toString());
+    });
+
+    it.each(['cancel', 'expire'])(
+      'refuses speech source after %s during size lookup',
+      async (action) => {
+        const job = await queueSpeechAndLease('speech.transcribe');
+        let release!: () => void;
+        let started!: () => void;
+        const reading = new Promise<void>((resolve) => {
+          started = resolve;
+        });
+        const waiting = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        holdSize = async () => {
+          started();
+          await waiting;
+        };
+        const pending = call(`/v1/workers/${WORKER}/jobs/${job.jobId}/source`, {
+          headers: { 'x-joy-lease-token': job.leaseToken },
+        });
+        await reading;
+        if (action === 'cancel') expect(orchestrator.requestCancel(job.jobId).ok).toBe(true);
+        else
+          database.jobDispatch.save({
+            ...database.jobDispatch.get(job.jobId)!,
+            leaseExpiresAt: '2000-01-01T00:00:00.000Z',
+          });
+        release();
+        const response = await pending;
+        expect(response.status).toBe(409);
+        expect(await response.text()).not.toContain(SOURCE.toString());
+      },
+    );
+
+    it('stops later speech source chunks after cancellation', async () => {
+      const job = await queueSpeechAndLease('speech.transcribe');
+      let release!: () => void;
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      sourceFactory = () =>
+        Readable.from(
+          (async function* () {
+            yield SOURCE.subarray(0, 3);
+            started();
+            await waiting;
+            yield SOURCE.subarray(3);
+          })(),
+        );
+      const response = await call(`/v1/workers/${WORKER}/jobs/${job.jobId}/source`, {
+        headers: { 'x-joy-lease-token': job.leaseToken },
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(Buffer.from(first.value!)).toEqual(SOURCE.subarray(0, 3));
+      await reading;
+      expect(orchestrator.requestCancel(job.jobId).ok).toBe(true);
+      release();
+      await expect(reader.read()).rejects.toThrow();
     });
 
     it('serves the selected reference bytes for English synthesis', async () => {
