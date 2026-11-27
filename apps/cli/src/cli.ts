@@ -576,6 +576,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--kind <image|audio|video>', 'Filter assets by media kind'],
+      ['--limit <1-200>', 'Return a bounded asset page'],
+      ['--cursor <cursor>', 'Continue an unchanged asset listing'],
       ['--search <text>', 'Filter asset names and IDs'],
       ['--library <dir>', 'Asset library directory'],
       ['--project <catalog-id>', 'Native project to update when importing media'],

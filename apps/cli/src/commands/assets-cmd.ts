@@ -1,5 +1,6 @@
 /* global console, process */
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CliFlags } from '../cli.js';
@@ -233,6 +234,10 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
     reportError('usage_error', '--kind is supported only by assets list.', json);
     return 2;
   }
+  if (action !== 'list' && (flags.limit !== undefined || flags.cursor !== undefined)) {
+    reportError('usage_error', '--limit and --cursor are supported only by assets list.', json);
+    return 2;
+  }
   if (action !== 'list' && !id) {
     reportError('usage_error', `Usage: joy-media assets ${action} <id> [options]`, json);
     return 2;
@@ -265,17 +270,82 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
           console.error(error instanceof Error ? error.message : String(error));
       }
     }
+    let start = 0;
+    let pageSize = flags.limit ?? 100;
+    const paged = flags.limit !== undefined || flags.cursor !== undefined;
+    const fingerprint = paged
+      ? createHash('sha256')
+          .update(
+            JSON.stringify({
+              root: resolve(libraryDirectory),
+              kind: flags.kind,
+              search,
+              entries: safeEntries,
+            }),
+          )
+          .digest('hex')
+      : '';
+    if (flags.cursor !== undefined) {
+      let cursor: unknown;
+      try {
+        if (flags.cursor.length > 1024 || !/^[A-Za-z0-9_-]+$/.test(flags.cursor)) throw new Error();
+        cursor = JSON.parse(Buffer.from(flags.cursor, 'base64url').toString('utf8'));
+      } catch {
+        reportError('invalid_cursor', 'The asset list cursor is invalid.', json);
+        return 2;
+      }
+      if (
+        typeof cursor !== 'object' ||
+        cursor === null ||
+        !('version' in cursor) ||
+        cursor.version !== 1 ||
+        !('fingerprint' in cursor) ||
+        typeof cursor.fingerprint !== 'string' ||
+        !('offset' in cursor) ||
+        typeof cursor.offset !== 'number' ||
+        !Number.isSafeInteger(cursor.offset) ||
+        cursor.offset <= 0 ||
+        !('limit' in cursor) ||
+        typeof cursor.limit !== 'number' ||
+        !Number.isSafeInteger(cursor.limit) ||
+        cursor.limit < 1 ||
+        cursor.limit > 200
+      ) {
+        reportError('invalid_cursor', 'The asset list cursor is invalid.', json);
+        return 2;
+      }
+      if (
+        cursor.fingerprint !== fingerprint ||
+        (flags.limit !== undefined && cursor.limit !== flags.limit) ||
+        cursor.offset >= safeEntries.length
+      ) {
+        reportError('stale_cursor', 'The asset list changed. Start the listing again.', json);
+        return 1;
+      }
+      start = cursor.offset;
+      pageSize = cursor.limit;
+    }
+    const selected = paged ? safeEntries.slice(start, start + pageSize) : safeEntries;
+    const nextOffset = start + selected.length;
+    const nextCursor =
+      paged && nextOffset < safeEntries.length
+        ? Buffer.from(
+            JSON.stringify({ version: 1, fingerprint, offset: nextOffset, limit: pageSize }),
+          ).toString('base64url')
+        : null;
     if (json) {
-      const shown = safeEntries.map(({ entry, absolutePath }) => ({
+      const shown = selected.map(({ entry, absolutePath }) => ({
         ...entry,
         absolutePath,
         fileExists: existsSync(absolutePath),
       }));
-      if (!emitStructuredCliValue(shown)) console.log(JSON.stringify(shown));
+      const result = paged ? { assets: shown, nextCursor } : shown;
+      if (!emitStructuredCliValue(result)) console.log(JSON.stringify(result));
     } else {
-      for (const { entry } of safeEntries) {
+      for (const { entry } of selected) {
         console.log(`${entry.id} ${entry.kind} ${entry.bytes} ${entry.displayName}`);
       }
+      if (nextCursor !== null) console.log(`Next cursor: ${nextCursor}`);
     }
     return 0;
   }
