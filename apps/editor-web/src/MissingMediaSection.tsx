@@ -9,6 +9,7 @@ import type {
   UseDifferentFileRefusal,
 } from './missing-media-host.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
+import { isUnresolvedImportedOriginal } from './media-identity.js';
 
 /** Why a row is listed, when it is more than a file that is not stored here. */
 const STATE_TEXT: Readonly<Record<NonNullable<MissingMediaEntry['state']>, string>> = {
@@ -308,9 +309,11 @@ export function MissingMediaSection({
                       <span className="missing-media-kind">{entry.record.kind}</span>
                       {entry.state !== undefined && (
                         <span className="missing-media-state" data-missing-state={entry.state}>
-                          {entry.reason === 'catalog-unchecked'
-                            ? CATALOG_UNCHECKED_TEXT
-                            : STATE_TEXT[entry.state]}
+                          {entry.reason === 'unresolved-import'
+                            ? 'The imported original cannot be verified; choose a different file to replace it.'
+                            : entry.reason === 'catalog-unchecked'
+                              ? CATALOG_UNCHECKED_TEXT
+                              : STATE_TEXT[entry.state]}
                         </span>
                       )}
                       {entry.kindConflicts !== undefined && (
@@ -367,19 +370,20 @@ export function MissingMediaSection({
                             Use shipped sample
                           </button>
                         )}
-                        {entry.state === 'unverified' && (
-                          <button
-                            type="button"
-                            className="missing-media-relink"
-                            onClick={() =>
-                              void override(entry, 'The stored file', () =>
-                                host.useCachedFile(entry),
-                              )
-                            }
-                          >
-                            Use stored file
-                          </button>
-                        )}
+                        {entry.state === 'unverified' &&
+                          !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
+                            <button
+                              type="button"
+                              className="missing-media-relink"
+                              onClick={() =>
+                                void override(entry, 'The stored file', () =>
+                                  host.useCachedFile(entry),
+                                )
+                              }
+                            >
+                              Use stored file
+                            </button>
+                          )}
                         <label className="missing-media-relink">
                           Use different file
                           <input
@@ -432,6 +436,10 @@ function refusalText(
       return 'The chosen file is empty and was not used.';
     case 'no-file':
       return `${name} is not available and was not used.`;
+    case 'unresolved-import':
+      return 'This imported original is unverified. Choose a different file instead.';
+    case 'unsupported-only':
+      return 'This media is used only by features that cannot be repointed here. Nothing was changed.';
     case 'legacy-audio-source':
       return `${name} was not used: this media is an audio source in the project's older audio settings, which recovery cannot change. Nothing was changed.`;
     case 'intrinsic-text-conflict':

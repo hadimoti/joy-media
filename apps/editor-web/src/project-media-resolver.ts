@@ -6,6 +6,7 @@ import { MediaUnavailableError } from './media-unavailable-error.js';
 import {
   catalogIntegrityClaim,
   integrityClaims,
+  isUnresolvedImportedOriginal,
   provenByClaims,
   shippedSampleFor,
   type IntegrityClaim,
@@ -68,6 +69,7 @@ export class ProjectMediaResolver {
   }
 
   async resolve(assetId: string): Promise<ProjectMediaSource> {
+    this.#assertResolvedIdentity(assetId);
     const existing = this.#sources.get(assetId);
     if (existing !== undefined) return existing;
     const pending = this.#pending.get(assetId);
@@ -89,9 +91,11 @@ export class ProjectMediaResolver {
    * never silently relabelled as a user's original.
    */
   async resolveObservationSource(assetId: string): Promise<ProjectMediaObservationSource> {
+    this.#assertResolvedIdentity(assetId);
     const existing = this.#observationSources.get(assetId);
     if (existing !== undefined) return existing;
     await this.resolve(assetId);
+    this.#assertResolvedIdentity(assetId);
     const resolved = this.#observationSources.get(assetId);
     if (resolved !== undefined) return resolved;
     throw new Error('This media is not available as trusted local observation bytes.');
@@ -145,10 +149,12 @@ export class ProjectMediaResolver {
   async #resolve(assetId: string, epoch: number): Promise<ProjectMediaSource> {
     const descriptor = await this.#descriptor(assetId);
     this.#assertEpoch(epoch);
+    this.#assertResolvedIdentity(assetId);
     const own = this.#options.project?.assets[assetId];
     const claims = integrityClaims(own, descriptor);
     const local = await this.#options.originalCache.get(assetId);
     this.#assertEpoch(epoch);
+    this.#assertResolvedIdentity(assetId);
     if (local !== undefined && (await provenByClaims(local, claims))) {
       const source = this.#remember(
         assetId,
@@ -196,7 +202,9 @@ export class ProjectMediaResolver {
    * missing-media list, so it lists exactly what this resolver will not serve.
    */
   async integrityClaimsFor(assetId: string): Promise<readonly IntegrityClaim[]> {
+    this.#assertResolvedIdentity(assetId);
     const descriptor = await this.#descriptor(assetId);
+    this.#assertResolvedIdentity(assetId);
     return integrityClaims(
       this.#options.project?.assets[assetId],
       descriptor === undefined
@@ -241,7 +249,19 @@ export class ProjectMediaResolver {
     if (epoch !== this.#epoch) throw new Error('Media resolution was invalidated');
   }
 
+  #assertResolvedIdentity(assetId: string): void {
+    if (isUnresolvedImportedOriginal(assetId, this.#options.project?.assets[assetId])) {
+      throw new MediaUnavailableError('This imported media is unavailable until replaced.');
+    }
+  }
+
   #remember(assetId: string, source: ProjectMediaSource, epoch: number): ProjectMediaSource {
+    try {
+      this.#assertResolvedIdentity(assetId);
+    } catch (error) {
+      if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
+      throw error;
+    }
     if (epoch !== this.#epoch) {
       if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
       this.#assertEpoch(epoch);

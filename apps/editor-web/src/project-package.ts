@@ -8,6 +8,7 @@ import type {
   WorkflowGraphV2,
 } from '@joy-media/project-schema';
 import {
+  NON_FILE_ASSET_KINDS,
   validateJoyProjectV1,
   validateLookInstancesDocument,
   validateSpikeProject,
@@ -31,6 +32,8 @@ import {
 } from './project-catalog.js';
 import { readProjectBundle } from './project-lifecycle.js';
 import { recordedIntegrity } from './media-relink.js';
+import { isUnresolvedImportedOriginal } from './media-identity.js';
+import { collectAssetUses, kindForUses } from './asset-uses.js';
 import {
   PROJECT_PACKAGE_APP,
   PROJECT_PACKAGE_FORMAT,
@@ -282,10 +285,40 @@ export async function importProjectPackage(
   // cached media in the destination, without appearing in the missing list.
   const documentAssetIds = Object.values(pkg.documents.visual.assets).map((asset) => asset.id);
   const manifestAssetIds = new Set(pkg.media.map((media) => media.asset.id));
+  if (manifestAssetIds.size !== pkg.media.length)
+    throw new Error(
+      'This package contains duplicate media IDs. Re-export it from the source project.',
+    );
+  const manifestById = new Map(pkg.media.map((media) => [media.asset.id, media]));
+  const unresolvedIds = new Set<string>();
+  for (const sourceId of new Set([...documentAssetIds, ...manifestAssetIds])) {
+    const record = Object.hasOwn(pkg.documents.visual.assets, sourceId)
+      ? pkg.documents.visual.assets[sourceId]
+      : undefined;
+    const media = manifestById.get(sourceId);
+    if (record !== undefined && media !== undefined && record.kind !== media.asset.kind)
+      throw new Error(
+        'This package has conflicting project and manifest media kinds. Re-export it from the source project.',
+      );
+    const willWriteEmbedded =
+      media?.status === 'embedded' &&
+      media.dataBase64 !== undefined &&
+      options.assetWriter !== undefined;
+    if (
+      isUnresolvedImportedOriginal(sourceId, record) ||
+      isUnresolvedImportedOriginal(sourceId, media?.asset) ||
+      record === undefined ||
+      (!NON_FILE_ASSET_KINDS.has(record.kind) &&
+        !willWriteEmbedded &&
+        recordedIntegrity(record) === undefined)
+    ) {
+      unresolvedIds.add(sourceId);
+    }
+  }
   const assetIdMap = Object.fromEntries(
     [...new Set([...documentAssetIds, ...manifestAssetIds])].map((id) => [
       id,
-      createProjectId('asset'),
+      unresolvedIds.has(id) ? createUnresolvedImportId() : createProjectId('asset'),
     ]),
   );
   const missingAssetIds: string[] = documentAssetIds
@@ -294,6 +327,23 @@ export async function importProjectPackage(
   const verifiedAssets: ImportedProjectAsset[] = [];
   for (const media of pkg.media) {
     const mappedId = assetIdMap[media.asset.id]!;
+    if (
+      media.status === 'embedded' &&
+      !Object.hasOwn(pkg.documents.visual.assets, media.asset.id)
+    ) {
+      throw new Error(
+        'This package contains embedded media without a project asset record. Re-export it from the source project.',
+      );
+    }
+    if (
+      media.status === 'embedded' &&
+      (isUnresolvedImportedOriginal(media.asset.id, media.asset) ||
+        isUnresolvedImportedOriginal(media.asset.id, pkg.documents.visual.assets[media.asset.id]))
+    ) {
+      throw new Error(
+        'This package contains embedded bytes for media whose original identity is unresolved. Choose a replacement in the source project and export it again.',
+      );
+    }
     if (
       media.status !== 'embedded' ||
       media.dataBase64 === undefined ||
@@ -308,14 +358,22 @@ export async function importProjectPackage(
     const blob = new Blob([copy], {
       type: media.asset.descriptor?.mimeType ?? 'application/octet-stream',
     });
-    if (media.asset.bytes !== undefined && media.asset.bytes !== blob.size)
+    const sourceRecord = pkg.documents.visual.assets[media.asset.id]!;
+    if (
+      (media.asset.bytes !== undefined && media.asset.bytes !== blob.size) ||
+      (sourceRecord.bytes !== undefined && sourceRecord.bytes !== blob.size)
+    )
       throw new Error(`Embedded asset “${media.asset.displayName}” has an invalid byte length.`);
-    if (media.asset.sha256 !== undefined && (await sha256Hex(blob)) !== media.asset.sha256)
+    const digest = await sha256Hex(blob);
+    if (
+      (media.asset.sha256 !== undefined && digest !== media.asset.sha256) ||
+      (sourceRecord.sha256 !== undefined && digest !== sourceRecord.sha256)
+    )
       throw new Error(`Embedded asset “${media.asset.displayName}” failed integrity validation.`);
     verifiedAssets.push({
       assetId: mappedId,
       blob,
-      record: { ...media.asset, id: mappedId },
+      record: { ...media.asset, id: mappedId, sha256: digest, bytes: blob.size },
     });
   }
   // The remapper traverses these containers before the post-remap validators
@@ -372,13 +430,20 @@ export async function importProjectPackage(
     const invalid = validateArtifactStore(pkg.documents.artifacts)[0];
     if (invalid !== undefined) throw new Error(`artifacts.${invalid.code}: ${invalid.message}`);
   }
-  const { timeline, visual, graph, artifacts, lookInstances } = remapPortableProjectDocuments(pkg, {
+  const danglingIds = new Map<string, string>();
+  const {
+    timeline,
+    visual: remappedVisual,
+    graph,
+    artifacts,
+    lookInstances,
+  } = remapPortableProjectDocuments(pkg, {
     projectId: id,
     title,
     timestamp: now,
     assetIdMap,
     resolveUnmappedAssetId: (sourceId) => {
-      const mappedId = createProjectId('asset');
+      const mappedId = createUnresolvedImportId();
       Object.defineProperty(assetIdMap, sourceId, {
         value: mappedId,
         enumerable: true,
@@ -386,14 +451,61 @@ export async function importProjectPackage(
         writable: true,
       });
       missingAssetIds.push(mappedId);
+      danglingIds.set(mappedId, sourceId);
       return mappedId;
     },
   });
+  const typedUses = collectAssetUses(timeline, remappedVisual.audio?.clips, remappedVisual);
+  const danglingRecords = [...danglingIds].map(([assetId, sourceId]) => {
+    const uses = typedUses.get(assetId) ?? [];
+    return [
+      assetId,
+      {
+        id: assetId,
+        kind: kindForUses(uses) ?? uses[0]?.accepts[0] ?? 'other',
+        displayName: `Unresolved media (${sourceId})`,
+        originalIdentity: { state: 'unresolved-import' },
+      },
+    ] as const;
+  });
+  const verifiedById = new Map(verifiedAssets.map((asset) => [asset.assetId, asset.record]));
+  const visual = {
+    ...remappedVisual,
+    assets: Object.fromEntries([
+      ...danglingRecords,
+      ...Object.entries(remappedVisual.assets).map(([assetId, record]) => [
+        assetId,
+        isUnresolvedImportedOriginal(assetId, record)
+          ? { ...record, originalIdentity: { state: 'unresolved-import' } }
+          : verifiedById.has(assetId)
+            ? {
+                ...record,
+                sha256: verifiedById.get(assetId)!.sha256,
+                bytes: verifiedById.get(assetId)!.bytes,
+              }
+            : record,
+      ]),
+    ]),
+  } as JoyProjectV1;
   // Validate every document before any replacement purge or private-cache write.
   // EditorSession performs the same checks while persisting, but doing them at
   // this boundary keeps collision:'replace' non-destructive for malformed
   // packages (including documents that parse as JSON but violate their schema).
   assertImportedDocumentsValid(timeline, visual, graph, artifacts, lookInstances);
+  // Asset-input graph configs are not rewritten by the portable remapper.
+  if (
+    graph?.nodes.some(
+      (node) =>
+        node.type === 'input.asset' &&
+        node.config !== null &&
+        typeof node.config === 'object' &&
+        typeof node.config.assetId === 'string',
+    )
+  ) {
+    throw new Error(
+      'This package has a workflow asset reference that cannot be safely remapped. Remove or relink it in the source project before exporting.',
+    );
+  }
   const entry: ProjectCatalogEntry = {
     id,
     title: visual.title,
@@ -622,6 +734,15 @@ function createProjectId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
     return `${prefix}-${crypto.randomUUID()}`;
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function createUnresolvedImportId(): string {
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function')
+    throw new Error(
+      'Secure identity generation is unavailable; this package cannot be imported safely.',
+    );
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `unresolved-import-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 async function sha256Hex(blob: Blob): Promise<string> {

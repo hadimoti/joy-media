@@ -20,6 +20,7 @@ import {
   serializeProjectPackage,
 } from './project-package.js';
 import { readProjectBundle } from './project-lifecycle.js';
+import { createMissingMediaHost } from './missing-media-host.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -111,6 +112,217 @@ describe('portable project packages', () => {
     expect(imported.assetIdMap['asset-original']).not.toBe('asset-original');
   });
 
+  it('binds verified embedded bytes to the imported visual record even when it omitted integrity fields', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage, {
+      assetBlobLoader: async () => new Blob(['a']),
+    });
+    const {
+      sha256: _hash,
+      bytes: _size,
+      ...withoutIntegrity
+    } = pkg.documents.visual.assets['asset-original']!;
+    const input = {
+      ...pkg,
+      documents: {
+        ...pkg.documents,
+        visual: { ...pkg.documents.visual, assets: { 'asset-original': withoutIntegrity } },
+      },
+    };
+    const imported = await importProjectPackage(storage, input, {
+      createId: () => 'bound-import',
+      assetWriter: async () => undefined,
+    });
+    expect(
+      readProjectBundle(storage, imported.entry).visual.assets[
+        imported.assetIdMap['asset-original']!
+      ],
+    ).toMatchObject({
+      sha256: 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+      bytes: 1,
+    });
+  });
+
+  it.each(['sha256', 'bytes'] as const)(
+    'rejects embedded bytes conflicting with the visual %s before writes',
+    async (field) => {
+      const storage = memoryStorage();
+      const entry = createEntry(storage);
+      const pkg = await createProjectPackage(entry, storage, {
+        assetBlobLoader: async () => new Blob(['a']),
+      });
+      const changed = {
+        ...pkg.documents.visual.assets['asset-original']!,
+        [field]: field === 'bytes' ? 2 : 'b'.repeat(64),
+      };
+      const input = {
+        ...pkg,
+        documents: {
+          ...pkg.documents,
+          visual: { ...pkg.documents.visual, assets: { 'asset-original': changed } },
+        },
+      };
+      let writes = 0;
+      await expect(
+        importProjectPackage(storage, input, {
+          createId: () => 'mismatch',
+          assetWriter: async () => {
+            writes += 1;
+          },
+        }),
+      ).rejects.toThrow();
+      expect(writes).toBe(0);
+      expect(getCatalogProject(storage, 'mismatch')).toBeUndefined();
+    },
+  );
+
+  it('refuses embedded manifest media without a matching visual record before writing', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage, {
+      assetBlobLoader: async () => new Blob(['a']),
+    });
+    const input = {
+      ...pkg,
+      documents: { ...pkg.documents, visual: { ...pkg.documents.visual, assets: {} } },
+    };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, input, {
+        createId: () => 'orphan',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('without a project asset record');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'orphan')).toBeUndefined();
+  });
+
+  it('rejects duplicate media IDs before any asset write', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage, {
+      assetBlobLoader: async () => new Blob(['a']),
+    });
+    const duplicate = {
+      ...pkg,
+      media: [pkg.media[0]!, { asset: pkg.media[0]!.asset, status: 'missing' as const }],
+    };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, duplicate, {
+        createId: () => 'duplicate-id',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('duplicate');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'duplicate-id')).toBeUndefined();
+  });
+
+  it('does not treat inherited properties as project asset records', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage, {
+      assetBlobLoader: async () => new Blob(['a']),
+    });
+    const orphan = {
+      ...pkg,
+      documents: { ...pkg.documents, visual: { ...pkg.documents.visual, assets: {} } },
+      media: [{ ...pkg.media[0]!, asset: { ...pkg.media[0]!.asset, id: 'constructor' } }],
+    };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, orphan, {
+        createId: () => 'inherited-id',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('without a project asset record');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'inherited-id')).toBeUndefined();
+  });
+
+  it('rejects conflicting media kinds before any asset write', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage, {
+      assetBlobLoader: async () => new Blob(['a']),
+    });
+    const conflict = {
+      ...pkg,
+      media: [{ ...pkg.media[0]!, asset: { ...pkg.media[0]!.asset, kind: 'video' as const } }],
+    };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, conflict, {
+        createId: () => 'kind-conflict',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('kind');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'kind-conflict')).toBeUndefined();
+  });
+
+  it('refuses a workflow asset input that cannot be safely remapped before writing', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage);
+    const graph = {
+      schemaVersion: 1,
+      edges: [],
+      nodes: [
+        {
+          id: 'node',
+          type: 'input.asset',
+          schemaVersion: 1,
+          label: 'asset',
+          inputs: [],
+          outputs: [],
+          config: { assetId: 'old-id' },
+          executionPolicy: { requiredCapabilities: [], requiresApproval: false },
+        },
+      ],
+    };
+    const input = { ...pkg, documents: { ...pkg.documents, graph } };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, input, {
+        createId: () => 'unsafe-graph',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('workflow asset reference');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'unsafe-graph')).toBeUndefined();
+  });
+
+  it('does not discard a marker carried only by the media manifest', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage);
+    const marked = {
+      ...pkg.media[0]!.asset,
+      originalIdentity: { state: 'unresolved-import' as const },
+    };
+    const input = { ...pkg, media: [{ asset: marked, status: 'missing' as const }] };
+    const imported = await importProjectPackage(storage, input, {
+      createId: () => 'manifest-marked',
+    });
+    const id = imported.assetIdMap['asset-original']!;
+    expect(id).toMatch(/^unresolved-import-/);
+    expect(readProjectBundle(storage, imported.entry).visual.assets[id]).toMatchObject({
+      originalIdentity: { state: 'unresolved-import' },
+    });
+  });
+
   it('reports unavailable media instead of pretending the package is portable', async () => {
     const storage = memoryStorage();
     const entry = createEntry(storage);
@@ -121,6 +333,82 @@ describe('portable project packages', () => {
       now: () => '2026-09-05T03:00:00.000Z',
     });
     expect(imported.missingAssetIds).toHaveLength(1);
+    const mappedId = imported.assetIdMap['asset-original']!;
+    expect(mappedId).toMatch(/^asset-/);
+    expect(readProjectBundle(storage, imported.entry).visual.assets[mappedId]).not.toHaveProperty(
+      'originalIdentity',
+    );
+  });
+
+  it('retains an existing unresolved marker even if the record carries a checksum', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const pkg = await createProjectPackage(entry, storage);
+    const markedId = 'unresolved-import-existing';
+    const marked = {
+      ...pkg.documents.visual.assets['asset-original']!,
+      id: markedId,
+      originalIdentity: { state: 'unresolved-import' as const },
+    };
+    const input = {
+      ...pkg,
+      documents: {
+        ...pkg.documents,
+        visual: { ...pkg.documents.visual, assets: { [markedId]: marked } },
+      },
+      media: [{ asset: marked, status: 'missing' as const }],
+    };
+    const imported = await importProjectPackage(storage, input, {
+      createId: () => 'marked-import',
+    });
+    const mappedId = imported.assetIdMap[markedId]!;
+    expect(mappedId).toMatch(/^unresolved-import-/);
+    expect(readProjectBundle(storage, imported.entry).visual.assets[mappedId]).toMatchObject({
+      originalIdentity: { state: 'unresolved-import' },
+    });
+  });
+
+  it('does not embed or import untrusted bytes merely because a marked record carries a hash', async () => {
+    const storage = memoryStorage();
+    const entry = createEntry(storage);
+    const source = readProjectBundle(storage, entry);
+    const markedId = 'unresolved-import-existing';
+    const marked = {
+      ...source.visual.assets['asset-original']!,
+      id: markedId,
+      originalIdentity: { state: 'unresolved-import' as const },
+    };
+    let reads = 0;
+    const pkg = await createProjectPackageFromBundle(
+      entry,
+      {
+        ...source,
+        visual: { ...source.visual, assets: { [markedId]: marked } },
+      },
+      {
+        assetBlobLoader: async () => {
+          reads += 1;
+          return new Blob(['a']);
+        },
+      },
+    );
+    expect(reads).toBe(0);
+    expect(pkg.media[0]).toMatchObject({ status: 'missing' });
+    const forged = {
+      ...pkg,
+      media: [{ asset: marked, status: 'embedded' as const, dataBase64: 'YQ==' }],
+    };
+    let writes = 0;
+    await expect(
+      importProjectPackage(storage, forged, {
+        createId: () => 'marked-embedded',
+        assetWriter: async () => {
+          writes += 1;
+        },
+      }),
+    ).rejects.toThrow('original identity is unresolved');
+    expect(writes).toBe(0);
+    expect(getCatalogProject(storage, 'marked-embedded')).toBeUndefined();
   });
 
   it('reports and remaps a document asset omitted from the package media manifest', async () => {
@@ -139,6 +427,33 @@ describe('portable project packages', () => {
     expect(reopened.visual.assets[mappedId!]?.id).toBe(mappedId);
     expect(reopened.visual.assets['asset-original']).toBeUndefined();
   });
+
+  it.each(['omitted', 'declared'] as const)(
+    'reserves %s missing file assets whose identity has no checksum',
+    async (kind) => {
+      const storage = memoryStorage();
+      const entry = createEntry(storage);
+      const pkg = await createProjectPackage(entry, storage);
+      const { sha256: _hash, ...unhashed } = pkg.documents.visual.assets['asset-original']!;
+      const missing = {
+        ...pkg,
+        documents: {
+          ...pkg.documents,
+          visual: { ...pkg.documents.visual, assets: { 'asset-original': unhashed } },
+        },
+        media: kind === 'omitted' ? [] : [{ asset: unhashed, status: 'missing' as const }],
+      };
+      const imported = await importProjectPackage(storage, missing, {
+        createId: () => 'missing-import',
+      });
+      const mappedId = imported.assetIdMap['asset-original']!;
+      expect(mappedId).toMatch(/^unresolved-import-/);
+      expect(imported.missingAssetIds).toContain(mappedId);
+      expect(readProjectBundle(storage, imported.entry).visual.assets[mappedId]).toMatchObject({
+        originalIdentity: { state: 'unresolved-import' },
+      });
+    },
+  );
 
   it('reports malformed visual assets before reading the media manifest or writing', async () => {
     const storage = memoryStorage();
@@ -260,6 +575,7 @@ describe('portable project packages', () => {
     ];
     const mapped = ids.map((id) => imported.assetIdMap[id]);
     expect(mapped.every((id, i) => id !== undefined && id !== ids[i])).toBe(true);
+    expect(mapped.every((id) => id?.startsWith('unresolved-import-'))).toBe(true);
     expect(new Set(imported.missingAssetIds)).toEqual(new Set(mapped));
     expect(saved.timeline.compositions[root]!.tracks[0]!.clips[0]).toMatchObject({
       assetId: mapped[0],
@@ -273,6 +589,17 @@ describe('portable project packages', () => {
     expect(saved.visual.universalTimeline?.items[0]?.source).toMatchObject({ id: mapped[4] });
     expect(saved.visual.colorGrade).toMatchObject({ lut: { assetId: mapped[5] } });
     expect(saved.visual.clipColorGrades?.clip).toMatchObject({ lut: { assetId: mapped[6] } });
+    const reopenedSession = new EditorSession(storage, saved.timeline, saved.visual);
+    const host = createMissingMediaHost(reopenedSession, async () => ({
+      get: async () => undefined,
+      put: async () => undefined,
+    }));
+    expect(await host.list()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ assetId: mapped[5], unsupportedUses: ['lut:project-grade'] }),
+        expect.objectContaining({ assetId: mapped[6], unsupportedUses: ['lut:clip-grade:clip'] }),
+      ]),
+    );
   });
 
   it('handles collisions explicitly and rejects malformed packages', async () => {

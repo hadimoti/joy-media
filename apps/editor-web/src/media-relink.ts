@@ -3,6 +3,7 @@ import { sha256OfBlob } from './blob-sha256.js';
 import { assetMediaMimeType } from './asset-mime-type.js';
 import type { OriginalAssetDescriptor } from './opfs-original-asset-cache.js';
 import { recordIntegrityClaim } from './integrity-claim.js';
+import { isUnresolvedImportedOriginal } from './media-identity.js';
 
 /** What a conditional write checks once it holds the lock, just before it writes. */
 export interface PutIfAbsentOptions {
@@ -61,9 +62,10 @@ export interface RecordedIntegrity {
  * What a record says its original is, or undefined when it cannot be verified: no checksum, or a
  * checksum or size that is malformed (see integrity-claim). Hex digits are compared in lowercase,
  * which is how every digest here is written and how the cache stores them, so a record written in
- * uppercase still matches.
+ * uppercase still matches. An unresolved imported identity is never treated as a recorded original.
  */
 export function recordedIntegrity(record: AssetRecordV1): RecordedIntegrity | undefined {
+  if (isUnresolvedImportedOriginal(record.id, record)) return undefined;
   const claim = recordIntegrityClaim(record.sha256, record.bytes);
   if (claim.malformed === true || claim.sha256 === undefined) return undefined;
   return claim.bytes === undefined
@@ -77,6 +79,7 @@ export type ReplacementVerdict =
       readonly ok: false;
       readonly reason:
         | 'missing-integrity'
+        | 'unresolved-import'
         | 'size-mismatch'
         | 'hash-mismatch'
         | 'occupied'
@@ -107,6 +110,8 @@ export async function verifyReplacementMedia(
   record: AssetRecordV1,
   file: Blob,
 ): Promise<ReplacementVerdict> {
+  if (isUnresolvedImportedOriginal(record.id, record))
+    return { ok: false, reason: 'unresolved-import' };
   const recorded = recordedIntegrity(record);
   if (recorded === undefined) return { ok: false, reason: 'missing-integrity' };
   if (recorded.bytes !== undefined && file.size !== recorded.bytes)
@@ -127,6 +132,8 @@ export async function isMediaMissing(cache: RelinkCache, assetId: string): Promi
 export const RELINK_REFUSAL_MESSAGES: Readonly<
   Record<Exclude<ReplacementVerdict, { ok: true }>['reason'], string>
 > = {
+  'unresolved-import':
+    'This imported media has no verified original identity. Use “Use different file” to choose a replacement.',
   'missing-integrity':
     'This media has no recorded checksum, so the replacement cannot be verified.',
   'size-mismatch':

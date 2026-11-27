@@ -19,6 +19,18 @@ export {
   type IntegrityClaim,
 } from './integrity-claim.js';
 
+/** Imported media with no established original must never inherit a shared cache identity. */
+export function isUnresolvedImportedOriginal(assetId: string, record: unknown): boolean {
+  if (assetId.startsWith('unresolved-import-')) return true;
+  if (typeof record !== 'object' || record === null) return false;
+  const identity = (record as { readonly originalIdentity?: unknown }).originalIdentity;
+  return (
+    typeof identity === 'object' &&
+    identity !== null &&
+    (identity as { readonly state?: unknown }).state === 'unresolved-import'
+  );
+}
+
 /** The own record's claim followed by the catalog's, when either exists. */
 export function integrityClaims(
   own: Pick<AssetRecordV1, 'sha256' | 'bytes'> | undefined,

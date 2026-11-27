@@ -1,5 +1,6 @@
 import { isDesktopHost, resolveDesktopAssetUrl } from './desktop-client.js';
 import type { MissingMediaEntry } from './missing-media.js';
+import { isUnresolvedImportedOriginal } from './media-identity.js';
 
 const LIBRARY_ASSET_ID = /^joylib-[a-f0-9]{64}$/;
 
@@ -27,6 +28,7 @@ export async function withoutLibraryServedEntries(
   const fetchFile = deps.fetchFile ?? ((url, init) => fetch(url, init));
   const served = await Promise.all(
     entries.map(async ({ assetId, record }) => {
+      if (isUnresolvedImportedOriginal(assetId, record)) return false;
       if (!LIBRARY_ASSET_ID.test(assetId)) return false;
       try {
         const response = await fetchFile(

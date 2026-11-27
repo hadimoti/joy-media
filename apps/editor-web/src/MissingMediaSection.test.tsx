@@ -171,6 +171,27 @@ describe('MissingMediaSection banner', () => {
 });
 
 describe('MissingMediaSection review dialog', () => {
+  it('does not offer a shared stored file for an unresolved imported identity', async () => {
+    const id = 'unresolved-import-fixture';
+    const record = {
+      id,
+      kind: 'image',
+      displayName: 'Missing',
+      originalIdentity: { state: 'unresolved-import' },
+    } as AssetRecordV1;
+    const mounted = await mount(
+      hostWith([{ assetId: id, record, state: 'unverified', reason: 'unresolved-import' }]),
+    );
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
+    const dialog = document.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Missing media"]',
+    )!;
+    expect(buttonNamed(dialog, 'Use stored file')).toBeUndefined();
+    expect(dialog.textContent).toContain('imported original cannot be verified');
+    expect(
+      dialog.querySelector('input[aria-label="Use a different file for Missing"]'),
+    ).not.toBeNull();
+  });
   it('lists one tidy row per file and has exactly one gold button', async () => {
     const mounted = await mount(hostWith(entriesOf(12)));
     const review = buttonNamed(mounted, 'Review');

@@ -7,7 +7,11 @@ import type {
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
-import { integrityClaims, type IntegrityClaim } from './media-identity.js';
+import {
+  integrityClaims,
+  isUnresolvedImportedOriginal,
+  type IntegrityClaim,
+} from './media-identity.js';
 import {
   deriveMissingMedia,
   matchReplacementFiles,
@@ -60,6 +64,8 @@ export interface MissingMediaSession {
 export type UseDifferentFileRefusal =
   | 'empty-file'
   | 'no-file'
+  | 'unresolved-import'
+  | 'unsupported-only'
   | 'legacy-audio-source'
   /** A different real use shares the built-in text placeholder; replacement would alter text. */
   | 'intrinsic-text-conflict'
@@ -397,7 +403,12 @@ export function createMissingMediaHost(
     const workflowGraph = session.workflowGraph;
     const uses = collectAssetUses(timeline, audioClipSources ?? visual.audio?.clips, visual);
     const assets = Object.fromEntries(
-      Object.entries(visual.assets).filter(([assetId]) => uses.has(assetId)),
+      Object.entries(visual.assets).filter(
+        ([assetId, record]) =>
+          uses.has(assetId) ||
+          (isUnresolvedImportedOriginal(assetId, record) &&
+            unsupportedUseLabels(assetId, visual, artifacts, workflowGraph).length > 0),
+      ),
     ) as Readonly<Record<string, AssetRecordV1>>;
     const store = await cache();
     const claims = await listClaims();
@@ -475,6 +486,16 @@ export function createMissingMediaHost(
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
+    if (
+      usesFor(entry.assetId).length === 0 &&
+      unsupportedUseLabels(
+        entry.assetId,
+        session.visualProject,
+        session.artifacts,
+        session.workflowGraph,
+      ).length > 0
+    )
+      return { ok: false, reason: 'unsupported-only' };
     if (file.size === 0) return { ok: false, reason: 'empty-file' };
     if (hasPotentialTextPresentation(session.timelineProject, session.visualProject, entry.assetId))
       return { ok: false, reason: 'intrinsic-text-conflict' };
@@ -657,6 +678,8 @@ export function createMissingMediaHost(
 
     async useCachedFile(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      if (isUnresolvedImportedOriginal(entry.assetId, entry.record))
+        return { ok: false, reason: 'unresolved-import' };
       const fence = fenceFor(entry);
       let stored: Blob | undefined;
       try {

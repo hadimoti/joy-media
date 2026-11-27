@@ -8,6 +8,7 @@ import { sha256OfBlob } from './blob-sha256.js';
 import { isCacheReadable, recordedIntegrity, type RelinkCache } from './media-relink.js';
 import {
   integrityClaims,
+  isUnresolvedImportedOriginal,
   provenByClaims,
   shippedSampleFor,
   type IntegrityClaim,
@@ -32,7 +33,7 @@ export interface MissingMediaEntry {
    * `catalog-unchecked`: the media catalog did not answer within the list's wait, so whether it
    * agrees with the record is unknown; the entry is listed as unverified rather than hidden.
    */
-  readonly reason?: 'catalog-unchecked';
+  readonly reason?: 'catalog-unchecked' | 'unresolved-import';
   /** Every place that uses the id and that recovery re-points (see asset-uses). */
   readonly uses?: readonly string[];
   /** Uses that cannot show an asset of the record's kind; recovery is refused while any exist. */
@@ -75,8 +76,9 @@ export { NON_FILE_ASSET_KINDS };
  * original cache. The control-plane catalog is deliberately not consulted: a
  * package-imported asset exists only in the project and this profile's cache.
  * Only the asset's kind decides which records are skipped; saved projects are not changed.
- * A cache that cannot be read at all (no OPFS) says nothing about any file, so it lists nothing
- * rather than the whole project. The reads run together; the result keeps the order of the assets.
+ * A cache that cannot be read at all (no OPFS) says nothing about ordinary records. Explicitly
+ * unresolved imported identities remain listed because their marker is sufficient evidence.
+ * The reads run together; the result keeps the order of the assets.
  */
 export async function deriveMissingMedia(
   assets: Readonly<Record<string, AssetRecordV1>>,
@@ -98,14 +100,27 @@ export async function deriveMissingMedia(
     readonly catalogUnchecked?: boolean;
   } = {},
 ): Promise<readonly MissingMediaEntry[]> {
-  if (!isCacheReadable(cache)) return [];
   const candidates = Object.entries(assets).filter(
-    ([, record]) => !NON_FILE_ASSET_KINDS.has(record.kind),
+    ([assetId, record]) =>
+      !NON_FILE_ASSET_KINDS.has(record.kind) || isUnresolvedImportedOriginal(assetId, record),
   );
-  const cached = await Promise.all(candidates.map(([assetId]) => cache.get(assetId)));
+  const unresolved = candidates.map(([assetId, record]) =>
+    isUnresolvedImportedOriginal(assetId, record),
+  );
+  if (!isCacheReadable(cache))
+    return candidates.flatMap(([assetId, record], index): MissingMediaEntry[] =>
+      unresolved[index]
+        ? [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }]
+        : [],
+    );
+  const cached = await Promise.all(
+    candidates.map(([assetId], index) => (unresolved[index] ? undefined : cache.get(assetId))),
+  );
   const claims = await Promise.all(
-    candidates.map(([assetId, record]) =>
-      claimsFor(assetId, record).catch(() => integrityClaims(record, undefined)),
+    candidates.map(([assetId, record], index) =>
+      unresolved[index]
+        ? []
+        : claimsFor(assetId, record).catch(() => integrityClaims(record, undefined)),
     ),
   );
   // The same two checks, in the same order, as ProjectMediaResolver: a proven cached original,
@@ -113,12 +128,15 @@ export async function deriveMissingMedia(
   const served = await Promise.all(
     candidates.map(
       async ([, record], index) =>
-        (cached[index] !== undefined &&
+        !unresolved[index] &&
+        ((cached[index] !== undefined &&
           (await provenByClaims(cached[index]!, claims[index]!, memoDigest))) ||
-        shippedSampleFor(record, claims[index]!) !== undefined,
+          shippedSampleFor(record, claims[index]!) !== undefined),
     ),
   );
   return candidates.flatMap(([assetId, record], index): MissingMediaEntry[] => {
+    if (unresolved[index])
+      return [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }];
     if (served[index])
       return options.catalogUnchecked === true
         ? [{ assetId, record, state: 'unverified', reason: 'catalog-unchecked' }]
