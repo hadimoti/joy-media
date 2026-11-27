@@ -125,19 +125,82 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     expect(file).toMatch(/^WEBVTT\n\n/u);
     expect(file).toContain('00:00:00.400 --> 00:00:01.240\nحالا می‌رویم');
     const timelineSrtPath = sandbox.path('timeline captions.srt');
-    const timelineSrt = await sandbox.run(['caption', 'export', '--output', timelineSrtPath, '--timeline-relative', ...scope]);
+    const timelineSrt = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      timelineSrtPath,
+      '--timeline-relative',
+      ...scope,
+    ]);
     expect(timelineSrt.code, timelineSrt.all).toBe(0);
     expect(timelineSrt.json()).toMatchObject({ result: { timeBase: 'timeline-relative' } });
-    expect(readFileSync(timelineSrtPath, 'utf8')).toBe('1\n00:00:02,400 --> 00:00:03,240\nحالا می‌رویم\n');
+    expect(readFileSync(timelineSrtPath, 'utf8')).toBe(
+      '1\n00:00:02,400 --> 00:00:03,240\nحالا می‌رویم\n',
+    );
     const timelineVttPath = sandbox.path('timeline captions.vtt');
-    const timelineVtt = await sandbox.run(['caption', 'export', '--output', timelineVttPath, '--timeline-relative', ...scope]);
+    const timelineVtt = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      timelineVttPath,
+      '--timeline-relative',
+      ...scope,
+    ]);
     expect(timelineVtt.code, timelineVtt.all).toBe(0);
     expect(timelineVtt.json()).toMatchObject({ result: { timeBase: 'timeline-relative' } });
-    expect(readFileSync(timelineVttPath, 'utf8')).toContain('00:00:02.400 --> 00:00:03.240\nحالا می‌رویم');
+    expect(readFileSync(timelineVttPath, 'utf8')).toContain(
+      '00:00:02.400 --> 00:00:03.240\nحالا می‌رویم',
+    );
     expect(store.readHead(projectId)?.revision).toBe(before.resultingRevision);
     expect(
       readdirSync(dirname(srtFile)).filter((entry) => entry.startsWith('.joy-caption-')),
     ).toEqual([]);
+
+    const divergent = store.commit({
+      projectId,
+      expectedRevision: before.resultingRevision,
+      requestKey: 'seed-divergent-caption',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-divergent-caption',
+      bundle: {
+        timeline,
+        visual: {
+          ...render,
+          universalTimeline: {
+            schemaVersion: 1,
+            items: [
+              {
+                id: 'saved-clip',
+                compositionId: root.id,
+                trackId: 'caption-track',
+                elementKind: 'caption',
+                startUs: 5_000_000,
+                durationUs: 1_500_000,
+                source: { kind: 'caption', id: captionDocument.id },
+                withinTrackOrder: 0,
+              },
+            ],
+          },
+        },
+        lookInstances: emptyLookInstancesDocument(projectId),
+      },
+    });
+    const divergentFile = sandbox.path('divergent-timeline.srt');
+    const divergentExport = await sandbox.run([
+      'caption',
+      'export',
+      '--output',
+      divergentFile,
+      '--timeline-relative',
+      ...scope,
+    ]);
+    expect(divergentExport.code, divergentExport.all).toBe(1);
+    expect(divergentExport.json()).toMatchObject({
+      error: { code: 'CAPTION_EXPORT_TIMELINE_SCOPE' },
+    });
+    expect(existsSync(divergentFile)).toBe(false);
+    expect(store.readHead(projectId)?.revision).toBe(divergent.resultingRevision);
 
     const outsideClip = {
       ...captionDocument,
@@ -145,7 +208,7 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     };
     const invalid = store.commit({
       projectId,
-      expectedRevision: before.resultingRevision,
+      expectedRevision: divergent.resultingRevision,
       requestKey: 'seed-out-of-clip-cue',
       policyDigest: 'fixture',
       operationDigest: 'seed-out-of-clip-cue',
@@ -157,15 +220,30 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     });
     const invalidFile = sandbox.path('out-of-clip.srt');
     const invalidExport = await sandbox.run([
-      'caption', 'export', '--output', invalidFile, '--timeline-relative', ...scope,
+      'caption',
+      'export',
+      '--output',
+      invalidFile,
+      '--timeline-relative',
+      ...scope,
     ]);
     expect(invalidExport.code).toBe(1);
-    expect(invalidExport.json()).toMatchObject({ error: { code: 'CAPTION_EXPORT_TIMING_INVALID' } });
+    expect(invalidExport.json()).toMatchObject({
+      error: { code: 'CAPTION_EXPORT_TIMING_INVALID' },
+    });
     expect(existsSync(invalidFile)).toBe(false);
     expect(store.readHead(projectId)?.revision).toBe(invalid.resultingRevision);
     const invalidUse = await sandbox.run([
-      'caption', 'cues', '--project', projectId, '--clip', 'saved-clip',
-      '--sqlite-path', database, '--timeline-relative', '--format=json',
+      'caption',
+      'cues',
+      '--project',
+      projectId,
+      '--clip',
+      'saved-clip',
+      '--sqlite-path',
+      database,
+      '--timeline-relative',
+      '--format=json',
     ]);
     expect(invalidUse.code).toBe(2);
     expect(invalidUse.json()).toMatchObject({ error: { code: 'USAGE' } });
@@ -185,7 +263,9 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
             ...render.compositions,
             [root.id]: {
               ...savedRoot,
-              tracks: savedRoot.tracks.map((track) => track.kind === 'caption' ? { ...track, clips: [] } : track),
+              tracks: savedRoot.tracks.map((track) =>
+                track.kind === 'caption' ? { ...track, clips: [] } : track,
+              ),
             },
             child: { ...savedRoot, id: 'child', name: 'Child captions' },
           },
@@ -195,7 +275,12 @@ it('exports saved clip-relative Persian captions without replacing a file or mut
     });
     const nestedFile = sandbox.path('nested-caption.srt');
     const nestedExport = await sandbox.run([
-      'caption', 'export', '--output', nestedFile, '--timeline-relative', ...scope,
+      'caption',
+      'export',
+      '--output',
+      nestedFile,
+      '--timeline-relative',
+      ...scope,
     ]);
     expect(nestedExport.code).toBe(1);
     expect(nestedExport.json()).toMatchObject({ error: { code: 'CAPTION_EXPORT_TIMELINE_SCOPE' } });

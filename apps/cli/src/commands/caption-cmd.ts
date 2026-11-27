@@ -78,7 +78,7 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       composition.tracks.flatMap((track) =>
         track.clips.flatMap((item) =>
           item.kind === 'caption' && item.id === clip
-            ? [{ item, compositionId: composition.id }]
+            ? [{ item, compositionId: composition.id, trackId: track.id }]
             : [],
         ),
       ),
@@ -103,6 +103,25 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
         throw new CommandFailure(
           'CAPTION_EXPORT_TIMELINE_SCOPE',
           'Timeline-relative export supports caption clips on the root timeline only.',
+        );
+      const matchingItems = normalizeUniversalTimeline(visual).document.items.filter(
+        (item) => item.id === target.id,
+      );
+      const canonical = matchingItems[0];
+      if (
+        matchingItems.length !== 1 ||
+        canonical === undefined ||
+        canonical.compositionId !== match.compositionId ||
+        canonical.trackId !== match.trackId ||
+        canonical.elementKind !== 'caption' ||
+        canonical.source.kind !== 'caption' ||
+        canonical.source.id !== target.captionDocumentId ||
+        canonical.startUs !== target.startUs ||
+        canonical.durationUs !== target.durationUs
+      )
+        throw new CommandFailure(
+          'CAPTION_EXPORT_TIMELINE_SCOPE',
+          'The saved caption clip and universal timeline binding disagree.',
         );
       if (
         !Number.isSafeInteger(target.startUs) ||
