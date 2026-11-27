@@ -1901,7 +1901,7 @@ function compileEdit(
   };
 }
 
-function compileTitleInsertion(
+export function compileTitleInsertion(
   head: ProjectHead,
   operation: TextInsertTemplateOperation,
   planId: string,

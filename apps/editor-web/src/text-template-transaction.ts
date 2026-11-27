@@ -45,7 +45,9 @@ export function prepareTextTemplateInsertion(
   placement: 'center' | 'top' | 'bottom' | 'lower-third' = 'center',
 ): PreparedTextTemplateInsertion | undefined {
   const composition = timeline.compositions[timeline.rootCompositionId];
-  if (composition === undefined || !Number.isFinite(playheadUs)) return undefined;
+  const visualComposition = visualProject.compositions[visualProject.rootCompositionId];
+  if (composition === undefined || visualComposition === undefined || !Number.isFinite(playheadUs))
+    return undefined;
   const objectId = `text-${template.id}-${idSuffix}`;
   const clipId = `clip-${objectId}`;
   const requestedDurationUs = durationOverrideUs ?? 5_000_000;
@@ -60,17 +62,21 @@ export function prepareTextTemplateInsertion(
     kind: 'text',
     text: template.sample,
     textDocument: template.document,
-    textStyle: textTemplateStyleForCanvas(template.style, composition.width, composition.height),
+    textStyle: textTemplateStyleForCanvas(
+      template.style,
+      visualComposition.width,
+      visualComposition.height,
+    ),
     transform: {
-      x: composition.width / 2,
+      x: visualComposition.width / 2,
       y:
         placement === 'top'
-          ? composition.height * 0.2
+          ? visualComposition.height * 0.2
           : placement === 'bottom'
-            ? composition.height * 0.8
+            ? visualComposition.height * 0.8
             : placement === 'lower-third'
-              ? composition.height * 0.72
-              : composition.height / 2,
+              ? visualComposition.height * 0.72
+              : visualComposition.height / 2,
       scaleX: 1,
       scaleY: 1,
       rotationDeg: 0,
@@ -133,8 +139,6 @@ export function prepareTextTemplateInsertion(
       { type: 'timeline.insertClip', payload: { compositionId: composition.id, trackId, clip } },
     ],
   };
-  const visualComposition = visualProject.compositions[visualProject.rootCompositionId];
-  if (visualComposition === undefined) return undefined;
   const visualTracks = visualComposition.tracks.some((track) => track.id === trackId)
     ? visualComposition.tracks.map((track) =>
         track.id === trackId ? { ...track, clips: [...track.clips, clip] } : track,

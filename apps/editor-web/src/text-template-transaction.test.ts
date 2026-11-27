@@ -21,16 +21,18 @@ describe('text template insertion', () => {
       INITIAL_EDITOR_PROJECT,
     );
     const timeline = session.timelineProject;
-    const root = timeline.rootCompositionId;
+    const visual = session.visualProject;
+    const root = visual.rootCompositionId;
     const small = {
-      ...timeline,
+      ...visual,
       compositions: {
-        ...timeline.compositions,
-        [root]: { ...timeline.compositions[root]!, width: 640, height: 360 },
+        ...visual.compositions,
+        [root]: { ...visual.compositions[root]!, width: 640, height: 360 },
       },
     };
     const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
-    const result = prepareTextTemplateInsertion(small, session.visualProject, template, 0, 'small');
+    expect(timeline.compositions[timeline.rootCompositionId]!.width).not.toBe(640);
+    const result = prepareTextTemplateInsertion(timeline, small, template, 0, 'small');
     expect(result!.document.visualObjects[result!.inserted.objectId]).toMatchObject({
       textStyle: { fontSizePx: 34 },
       transform: { x: 320, y: 180, scaleX: 1, scaleY: 1 },
