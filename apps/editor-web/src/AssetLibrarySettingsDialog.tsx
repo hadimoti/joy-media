@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+// Shared dialog chrome must be available before Joy Code settings is loaded.
+import './JoyAgentSettingsDialog.css';
 import { CheckIcon, CloseIcon, InfoIcon, RefreshIcon, WarningIcon } from './icons.js';
 import {
   isDesktopHost,

@@ -484,6 +484,7 @@ import { loadJoyCodeLocalSessionProject } from './joy-code-session-project.js';
 import type { JoyCode3DRenderAsset } from './JoyCode3DViewer.js';
 import { Scene3DPanel } from './Scene3DPanel.js';
 import type { JoyAgentSettingsTab } from './JoyAgentSettingsDialog.js';
+import { SettingsLoadBoundary } from './SettingsLoadBoundary.js';
 import { ModelDrawer } from './ModelDrawer.js';
 import { AssetLibrarySettingsDialog } from './AssetLibrarySettingsDialog.js';
 import {
@@ -9653,29 +9654,42 @@ function EditorWorkspace({
             </Suspense>
           )}
           {agentSettingsOpen && (
-            <Suspense fallback={<div role="status">Loading Joy Code settings…</div>}>
-              <JoyAgentSettingsDialog
-                policy={agentPolicy}
-                onPolicyChange={setAgentPolicy}
-                engineClient={joyAgentEngineClientRef.current!}
-                {...(agentConnectionStatus === undefined ? {} : { status: agentConnectionStatus })}
-                onStatusChange={(next) => {
-                  setAgentConnectionStatus(next);
-                  if (next === undefined) {
-                    appAgentPresenceStore.clear();
-                    appAgentPreviewStore.clear();
-                  }
-                }}
-                onNotice={showToast}
-                onOpenModelDrawer={() => {
-                  setAgentSettingsOpen(false);
-                  setAgentSettingsTab('models');
-                  setModelDrawerOpen(true);
-                }}
-                onClose={() => setAgentSettingsOpen(false)}
-                initialTab={agentSettingsTab}
-              />
-            </Suspense>
+            <SettingsLoadBoundary onClose={() => setAgentSettingsOpen(false)}>
+              <Suspense
+                fallback={
+                  <div>
+                    <span role="status">Loading Joy Code settings…</span>
+                    <button type="button" onClick={() => setAgentSettingsOpen(false)}>
+                      Cancel
+                    </button>
+                  </div>
+                }
+              >
+                <JoyAgentSettingsDialog
+                  policy={agentPolicy}
+                  onPolicyChange={setAgentPolicy}
+                  engineClient={joyAgentEngineClientRef.current!}
+                  {...(agentConnectionStatus === undefined
+                    ? {}
+                    : { status: agentConnectionStatus })}
+                  onStatusChange={(next) => {
+                    setAgentConnectionStatus(next);
+                    if (next === undefined) {
+                      appAgentPresenceStore.clear();
+                      appAgentPreviewStore.clear();
+                    }
+                  }}
+                  onNotice={showToast}
+                  onOpenModelDrawer={() => {
+                    setAgentSettingsOpen(false);
+                    setAgentSettingsTab('models');
+                    setModelDrawerOpen(true);
+                  }}
+                  onClose={() => setAgentSettingsOpen(false)}
+                  initialTab={agentSettingsTab}
+                />
+              </Suspense>
+            </SettingsLoadBoundary>
           )}
           {modelDrawerOpen && (
             <ModelDrawer
