@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
-import { INITIAL_EDITOR_PROJECT } from '../../../editor-web/src/editor-project.js';
+import { createEmptyEditorProject } from '@joy-media/project-schema';
 import { compileTitleInsertion } from './edit-cmd.js';
 
 describe('CLI title canvas geometry', () => {
   it('uses visual root dimensions for title style and position when the timeline differs', () => {
-    const timeline = buildReferenceSpikeProject();
-    const visual = INITIAL_EDITOR_PROJECT;
+    const { timeline, visual } = createEmptyEditorProject({
+      projectId: 'title-canvas-test',
+      title: 'Title canvas',
+      now: '2026-01-01T00:00:00.000Z',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+    });
     const root = visual.rootCompositionId;
     const smallVisual = {
       ...visual,
