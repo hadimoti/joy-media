@@ -49,7 +49,7 @@ afterEach(async () => {
 describe('AgentObservationConsent', () => {
   it('renders only redacted scope data and never reflects supplied secret or media fields', () => {
     const privateFields = {
-      apiKey: 'sk-this-must-never-render',
+      apiKey: 'synthetic-fixture-token-01-redacted',
       endpoint: 'https://provider.example/v1/chat/completions',
       sourceUrl: 'https://private.example/raw-video.mp4',
       sourcePath: 'C:\\private\\source.mov',

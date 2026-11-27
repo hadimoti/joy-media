@@ -38,7 +38,7 @@ describe('resolveTestApiBaseUrl', () => {
   it.each([
     'https://media.example.test/api',
     'http://127.0.0.1:4174/api',
-    'http://user:password@127.0.0.1:4174',
+    'http://user:synthetic-fixture-password-01@127.0.0.1:4174',
     'http://127.0.0.1:4174/?token=secret',
   ])('fails closed for an invalid test endpoint: %s', (endpoint) => {
     expect(() =>

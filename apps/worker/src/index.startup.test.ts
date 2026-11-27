@@ -46,12 +46,12 @@ function startWorker(env: Record<string, string>): {
 describe('Worker entry point', () => {
   it('refuses a remote control plane before any state is written, even with a local token', () => {
     const run = startWorker({
-      JOY_MEDIA_API_URL: 'https://user:secret@api.joyst.ir/api',
+      JOY_MEDIA_API_URL: 'https://user:synthetic-fixture-password-01@api.joyst.ir/api',
       JOY_MEDIA_WORKER_LOCAL_TOKEN: 'run-token',
     });
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain('remote URLs are refused');
-    expect(run.stderr).not.toContain('secret');
+    expect(run.stderr).not.toContain('synthetic-fixture-password-01');
     expect(run.stateWritten).toBe(false);
   });
 

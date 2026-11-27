@@ -22,7 +22,9 @@ describe('local session', () => {
     expect(isLoopbackApiUrl('http://127.0.0.1:4174/api')).toBe(false);
     expect(isLoopbackApiUrl('http://127.0.0.1:4174?x=1')).toBe(false);
     expect(isLoopbackApiUrl('http://127.0.0.1:4174#x')).toBe(false);
-    expect(isLoopbackApiUrl('http://user:secret@127.0.0.1:4174')).toBe(false);
+    expect(isLoopbackApiUrl('http://user:synthetic-fixture-password-01@127.0.0.1:4174')).toBe(
+      false,
+    );
     expect(isLoopbackApiUrl('https://127.0.0.1:4174')).toBe(false);
     expect(isLoopbackApiUrl('http://localhost:4174')).toBe(false);
     expect(isLoopbackApiUrl('http://[::1]:4174')).toBe(false);
@@ -42,9 +44,9 @@ describe('local session', () => {
 
   it('refuses each remote form with the fixed message, which never repeats the URL', () => {
     const refused = [
-      'https://user:secret@api.joyst.ir/api',
-      'http://localhost:4174/secret-path',
-      'http://127.0.0.1:65536?token=secret',
+      'https://user:synthetic-fixture-password-01@api.joyst.ir/api',
+      'http://localhost:4174/synthetic-fixture-password-01-path',
+      'http://127.0.0.1:65536?token=synthetic-fixture-password-01',
     ];
     for (const value of refused) {
       let message = '';

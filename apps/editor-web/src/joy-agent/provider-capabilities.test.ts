@@ -181,7 +181,7 @@ describe('provider capability probes', () => {
   });
 
   it('keeps raw BYOK and provider transcript data out of its durable-looking assessment', () => {
-    const apiKey = 'sk-owner-secret-must-not-appear';
+    const apiKey = 'synthetic-fixture-token-01-redacted';
     const endpoint = 'https://private-provider.example/v1';
     const probe = fullStructuredProbe({
       initialResponse: {
@@ -260,7 +260,7 @@ describe('provider capability probes', () => {
   });
 
   it('fails closed for malformed or hostile media responses and redacts their input', () => {
-    const apiKey = 'sk-owner-secret-must-not-appear';
+    const apiKey = 'synthetic-fixture-token-01-redacted';
     const endpoint = 'https://private-provider.example/v1';
     const probe = {
       image: {

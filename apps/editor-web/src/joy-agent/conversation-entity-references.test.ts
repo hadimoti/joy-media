@@ -57,7 +57,7 @@ describe('JOY conversation entity references', () => {
         'intro-title': {
           ...INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!,
           text: 'https://provider.invalid/v1 apiKey=do-not-retain',
-          arbitraryProviderOutput: 'sk-this-must-not-cross-the-boundary',
+          arbitraryProviderOutput: 'sk-syntheticfixture01ABCDEFGHIJKLMNOPQRSTUVWXYZ',
         } as JoyProjectV1['visualObjects'][string],
       },
       assets: {

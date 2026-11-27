@@ -168,9 +168,9 @@ describe('observation consent', () => {
     expect(() => createConsent({ endpointOrigin: 'http://example.test' })).toThrow(
       'HTTPS or localhost origin',
     );
-    expect(() => createConsent({ endpointOrigin: 'https://user:secret@openrouter.ai' })).toThrow(
-      'HTTPS or localhost origin',
-    );
+    expect(() =>
+      createConsent({ endpointOrigin: 'https://user:synthetic-fixture-password-01@openrouter.ai' }),
+    ).toThrow('HTTPS or localhost origin');
     expect(() => createConsent({ endpointOrigin: 'https://openrouter.ai/api/v1' })).toThrow(
       'HTTPS or localhost origin',
     );

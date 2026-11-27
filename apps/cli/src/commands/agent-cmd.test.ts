@@ -641,7 +641,7 @@ describe('OAuth provider profiles', () => {
   });
 
   it('lists models with a Kimi bearer token from the OAuth profile', async () => {
-    const accessToken = 'kimi-model-list-access-token';
+    const accessToken = 'synthetic-fixture-token-01-redacted';
     setAiProvider('kimi-profile', {
       name: 'kimi-profile',
       provider: 'kimi',
@@ -655,7 +655,7 @@ describe('OAuth provider profiles', () => {
         version: 1,
         clientId: 'kimi-client-test',
         accessToken,
-        refreshToken: 'kimi-model-list-refresh-token',
+        refreshToken: 'synthetic-fixture-token-02-redacted',
         accessExpiresAt: Date.now() + 3_600_000,
         scope: 'kimi-code',
       },
@@ -705,13 +705,16 @@ describe('OAuth provider profiles', () => {
     });
     expect('apiKey' in config).toBe(false);
     await expect(
-      resolveAgentConfig({ provider: 'kimi-profile', apiKey: 'api-key-override-must-not-be-used' }),
+      resolveAgentConfig({
+        provider: 'kimi-profile',
+        apiKey: 'synthetic-fixture-token-03-redacted',
+      }),
     ).rejects.toThrow('cannot use --api-key');
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
   });
 
   it('resolves a ChatGPT OAuth profile to the fixed Responses bridge with typed bearer auth', async () => {
-    const accessToken = 'chatgpt-chat-access-token';
+    const accessToken = 'synthetic-fixture-token-04-redacted';
     setAiProvider('chatgpt-profile', {
       name: 'chatgpt-profile',
       provider: 'chatgpt',
@@ -725,7 +728,7 @@ describe('OAuth provider profiles', () => {
         clientId: 'chatgpt-client-test',
         accountId: 'chatgpt-account-test',
         accessToken,
-        refreshToken: 'chatgpt-chat-refresh-token',
+        refreshToken: 'synthetic-fixture-token-05-redacted',
         accessExpiresAt: Date.now() + 3_600_000,
       },
     });
@@ -873,8 +876,8 @@ describe('OAuth provider profiles', () => {
       tokenRecord: {
         version: 1,
         clientId: 'kimi-client-test',
-        accessToken: 'kimi-before-refresh-access',
-        refreshToken: 'kimi-before-refresh-token',
+        accessToken: 'synthetic-fixture-token-06-redacted',
+        refreshToken: 'synthetic-fixture-token-07-redacted',
         accessExpiresAt: Date.now() + 1_000,
         scope: 'kimi-code',
       },
@@ -897,8 +900,8 @@ describe('OAuth provider profiles', () => {
       if (url.includes('/api/oauth/token')) {
         return new Response(
           JSON.stringify({
-            access_token: 'kimi-after-refresh-access',
-            refresh_token: 'kimi-after-refresh-token',
+            access_token: 'synthetic-fixture-token-08-redacted',
+            refresh_token: 'synthetic-fixture-token-09-redacted',
             expires_in: 1800,
             scope: 'kimi-code',
           }),
@@ -916,14 +919,14 @@ describe('OAuth provider profiles', () => {
       expect.objectContaining({ url: expect.stringContaining('/api/oauth/token') }),
       {
         url: 'https://api.kimi.ai/coding/v1/models',
-        authorization: 'Bearer kimi-after-refresh-access',
+        authorization: 'Bearer synthetic-fixture-token-08-redacted',
       },
     ]);
     expect(openCredentialStore().read('kimi-profile')).toMatchObject({
       provider: 'kimi',
       tokenRecord: {
-        accessToken: 'kimi-after-refresh-access',
-        refreshToken: 'kimi-after-refresh-token',
+        accessToken: 'synthetic-fixture-token-08-redacted',
+        refreshToken: 'synthetic-fixture-token-09-redacted',
       },
     });
   });
@@ -934,8 +937,8 @@ describe('OAuth provider profiles', () => {
       tokenRecord: {
         version: 1,
         clientId: 'kimi-client-test',
-        accessToken: 'kimi-expired-access-token',
-        refreshToken: 'kimi-expired-refresh-token',
+        accessToken: 'synthetic-fixture-token-10-redacted',
+        refreshToken: 'synthetic-fixture-token-11-redacted',
         accessExpiresAt: Date.now() + 1_000,
         scope: 'kimi-code',
       },
@@ -967,8 +970,8 @@ describe('OAuth provider profiles', () => {
   });
 
   it('lists models with an xAI bearer token from the OAuth profile', async () => {
-    const accessToken = 'xai-model-list-access-secret';
-    const refreshToken = 'xai-model-list-refresh-secret';
+    const accessToken = 'synthetic-fixture-token-12-redacted';
+    const refreshToken = 'synthetic-fixture-token-13-redacted';
     setAiProvider('xai-profile', {
       name: 'xai-profile',
       provider: 'xai',
@@ -1006,7 +1009,7 @@ describe('OAuth provider profiles', () => {
   });
 
   it('resolves an xAI OAuth profile to a bearer session config at the verified base', async () => {
-    const accessToken = 'xai-inference-access-secret';
+    const accessToken = 'synthetic-fixture-token-14-redacted';
     setAiProvider('xai-profile', {
       name: 'xai-profile',
       provider: 'xai',
@@ -1019,7 +1022,7 @@ describe('OAuth provider profiles', () => {
         version: 1,
         clientId: 'xai-client-test',
         accessToken,
-        refreshToken: 'xai-inference-refresh-secret',
+        refreshToken: 'synthetic-fixture-token-15-redacted',
         accessExpiresAt: Date.now() + 3_600_000,
         scope: 'openid profile api:access',
       },
