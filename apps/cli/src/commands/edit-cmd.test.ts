@@ -9896,6 +9896,242 @@ describe('native edit command', () => {
     });
   });
 
+  it('inserts a silent freeze between source-continuous video segments with replay and exact Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const seededBundle = bundleWithRenamedRootMovieClip(before.bundle, 'freeze-footage');
+    const bundle = {
+      ...seededBundle,
+      visual: {
+        ...seededBundle.visual,
+        pluginData: {
+          ...seededBundle.visual.pluginData,
+          'joy.timelineElementKinds': { 'freeze-footage': 'video', 'other-clip': 'audio' },
+          'joy.clipMediaKinds': { 'freeze-footage': 'video' },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-freeze',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-freeze',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.freezeFrame',
+      '--clip',
+      'freeze-footage',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+      '--duration',
+      '1',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    const { freezeClipId, rightClipId } = prepared.value.operation;
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    const timelineClips = saved.bundle.timeline.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips;
+    const visualClips = saved.bundle.visual.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips;
+    const expected = [
+      expect.objectContaining({
+        id: 'freeze-footage',
+        startUs: 2_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 1_000_000,
+        playbackRate: 2,
+      }),
+      expect.objectContaining({
+        id: freezeClipId,
+        startUs: 3_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 3_000_000,
+        playbackRate: 0,
+      }),
+      expect.objectContaining({
+        id: rightClipId,
+        startUs: 4_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 3_000_000,
+        playbackRate: 2,
+      }),
+    ];
+    expect(timelineClips).toEqual(expected);
+    expect(visualClips).toEqual(expected);
+    expect(
+      saved.bundle.visual.universalTimeline?.items.filter((item) => item.trackId === 'movie-track'),
+    ).toEqual([
+      expect.objectContaining({
+        id: 'freeze-footage',
+        startUs: 2_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 1_000_000,
+      }),
+      expect.objectContaining({
+        id: freezeClipId,
+        startUs: 3_000_000,
+        durationUs: 1_000_000,
+        sourceInUs: 3_000_000,
+      }),
+      expect.objectContaining({
+        id: rightClipId,
+        startUs: 4_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 3_000_000,
+      }),
+    ]);
+    expect(saved.bundle.visual.pluginData['joy.timelineElementKinds']).toEqual({
+      'freeze-footage': 'video',
+      'other-clip': 'audio',
+      [freezeClipId]: 'video',
+      [rightClipId]: 'video',
+    });
+    expect(saved.bundle.visual.pluginData['joy.clipMediaKinds']).toEqual({
+      'freeze-footage': 'video',
+      [freezeClipId]: 'video',
+      [rightClipId]: 'video',
+    });
+    expect(saved.bundle.visual.audio?.clips[freezeClipId]).toEqual({
+      gain: 1,
+      pan: 0,
+      mute: true,
+      solo: false,
+    });
+    expect(saved.bundle.visual.audio?.clips['freeze-footage']).toBeUndefined();
+    expect(saved.bundle.visual.audio?.clips[rightClipId]).toBeUndefined();
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
+  it('refuses freeze on locked, dependent, unaligned, overflowing, and multi-clip tracks without writes', async () => {
+    const initial = store.readHead(projectId)!;
+    const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'freeze-footage');
+    const command = [
+      'prepare',
+      'timeline.freezeFrame',
+      '--clip',
+      'freeze-footage',
+      '--track',
+      'movie-track',
+      '--at',
+      '3',
+      '--duration',
+      '1',
+    ];
+    const seed = (requestKey: string, bundle: ProjectDocumentBundle) => {
+      const before = store.readHead(projectId)!;
+      store.commit({
+        projectId,
+        expectedRevision: before.revision,
+        requestKey,
+        policyDigest: 'fixture',
+        operationDigest: requestKey,
+        bundle,
+      });
+      return store.readHead(projectId)!;
+    };
+    const original = seed('freeze-guard-seed', clean);
+    expect(await invoke([...command, '--expected-revision', initial.revision])).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(await invoke([...command.slice(0, -3), '3.001', '--duration', '1'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_FREEZE_RANGE_INVALID' },
+    });
+    expect(await invoke([...command.slice(0, -1), '6'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_FREEZE_RANGE_INVALID' },
+    });
+    expect(store.readHead(projectId)).toEqual(original);
+    const visualRoot = clean.visual.compositions.root!;
+    const locked = seed('freeze-guard-lock', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(locked);
+    const metadata = seed('freeze-guard-metadata', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        pluginData: {
+          ...clean.visual.pluginData,
+          'custom.clipDependency': { 'freeze-footage': 'unknown' },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(store.readHead(projectId)).toEqual(metadata);
+    const timelineRoot = clean.timeline.compositions.root!;
+    const extra = {
+      id: 'neighbor',
+      kind: 'video' as const,
+      assetId: 'movie-source',
+      startUs: 6_000_000,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
+    const multi = seed('freeze-guard-neighbor', {
+      ...clean,
+      timeline: {
+        ...clean.timeline,
+        compositions: {
+          ...clean.timeline.compositions,
+          root: {
+            ...timelineRoot,
+            tracks: timelineRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, clips: [...track.clips, extra] } : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, clips: [...track.clips, extra] } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(store.readHead(projectId)).toEqual(multi);
+  });
+
   it('reverses and restores a uniquely bound video while preserving the source window, replay and Undo', async () => {
     const before = store.readHead(projectId)!;
     const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'reverse-footage');

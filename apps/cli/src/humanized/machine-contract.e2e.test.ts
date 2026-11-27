@@ -3231,8 +3231,108 @@ describe('versioned machine interface at the normal process entry point', () => 
     ]);
     expect(reverseUndo.code, reverseUndo.all).toBe(0);
     const finalStore = new SqliteProjectHeadStore(sqlitePath);
-    expect(finalStore.readHead(projectId)!.bundle).toEqual(reverseHead.bundle);
+    const afterReverseUndo = finalStore.readHead(projectId)!;
+    expect(afterReverseUndo.bundle).toEqual(reverseHead.bundle);
+    const { [objectId]: _controller, ...otherObjects } =
+      afterReverseUndo.bundle.visual.visualObjects;
+    const pluginData = { ...afterReverseUndo.bundle.visual.pluginData };
+    delete pluginData['joy.clipObjects'];
+    delete pluginData['joy.clipMediaKinds'];
+    finalStore.commit({
+      projectId,
+      expectedRevision: afterReverseUndo.revision,
+      requestKey: 'machine-freeze-seed',
+      policyDigest: 'fixture',
+      operationDigest: 'machine-freeze-seed',
+      bundle: {
+        ...afterReverseUndo.bundle,
+        visual: { ...afterReverseUndo.bundle.visual, visualObjects: otherObjects, pluginData },
+      },
+    });
+    const freezeHead = finalStore.readHead(projectId)!;
     finalStore.close();
+    const freezePlan = await run([
+      'edit',
+      'prepare',
+      'timeline.freezeFrame',
+      ...scope,
+      '--at',
+      '1',
+      '--duration',
+      '1',
+      '--expected-revision',
+      freezeHead.revision,
+      '--format=json',
+    ]);
+    expect(freezePlan.code, freezePlan.all).toBe(0);
+    const freezeDoc = freezePlan.json<{
+      result: { operation: { freezeClipId: string; rightClipId: string } };
+    }>();
+    const freezePlanPath = sandbox.path('reviewed freeze.json');
+    writeFileSync(freezePlanPath, freezePlan.stdout);
+    const freezeApplyArgs = [
+      'edit',
+      'apply',
+      '--input',
+      freezePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      freezeHead.revision,
+      '--apply',
+      '--format=json',
+    ];
+    const freezeApply = await run(freezeApplyArgs);
+    expect(freezeApply.code, freezeApply.all).toBe(0);
+    const freezeReceipt = freezeApply.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>();
+    const freezeStore = new SqliteProjectHeadStore(sqlitePath);
+    const freezeSaved = freezeStore.readHead(projectId)!;
+    freezeStore.close();
+    const frozen = freezeSaved.bundle.timeline.compositions[root.id]!.tracks.find(
+      (track) => track.id === visualTrack.id,
+    )!.clips;
+    expect(frozen.map((entry) => entry.id)).toEqual([
+      clipId,
+      freezeDoc.result.operation.freezeClipId,
+      freezeDoc.result.operation.rightClipId,
+    ]);
+    expect(frozen[1]).toMatchObject({
+      startUs: 1_000_000,
+      durationUs: 1_000_000,
+      sourceInUs: 1_000_000,
+      playbackRate: 0,
+    });
+    expect(frozen[2]).toMatchObject({
+      startUs: 2_000_000,
+      durationUs: 1_000_000,
+      sourceInUs: 1_000_000,
+    });
+    expect(
+      freezeSaved.bundle.visual.audio?.clips[freezeDoc.result.operation.freezeClipId],
+    ).toMatchObject({ mute: true });
+    expect((await run(freezeApplyArgs)).code).toBe(0);
+    const freezeUndo = await run([
+      'edit',
+      'undo',
+      '--input',
+      freezePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      freezeReceipt.result.receipt.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(freezeUndo.code, freezeUndo.all).toBe(0);
+    const verifiedStore = new SqliteProjectHeadStore(sqlitePath);
+    expect(verifiedStore.readHead(projectId)!.bundle).toEqual(freezeHead.bundle);
+    verifiedStore.close();
   });
 
   it('routes revision-bound opacity keyframe read, removal, replay and Undo through the machine process', async () => {

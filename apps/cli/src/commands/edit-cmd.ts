@@ -377,6 +377,17 @@ interface ClipEffectRemoveOperation {
   readonly effectInstanceId: string;
 }
 
+interface ClipFreezeOperation {
+  readonly kind: 'timeline.freezeFrame';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly atUs: number;
+  readonly holdUs: number;
+  readonly freezeClipId: string;
+  readonly rightClipId: string;
+}
+
 interface ClipReverseOperation {
   readonly kind: 'timeline.toggleClipReverse';
   readonly compositionId: string;
@@ -463,6 +474,7 @@ type EditOperation =
   | SceneSetCameraOperation
   | ClipRateOperation
   | ClipReverseOperation
+  | ClipFreezeOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
 
@@ -1554,6 +1566,7 @@ function compileEdit(
   if (operation.kind === 'timeline.setClipRate') return compileTimelineRate(head, operation);
   if (operation.kind === 'timeline.toggleClipReverse')
     return compileTimelineReverse(head, operation);
+  if (operation.kind === 'timeline.freezeFrame') return compileTimelineFreeze(head, operation);
 
   if (operation.kind === 'timeline.trimClip') {
     if (operation.newEndUs <= operation.newStartUs)
@@ -4710,13 +4723,20 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
 
 function validateTimelineTimingTarget(
   head: ProjectHead,
-  operation: ClipRateOperation | ClipReverseOperation,
+  operation: ClipRateOperation | ClipReverseOperation | ClipFreezeOperation,
 ) {
   const reverse = operation.kind === 'timeline.toggleClipReverse';
-  const scopeError = reverse ? 'EDIT_REVERSE_SCOPE_MISMATCH' : 'EDIT_RATE_SCOPE_MISMATCH';
-  const dependencyError = reverse
-    ? 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED'
-    : 'EDIT_RATE_DEPENDENCY_UNSUPPORTED';
+  const freeze = operation.kind === 'timeline.freezeFrame';
+  const scopeError = freeze
+    ? 'EDIT_FREEZE_SCOPE_MISMATCH'
+    : reverse
+      ? 'EDIT_REVERSE_SCOPE_MISMATCH'
+      : 'EDIT_RATE_SCOPE_MISMATCH';
+  const dependencyError = freeze
+    ? 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED'
+    : reverse
+      ? 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED'
+      : 'EDIT_RATE_DEPENDENCY_UNSUPPORTED';
   const { timeline, visual } = head.bundle;
   const composition = timeline.compositions[operation.compositionId];
   const visualComposition = visual.compositions[operation.compositionId];
@@ -5009,6 +5029,243 @@ function compileTimelineReverse(head: ProjectHead, operation: ClipReverseOperati
       operation.clipId,
       true,
     ),
+  };
+}
+
+function compileTimelineFreeze(head: ProjectHead, operation: ClipFreezeOperation) {
+  const { visual, composition, visualTrack, clip } = validateTimelineTimingTarget(head, operation);
+  const timelineTrack = head.bundle.timeline.compositions[operation.compositionId]!.tracks.find(
+    (entry) => entry.id === operation.trackId,
+  )!;
+  const visualClip = visualTrack.clips[0];
+  const allowedFields = new Set([
+    'id',
+    'kind',
+    'assetId',
+    'startUs',
+    'durationUs',
+    'sourceInUs',
+    'playbackRate',
+    'reversed',
+  ]);
+  if (
+    visualClip === undefined ||
+    Object.keys(clip).some((key) => !allowedFields.has(key)) ||
+    Object.keys(visualClip).some((key) => !allowedFields.has(key))
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED',
+      'Unknown per-clip fields cannot be safely copied to derived segments.',
+      2,
+    );
+  const normalized = normalizeUniversalTimeline(visual).document;
+  const sourceItems = normalized.items.filter(
+    (item) => item.compositionId === operation.compositionId && item.trackId === operation.trackId,
+  );
+  if (
+    timelineTrack.clips.length !== 1 ||
+    visualTrack.clips.length !== 1 ||
+    sourceItems.length !== 1 ||
+    sourceItems[0]?.id !== clip.id ||
+    !Number.isSafeInteger(sourceItems[0]?.withinTrackOrder) ||
+    sourceItems[0]!.withinTrackOrder < 0 ||
+    !Number.isSafeInteger(sourceItems[0]!.withinTrackOrder + 2)
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED',
+      'The target track must contain exactly one ordinary clip; other placements would need ripple.',
+      2,
+    );
+  const pluginData = { ...visual.pluginData };
+  const otherPluginData = { ...visual.pluginData };
+  for (const key of ['joy.timelineElementKinds', 'joy.clipMediaKinds']) {
+    const raw = visual.pluginData[key];
+    delete otherPluginData[key];
+    if (raw === undefined) continue;
+    const entries = projectMetadataRecord(raw);
+    if (entries === undefined)
+      throw new CommandFailure(
+        'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED',
+        'Clip media metadata is malformed.',
+        2,
+      );
+    const value = entries[clip.id];
+    const { [clip.id]: _source, ...others } = entries;
+    if (
+      (value !== undefined && value !== 'video') ||
+      JSON.stringify(others).includes(JSON.stringify(clip.id))
+    )
+      throw new CommandFailure(
+        'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED',
+        'Clip media metadata is ambiguous.',
+        2,
+      );
+    if (value === 'video')
+      pluginData[key] = {
+        ...entries,
+        [operation.freezeClipId]: value,
+        [operation.rightClipId]: value,
+      };
+  }
+  if (
+    Object.hasOwn(visual.clipColorGrades ?? {}, clip.id) ||
+    JSON.stringify(otherPluginData).includes(JSON.stringify(clip.id)) ||
+    JSON.stringify(visual.visualObjects).includes(JSON.stringify(clip.id)) ||
+    JSON.stringify(visual.propertyAnimations ?? {}).includes(JSON.stringify(clip.id))
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED',
+      'Clip-specific metadata, grade, objects or animation cannot be remapped by this route.',
+      2,
+    );
+  const existing = JSON.stringify(head.bundle);
+  if (
+    operation.freezeClipId === operation.rightClipId ||
+    existing.includes(JSON.stringify(operation.freezeClipId)) ||
+    existing.includes(JSON.stringify(operation.rightClipId))
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_ID_COLLISION',
+      'A generated freeze segment ID is already used in the saved project.',
+      2,
+    );
+  const rate = clip.playbackRate ?? 1;
+  const duration = visual.assets[clip.assetId]?.descriptor?.durationUs;
+  const sourceEnd = clip.sourceInUs + (clip.durationUs - 1) * rate;
+  const sourceAtCut = clip.sourceInUs + (operation.atUs - clip.startUs) * rate;
+  if (
+    !Number.isSafeInteger(rate) ||
+    rate < 1 ||
+    rate > 8 ||
+    !Number.isSafeInteger(clip.startUs) ||
+    clip.startUs < 0 ||
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(clip.sourceInUs) ||
+    clip.sourceInUs < 0 ||
+    !Number.isSafeInteger(duration) ||
+    duration === undefined ||
+    duration <= 0 ||
+    !Number.isSafeInteger(sourceEnd) ||
+    sourceEnd >= duration ||
+    !Number.isSafeInteger(sourceAtCut) ||
+    sourceAtCut < clip.sourceInUs ||
+    sourceAtCut >= duration
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_SOURCE_RANGE',
+      'Freeze requires an integral playback rate and a fully bounded source window.',
+      2,
+    );
+  if (
+    !Number.isSafeInteger(operation.atUs) ||
+    !Number.isSafeInteger(operation.holdUs) ||
+    operation.holdUs <= 0 ||
+    operation.atUs <= clip.startUs ||
+    operation.atUs >= clip.startUs + clip.durationUs ||
+    !Number.isSafeInteger(operation.atUs + operation.holdUs) ||
+    !isFrameAlignedUs(operation.atUs, composition.frameRate) ||
+    !isFrameAlignedUs(operation.atUs + operation.holdUs, composition.frameRate) ||
+    !Number.isSafeInteger(clip.startUs + clip.durationUs + operation.holdUs) ||
+    clip.startUs + clip.durationUs + operation.holdUs > composition.durationUs
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_RANGE_INVALID',
+      'Choose an interior frame and a positive frame-aligned hold within the composition.',
+      2,
+    );
+  const timeline = applyEditTransaction(head, `Freeze ${clip.id}`, [
+    {
+      type: 'timeline.freezeFrame',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: operation.clipId,
+        atUs: operation.atUs,
+        holdUs: operation.holdUs,
+        freezeClipId: operation.freezeClipId,
+        rightClipId: operation.rightClipId,
+      },
+    },
+  ]);
+  const editedTrack = timeline.compositions[operation.compositionId]?.tracks.find(
+    (entry) => entry.id === operation.trackId,
+  );
+  const clips = editedTrack?.clips;
+  if (
+    clips?.length !== 3 ||
+    clips[0]?.id !== clip.id ||
+    clips[1]?.id !== operation.freezeClipId ||
+    clips[2]?.id !== operation.rightClipId ||
+    clips[0].kind !== 'video' ||
+    clips[1].kind !== 'video' ||
+    clips[2].kind !== 'video' ||
+    clips[0].sourceInUs !== clip.sourceInUs ||
+    clips[0].durationUs !== operation.atUs - clip.startUs ||
+    clips[1].sourceInUs !== sourceAtCut ||
+    clips[1].playbackRate !== 0 ||
+    clips[1].startUs !== operation.atUs ||
+    clips[1].durationUs !== operation.holdUs ||
+    clips[2].sourceInUs !== sourceAtCut ||
+    clips[2].startUs !== operation.atUs + operation.holdUs ||
+    clips[2].durationUs !== clip.durationUs - (operation.atUs - clip.startUs)
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_SCOPE_MISMATCH',
+      'The shared freeze command did not produce the expected source-continuous segments.',
+      2,
+    );
+  const visualComposition = visual.compositions[operation.compositionId]!;
+  const compositions = {
+    ...visual.compositions,
+    [operation.compositionId]: {
+      ...visualComposition,
+      tracks: visualComposition.tracks.map((track) =>
+        track.id === operation.trackId ? { ...track, clips } : track,
+      ),
+    },
+  };
+  const source = sourceItems[0]!;
+  const replacement = clips.map((item, index) => {
+    if (item.kind !== 'video')
+      throw new CommandFailure(
+        'EDIT_FREEZE_SCOPE_MISMATCH',
+        'The derived segment is not a video.',
+        2,
+      );
+    return {
+      ...source,
+      id: item.id,
+      startUs: item.startUs,
+      durationUs: item.durationUs,
+      sourceInUs: item.sourceInUs,
+      withinTrackOrder: source.withinTrackOrder + index,
+    };
+  });
+  const items = normalized.items.flatMap((item) => (item.id === clip.id ? replacement : [item]));
+  const audio = visual.audio ?? {
+    clips: {},
+    buses: [
+      { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+    ],
+    effects: [],
+  };
+  return {
+    ...head.bundle,
+    timeline,
+    visual: {
+      ...visual,
+      compositions,
+      pluginData,
+      universalTimeline: { ...normalized, items },
+      audio: {
+        ...audio,
+        clips: {
+          ...audio.clips,
+          [operation.freezeClipId]: { gain: 1, pan: 0, mute: true, solo: false },
+        },
+      },
+    },
   };
 }
 
@@ -6712,6 +6969,32 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.freezeFrame') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    const atUs = secondsToMicroseconds(flags.at);
+    const holdUs = secondsToMicroseconds(flags.duration);
+    if (
+      args.length === 2 &&
+      target !== undefined &&
+      isSafeIdentifier(flags.track) &&
+      atUs !== undefined &&
+      holdUs !== undefined &&
+      holdUs > 0
+    )
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        atUs,
+        holdUs,
+        freezeClipId: `${requestKey}-freeze-0`,
+        rightClipId: `${requestKey}-freeze-1`,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.freezeFrame --clip <clip-id> --track <track-id> --at <seconds> --duration <seconds> --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.toggleClipReverse') {
     const target = findTimelineClip(head, flags.clip, flags.track);
     if (args.length === 2 && target !== undefined && isSafeIdentifier(flags.track))
@@ -6881,7 +7164,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -7367,6 +7650,28 @@ function operationFromPlan(
       clipId: value.clipId,
       ripple: value.ripple,
     };
+  if (
+    Object.keys(value).length === 8 &&
+    value.kind === 'timeline.freezeFrame' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isNonNegativeInteger(value.atUs) &&
+    isPositiveInteger(value.holdUs) &&
+    value.freezeClipId === `${requestKey}-freeze-0` &&
+    value.rightClipId === `${requestKey}-freeze-1`
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      atUs: value.atUs,
+      holdUs: value.holdUs,
+      freezeClipId: value.freezeClipId,
+      rightClipId: value.rightClipId,
+    };
+
   if (
     Object.keys(value).length === 4 &&
     value.kind === 'timeline.toggleClipReverse' &&

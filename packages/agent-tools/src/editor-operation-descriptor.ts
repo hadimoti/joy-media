@@ -301,6 +301,11 @@ const NATIVE_ONLY_CLI = [
     'Update the amount of one exact saved Sepia effect instance.',
   ],
   [
+    'timeline.freezeFrame',
+    '--clip <clip-id> --track <track-id> --at <seconds> --duration <seconds>',
+    'Insert a silent, frame-aligned freeze hold into one otherwise unencumbered root video clip on a single-clip track; preserve its source segments and refuse unsupported dependencies.',
+  ],
+  [
     'timeline.toggleClipReverse',
     '--clip <clip-id> --track <track-id>',
     'Reverse or restore one uniquely bound root video clip with an integral playback rate and bounded source window; timing-dependent data, freeze and remap are refused.',
