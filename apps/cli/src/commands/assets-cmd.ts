@@ -198,6 +198,17 @@ function printUnknownId(id: string, json: boolean): number {
 export async function handleAssetsCommand(args: string[], flags: CliFlags): Promise<number> {
   const [action, id] = args;
   const json = flags.json;
+  if (
+    flags.search !== undefined &&
+    (action !== 'list' || !flags.search.trim() || flags.search.length > 256)
+  ) {
+    reportError(
+      'usage_error',
+      '--search requires 1 to 256 characters and is supported only by assets list.',
+      json,
+    );
+    return 2;
+  }
   if (action === 'import' || action === 'relink') return handleAssetsImport(args, flags);
   if (action === 'inspect') return inspectSavedAsset(args.slice(1), flags);
   const libraryDirectory = resolveAssetLibraryDirectory(flags.library);
@@ -220,17 +231,6 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
   }
   if (action !== 'list' && flags.kind !== undefined) {
     reportError('usage_error', '--kind is supported only by assets list.', json);
-    return 2;
-  }
-  if (
-    flags.search !== undefined &&
-    (action !== 'list' || !flags.search.trim() || flags.search.length > 256)
-  ) {
-    reportError(
-      'usage_error',
-      '--search requires 1 to 256 characters and is supported only by assets list.',
-      json,
-    );
     return 2;
   }
   if (action !== 'list' && !id) {

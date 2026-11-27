@@ -5,6 +5,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 
 describe('asset library text search', () => {
+  it('refuses search on other asset actions or blank search text', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await runCli(['assets', 'import', '--search', 'x'])).toBe(2);
+      expect(await runCli(['assets', 'list', '--search', '  '])).toBe(2);
+      expect(error).toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+    }
+  });
   it('filters names and IDs case-insensitively while retaining the kind filter', async () => {
     const library = mkdtempSync(join(tmpdir(), 'joy-assets-search-'));
     writeFileSync(
