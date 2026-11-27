@@ -296,6 +296,16 @@ const NATIVE_ONLY_CLI = [
     'Update the amount of one exact saved Sepia effect instance.',
   ],
   [
+    'effect.setClipEnabled',
+    '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id> --enabled true|false',
+    'Enable or disable one saved effect while preserving its data and ordered stack.',
+  ],
+  [
+    'effect.reorderClip',
+    '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id> --index <zero-based-position>',
+    'Move one saved effect to a final position while preserving all effect data and other stack entries.',
+  ],
+  [
     'effect.removeClip',
     '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id>',
     'Remove one exact saved Sepia effect instance while preserving the rest of the ordered stack.',

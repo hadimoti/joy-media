@@ -376,6 +376,22 @@ interface ClipEffectRemoveOperation {
   readonly effectInstanceId: string;
 }
 
+interface ClipEffectEnabledOperation {
+  readonly kind: 'effect.setClipEnabled';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly effectInstanceId: string;
+  readonly enabled: boolean;
+}
+
+interface ClipEffectReorderOperation {
+  readonly kind: 'effect.reorderClip';
+  readonly clipId: string;
+  readonly trackId: string;
+  readonly effectInstanceId: string;
+  readonly index: number;
+}
+
 interface TransitionAddOperation {
   readonly kind: 'transition.addAtJunction';
   readonly compositionId: string;
@@ -419,6 +435,8 @@ type EditOperation =
   | MotionRemoveKeyframeOperation
   | ClipEffectAmountOperation
   | ClipEffectRemoveOperation
+  | ClipEffectReorderOperation
+  | ClipEffectEnabledOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
 
@@ -1175,6 +1193,8 @@ function compileEdit(
   }
 
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
+  if (operation.kind === 'effect.reorderClip') return compileClipEffectReorder(head, operation);
+  if (operation.kind === 'effect.setClipEnabled') return compileClipEffectEnabled(head, operation);
   if (operation.kind === 'effect.setClipAmount' || operation.kind === 'effect.removeClip')
     return compileClipEffectMutation(head, operation);
 
@@ -3527,6 +3547,121 @@ function readClipEffectStack(
   return values as readonly EffectInstanceV1[];
 }
 
+function compileClipEffectEnabled(head: ProjectHead, operation: ClipEffectEnabledOperation) {
+  const effects = readClipEffectStack(head, operation.clipId, operation.trackId, true, false);
+  const selected = effects.find((effect) => effect.id === operation.effectInstanceId);
+  if (selected === undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_NOT_FOUND',
+      'No saved effect has that exact instance ID on this clip.',
+      2,
+    );
+  const visual = head.bundle.visual;
+  const owners = Object.values(visual.visualObjects).flatMap((candidate) =>
+    (candidate.effects ?? []).filter((effect) => effect.id === selected.id),
+  );
+  const animations = Object.values(visual.propertyAnimations ?? {}).filter(
+    (animation) =>
+      animation.binding.ownerKind === 'object-effect' && animation.binding.ownerId === selected.id,
+  );
+  if (
+    owners.length > 1 &&
+    (owners.some((effect) => Object.keys(effect.animations ?? {}).length > 0) ||
+      animations.length > 0)
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_ANIMATION_AMBIGUOUS',
+      'This effect ID is shared and animated, so its owner is ambiguous.',
+      2,
+    );
+  if (
+    Object.hasOwn(selected.animations ?? {}, 'enabled') ||
+    animations.some((animation) => animation.binding.propertyId === 'enabled')
+  )
+    throw new CommandFailure(
+      'EDIT_EFFECT_ANIMATED',
+      'An animated enabled state cannot be changed as a static value.',
+      2,
+    );
+  if (selected.enabled === operation.enabled)
+    throw new CommandFailure(
+      'EDIT_EFFECT_ENABLED_UNCHANGED',
+      'The effect already has that enabled state.',
+      2,
+    );
+  const objectId = stringRecord(
+    projectMetadataRecord(head.bundle.visual.pluginData['joy.clipObjects']),
+  )[operation.clipId];
+  const object = objectId === undefined ? undefined : head.bundle.visual.visualObjects[objectId];
+  if (objectId === undefined || object === undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The selected effect has no exact saved controller.',
+      2,
+    );
+  return {
+    ...head.bundle,
+    visual: {
+      ...head.bundle.visual,
+      visualObjects: {
+        ...head.bundle.visual.visualObjects,
+        [objectId]: {
+          ...object,
+          effects: effects.map((effect) =>
+            effect.id === selected.id ? { ...effect, enabled: operation.enabled } : effect,
+          ),
+        },
+      },
+    },
+  };
+}
+
+function compileClipEffectReorder(head: ProjectHead, operation: ClipEffectReorderOperation) {
+  const effects = readClipEffectStack(head, operation.clipId, operation.trackId, true, false);
+  const sourceIndex = effects.findIndex((effect) => effect.id === operation.effectInstanceId);
+  if (sourceIndex < 0)
+    throw new CommandFailure(
+      'EDIT_EFFECT_NOT_FOUND',
+      'No saved effect has that exact instance ID on this clip.',
+      2,
+    );
+  if (operation.index >= effects.length)
+    throw new CommandFailure(
+      'EDIT_EFFECT_INDEX_OUT_OF_RANGE',
+      'The final effect position must be within the saved stack.',
+      2,
+    );
+  if (sourceIndex === operation.index)
+    throw new CommandFailure(
+      'EDIT_EFFECT_ORDER_UNCHANGED',
+      'The effect is already at that position.',
+      2,
+    );
+  const objectId = stringRecord(
+    projectMetadataRecord(head.bundle.visual.pluginData['joy.clipObjects']),
+  )[operation.clipId];
+  const object = objectId === undefined ? undefined : head.bundle.visual.visualObjects[objectId];
+  if (objectId === undefined || object === undefined)
+    throw new CommandFailure(
+      'EDIT_EFFECT_SCOPE_MISMATCH',
+      'The selected effect has no exact saved controller.',
+      2,
+    );
+  const nextEffects = [...effects];
+  const [selected] = nextEffects.splice(sourceIndex, 1);
+  nextEffects.splice(operation.index, 0, selected!);
+  return {
+    ...head.bundle,
+    visual: {
+      ...head.bundle.visual,
+      visualObjects: {
+        ...head.bundle.visual.visualObjects,
+        [objectId]: { ...object, effects: nextEffects },
+      },
+    },
+  };
+}
+
 function compileClipEffectMutation(
   head: ProjectHead,
   operation: ClipEffectAmountOperation | ClipEffectRemoveOperation,
@@ -5684,6 +5819,46 @@ function parseOperation(
       'Usage: joy-media edit prepare effect.setClipAmount --clip <clip-id> --track <track-id> --effect-instance <id> --amount <0.01..1> --project <catalog-id>.',
     );
   }
+  if (kind === 'effect.setClipEnabled') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(flags.effectInstance) &&
+      (flags.enabled === 'true' || flags.enabled === 'false')
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectInstanceId: flags.effectInstance,
+        enabled: flags.enabled === 'true',
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare effect.setClipEnabled --clip <clip-id> --track <track-id> --effect-instance <id> --enabled true|false --project <catalog-id>.',
+    );
+  }
+  if (kind === 'effect.reorderClip') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(flags.effectInstance) &&
+      flags.index !== undefined &&
+      Number.isSafeInteger(flags.index) &&
+      flags.index >= 0
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectInstanceId: flags.effectInstance,
+        index: flags.index,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare effect.reorderClip --clip <clip-id> --track <track-id> --effect-instance <id> --index <zero-based-position> --project <catalog-id>.',
+    );
+  }
   if (kind === 'effect.removeClip') {
     if (
       args.length === 2 &&
@@ -6249,7 +6424,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -6300,6 +6475,41 @@ function operationFromPlan(
       trackId: value.trackId,
       effectInstanceId: value.effectInstanceId,
       amount: value.amount,
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'effect.setClipEnabled' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.effectInstanceId) &&
+    typeof value.enabled === 'boolean'
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      effectInstanceId: value.effectInstanceId,
+      enabled: value.enabled,
+    };
+
+  if (
+    Object.keys(value).length === 5 &&
+    value.kind === 'effect.reorderClip' &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.effectInstanceId) &&
+    typeof value.index === 'number' &&
+    Number.isSafeInteger(value.index) &&
+    value.index >= 0 &&
+    value.index <= 1000000
+  )
+    return {
+      kind: value.kind,
+      clipId: value.clipId,
+      trackId: value.trackId,
+      effectInstanceId: value.effectInstanceId,
+      index: value.index,
     };
 
   if (

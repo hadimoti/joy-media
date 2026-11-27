@@ -2727,7 +2727,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       }
     };
     const runMutation = async (
-      action: 'setClipAmount' | 'removeClip',
+      action: 'setClipAmount' | 'removeClip' | 'reorderClip' | 'setClipEnabled',
       instanceId: string,
       amount?: string,
     ) => {
@@ -2739,7 +2739,7 @@ describe('versioned machine interface at the normal process entry point', () => 
       } finally {
         reader.close();
       }
-      const operation = action === 'setClipAmount' ? 'effect.setClipAmount' : 'effect.removeClip';
+      const operation = `effect.${action}`;
       const request = await run([
         'edit',
         'prepare',
@@ -2747,7 +2747,16 @@ describe('versioned machine interface at the normal process entry point', () => 
         ...scope,
         '--effect-instance',
         instanceId,
-        ...(amount === undefined ? [] : ['--amount', amount]),
+        ...(amount === undefined
+          ? []
+          : [
+              action === 'reorderClip'
+                ? '--index'
+                : action === 'setClipEnabled'
+                  ? '--enabled'
+                  : '--amount',
+              amount,
+            ]),
         '--expected-revision',
         revision,
         '--format=json',
@@ -2799,7 +2808,19 @@ describe('versioned machine interface at the normal process entry point', () => 
                 ? { ...effect, params: { ...effect.params, amount: Number(amount) } }
                 : effect,
             )
-          : beforeEffects?.filter((effect) => effect.id !== instanceId),
+          : action === 'setClipEnabled'
+            ? beforeEffects?.map((effect) =>
+                effect.id === instanceId ? { ...effect, enabled: amount === 'true' } : effect,
+              )
+            : action === 'reorderClip'
+              ? (() => {
+                  const effects = [...(beforeEffects ?? [])];
+                  const index = effects.findIndex((effect) => effect.id === instanceId);
+                  const [effect] = effects.splice(index, 1);
+                  effects.splice(Number(amount), 0, effect!);
+                  return effects;
+                })()
+              : beforeEffects?.filter((effect) => effect.id !== instanceId),
       );
       const replay = await run([
         'edit',
@@ -2847,6 +2868,8 @@ describe('versioned machine interface at the normal process entry point', () => 
 
     await runMutation('setClipAmount', 'sepia-first', '0.9');
     await runMutation('removeClip', 'sepia-last');
+    await runMutation('reorderClip', 'sepia-last', '0');
+    await runMutation('setClipEnabled', 'sepia-first', 'false');
     const legacyJson = await run(['edit', 'effects', ...scope, '--json']);
     expect(legacyJson.code, legacyJson.all).toBe(0);
     expect(legacyJson.stderr).toBe('');

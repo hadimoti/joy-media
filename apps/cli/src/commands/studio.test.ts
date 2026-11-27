@@ -877,6 +877,9 @@ describe('joy-media studio', () => {
     expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
     expect(io.text()).toContain('effect.setClipAmount');
     expect(io.text()).toContain('effect.removeClip');
+    expect(io.text()).toContain('effect.reorderClip');
+    expect(io.text()).toContain('effect.setClipEnabled');
+    expect(io.text()).toMatch(/effect\.reorderClip[\s\S]{0,220}--index/u);
     expect(io.text()).toMatch(/effect\.setClipAmount[\s\S]{0,180}--effect-instance/u);
     expect(io.text()).toMatch(/effect\.removeClip[\s\S]{0,180}--effect-instance/u);
     expect(readSavedProjectHead(database, projectId)?.revision).toBe(receipt.resultingRevision);

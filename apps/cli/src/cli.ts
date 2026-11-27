@@ -101,6 +101,7 @@ export interface CliFlags {
   enabled?: string | undefined;
   effect?: string | undefined;
   effectInstance?: string | undefined;
+  index?: number | undefined;
   amount?: number | undefined;
   sqlitePath: string | undefined;
   preset: string | undefined;
@@ -193,6 +194,7 @@ export const CLI_OPTIONS = {
   enabled: { type: 'string' },
   effect: { type: 'string' },
   'effect-instance': { type: 'string' },
+  index: { type: 'string', numeric: true },
   amount: { type: 'string', numeric: true },
   'sqlite-path': { type: 'string' },
   preset: { type: 'string' },
@@ -637,6 +639,14 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare removal of one exact Sepia entry',
       ],
       [
+        'prepare effect.setClipEnabled --clip <id> --track <id> --effect-instance <id> --enabled true|false',
+        'Prepare an effect enabled-state change',
+      ],
+      [
+        'prepare effect.reorderClip --clip <id> --track <id> --effect-instance <id> --index <zero-based-position>',
+        'Prepare one effect stack order change',
+      ],
+      [
         'prepare transform.setProperty --object <id> --clip <id> --track <id> --property x|y|scaleX|scaleY|rotationDeg --value <property-bounds>',
         'Prepare a scoped static position, scale, or rotation',
       ],
@@ -712,6 +722,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['--project <catalog-id>', 'Select the saved native project explicitly'],
       ['--sqlite-path <path>', 'Use the selected local project profile'],
       ['--effect-instance <id>', 'Select one exact saved effect instance'],
+      ['--index <n>', 'Set the zero-based final effect stack position'],
       ['--json', 'Emit the versioned edit receipt or structured error'],
     ],
   },
@@ -892,6 +903,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     enabled: str('enabled'),
     effect: str('effect'),
     effectInstance: str('effect-instance'),
+    index: parseIntFlag('index', v.index, { min: 0, max: 1000000 }),
     amount: parseFloatFlag('amount', v.amount),
     sqlitePath: str('sqlite-path'),
     preset: str('preset'),

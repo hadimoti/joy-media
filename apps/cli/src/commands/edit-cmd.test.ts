@@ -6022,6 +6022,123 @@ describe('native edit command', () => {
     const restored = store.readHead(projectId)!;
     expect(restored.bundle).toEqual(original.bundle);
 
+    const reorder = await invoke([
+      'prepare',
+      'effect.reorderClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'remove-sepia',
+      '--index',
+      '0',
+    ]);
+    expect(reorder.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    writeFileSync(planFile, JSON.stringify(reorder.value));
+    const moved = await invoke(['apply', planFile, '--apply']);
+    expect(moved.code).toBe(0);
+    expect(
+      store
+        .readHead(projectId)
+        ?.bundle.visual.visualObjects[objectId]?.effects?.map((effect) => effect.id),
+    ).toEqual(['remove-sepia', 'keep-sepia', 'keep-brightness']);
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(moved);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    const toggle = await invoke([
+      'prepare',
+      'effect.setClipEnabled',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'keep-brightness',
+      '--enabled',
+      'false',
+    ]);
+    expect(toggle.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    writeFileSync(planFile, JSON.stringify(toggle.value));
+    const toggled = await invoke(['apply', planFile, '--apply']);
+    expect(toggled.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.visualObjects[objectId]?.effects).toEqual(
+      original.bundle.visual.visualObjects[objectId]?.effects?.map((effect) =>
+        effect.id === 'keep-brightness' ? { ...effect, enabled: false } : effect,
+      ),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(toggled);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    const toggleTarget = [
+      'prepare',
+      'effect.setClipEnabled',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+    ];
+    expect(await invoke([...toggleTarget, 'keep-brightness', '--enabled', 'true'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ENABLED_UNCHANGED' },
+    });
+    expect(await invoke([...toggleTarget, 'missing', '--enabled', 'false'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_NOT_FOUND' },
+    });
+
+    const invalidReorder = await invoke([
+      'prepare',
+      'effect.reorderClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+      'remove-sepia',
+      '--index',
+      '3',
+    ]);
+    expect(invalidReorder).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_INDEX_OUT_OF_RANGE' },
+    });
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    const reorderTarget = [
+      'prepare',
+      'effect.reorderClip',
+      '--clip',
+      'effect-footage',
+      '--track',
+      'movie-track',
+      '--effect-instance',
+    ];
+    expect(await invoke([...reorderTarget, 'remove-sepia', '--index', '2'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ORDER_UNCHANGED' },
+    });
+    expect(await invoke([...reorderTarget, 'missing', '--index', '0'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_NOT_FOUND' },
+    });
+    expect(
+      await invoke([
+        ...reorderTarget,
+        'keep-brightness',
+        '--index',
+        '0',
+        '--expected-revision',
+        before.revision,
+      ]),
+    ).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+
     const removal = await invoke([
       'prepare',
       'effect.removeClip',
@@ -6066,7 +6183,7 @@ describe('native edit command', () => {
           effectId: 'sepia',
           enabled: true,
           params: { amount: 0.2 },
-          animations: { amount: { keyframes: [] } },
+          animations: { amount: { keyframes: [] }, enabled: { keyframes: [] } },
         },
         { id: 'other-kind', effectId: 'pixelate', enabled: true, params: { amount: 0.4 } },
       ],
@@ -6108,6 +6225,20 @@ describe('native edit command', () => {
       value: { error: { code: 'STALE_REVISION' } },
     });
     expect(await invoke(base)).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.setClipEnabled',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'animated-sepia',
+        '--enabled',
+        'false',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
     expect(
       await invoke([
         'prepare',
@@ -6170,6 +6301,34 @@ describe('native edit command', () => {
       bundle: lockedBundle,
     });
     expect(await invoke(base)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.reorderClip',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'animated-sepia',
+        '--index',
+        '1',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(
+      await invoke([
+        'prepare',
+        'effect.setClipEnabled',
+        '--clip',
+        'effect-footage',
+        '--track',
+        'movie-track',
+        '--effect-instance',
+        'other-kind',
+        '--enabled',
+        'false',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
   });
 
   it('refuses canonical animated Sepia updates and removals without touching unrelated curves', async () => {
@@ -6200,6 +6359,7 @@ describe('native edit command', () => {
       propertyId: 'amount',
       timeDomain: 'composition' as const,
     };
+    const enabledBinding = { ...effectBinding, propertyId: 'enabled' };
     const unrelatedBinding = {
       ownerKind: 'visual-object' as const,
       ownerId: 'title',
@@ -6237,6 +6397,10 @@ describe('native edit command', () => {
               binding: unrelatedBinding,
               value: { kind: 'scalar', curve },
             },
+            [canonicalBindingKey(enabledBinding)]: {
+              binding: enabledBinding,
+              value: { kind: 'boolean', keys: [{ timeUs: 0, value: true }] },
+            },
           },
         },
       },
@@ -6254,6 +6418,12 @@ describe('native edit command', () => {
       await invoke(['prepare', 'effect.setClipAmount', ...target, '--amount', '0.9']),
     ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATED' } });
     expect(await invoke(['prepare', 'effect.removeClip', ...target])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ANIMATED' },
+    });
+    expect(
+      await invoke(['prepare', 'effect.setClipEnabled', ...target, '--enabled', 'false']),
+    ).toMatchObject({
       code: 2,
       value: { code: 'EDIT_EFFECT_ANIMATED' },
     });
@@ -6293,6 +6463,12 @@ describe('native edit command', () => {
       await invoke(['prepare', 'effect.setClipAmount', ...target, '--amount', '0.9']),
     ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_ANIMATION_AMBIGUOUS' } });
     expect(await invoke(['prepare', 'effect.removeClip', ...target])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_EFFECT_ANIMATION_AMBIGUOUS' },
+    });
+    expect(
+      await invoke(['prepare', 'effect.setClipEnabled', ...target, '--enabled', 'false']),
+    ).toMatchObject({
       code: 2,
       value: { code: 'EDIT_EFFECT_ANIMATION_AMBIGUOUS' },
     });
