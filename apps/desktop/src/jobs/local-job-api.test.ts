@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { get as httpGet } from 'node:http';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -35,6 +36,7 @@ describe('local job API', () => {
   let holdSource: (() => Promise<void>) | undefined;
   let holdSize: (() => Promise<void>) | undefined;
   let sourceFactory: (() => Readable) | undefined;
+  let extraReference: string | undefined;
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
@@ -50,6 +52,7 @@ describe('local job API', () => {
     holdSource = undefined;
     holdSize = undefined;
     sourceFactory = undefined;
+    extraReference = undefined;
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
@@ -64,7 +67,12 @@ describe('local job API', () => {
         return reportedSourceSize;
       },
       openSource: (refId) => {
-        if (refId !== 'ref-1' && refId !== 'voice-reference' && refId !== CONTENT_REFERENCE)
+        if (
+          refId !== 'ref-1' &&
+          refId !== 'voice-reference' &&
+          refId !== CONTENT_REFERENCE &&
+          refId !== extraReference
+        )
           throw new Error('unknown ref');
         if (sourceFactory !== undefined) return sourceFactory();
         if (holdSource !== undefined)
@@ -599,6 +607,45 @@ describe('local job API', () => {
       expect(orchestrator.requestCancel(job.jobId).ok).toBe(true);
       release();
       await expect(reader.read()).rejects.toThrow();
+    });
+
+    it('stops a backpressured verified library reference after cancellation', async () => {
+      sourceContent = Buffer.alloc(16 * 1024 * 1024, 0x71);
+      reportedSourceSize = sourceContent.length;
+      extraReference = `joylib-${createHash('sha256').update(sourceContent).digest('hex')}`;
+      const job = await queueSpeechAndLease('speech.synthesize', extraReference);
+      let received = 0;
+      let cancelled = false;
+      await new Promise<void>((resolve, reject) => {
+        const request = httpGet(
+          `${api.url}/v1/workers/${WORKER}/jobs/${job.jobId}/source`,
+          {
+            headers: { authorization: `Bearer ${TOKEN}`, 'x-joy-lease-token': job.leaseToken },
+          },
+          (response) => {
+            if (response.statusCode !== 200) {
+              reject(new Error(`unexpected HTTP ${response.statusCode}`));
+              return;
+            }
+            response.on('data', (chunk: Buffer) => {
+              received += chunk.length;
+              if (!cancelled) {
+                cancelled = true;
+                response.pause();
+                expect(orchestrator.requestCancel(job.jobId).ok).toBe(true);
+                response.resume();
+              }
+            });
+            response.on('aborted', resolve);
+            response.on('end', resolve);
+            response.on('error', () => resolve());
+          },
+        );
+        request.on('error', reject);
+      });
+      expect(cancelled).toBe(true);
+      expect(received).toBeGreaterThan(0);
+      expect(received).toBeLessThan(sourceContent.length);
     });
 
     it('serves the selected reference bytes for English synthesis', async () => {

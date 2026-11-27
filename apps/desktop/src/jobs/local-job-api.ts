@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
-import { Transform, type Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { join } from 'node:path';
 import {
   BUILTIN_SPEECH_OUTPUT_REF_ID,
@@ -198,6 +198,43 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       const size = await options.sourceSize(job.refId);
       if (size > limit)
         throw new JobProtocolError(413, 'source is larger than the local route allows');
+      const speechSource = job.jobType.startsWith('speech.');
+      const assertSpeechLease = () => {
+        const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+        if (current.cancelRequested)
+          throw new JobProtocolError(409, 'the speech job was cancelled');
+      };
+      const pipeSpeechSource = (source: Readable, sourceBytes: number) => {
+        assertSpeechLease();
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': sourceBytes,
+          'cache-control': 'no-store',
+        });
+        const guard = new Transform({
+          transform(chunk: Buffer, _encoding, callback) {
+            try {
+              assertSpeechLease();
+              callback(null, chunk);
+            } catch (error) {
+              callback(error as Error);
+            }
+          },
+        });
+        source.on('error', () => {
+          guard.destroy();
+          response.destroy();
+        });
+        guard.on('error', () => {
+          source.destroy();
+          response.destroy();
+        });
+        response.on('close', () => {
+          source.destroy();
+          guard.destroy();
+        });
+        source.pipe(guard).pipe(response);
+      };
       if (job.jobType === 'speech.synthesize' && job.refId.startsWith('joylib-')) {
         const match = /^joylib-([a-f0-9]{64})$/u.exec(job.refId);
         if (
@@ -224,53 +261,32 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         }
         if (read !== size || hash.digest('hex') !== match[1])
           throw new JobProtocolError(409, 'speech reference is unavailable or changed');
-        const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
-        if (current.cancelRequested)
-          throw new JobProtocolError(409, 'the speech job was cancelled');
-        response.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'content-length': read,
-          'cache-control': 'no-store',
-        });
-        response.end(Buffer.concat(chunks, read));
+        // The generator exposes only the owned, preverified snapshot in bounded pieces.
+        // Stream backpressure limits already-authorized bytes queued ahead of the client.
+        const verified = Buffer.concat(chunks, read);
+        const source = Readable.from(
+          (function* () {
+            const chunkBytes = 64 * 1024;
+            for (let offset = 0; offset < verified.length; offset += chunkBytes)
+              yield verified.subarray(offset, Math.min(offset + chunkBytes, verified.length));
+          })(),
+        );
+        pipeSpeechSource(source, read);
         return;
       }
-      const speechSource = job.jobType.startsWith('speech.');
-      const assertSpeechLease = () => {
-        const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
-        if (current.cancelRequested)
-          throw new JobProtocolError(409, 'the speech job was cancelled');
-      };
       if (speechSource) assertSpeechLease();
       const source = options.openSource(job.refId);
-      response.writeHead(200, {
-        'content-type': 'application/octet-stream',
-        'content-length': size,
-        'cache-control': 'no-store',
-      });
-      source.on('error', () => response.destroy());
       if (speechSource) {
-        // Each chunk gets a fresh authorization check. Already-sent bytes cannot be recalled.
-        const guard = new Transform({
-          transform(chunk: Buffer, _encoding, callback) {
-            try {
-              assertSpeechLease();
-              callback(null, chunk);
-            } catch (error) {
-              callback(error as Error);
-            }
-          },
+        pipeSpeechSource(source, size);
+      } else {
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': size,
+          'cache-control': 'no-store',
         });
-        guard.on('error', () => {
-          source.destroy();
-          response.destroy();
-        });
-        response.on('close', () => {
-          source.destroy();
-          guard.destroy();
-        });
-        source.pipe(guard).pipe(response);
-      } else source.pipe(response);
+        source.on('error', () => response.destroy());
+        source.pipe(response);
+      }
       return;
     }
     if (action === 'derivative' && method === 'POST') {
