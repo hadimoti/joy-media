@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import { get as httpGet, request as httpRequest } from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, watch } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -728,6 +736,64 @@ describe('local job API', () => {
         upload.destroy();
       }
     });
+
+    it('reuses an identical validated derivative and refuses a conflicting or changed original', async () => {
+      const job = await queueSpeechAndLease('speech.synthesize');
+      const bytes = Buffer.from('first accepted reference audio');
+      expect(
+        (await uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', bytes)).response
+          .status,
+      ).toBe(200);
+      const prior = database.jobDispatch.get(job.jobId)!.derivative!;
+      expect(
+        (await uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', bytes)).response
+          .status,
+      ).toBe(200);
+      expect(database.jobDispatch.get(job.jobId)!.derivative).toEqual(prior);
+      expect(readdirSync(derivativeDirectory)).toEqual([basename(prior.path)]);
+      expect(
+        (
+          await uploadSpeechDerivative(
+            job.jobId,
+            job.leaseToken,
+            'audio/wav',
+            Buffer.from('conflicting audio'),
+          )
+        ).response.status,
+      ).toBe(409);
+      expect(readFileSync(prior.path)).toEqual(bytes);
+      expect(database.jobDispatch.get(job.jobId)!.derivative).toEqual(prior);
+      expect(readdirSync(derivativeDirectory)).toEqual([basename(prior.path)]);
+      writeFileSync(prior.path, Buffer.alloc(bytes.length, 0));
+      expect(
+        (await uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', bytes)).response
+          .status,
+      ).toBe(409);
+      expect(readFileSync(prior.path)).toEqual(Buffer.alloc(bytes.length, 0));
+      expect(database.jobDispatch.get(job.jobId)!.derivative).toEqual(prior);
+      expect(readdirSync(derivativeDirectory)).toEqual([basename(prior.path)]);
+    });
+
+    it.each(['identical', 'conflicting'])(
+      'allows only one retained receipt for concurrent %s uploads',
+      async (mode) => {
+        const job = await queueSpeechAndLease('speech.synthesize');
+        const first = Buffer.from('one audio sample');
+        const second = mode === 'identical' ? first : Buffer.from('two audio sample');
+        const [a, b] = await Promise.all([
+          uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', first),
+          uploadSpeechDerivative(job.jobId, job.leaseToken, 'audio/wav', second),
+        ]);
+        expect([a.response.status, b.response.status].sort()).toEqual(
+          mode === 'identical' ? [200, 200] : [200, 409],
+        );
+        const accepted = database.jobDispatch.get(job.jobId)!.derivative!;
+        expect(readdirSync(derivativeDirectory)).toEqual([basename(accepted.path)]);
+        expect(createHash('sha256').update(readFileSync(accepted.path)).digest('hex')).toBe(
+          accepted.sha256,
+        );
+      },
+    );
 
     it('accepts JSON only for transcription and WAV only for synthesis', async () => {
       const transcription = await queueSpeechAndLease('speech.transcribe');

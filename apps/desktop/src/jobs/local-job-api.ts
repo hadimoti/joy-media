@@ -1,10 +1,11 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createWriteStream } from 'node:fs';
-import { link, mkdir, readFile, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { Readable, Transform } from 'node:stream';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { DerivativeReceipt } from './job-dispatch.js';
 import {
   BUILTIN_SPEECH_OUTPUT_REF_ID,
   JobProtocolError,
@@ -422,6 +423,58 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     sendData(response, { text: result.text });
   }
 
+  async function verifyAcceptedDerivative(
+    jobId: string,
+    receipt: DerivativeReceipt,
+    extension: string,
+  ): Promise<boolean> {
+    const prefix = `${jobId}-${receipt.sha256.slice(0, 16)}`;
+    const name = basename(receipt.path);
+    const suffix = name.slice(prefix.length);
+    if (
+      resolve(dirname(receipt.path)) !== resolve(options.derivativeDirectory) ||
+      !name.startsWith(prefix) ||
+      (suffix !== `.${extension}` && !new RegExp(`^-[a-f0-9]{24}\\.${extension}$`).test(suffix))
+    )
+      return false;
+    try {
+      const before = await lstat(receipt.path);
+      if (!before.isFile() || before.isSymbolicLink() || before.size !== receipt.bytes)
+        return false;
+      const handle = await open(receipt.path, 'r');
+      try {
+        const opened = await handle.stat();
+        if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== receipt.bytes)
+          return false;
+        const hash = createHash('sha256');
+        for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+        const after = await lstat(receipt.path);
+        return (
+          after.isFile() &&
+          !after.isSymbolicLink() &&
+          after.dev === opened.dev &&
+          after.ino === opened.ino &&
+          after.size === receipt.bytes &&
+          hash.digest('hex') === receipt.sha256
+        );
+      } finally {
+        await handle.close().catch(() => undefined);
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  function sameDerivative(left: DerivativeReceipt | undefined, right: DerivativeReceipt): boolean {
+    return (
+      left !== undefined &&
+      left.sha256 === right.sha256 &&
+      left.bytes === right.bytes &&
+      left.mimeType === right.mimeType &&
+      left.path === right.path
+    );
+  }
+
   async function acceptDerivative(
     request: IncomingMessage,
     response: ServerResponse,
@@ -481,12 +534,39 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
       const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
       if (current.jobType.startsWith('speech.') && current.cancelRequested)
         throw new JobProtocolError(409, 'the speech job was cancelled');
-      orchestrator.recordDerivative(workerId, jobId, leaseToken, {
-        sha256,
-        bytes: received.bytes,
-        mimeType,
-        path,
-      });
+      const accepted = current.derivative;
+      if (accepted !== undefined) {
+        if (
+          accepted.sha256 !== sha256 ||
+          accepted.bytes !== received.bytes ||
+          accepted.mimeType !== mimeType ||
+          !(await verifyAcceptedDerivative(jobId, accepted, extension))
+        )
+          throw new JobProtocolError(409, 'a different or invalid derivative is already accepted');
+        const checked = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+        if (
+          (checked.jobType.startsWith('speech.') && checked.cancelRequested) ||
+          !sameDerivative(checked.derivative, accepted)
+        )
+          throw new JobProtocolError(409, 'the accepted derivative or lease changed');
+        // Only this attempt's unpublished receipt is removed; the accepted file stays untouched.
+        await rm(path);
+        published = false;
+        const latest = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+        if (
+          (latest.jobType.startsWith('speech.') && latest.cancelRequested) ||
+          !sameDerivative(latest.derivative, accepted)
+        )
+          throw new JobProtocolError(409, 'the accepted derivative or lease changed');
+      } else {
+        // The check and receipt update are synchronous, so concurrent uploads cannot both win.
+        orchestrator.recordDerivative(workerId, jobId, leaseToken, {
+          sha256,
+          bytes: received.bytes,
+          mimeType,
+          path,
+        });
+      }
     } catch (error) {
       await rm(temporary, { force: true });
       if (published) await rm(path, { force: true });
