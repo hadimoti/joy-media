@@ -378,6 +378,15 @@ interface ClipEffectRemoveOperation {
   readonly effectInstanceId: string;
 }
 
+interface ClipDuplicateOperation {
+  readonly kind: 'timeline.duplicateClip';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly newClipId: string;
+  readonly newStartUs: number;
+}
+
 interface ClipFreezeOperation {
   readonly kind: 'timeline.freezeFrame';
   readonly compositionId: string;
@@ -476,6 +485,7 @@ type EditOperation =
   | ClipRateOperation
   | ClipReverseOperation
   | ClipFreezeOperation
+  | ClipDuplicateOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
 
@@ -1568,6 +1578,7 @@ function compileEdit(
   if (operation.kind === 'timeline.toggleClipReverse')
     return compileTimelineReverse(head, operation);
   if (operation.kind === 'timeline.freezeFrame') return compileTimelineFreeze(head, operation);
+  if (operation.kind === 'timeline.duplicateClip') return compileTimelineDuplicate(head, operation);
 
   if (operation.kind === 'timeline.trimClip') {
     if (operation.newEndUs <= operation.newStartUs)
@@ -4724,20 +4735,26 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
 
 function validateTimelineTimingTarget(
   head: ProjectHead,
-  operation: ClipRateOperation | ClipReverseOperation | ClipFreezeOperation,
+  operation:
+    ClipRateOperation | ClipReverseOperation | ClipFreezeOperation | ClipDuplicateOperation,
 ) {
   const reverse = operation.kind === 'timeline.toggleClipReverse';
   const freeze = operation.kind === 'timeline.freezeFrame';
-  const scopeError = freeze
-    ? 'EDIT_FREEZE_SCOPE_MISMATCH'
-    : reverse
-      ? 'EDIT_REVERSE_SCOPE_MISMATCH'
-      : 'EDIT_RATE_SCOPE_MISMATCH';
-  const dependencyError = freeze
-    ? 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED'
-    : reverse
-      ? 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED'
-      : 'EDIT_RATE_DEPENDENCY_UNSUPPORTED';
+  const duplicate = operation.kind === 'timeline.duplicateClip';
+  const scopeError = duplicate
+    ? 'EDIT_DUPLICATE_SCOPE_MISMATCH'
+    : freeze
+      ? 'EDIT_FREEZE_SCOPE_MISMATCH'
+      : reverse
+        ? 'EDIT_REVERSE_SCOPE_MISMATCH'
+        : 'EDIT_RATE_SCOPE_MISMATCH';
+  const dependencyError = duplicate
+    ? 'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED'
+    : freeze
+      ? 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED'
+      : reverse
+        ? 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED'
+        : 'EDIT_RATE_DEPENDENCY_UNSUPPORTED';
   const { timeline, visual } = head.bundle;
   const composition = timeline.compositions[operation.compositionId];
   const visualComposition = visual.compositions[operation.compositionId];
@@ -4826,7 +4843,7 @@ function validateTimelineTimingTarget(
   if (
     clip.timeRemap !== undefined ||
     Reflect.get(visualClip as object, 'timeRemap') !== undefined ||
-    (!reverse && clip.reversed === true) ||
+    (!reverse && !duplicate && clip.reversed === true) ||
     (clip.playbackRate ?? 1) === 0
   )
     throw new CommandFailure(
@@ -5030,6 +5047,240 @@ function compileTimelineReverse(head: ProjectHead, operation: ClipReverseOperati
       operation.clipId,
       true,
     ),
+  };
+}
+
+function compileTimelineDuplicate(head: ProjectHead, operation: ClipDuplicateOperation) {
+  const { visual, composition, visualTrack, clip } = validateTimelineTimingTarget(head, operation);
+  const visualComposition = visual.compositions[operation.compositionId]!;
+  const visualClip = visualTrack.clips.find((item) => item.id === clip.id)!;
+  const timelineTrack = head.bundle.timeline.compositions[operation.compositionId]!.tracks.find(
+    (item) => item.id === operation.trackId,
+  )!;
+  const allowedFields = new Set([
+    'id',
+    'kind',
+    'assetId',
+    'startUs',
+    'durationUs',
+    'sourceInUs',
+    'playbackRate',
+    'reversed',
+  ]);
+  if (
+    visualClip.kind !== 'video' ||
+    Object.keys(clip).some((key) => !allowedFields.has(key)) ||
+    Object.keys(visualClip).some((key) => !allowedFields.has(key))
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+      'Unknown per-clip fields cannot be safely copied.',
+      2,
+    );
+  const ordered = (clips: readonly { readonly startUs: number }[]) =>
+    clips.every((entry, index) => index === 0 || clips[index - 1]!.startUs <= entry.startUs);
+  if (!ordered(timelineTrack.clips) || !ordered(visualTrack.clips))
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_SCOPE_MISMATCH',
+      'The saved track ordering is inconsistent.',
+      2,
+    );
+  const pluginData = { ...visual.pluginData };
+  const otherPluginData = { ...visual.pluginData };
+  for (const key of ['joy.timelineElementKinds', 'joy.clipMediaKinds']) {
+    const raw = visual.pluginData[key];
+    delete otherPluginData[key];
+    if (raw === undefined) continue;
+    const entries = projectMetadataRecord(raw);
+    if (entries === undefined)
+      throw new CommandFailure(
+        'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+        'Clip media metadata is malformed.',
+        2,
+      );
+    const value = entries[clip.id];
+    const { [clip.id]: _source, ...others } = entries;
+    if ((value !== undefined && value !== 'video') || JSON.stringify(others).includes(clip.id))
+      throw new CommandFailure(
+        'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+        'Clip media metadata is ambiguous.',
+        2,
+      );
+    if (value === 'video') pluginData[key] = { ...entries, [operation.newClipId]: value };
+  }
+  if (
+    Object.hasOwn(visual.clipColorGrades ?? {}, clip.id) ||
+    JSON.stringify(otherPluginData).includes(clip.id) ||
+    JSON.stringify(visual.visualObjects).includes(clip.id) ||
+    JSON.stringify(visual.propertyAnimations ?? {}).includes(clip.id) ||
+    JSON.stringify(head.bundle.graph ?? {}).includes(clip.id)
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+      'Clip-specific metadata, grade, objects or animation cannot be copied safely.',
+      2,
+    );
+  if (JSON.stringify(head.bundle).includes(operation.newClipId))
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_ID_COLLISION',
+      'The generated clip ID is already used in the saved project.',
+      2,
+    );
+  const visualRate = visualComposition.frameRate;
+  const rateParts = [
+    composition.frameRate.num,
+    composition.frameRate.den,
+    visualRate.num,
+    visualRate.den,
+  ];
+  if (
+    !rateParts.every((part) => Number.isSafeInteger(part) && part > 0) ||
+    !rationalsEqual(composition.frameRate, visualRate)
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_SCOPE_MISMATCH',
+      'The timeline and render project have different or invalid frame rates.',
+      2,
+    );
+  const end = operation.newStartUs + clip.durationUs;
+  if (
+    !Number.isSafeInteger(operation.newStartUs) ||
+    operation.newStartUs < 0 ||
+    !Number.isSafeInteger(end) ||
+    end > composition.durationUs ||
+    !isFrameAlignedUs(operation.newStartUs, composition.frameRate) ||
+    !isFrameAlignedUs(operation.newStartUs, visualRate)
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_RANGE_INVALID',
+      'Choose a frame-aligned start that fits within the root composition.',
+      2,
+    );
+  const rate = clip.playbackRate ?? 1;
+  const duration = visual.assets[clip.assetId]?.descriptor?.durationUs;
+  const span = Math.round((clip.durationUs - 1) * rate);
+  const low = clip.reversed === true ? clip.sourceInUs - span : clip.sourceInUs;
+  const high = clip.reversed === true ? clip.sourceInUs : clip.sourceInUs + span;
+  if (
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(clip.sourceInUs) ||
+    !Number.isFinite(rate) ||
+    rate < 0.1 ||
+    rate > 8 ||
+    !Number.isSafeInteger(duration) ||
+    duration === undefined ||
+    duration <= 0 ||
+    !Number.isSafeInteger(span) ||
+    !Number.isSafeInteger(low) ||
+    !Number.isSafeInteger(high) ||
+    low < 0 ||
+    high >= duration
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_SOURCE_RANGE',
+      'The source clip must have a fully bounded video window.',
+      2,
+    );
+  const normalized = normalizeUniversalTimeline(visual).document;
+  const sameTrack = normalized.items.filter(
+    (item) => item.compositionId === operation.compositionId && item.trackId === operation.trackId,
+  );
+  const source = sameTrack.find((item) => item.id === clip.id)!;
+  const orders = sameTrack.map((item) => item.withinTrackOrder);
+  const maximumOrder = orders.reduce((max, order) => Math.max(max, order), -1);
+  const validRange = (item: { readonly startUs: number; readonly durationUs: number }) =>
+    Number.isSafeInteger(item.startUs) &&
+    item.startUs >= 0 &&
+    Number.isSafeInteger(item.durationUs) &&
+    item.durationUs > 0 &&
+    Number.isSafeInteger(item.startUs + item.durationUs);
+  if (
+    orders.some((order) => !Number.isSafeInteger(order) || order < 0) ||
+    new Set(orders).size !== orders.length ||
+    !Number.isSafeInteger(maximumOrder + 1) ||
+    timelineTrack.clips.some((item) => !validRange(item)) ||
+    visualTrack.clips.some((item) => !validRange(item)) ||
+    sameTrack.some((item) => !validRange(item))
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_SCOPE_MISMATCH',
+      'The saved track ordering or ranges are invalid.',
+      2,
+    );
+  const overlaps = (start: number, durationUs: number) =>
+    start < end && operation.newStartUs < start + durationUs;
+  if (
+    visualTrack.clips.some((item) => overlaps(item.startUs, item.durationUs)) ||
+    sameTrack.some((item) => overlaps(item.startUs, item.durationUs))
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_COLLISION',
+      'The target position overlaps an existing visual or universal item.',
+      2,
+    );
+  const timeline = applyEditTransaction(head, `Duplicate ${clip.id}`, [
+    {
+      type: 'timeline.duplicateClip',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: operation.clipId,
+        newClipId: operation.newClipId,
+        newStartUs: operation.newStartUs,
+      },
+    },
+  ]);
+  const copy = timeline.compositions[operation.compositionId]?.tracks
+    .find((item) => item.id === operation.trackId)
+    ?.clips.find((item) => item.id === operation.newClipId);
+  if (
+    copy === undefined ||
+    copy.kind !== 'video' ||
+    copy.startUs !== operation.newStartUs ||
+    copy.durationUs !== clip.durationUs ||
+    copy.assetId !== clip.assetId ||
+    copy.sourceInUs !== clip.sourceInUs ||
+    (copy.playbackRate ?? 1) !== rate ||
+    (copy.reversed === true) !== (clip.reversed === true)
+  )
+    throw new CommandFailure(
+      'EDIT_DUPLICATE_SCOPE_MISMATCH',
+      'The shared duplicate command did not preserve the source window.',
+      2,
+    );
+  const visualCopy = { ...visualClip, id: operation.newClipId, startUs: operation.newStartUs };
+  const insertAt = visualTrack.clips.findIndex((item) => item.startUs > operation.newStartUs);
+  const visualClips = [...visualTrack.clips];
+  visualClips.splice(insertAt < 0 ? visualClips.length : insertAt, 0, visualCopy);
+  return {
+    ...head.bundle,
+    timeline,
+    visual: {
+      ...visual,
+      pluginData,
+      compositions: {
+        ...visual.compositions,
+        [operation.compositionId]: {
+          ...visualComposition,
+          tracks: visualComposition.tracks.map((item) =>
+            item.id === operation.trackId ? { ...item, clips: visualClips } : item,
+          ),
+        },
+      },
+      universalTimeline: {
+        ...normalized,
+        items: [
+          ...normalized.items,
+          {
+            ...source,
+            id: operation.newClipId,
+            startUs: operation.newStartUs,
+            withinTrackOrder: maximumOrder + 1,
+          },
+        ],
+      },
+    },
   };
 }
 
@@ -6988,6 +7239,27 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.duplicateClip') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    const newStartUs = secondsToMicroseconds(flags.start);
+    if (
+      args.length === 2 &&
+      target !== undefined &&
+      isSafeIdentifier(flags.track) &&
+      newStartUs !== undefined
+    )
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+        newClipId: `${requestKey}-copy-0`,
+        newStartUs,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.duplicateClip --clip <clip-id> --track <track-id> --start <seconds> --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.freezeFrame') {
     const target = findTimelineClip(head, flags.clip, flags.track);
     const atUs = secondsToMicroseconds(flags.at);
@@ -7183,7 +7455,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -7669,6 +7941,24 @@ function operationFromPlan(
       clipId: value.clipId,
       ripple: value.ripple,
     };
+  if (
+    Object.keys(value).length === 6 &&
+    value.kind === 'timeline.duplicateClip' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId) &&
+    isNonNegativeInteger(value.newStartUs) &&
+    value.newClipId === `${requestKey}-copy-0`
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+      newClipId: value.newClipId,
+      newStartUs: value.newStartUs,
+    };
+
   if (
     Object.keys(value).length === 8 &&
     value.kind === 'timeline.freezeFrame' &&

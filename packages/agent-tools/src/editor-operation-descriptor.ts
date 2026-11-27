@@ -301,6 +301,11 @@ const NATIVE_ONLY_CLI = [
     'Update the amount of one exact saved Sepia effect instance.',
   ],
   [
+    'timeline.duplicateClip',
+    '--clip <clip-id> --track <track-id> --start <seconds>',
+    'Duplicate one unencumbered root video clip onto a non-overlapping frame-aligned position on the same track, sharing the original source; unsupported dependencies are refused.',
+  ],
+  [
     'timeline.freezeFrame',
     '--clip <clip-id> --track <track-id> --at <seconds> --duration <seconds>',
     'Insert a silent, frame-aligned freeze hold into one otherwise unencumbered root video clip on a single-clip track; preserve its source segments and refuse unsupported dependencies.',

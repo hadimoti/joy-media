@@ -882,6 +882,7 @@ describe('joy-media studio', () => {
     expect(io.text()).toContain('timeline.setClipRate');
     expect(io.text()).toContain('timeline.toggleClipReverse');
     expect(io.text()).toContain('timeline.freezeFrame');
+    expect(io.text()).toContain('timeline.duplicateClip');
     expect(io.text()).toContain('scene.setCamera');
     expect(io.text()).toMatch(/effect\.reorderClip[\s\S]{0,220}--index/u);
     expect(io.text()).toMatch(/effect\.setClipAmount[\s\S]{0,180}--effect-instance/u);

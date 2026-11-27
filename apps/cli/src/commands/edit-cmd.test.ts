@@ -9896,6 +9896,323 @@ describe('native edit command', () => {
     });
   });
 
+  it('duplicates one video onto the same track without altering its source, then replays and undoes', async () => {
+    const initial = store.readHead(projectId)!;
+    const seeded = bundleWithRenamedRootMovieClip(initial.bundle, 'copy-footage');
+    const bundle = {
+      ...seeded,
+      visual: {
+        ...seeded.visual,
+        pluginData: {
+          ...seeded.visual.pluginData,
+          'joy.timelineElementKinds': { 'copy-footage': 'video', 'other-clip': 'audio' },
+          'joy.clipMediaKinds': { 'copy-footage': 'video' },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'seed-copy',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-copy',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.duplicateClip',
+      '--clip',
+      'copy-footage',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+    ]);
+    expect(prepared.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    const { newClipId } = prepared.value.operation;
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    const expected = expect.objectContaining({
+      id: newClipId,
+      kind: 'video',
+      assetId: 'movie-source',
+      startUs: 6_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 1_000_000,
+      playbackRate: 2,
+    });
+    expect(
+      saved.bundle.timeline.compositions.root!.tracks.find((track) => track.id === 'movie-track')!
+        .clips,
+    ).toEqual([expect.objectContaining({ id: 'copy-footage', startUs: 2_000_000 }), expected]);
+    expect(
+      saved.bundle.visual.compositions.root!.tracks.find((track) => track.id === 'movie-track')!
+        .clips,
+    ).toEqual([expect.objectContaining({ id: 'copy-footage', startUs: 2_000_000 }), expected]);
+    expect(saved.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: newClipId,
+        compositionId: 'root',
+        trackId: 'movie-track',
+        startUs: 6_000_000,
+        durationUs: 3_000_000,
+        sourceInUs: 1_000_000,
+      }),
+    );
+    expect(saved.bundle.visual.pluginData['joy.timelineElementKinds']).toEqual({
+      'copy-footage': 'video',
+      'other-clip': 'audio',
+      [newClipId]: 'video',
+    });
+    expect(saved.bundle.visual.pluginData['joy.clipMediaKinds']).toEqual({
+      'copy-footage': 'video',
+      [newClipId]: 'video',
+    });
+    expect(saved.bundle.visual.assets).toEqual(original.bundle.visual.assets);
+    expect(saved.bundle.visual.compositions.other).toEqual(
+      original.bundle.visual.compositions.other,
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
+  it('refuses duplicate on stale, locked, conflicting, dependent and out-of-bounds targets without writes', async () => {
+    const initial = store.readHead(projectId)!;
+    const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'copy-footage');
+    const command = [
+      'prepare',
+      'timeline.duplicateClip',
+      '--clip',
+      'copy-footage',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+    ];
+    const seed = (requestKey: string, bundle: ProjectDocumentBundle) => {
+      const before = store.readHead(projectId)!;
+      store.commit({
+        projectId,
+        expectedRevision: before.revision,
+        requestKey,
+        policyDigest: 'fixture',
+        operationDigest: requestKey,
+        bundle,
+      });
+      return store.readHead(projectId)!;
+    };
+    const base = seed('copy-guard-seed', clean);
+    expect(await invoke([...command, '--expected-revision', initial.revision])).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(await invoke([...command.slice(0, -1), '4'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_COLLISION' },
+    });
+    expect(await invoke([...command.slice(0, -1), '8'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_RANGE_INVALID' },
+    });
+    expect(await invoke([...command.slice(0, -1), '6.001'])).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_RANGE_INVALID' },
+    });
+    expect(store.readHead(projectId)).toEqual(base);
+    const visualRoot = clean.visual.compositions.root!;
+    const locked = seed('copy-guard-lock', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, locked: true } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(store.readHead(projectId)).toEqual(locked);
+    const dependent = seed('copy-guard-metadata', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        pluginData: {
+          ...clean.visual.pluginData,
+          'custom.clipDependency': { expression: 'use copy-footage at runtime' },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(store.readHead(projectId)).toEqual(dependent);
+    const neighbor = {
+      id: 'visual-only-neighbor',
+      kind: 'video' as const,
+      assetId: 'movie-source',
+      startUs: 7_000_000,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
+    const visualConflict = seed('copy-guard-visual-conflict', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, clips: [...track.clips, neighbor] } : track,
+            ),
+          },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_COLLISION' },
+    });
+    expect(store.readHead(projectId)).toEqual(visualConflict);
+    const universalConflict = seed('copy-guard-universal-conflict', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        universalTimeline: {
+          ...clean.visual.universalTimeline!,
+          items: [
+            ...clean.visual.universalTimeline!.items,
+            {
+              id: 'universal-only-neighbor',
+              compositionId: 'root',
+              trackId: 'movie-track',
+              elementKind: 'video' as const,
+              startUs: 7_000_000,
+              durationUs: 1_000_000,
+              source: { kind: 'asset' as const, id: 'movie-source' },
+              sourceInUs: 0,
+              withinTrackOrder: 9,
+            },
+          ],
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_COLLISION' },
+    });
+    expect(store.readHead(projectId)).toEqual(universalConflict);
+    const mismatchedRate = seed('copy-guard-frame-rate', {
+      ...clean,
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: { ...visualRoot, frameRate: { num: 25, den: 1 } },
+        },
+      },
+    });
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_DUPLICATE_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(projectId)).toEqual(mismatchedRate);
+  });
+
+  it('duplicates a reversed fractional-rate source without changing its source window', async () => {
+    const initial = store.readHead(projectId)!;
+    const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'copy-footage');
+    const root = clean.timeline.compositions.root!,
+      visualRoot = clean.visual.compositions.root!;
+    const transform = (clip: (typeof root.tracks)[number]['clips'][number]) =>
+      clip.id === 'copy-footage' && clip.kind === 'video'
+        ? { ...clip, playbackRate: 1.5, reversed: true, sourceInUs: 5_000_000 }
+        : clip;
+    const bundle = {
+      ...clean,
+      timeline: {
+        ...clean.timeline,
+        compositions: {
+          ...clean.timeline.compositions,
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) => ({ ...track, clips: track.clips.map(transform) })),
+          },
+        },
+      },
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'copy-footage' && clip.kind === 'video'
+                  ? { ...clip, playbackRate: 1.5, reversed: true, sourceInUs: 5_000_000 }
+                  : clip,
+              ),
+            })),
+          },
+        },
+        universalTimeline: {
+          ...clean.visual.universalTimeline!,
+          items: clean.visual.universalTimeline!.items.map((item) =>
+            item.id === 'copy-footage' ? { ...item, sourceInUs: 5_000_000 } : item,
+          ),
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'copy-reversed-seed',
+      policyDigest: 'fixture',
+      operationDigest: 'copy-reversed-seed',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const prepared = await invoke([
+      'prepare',
+      'timeline.duplicateClip',
+      '--clip',
+      'copy-footage',
+      '--track',
+      'movie-track',
+      '--start',
+      '6',
+    ]);
+    expect(prepared.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(prepared.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const saved = store.readHead(projectId)!;
+    const copyId = prepared.value.operation.newClipId;
+    expect(
+      saved.bundle.timeline.compositions
+        .root!.tracks.find((track) => track.id === 'movie-track')!
+        .clips.find((clip) => clip.id === copyId),
+    ).toMatchObject({ sourceInUs: 5_000_000, playbackRate: 1.5, reversed: true });
+    expect(
+      saved.bundle.visual.compositions
+        .root!.tracks.find((track) => track.id === 'movie-track')!
+        .clips.find((clip) => clip.id === copyId),
+    ).toMatchObject({ sourceInUs: 5_000_000, playbackRate: 1.5, reversed: true });
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+  });
+
   it('inserts a silent freeze between source-continuous video segments with replay and exact Undo', async () => {
     const before = store.readHead(projectId)!;
     const seededBundle = bundleWithRenamedRootMovieClip(before.bundle, 'freeze-footage');

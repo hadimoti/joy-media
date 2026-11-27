@@ -3331,8 +3331,83 @@ describe('versioned machine interface at the normal process entry point', () => 
     ]);
     expect(freezeUndo.code, freezeUndo.all).toBe(0);
     const verifiedStore = new SqliteProjectHeadStore(sqlitePath);
-    expect(verifiedStore.readHead(projectId)!.bundle).toEqual(freezeHead.bundle);
+    const duplicateHead = verifiedStore.readHead(projectId)!;
+    expect(duplicateHead.bundle).toEqual(freezeHead.bundle);
     verifiedStore.close();
+    const duplicatePlan = await run([
+      'edit',
+      'prepare',
+      'timeline.duplicateClip',
+      ...scope,
+      '--start',
+      '3',
+      '--expected-revision',
+      duplicateHead.revision,
+      '--format=json',
+    ]);
+    expect(duplicatePlan.code, duplicatePlan.all).toBe(0);
+    const duplicateDoc = duplicatePlan.json<{ result: { operation: { newClipId: string } } }>();
+    const duplicatePlanPath = sandbox.path('reviewed duplicate.json');
+    writeFileSync(duplicatePlanPath, duplicatePlan.stdout);
+    const duplicateApplyArgs = [
+      'edit',
+      'apply',
+      '--input',
+      duplicatePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      duplicateHead.revision,
+      '--apply',
+      '--format=json',
+    ];
+    const duplicateApply = await run(duplicateApplyArgs);
+    expect(duplicateApply.code, duplicateApply.all).toBe(0);
+    const duplicateReceipt = duplicateApply.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>();
+    const duplicateStore = new SqliteProjectHeadStore(sqlitePath);
+    const duplicateSaved = duplicateStore.readHead(projectId)!;
+    duplicateStore.close();
+    const copied = duplicateSaved.bundle.timeline.compositions[root.id]!.tracks.find(
+      (track) => track.id === visualTrack.id,
+    )!.clips;
+    expect(copied).toEqual([
+      expect.objectContaining({ id: clipId, startUs: 0 }),
+      expect.objectContaining({
+        id: duplicateDoc.result.operation.newClipId,
+        startUs: 3_000_000,
+        durationUs: 2_000_000,
+        sourceInUs: 0,
+        assetId,
+      }),
+    ]);
+    expect(
+      duplicateSaved.bundle.visual.compositions[root.id]!.tracks.find(
+        (track) => track.id === visualTrack.id,
+      )!.clips,
+    ).toEqual(copied);
+    expect((await run(duplicateApplyArgs)).code).toBe(0);
+    const duplicateUndo = await run([
+      'edit',
+      'undo',
+      '--input',
+      duplicatePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      duplicateReceipt.result.receipt.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(duplicateUndo.code, duplicateUndo.all).toBe(0);
+    const duplicateFinalStore = new SqliteProjectHeadStore(sqlitePath);
+    expect(duplicateFinalStore.readHead(projectId)!.bundle).toEqual(duplicateHead.bundle);
+    duplicateFinalStore.close();
   });
 
   it('routes revision-bound opacity keyframe read, removal, replay and Undo through the machine process', async () => {

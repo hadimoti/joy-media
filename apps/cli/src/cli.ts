@@ -651,6 +651,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Update saved 3D viewer camera; does not regenerate image-backed layers or enable 3D MP4 export',
       ],
       [
+        'prepare timeline.duplicateClip --clip <id> --track <id> --start <seconds>',
+        'Prepare a bounded source-preserving copy on the same visual track',
+      ],
+      [
         'prepare timeline.freezeFrame --clip <id> --track <id> --at <seconds> --duration <seconds>',
         'Insert a silent freeze hold in a supported root video clip',
       ],
