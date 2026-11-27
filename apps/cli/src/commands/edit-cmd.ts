@@ -55,6 +55,7 @@ import type {
 } from '@joy-media/project-schema';
 import {
   textTemplateById,
+  textTemplateStyleForCanvas,
   hasMalformedMonitorVisualLayerOrder,
   hasOpaqueMonitorVisualLayerOrder,
   moveMonitorVisualLayer,
@@ -2027,7 +2028,11 @@ function compileTitleInsertion(
     kind: 'text' as const,
     text: operation.content,
     textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
-    textStyle: template.style,
+    textStyle: textTemplateStyleForCanvas(
+      template.style,
+      visualComposition.width,
+      visualComposition.height,
+    ),
     transform: {
       x: visualComposition.width / 2,
       y:

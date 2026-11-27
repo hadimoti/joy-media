@@ -10,6 +10,41 @@ export interface TextTemplateV1 {
   readonly style: TextStyleV1;
 }
 
+/** Presets are authored for a 1920×1080 frame; scale their pixel values at insertion. */
+export function textTemplateStyleForCanvas(
+  style: TextStyleV1,
+  width: number,
+  height: number,
+): TextStyleV1 {
+  const scale = Math.min(width / 1920, height / 1080);
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError('Canvas dimensions must be positive finite numbers');
+  }
+  if (scale === 1) return style;
+  return {
+    ...style,
+    fontSizePx: style.fontSizePx * scale,
+    tracking: style.tracking * scale,
+    ...(style.maxWidth === undefined ? {} : { maxWidth: style.maxWidth * scale }),
+    ...(style.stroke === undefined
+      ? {}
+      : { stroke: { ...style.stroke, widthPx: style.stroke.widthPx * scale } }),
+    ...(style.shadow === undefined
+      ? {}
+      : {
+          shadow: {
+            ...style.shadow,
+            offsetX: style.shadow.offsetX * scale,
+            offsetY: style.shadow.offsetY * scale,
+            blurPx: style.shadow.blurPx * scale,
+          },
+        }),
+    ...(style.glow === undefined
+      ? {}
+      : { glow: { ...style.glow, radiusPx: style.glow.radiusPx * scale } }),
+  };
+}
+
 const run = (text: string, highlightColor?: string) => ({
   text,
   ...(highlightColor === undefined ? {} : { style: { highlightColor } }),

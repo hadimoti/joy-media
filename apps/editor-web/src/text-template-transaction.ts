@@ -1,6 +1,7 @@
 import type { CommandTransaction, SpikeCommand } from '@joy-media/commands';
 import {
   normalizeUniversalTimeline,
+  textTemplateStyleForCanvas,
   UNIVERSAL_TIMELINE_SCHEMA_VERSION,
   type JoyProjectV1,
   type SpikeProject,
@@ -59,7 +60,7 @@ export function prepareTextTemplateInsertion(
     kind: 'text',
     text: template.sample,
     textDocument: template.document,
-    textStyle: template.style,
+    textStyle: textTemplateStyleForCanvas(template.style, composition.width, composition.height),
     transform: {
       x: composition.width / 2,
       y:

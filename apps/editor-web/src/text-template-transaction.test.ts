@@ -3,7 +3,7 @@ import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { EditorSession } from './editor-session.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
-import { insertTextTemplate } from './text-template-transaction.js';
+import { insertTextTemplate, prepareTextTemplateInsertion } from './text-template-transaction.js';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -14,6 +14,30 @@ function memoryStorage() {
 }
 
 describe('text template insertion', () => {
+  it('inserts a canvas-scaled preset without modifying the catalog', () => {
+    const session = new EditorSession(
+      memoryStorage(),
+      buildReferenceSpikeProject(),
+      INITIAL_EDITOR_PROJECT,
+    );
+    const timeline = session.timelineProject;
+    const root = timeline.rootCompositionId;
+    const small = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [root]: { ...timeline.compositions[root]!, width: 640, height: 360 },
+      },
+    };
+    const template = TEXT_TEMPLATES.find((entry) => entry.id === 'clean-title')!;
+    const result = prepareTextTemplateInsertion(small, session.visualProject, template, 0, 'small');
+    expect(result!.document.visualObjects[result!.inserted.objectId]).toMatchObject({
+      textStyle: { fontSizePx: 34 },
+      transform: { x: 320, y: 180, scaleX: 1, scaleY: 1 },
+    });
+    expect(template.style.fontSizePx).toBe(102);
+  });
+
   it('creates a native object, clip binding, and timeline item as one compound edit', () => {
     const session = new EditorSession(
       memoryStorage(),
@@ -27,7 +51,7 @@ describe('text template insertion', () => {
       kind: 'text',
       text: 'Make every FRAME count',
       textDocument: { version: 1 },
-      textStyle: { fontSizePx: 88 },
+      textStyle: { fontSizePx: 49.5 },
     });
     expect(session.visualProject.pluginData['joy.clipObjects']).toMatchObject({
       [inserted!.clipId]: inserted!.objectId,
