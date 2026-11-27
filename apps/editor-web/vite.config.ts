@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { reservePreservedEditorOutput } from './preserve-editor-output.mjs';
 
 /**
  * Aliases for workspace entry points vite cannot resolve on its own — either a
@@ -148,8 +149,20 @@ const apiProxy = {
   },
 };
 
+const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
+
+function preserveEditorOutput(): Plugin {
+  return {
+    name: 'joy-preserve-editor-output',
+    apply: 'build',
+    configResolved(config) {
+      if (preserveBuildOutputs) reservePreservedEditorOutput(config);
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), bundlePolicy()],
+  plugins: [react(), bundlePolicy(), preserveEditorOutput()],
   server: { proxy: apiProxy },
   // `vite preview` serves the production `dist/` for the prod-build smoke lane;
   // it needs the same `/api` proxy the dev server has so the shipped bundle can
@@ -170,6 +183,7 @@ export default defineConfig({
     },
   },
   build: {
+    ...(preserveBuildOutputs ? { emptyOutDir: false } : {}),
     chunkSizeWarningLimit: CHUNK_BUDGET_KIB,
     rollupOptions: {
       input: {
