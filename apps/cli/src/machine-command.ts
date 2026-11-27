@@ -84,6 +84,18 @@ class MachineFailure extends Error {
 }
 
 const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
+  stale_cursor: {
+    code: 'STALE_CURSOR',
+    message: 'The asset listing changed since this cursor was created.',
+    retryable: true,
+    remediation: 'Start a new asset listing without the cursor.',
+  },
+  invalid_cursor: {
+    code: 'INVALID_CURSOR',
+    message: 'The asset listing cursor is invalid.',
+    retryable: false,
+    remediation: 'Start a new asset listing without the cursor.',
+  },
   usage: {
     code: 'USAGE',
     message: 'The request has invalid or missing arguments.',
