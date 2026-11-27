@@ -59,6 +59,15 @@ describe('ffmpeg-backend', () => {
     expect(result).toContain('[out]');
   });
 
+  it.each(['gaussian-blur', 'blur'])('preserves pixels for zero-strength %s', (effectId) => {
+    const result = effectToFfmpegFilter(
+      { id: 'e1', effectId, enabled: true, params: { amount: 0 } },
+      '0:v',
+      'out',
+    );
+    expect(result).toBe('[0:v]null[out]');
+  });
+
   it('gaussian-blur produces gblur filter', () => {
     const result = effectToFfmpegFilter(
       { id: 'e1', effectId: 'gaussian-blur', enabled: true, params: { amount: 4 } },

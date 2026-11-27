@@ -56,7 +56,9 @@ export function effectToFfmpegFilter(
 
     case 'gaussian-blur':
     case 'blur': {
-      const radius = Math.max(1, Math.round(numParam(effect.params, 'amount', 4)));
+      const amount = numParam(effect.params, 'amount', 4);
+      if (amount === 0) return `[${inputLabel}]null[${outputLabel}]`;
+      const radius = Math.max(1, Math.round(amount));
       return `[${inputLabel}]gblur=sigma=${radius.toFixed(1)}[${outputLabel}]`;
     }
 

@@ -260,7 +260,7 @@ export function applyHeadlessEffects(
       case 'gaussian-blur':
       case 'blur': {
         const amount = effect.params.amount ?? 4;
-        boxBlur(pixels, width, height, Math.max(1, Math.round(amount)));
+        if (amount !== 0) boxBlur(pixels, width, height, Math.max(1, Math.round(amount)));
         diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
         break;
       }

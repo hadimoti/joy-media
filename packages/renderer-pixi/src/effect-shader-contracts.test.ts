@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EffectInstanceIR } from '@joy-media/render-ir';
-import type { ColorMatrixFilter, Filter } from 'pixi.js';
+import type { BlurFilter, ColorMatrixFilter, Filter } from 'pixi.js';
 import { createCreativeEffectFilter } from './creative-effects.js';
 import { buildPixiEffectFilters } from './effects-pixi.js';
 
@@ -86,6 +86,14 @@ describe('effect shader precision contract', () => {
       }
     },
   );
+});
+
+describe('blur strength', () => {
+  it.each(['gaussian-blur', 'blur'])('keeps %s strength at zero', (kind) => {
+    const filters = buildPixiEffectFilters([instance(kind, { amount: 0 })]);
+    expect(filters).toHaveLength(1);
+    expect((filters[0] as BlurFilter).strength).toBe(0);
+  });
 });
 
 describe('brightness-contrast matrix', () => {
