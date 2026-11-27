@@ -4,6 +4,9 @@ import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setExecutableIcon, setExecutableVersionInfo } from './set-exe-icon.mjs';
+import { prepareBuildOutputDirectory } from './build-output-directory.mjs';
+
+const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
 const desktopRoot = resolve(import.meta.dirname, '..');
 const repoRoot = resolve(desktopRoot, '..', '..');
@@ -47,7 +50,7 @@ if (unpackResult.status !== 0) {
 
 // 2. Assemble standalone Electron distribution directory
 console.log('2. Assembling standalone distribution in ' + standaloneDir + '...');
-await rm(standaloneDir, { recursive: true, force: true });
+await prepareBuildOutputDirectory(standaloneDir, preserveBuildOutputs);
 await mkdir(standaloneDir, { recursive: true });
 
 // Copy electron runtime files
@@ -84,7 +87,7 @@ if (existsSync(defaultAppAsar)) {
 
 // Clean and copy unpacked app into resources/app
 const appResourcesDir = resolve(standaloneDir, 'resources', 'app');
-await rm(appResourcesDir, { recursive: true, force: true });
+await prepareBuildOutputDirectory(appResourcesDir, preserveBuildOutputs);
 await mkdir(appResourcesDir, { recursive: true });
 await cp(unpackedDir, appResourcesDir, { recursive: true });
 
@@ -280,7 +283,7 @@ await writeFile(resolve(standaloneDir, 'uninstall.cmd'), uninstallCmd, 'utf8');
 
 // 4. Create Distributable Releases Directory and Package
 console.log('4. Creating distributable zip release...');
-await rm(releasesDir, { recursive: true, force: true });
+await prepareBuildOutputDirectory(releasesDir, preserveBuildOutputs);
 await mkdir(releasesDir, { recursive: true });
 
 const releaseZipName = `joy-media-windows-x64-v${version}.zip`;

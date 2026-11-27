@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
@@ -13,6 +13,9 @@ import {
   workspaceRuntimeClosure,
 } from './workspace-staging.mjs';
 import { stageSpeechRunners } from './speech-staging.mjs';
+import { prepareBuildOutputDirectory } from './build-output-directory.mjs';
+
+const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
 /** Every `.js`, `.mjs` and `.cjs` file under a folder, for the staged-import check below. */
 async function listJavaScriptFiles(dir) {
@@ -63,7 +66,7 @@ async function stageRenderer() {
         `packaging --staging/--unpacked.`,
     );
   }
-  await rm(rendererStagingDir, { recursive: true, force: true });
+  await prepareBuildOutputDirectory(rendererStagingDir, preserveBuildOutputs);
   await mkdir(rendererStagingDir, { recursive: true });
   await cp(editorWebDistDir, rendererStagingDir, { recursive: true });
   process.stderr.write(`Staged production renderer into ${rendererStagingDir}\n`);
@@ -108,7 +111,7 @@ async function assembleUnpacked() {
     );
   }
 
-  await rm(unpackedDir, { recursive: true, force: true });
+  await prepareBuildOutputDirectory(unpackedDir, preserveBuildOutputs);
   const unpackedDistDir = resolve(unpackedDir, 'dist');
   await mkdir(unpackedDistDir, { recursive: true });
 
@@ -204,7 +207,7 @@ async function assembleUnpacked() {
           `Run 'pnpm --filter ${workspacePackage.name} build' before packaging.`,
       );
     }
-    await rm(dest, { recursive: true, force: true });
+    await prepareBuildOutputDirectory(dest, preserveBuildOutputs);
     await mkdir(dest, { recursive: true });
     await cp(resolve(workspacePackage.dir, 'package.json'), resolve(dest, 'package.json'));
     await cp(distSrc, resolve(dest, 'dist'), {
@@ -234,7 +237,7 @@ async function assembleUnpacked() {
   );
   for (const thirdParty of thirdPartyPackages) {
     const dest = resolve(unpackedNodeModules, ...thirdParty.name.split('/'));
-    await rm(dest, { recursive: true, force: true });
+    await prepareBuildOutputDirectory(dest, preserveBuildOutputs);
     await mkdir(dirname(dest), { recursive: true });
     await cp(thirdParty.dir, dest, { recursive: true, dereference: true });
   }

@@ -11,6 +11,9 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $repoRoot 'apps\worker\bin\joy-worker.exe'
 }
+if ($env:JOY_MEDIA_PRESERVE_BUILD_OUTPUTS -eq '1' -and (Test-Path -LiteralPath $OutputPath)) {
+    throw "Worker output already exists; preserve mode refuses to replace it: $OutputPath"
+}
 if ([string]::IsNullOrWhiteSpace($NodePath)) {
     $NodePath = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
 }
@@ -67,7 +70,11 @@ try {
     & $NodePath --experimental-sea-config $configPath
     if ($LASTEXITCODE -ne 0) { throw "Node SEA preparation failed with exit code $LASTEXITCODE." }
 
-    Copy-Item -LiteralPath $NodePath -Destination $OutputPath -Force
+    if ($env:JOY_MEDIA_PRESERVE_BUILD_OUTPUTS -eq '1') {
+        [System.IO.File]::Copy($NodePath, $OutputPath, $false)
+    } else {
+        Copy-Item -LiteralPath $NodePath -Destination $OutputPath -Force
+    }
     if ($postjectScript -like '*.cmd') {
         & $postjectScript $OutputPath NODE_SEA_BLOB $blobPath --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2
     } else {
@@ -97,5 +104,9 @@ try {
     Write-Output $selfTest
 }
 finally {
-    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    if ($env:JOY_MEDIA_PRESERVE_BUILD_OUTPUTS -eq '1') {
+        Write-Output "Preserved worker build scratch: $scratch"
+    } else {
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
