@@ -235,7 +235,7 @@ test.describe('WP-29 R5 batch E — effects, transitions, color, and Inspector',
     await expect(cropLeft).toHaveValue('0.1');
     await page.getByRole('button', { name: 'Add Position X keyframe' }).click();
     await expect(
-      page.getByRole('button', { name: 'Remove Position X keyframe', exact: true }),
+      page.getByRole('button', { name: 'Remove Position X keyframe at playhead', exact: true }),
     ).toBeVisible();
     await page.getByRole('button', { name: 'Bezier' }).click();
     await page.getByRole('button', { name: 'Add Position Y expression' }).click();

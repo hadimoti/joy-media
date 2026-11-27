@@ -379,7 +379,7 @@ export function ProjectLibrary({
           <strong>{JOY_MEDIA_NAME}</strong>
         </div>
         <div className="project-library-header-actions">
-          <div className="project-library-tabs" role="tablist" aria-label="Project library">
+          <div className="project-library-tabs" role="group" aria-label="Project library">
             <button
               type="button"
               aria-pressed={!showTrash}
