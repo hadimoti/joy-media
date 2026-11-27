@@ -3006,6 +3006,116 @@ describe('native edit command', () => {
     }
   }
 
+  it('prepares a saved 3D camera change with readback, replay and exact Undo', async () => {
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke(['prepare', 'scene.setCamera', 'scene-a', '[1,2,3]', '[0,0,0]']),
+    ).toMatchObject({ code: 2, value: { code: 'SCENE_NOT_FOUND' } });
+    const scene = {
+      version: 1,
+      sceneId: 'scene-a',
+      sourceRefs: ['synthetic.glb'],
+      camera: { position: [1, 2, 5], target: [0, 0, 0], extension: 'preserve-me' },
+      model: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      light: { intensity: 1, color: '#ffffff' },
+      material: { colors: ['#abcdef'] },
+      extension: { retain: true },
+    };
+    const bundle = {
+      ...before.bundle,
+      visual: {
+        ...before.bundle.visual,
+        pluginData: {
+          ...before.bundle.visual.pluginData,
+          'joy.3d.v1': { 'scene-a': scene, 'scene-b': { ...scene, sceneId: 'scene-b' } },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-camera',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-camera',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const command = ['prepare', 'scene.setCamera', 'scene-a', '[4,3,8]', '[0,1,0]'];
+    expect(
+      await invoke(['prepare', 'scene.setCamera', 'missing', '[4,3,8]', '[0,1,0]']),
+    ).toMatchObject({ code: 2, value: { code: 'SCENE_NOT_FOUND' } });
+    expect((await invoke(['prepare', 'scene.setCamera', 'scene-a', '[1,2]', '[0,1,0]'])).code).toBe(
+      2,
+    );
+    expect(
+      (await invoke(['prepare', 'scene.setCamera', 'scene-a', '[1,2,10001]', '[0,1,0]'])).code,
+    ).toBe(2);
+    expect(
+      (await invoke(['prepare', 'scene.setCamera', 'scene-a', '[1,2,3]', '[1,2,3]'])).code,
+    ).toBe(2);
+    expect(
+      await invoke(['prepare', 'scene.setCamera', 'scene-a', '[1,2,5]', '[0,0,0]']),
+    ).toMatchObject({ code: 2, value: { code: 'SCENE_CAMERA_UNCHANGED' } });
+    expect(await invoke([...command, '--expected-revision', before.revision])).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
+    expect(store.readHead(projectId)).toEqual(original);
+    const plan = await invoke(command);
+    expect(plan.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    expect(plan.value.operation).toEqual({
+      kind: 'scene.setCamera',
+      sceneId: 'scene-a',
+      position: [4, 3, 8],
+      target: [0, 1, 0],
+    });
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    expect(store.readHead(projectId)?.bundle.visual.pluginData['joy.3d.v1']).toEqual({
+      'scene-a': { ...scene, camera: { ...scene.camera, position: [4, 3, 8], target: [0, 1, 0] } },
+      'scene-b': { ...scene, sceneId: 'scene-b' },
+    });
+    const { readThreeDSceneState } = (await vi.importActual<unknown>(
+      new URL('../../../editor-web/src/three-d-render-layer.ts', import.meta.url).href,
+    )) as {
+      readThreeDSceneState: (project: unknown, id: string) => { camera: unknown } | undefined;
+    };
+    expect(
+      readThreeDSceneState(store.readHead(projectId)!.bundle.visual, 'scene-a')?.camera,
+    ).toMatchObject({ position: [4, 3, 8], target: [0, 1, 0] });
+    const { inspectSavedScene } = await import('./scene-cmd.js');
+    expect(inspectSavedScene(projectId, 'scene-a', database, undefined)).toMatchObject({
+      scene: { camera: { position: [4, 3, 8], target: [0, 1, 0] } },
+      renderLimits: { offscreenMp4EncodingSupported: false },
+    });
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    const restored = store.readHead(projectId)!;
+    store.commit({
+      projectId,
+      expectedRevision: restored.revision,
+      requestKey: 'bad-scene',
+      policyDigest: 'fixture',
+      operationDigest: 'bad-scene',
+      bundle: {
+        ...restored.bundle,
+        visual: {
+          ...restored.bundle.visual,
+          pluginData: {
+            ...restored.bundle.visual.pluginData,
+            'joy.3d.v1': { 'scene-a': { ...scene, version: 2 } },
+          },
+        },
+      },
+    });
+    const malformed = store.readHead(projectId)!;
+    expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'SCENE_DATA_INVALID' } });
+    expect(store.readHead(projectId)).toEqual(malformed);
+  });
+
   async function loadEditorPlacementModules() {
     const load = async (path: string) =>
       (await vi.importActual<unknown>(new URL(path, import.meta.url).href)) as Record<

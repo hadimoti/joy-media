@@ -2316,6 +2316,120 @@ describe('versioned machine interface at the normal process entry point', () => 
     );
   });
 
+  it('prepares, applies, inspects, replays and undoes a saved 3D camera through the machine process', async () => {
+    const sqlitePath = sandbox.path('scene-camera-machine.sqlite3');
+    const run = (args: readonly string[]) => sandbox.run(args, { entry: 'bundle' });
+    const { projectId } = await makeProject(sqlitePath);
+    const store = new SqliteProjectHeadStore(sqlitePath);
+    const initial = store.readHead(projectId)!;
+    const scene = {
+      version: 1,
+      sceneId: 'scene-test',
+      sourceRefs: ['synthetic-private-source.glb'],
+      camera: { position: [3, 2, 5], target: [0, 0, 0] },
+      model: { position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      light: { intensity: 1, color: '#ffffff' },
+      material: { colors: ['#112233'] },
+    };
+    const seeded = store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'seed-scene-camera',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-scene-camera',
+      bundle: {
+        ...initial.bundle,
+        visual: {
+          ...initial.bundle.visual,
+          pluginData: { ...initial.bundle.visual.pluginData, 'joy.3d.v1': { 'scene-test': scene } },
+        },
+      },
+    });
+    const original = store.readHead(projectId)!;
+    store.close();
+    const common = ['--project', projectId, '--sqlite-path', sqlitePath];
+    const prepare = await run([
+      'edit',
+      'prepare',
+      'scene.setCamera',
+      'scene-test',
+      '[-4,3,8]',
+      '[0,1,0]',
+      ...common,
+      '--expected-revision',
+      seeded.resultingRevision,
+      '--format=json',
+    ]);
+    expect(prepare.code, prepare.all).toBe(0);
+    expect(prepare.stderr).toBe('');
+    expect(prepare.stdout).not.toContain('synthetic-private-source.glb');
+    expect(prepare.json()).toMatchObject({
+      command: 'edit prepare',
+      result: { operation: { kind: 'scene.setCamera', position: [-4, 3, 8], target: [0, 1, 0] } },
+    });
+    const planPath = sandbox.path('reviewed-scene-camera.json');
+    writeFileSync(planPath, prepare.stdout);
+    const applyArgs = [
+      'edit',
+      'apply',
+      '--input',
+      planPath,
+      ...common,
+      '--expected-revision',
+      original.revision,
+      '--apply',
+      '--format=json',
+    ];
+    const applied = await run(applyArgs);
+    expect(applied.code, applied.all).toBe(0);
+    const receipt = applied.json<{ result: { receipt: { resultingRevision: string } } }>();
+    const inspected = await run([
+      'scene',
+      'inspect',
+      'scene-test',
+      ...common,
+      '--expected-revision',
+      receipt.result.receipt.resultingRevision,
+      '--format=json',
+    ]);
+    expect(inspected.code, inspected.all).toBe(0);
+    expect(inspected.json()).toMatchObject({
+      result: {
+        scene: { camera: { position: [-4, 3, 8], target: [0, 1, 0] } },
+        renderLimits: { offscreenMp4EncodingSupported: false },
+      },
+    });
+    expect(inspected.stdout).not.toContain('synthetic-private-source.glb');
+    expect((await run(applyArgs)).code).toBe(0);
+    const unchanged = await run([
+      'edit',
+      'prepare',
+      'scene.setCamera',
+      'scene-test',
+      '[-4,3,8]',
+      '[0,1,0]',
+      ...common,
+      '--expected-revision',
+      receipt.result.receipt.resultingRevision,
+      '--format=json',
+    ]);
+    expect(unchanged.code, unchanged.all).toBe(2);
+    expect(unchanged.json()).toMatchObject({ error: { code: 'SCENE_CAMERA_UNCHANGED' } });
+    const undo = await run([
+      'edit',
+      'undo',
+      '--input',
+      planPath,
+      ...common,
+      '--expected-revision',
+      receipt.result.receipt.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(undo.code, undo.all).toBe(0);
+    expect(readSavedProjectHead(sqlitePath, projectId)?.bundle).toEqual(original.bundle);
+  });
+
   it('lists and inspects only bundled first-party workflows without creating a profile', async () => {
     const before = readdirSync(sandbox.home).sort();
     const list = await sandbox.run(['workflow', 'list', '--format=json']);

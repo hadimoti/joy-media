@@ -880,6 +880,7 @@ describe('joy-media studio', () => {
     expect(io.text()).toContain('effect.reorderClip');
     expect(io.text()).toContain('effect.setClipEnabled');
     expect(io.text()).toContain('timeline.setClipRate');
+    expect(io.text()).toContain('scene.setCamera');
     expect(io.text()).toMatch(/effect\.reorderClip[\s\S]{0,220}--index/u);
     expect(io.text()).toMatch(/effect\.setClipAmount[\s\S]{0,180}--effect-instance/u);
     expect(io.text()).toMatch(/effect\.removeClip[\s\S]{0,180}--effect-instance/u);

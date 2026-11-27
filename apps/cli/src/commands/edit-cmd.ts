@@ -13,6 +13,7 @@ import {
   compileTextStyleEdit,
 } from '@joy-media/agent-tools';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
+import { isEditableSavedScene } from './scene-cmd.js';
 import { compileExpression } from '@joy-media/expression-core';
 import {
   applyCaptionProjectCommand,
@@ -384,6 +385,13 @@ interface ClipRateOperation {
   readonly rate: number;
 }
 
+interface SceneSetCameraOperation {
+  readonly kind: 'scene.setCamera';
+  readonly sceneId: string;
+  readonly position: readonly [number, number, number];
+  readonly target: readonly [number, number, number];
+}
+
 interface ClipEffectEnabledOperation {
   readonly kind: 'effect.setClipEnabled';
   readonly clipId: string;
@@ -445,6 +453,7 @@ type EditOperation =
   | ClipEffectRemoveOperation
   | ClipEffectReorderOperation
   | ClipEffectEnabledOperation
+  | SceneSetCameraOperation
   | ClipRateOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
@@ -1201,6 +1210,7 @@ function compileEdit(
     return { ...head.bundle, visual: next };
   }
 
+  if (operation.kind === 'scene.setCamera') return compileSceneCamera(head, operation);
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
   if (operation.kind === 'effect.reorderClip') return compileClipEffectReorder(head, operation);
   if (operation.kind === 'effect.setClipEnabled') return compileClipEffectEnabled(head, operation);
@@ -3487,6 +3497,73 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     visual: {
       ...visual,
       clipColorGrades: { ...(visual.clipColorGrades ?? {}), [operation.clipId]: grade },
+    },
+  };
+}
+
+const THREE_D_SCENES_KEY = 'joy.3d.v1';
+const SCENE_CAMERA_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+type CameraVector = readonly [number, number, number];
+
+function isCameraVector(value: unknown): value is CameraVector {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    value.every(
+      (entry) => typeof entry === 'number' && Number.isFinite(entry) && Math.abs(entry) <= 10000,
+    )
+  );
+}
+function validCamera(position: CameraVector, target: CameraVector): boolean {
+  return position.some((entry, index) => entry !== target[index]);
+}
+function readCameraVector(input: string | undefined): CameraVector | undefined {
+  if (input === undefined || input.length > 128) return undefined;
+  try {
+    const value: unknown = JSON.parse(input);
+    return isCameraVector(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function compileSceneCamera(head: ProjectHead, operation: SceneSetCameraOperation) {
+  const visual = head.bundle.visual;
+  const stored = visual.pluginData[THREE_D_SCENES_KEY];
+  if (stored === undefined)
+    throw new CommandFailure('SCENE_NOT_FOUND', 'No saved 3D scene matches that exact ID.', 2);
+  const scenes = projectMetadataRecord(stored);
+  if (scenes === undefined || Object.keys(scenes).length > 128)
+    throw new CommandFailure('SCENE_DATA_INVALID', 'Saved 3D scene data is malformed.', 2);
+  const raw = Object.hasOwn(scenes, operation.sceneId) ? scenes[operation.sceneId] : undefined;
+  if (raw === undefined)
+    throw new CommandFailure('SCENE_NOT_FOUND', 'No saved 3D scene matches that exact ID.', 2);
+  if (!isEditableSavedScene(raw, operation.sceneId))
+    throw new CommandFailure('SCENE_DATA_INVALID', 'The saved 3D scene is malformed.', 2);
+  const scene = projectMetadataRecord(raw)!;
+  const camera = projectMetadataRecord(scene.camera)!;
+  if (
+    JSON.stringify(camera.position) === JSON.stringify(operation.position) &&
+    JSON.stringify(camera.target) === JSON.stringify(operation.target)
+  )
+    throw new CommandFailure(
+      'SCENE_CAMERA_UNCHANGED',
+      'The saved scene already uses that camera.',
+      2,
+    );
+  return {
+    ...head.bundle,
+    visual: {
+      ...visual,
+      pluginData: {
+        ...visual.pluginData,
+        [THREE_D_SCENES_KEY]: {
+          ...scenes,
+          [operation.sceneId]: {
+            ...scene,
+            camera: { ...camera, position: [...operation.position], target: [...operation.target] },
+          },
+        },
+      },
     },
   };
 }
@@ -5995,6 +6072,22 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  if (kind === 'scene.setCamera') {
+    const position = readCameraVector(args[3]);
+    const target = readCameraVector(args[4]);
+    if (
+      args.length === 5 &&
+      args[2] !== undefined &&
+      SCENE_CAMERA_ID.test(args[2]) &&
+      position !== undefined &&
+      target !== undefined &&
+      validCamera(position, target)
+    )
+      return { kind, sceneId: args[2], position, target };
+    throw usageFailure(
+      'Usage: joy-media edit prepare scene.setCamera <scene-id> <position-json> <target-json> --project <catalog-id>. Each JSON vector must contain three finite values within ±10000, and position must differ from target.',
+    );
+  }
   if (kind === 'monitor.moveVisualLayer') {
     const direction = args[2];
     if (
@@ -6680,7 +6773,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -6694,6 +6787,22 @@ function operationFromPlan(
     typeof value.enabled === 'boolean'
   )
     return { kind: value.kind, enabled: value.enabled };
+
+  if (
+    Object.keys(value).length === 4 &&
+    value.kind === 'scene.setCamera' &&
+    typeof value.sceneId === 'string' &&
+    SCENE_CAMERA_ID.test(value.sceneId) &&
+    isCameraVector(value.position) &&
+    isCameraVector(value.target) &&
+    validCamera(value.position, value.target)
+  )
+    return {
+      kind: value.kind,
+      sceneId: value.sceneId,
+      position: value.position,
+      target: value.target,
+    };
 
   if (
     Object.keys(value).length === 5 &&

@@ -104,6 +104,11 @@ function savedScene(value: JsonValue, key: string): SavedSceneV1 | undefined {
   };
 }
 
+/** Validate an exact saved scene before editing it; unknown extension data remains in the stored object. */
+export function isEditableSavedScene(value: JsonValue, sceneId: string): boolean {
+  return savedScene(value, sceneId) !== undefined;
+}
+
 function pluginScenes(project: JoyProjectV1): readonly SavedSceneV1[] {
   const plugins = record(project.pluginData);
   const raw = plugins?.[THREE_D_PLUGIN_KEY];

@@ -251,6 +251,11 @@ const NATIVE_ONLY_CLI = [
     'Move one exact top-level visible root object by one adjacent step within an overlapping same-track pair; shared, nested, or unsupported bindings are refused.',
   ],
   [
+    'scene.setCamera',
+    '<scene-id> <position-json> <target-json>',
+    'Update one saved camera for the restored Three.js viewer after its source is reloaded. Existing image-backed layers are not regenerated and offscreen 3D MP4 encoding remains unsupported.',
+  ],
+  [
     'graph.edge.connect',
     '<from-node-id> <from-port-id> <to-node-id> <to-port-id>',
     'Connect compatible saved workflow ports without executing the graph.',
