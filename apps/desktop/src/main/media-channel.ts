@@ -1303,42 +1303,12 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         ...(descriptor['durationUs'] === undefined ? {} : { durationUs: descriptor['durationUs'] }),
       },
     };
-    if (deps.assets.register(safeRegistration).kind === 'conflict')
-      return { ok: false, error: 'Speech reference registration conflicts with existing media' };
-    const saved = await deps.originals.storeOriginal(registration.id, original);
+    // The writer verifies the shared checksum blob before one atomic registration statement.
+    // A failed staging step never leaves a newly registered asset behind.
+    if (deps.originals.storeRegisteredOriginal === undefined)
+      return { ok: false, error: 'Speech reference import is unavailable' };
+    const saved = await deps.originals.storeRegisteredOriginal(safeRegistration, original);
     if (!saved.ok) return { ok: false, error: saved.error };
-    const stored = deps.assets.get(registration.id);
-    if (
-      stored?.storedPath === undefined ||
-      stored.internal === true ||
-      stored.kind !== 'audio' ||
-      stored.sha256 !== registration.sha256 ||
-      stored.bytes !== registration.bytes
-    )
-      return { ok: false, error: 'Speech reference is unavailable or changed' };
-    let read = 0;
-    const hash = createHash('sha256');
-    try {
-      for await (const chunk of createReadStream(stored.storedPath)) {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        read += bytes.length;
-        if (read > registration.bytes) throw new Error('changed');
-        hash.update(bytes);
-      }
-    } catch {
-      return { ok: false, error: 'Speech reference is unavailable or changed' };
-    }
-    const latest = deps.assets.get(registration.id);
-    if (
-      read !== registration.bytes ||
-      hash.digest('hex') !== registration.sha256 ||
-      latest?.storedPath !== stored.storedPath ||
-      latest.internal === true ||
-      latest.kind !== 'audio' ||
-      latest.sha256 !== registration.sha256 ||
-      latest.bytes !== registration.bytes
-    )
-      return { ok: false, error: 'Speech reference is unavailable or changed' };
     return { ok: true, data: { id: registration.id } };
   };
 

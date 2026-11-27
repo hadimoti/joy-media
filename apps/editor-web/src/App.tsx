@@ -448,6 +448,7 @@ import {
   listSpeechLibraryReferences,
   importSpeechLibraryReference,
   loadSpeechLibraryReference,
+  storeMaterializedSpeechReference,
   type SpeechLibraryReference,
 } from './speech-library-reference.js';
 import {
@@ -8150,11 +8151,15 @@ function EditorWorkspace({
             ? {}
             : {
                 onLoadSpeechLibraryReferences: loadSpeechLibraryReferences,
-                onImportSpeechLibraryReference: async (reference: SpeechLibraryReference) => {
+                onImportSpeechLibraryReference: async (
+                  reference: SpeechLibraryReference,
+                  signal: AbortSignal,
+                ) => {
                   const activeSession = context.session;
                   const expectedRevision = activeSession.historyCursorSequence;
                   const assertActiveProject = () => {
                     if (
+                      signal.aborted ||
                       speechReferenceScopeRef.current?.session !== activeSession ||
                       speechReferenceScopeRef.current.projectId !== projectId ||
                       activeSession.historyCursorSequence !== expectedRevision
@@ -8184,7 +8189,7 @@ function EditorWorkspace({
                       }
                     | undefined;
                   const selected = await importSpeechLibraryReference(reference, {
-                    load: (safe) => loadSpeechLibraryReference(safe),
+                    load: (safe) => loadSpeechLibraryReference(safe, fetch, signal),
                     hash: hashOriginalBlob,
                     store: async (safe, blob) => {
                       assertActiveProject();
@@ -8202,14 +8207,19 @@ function EditorWorkspace({
                         blob,
                       );
                       assertActiveProject();
-                      await storeDesktopSpeechReference({
-                        id: safe.id,
-                        displayName: safe.label,
-                        sha256: safe.sha256,
-                        bytes: safe.bytes,
-                        descriptor,
-                        original: new Uint8Array(await blob.arrayBuffer()),
-                      });
+                      await storeMaterializedSpeechReference(
+                        blob,
+                        assertActiveProject,
+                        (original) =>
+                          storeDesktopSpeechReference({
+                            id: safe.id,
+                            displayName: safe.label,
+                            sha256: safe.sha256,
+                            bytes: safe.bytes,
+                            descriptor,
+                            original,
+                          }),
+                      );
                       imported = {
                         id: safe.id,
                         kind: 'audio',

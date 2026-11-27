@@ -71,6 +71,50 @@ describe('createLocalOriginalWriter', () => {
     ).resolves.toEqual({ ok: false, error: 'Original does not match its registered checksum' });
   });
 
+  it('leaves no registration when preparing a speech reference fails, preserving existing assets', async () => {
+    const root = tempDir();
+    const blocker = join(root, 'not-a-directory');
+    writeFileSync(blocker, 'block');
+    const assets = createAssets();
+    const writer = createLocalOriginalWriter({ directory: blocker, assets });
+    const reference = {
+      id: `joylib-${SHA256}`,
+      kind: 'audio',
+      displayName: 'voice.wav',
+      sha256: SHA256,
+      bytes: BYTES.length,
+    };
+    expect(await writer.storeRegisteredOriginal!(reference, BYTES)).toEqual({
+      ok: false,
+      error: 'Original could not be stored',
+    });
+    expect(assets.get(reference.id)).toBeUndefined();
+    expect(assets.get('asset-1')).toMatchObject({ sha256: SHA256, kind: 'video' });
+  });
+
+  it('publishes only verified bytes and refuses a conflicting existing registration', async () => {
+    const directory = tempDir();
+    const assets = createAssets();
+    const writer = createLocalOriginalWriter({ directory, assets });
+    const reference = {
+      id: `joylib-${SHA256}`,
+      kind: 'audio',
+      displayName: 'voice.wav',
+      sha256: SHA256,
+      bytes: BYTES.length,
+    };
+    writeFileSync(join(directory, `${SHA256}.bin`), 'changed');
+    expect((await writer.storeRegisteredOriginal!(reference, BYTES)).ok).toBe(false);
+    expect(assets.get(reference.id)).toBeUndefined();
+    writeFileSync(join(directory, `${SHA256}.bin`), BYTES);
+    expect(await writer.storeRegisteredOriginal!(reference, BYTES)).toEqual({ ok: true });
+    expect(assets.get(reference.id)?.storedPath).toBe(join(directory, `${SHA256}.bin`));
+    expect((await writer.storeRegisteredOriginal!({ ...reference, id: 'asset-1' }, BYTES)).ok).toBe(
+      false,
+    );
+    expect(assets.get('asset-1')).toMatchObject({ kind: 'video', sha256: SHA256 });
+  });
+
   it('answers a filesystem failure with a fixed message that carries no path', async () => {
     const root = tempDir();
     const blocker = join(root, 'originals');

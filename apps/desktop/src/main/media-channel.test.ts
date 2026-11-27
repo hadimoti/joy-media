@@ -864,7 +864,7 @@ describe('desktop.media channels', () => {
     writeFileSync(db.localAssets.storedPath(id)!, changed);
     expect(await handlers['desktop.media.asset.store-speech-reference'](input)).toMatchObject({
       ok: false,
-      error: 'Speech reference is unavailable or changed',
+      error: 'Original could not be stored',
     });
     expect(addAsset).not.toHaveBeenCalled();
   });

@@ -94,6 +94,35 @@ export class SqliteLocalAssetStore {
     return { kind: 'registered' };
   }
 
+  /** Publish a verified original and its registration in one conditional statement. */
+  registerStored(asset: LocalAssetRegistration, storedPath: string): boolean {
+    const result = this.db
+      .prepare(
+        `
+      INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, descriptor_json, internal)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(asset_id) DO UPDATE SET stored_path = excluded.stored_path
+      WHERE local_assets.kind = excluded.kind
+        AND local_assets.sha256 = excluded.sha256
+        AND local_assets.bytes = excluded.bytes
+        AND local_assets.internal = excluded.internal
+        AND (local_assets.stored_path IS NULL OR local_assets.stored_path = excluded.stored_path)
+    `,
+      )
+      .run(
+        asset.id,
+        asset.kind,
+        asset.displayName,
+        asset.sha256,
+        asset.bytes,
+        storedPath,
+        this.now(),
+        asset.descriptor === undefined ? null : JSON.stringify(asset.descriptor),
+        asset.internal === true ? 1 : 0,
+      );
+    return Number(result.changes) === 1;
+  }
+
   get(assetId: string): LocalAsset | undefined {
     const row = this.db
       .prepare(

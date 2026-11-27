@@ -124,6 +124,17 @@ export async function importSpeechLibraryReference(
   return stored;
 }
 
+/** Recheck project ownership after materializing bytes and immediately before persistence. */
+export async function storeMaterializedSpeechReference<T>(
+  blob: Blob,
+  assertActive: () => void,
+  store: (original: Uint8Array) => Promise<T>,
+): Promise<T> {
+  const original = new Uint8Array(await blob.arrayBuffer());
+  assertActive();
+  return store(original);
+}
+
 /** Read at most the exact declared reference size from the local-library protocol. */
 export async function loadSpeechLibraryReference(
   reference: SpeechLibraryReference,

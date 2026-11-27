@@ -32,6 +32,7 @@ describe('local job API', () => {
   let reportedSourceSize: number;
   let sourceContent: Buffer;
   let mutateSourceChunk: boolean;
+  let holdSource: (() => Promise<void>) | undefined;
   let aiRequests: LocalAiRequest[];
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
@@ -44,6 +45,7 @@ describe('local job API', () => {
     reportedSourceSize = SOURCE.length;
     sourceContent = Buffer.from(SOURCE);
     mutateSourceChunk = false;
+    holdSource = undefined;
     aiRequests = [];
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
@@ -57,6 +59,13 @@ describe('local job API', () => {
       openSource: (refId) => {
         if (refId !== 'ref-1' && refId !== 'voice-reference' && refId !== CONTENT_REFERENCE)
           throw new Error('unknown ref');
+        if (holdSource !== undefined)
+          return Readable.from(
+            (async function* () {
+              await holdSource?.();
+              yield Buffer.from(sourceContent);
+            })(),
+          );
         if (mutateSourceChunk)
           return Readable.from(
             (async function* () {
@@ -466,6 +475,57 @@ describe('local job API', () => {
       const changed = await call(path, init);
       expect(changed.status).toBe(409);
       expect(await changed.text()).not.toContain(sourceContent.toString());
+    });
+
+    it('does not release buffered speech reference bytes after cancellation during source reading', async () => {
+      const synthesis = await queueSpeechAndLease('speech.synthesize', CONTENT_REFERENCE);
+      let release!: () => void;
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      holdSource = async () => {
+        started();
+        await waiting;
+      };
+      const pending = call(`/v1/workers/${WORKER}/jobs/${synthesis.jobId}/source`, {
+        headers: { 'x-joy-lease-token': synthesis.leaseToken },
+      });
+      await reading;
+      expect(orchestrator.requestCancel(synthesis.jobId).ok).toBe(true);
+      release();
+      const response = await pending;
+      expect(response.status).toBe(409);
+      expect(await response.text()).not.toContain(SOURCE.toString());
+    });
+
+    it('does not release buffered speech reference bytes after the lease expires during reading', async () => {
+      const synthesis = await queueSpeechAndLease('speech.synthesize', CONTENT_REFERENCE);
+      let release!: () => void;
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      holdSource = async () => {
+        started();
+        await waiting;
+      };
+      const pending = call(`/v1/workers/${WORKER}/jobs/${synthesis.jobId}/source`, {
+        headers: { 'x-joy-lease-token': synthesis.leaseToken },
+      });
+      await reading;
+      const current = database.jobDispatch.get(synthesis.jobId)!;
+      database.jobDispatch.save({ ...current, leaseExpiresAt: '2000-01-01T00:00:00.000Z' });
+      release();
+      const response = await pending;
+      expect(response.status).toBe(409);
+      expect(await response.text()).not.toContain(SOURCE.toString());
     });
 
     it('serves the selected reference bytes for English synthesis', async () => {

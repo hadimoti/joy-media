@@ -49,6 +49,7 @@ export interface SpeechGenerationPanelProps {
   readonly onLoadLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
   readonly onImportLibraryReference?: (
     reference: SpeechLibraryReference,
+    signal: AbortSignal,
   ) => Promise<SpeechReferenceAsset>;
   readonly onOpenLocalAssets: () => void;
   readonly onOpenSavedSetup?: () => void;
@@ -137,6 +138,7 @@ export function SpeechGenerationPanel({
   const [libraryReferences, setLibraryReferences] = useState<readonly SpeechLibraryReference[]>([]);
   const [librarySelection, setLibrarySelection] = useState('');
   const libraryRequest = useRef(0);
+  const libraryImport = useRef<AbortController | undefined>(undefined);
   const busy = pending || libraryPending;
   useEffect(() => {
     if (onLoadLibraryReferences === undefined) return;
@@ -151,6 +153,7 @@ export function SpeechGenerationPanel({
     return () => {
       active = false;
       libraryRequest.current += 1;
+      libraryImport.current?.abort();
     };
   }, [onLoadLibraryReferences]);
   const [status, setStatus] = useState('Ready to generate speech locally.');
@@ -458,11 +461,14 @@ export function SpeechGenerationPanel({
                   const selected = libraryReferences.find((item) => item.id === librarySelection);
                   if (selected === undefined) return;
                   const request = ++libraryRequest.current;
+                  libraryImport.current?.abort();
+                  const controller = new AbortController();
+                  libraryImport.current = controller;
                   setConsent(false);
                   setError(undefined);
                   setLibraryPending(true);
                   setStatus('Importing the selected reference into this project.');
-                  void onImportLibraryReference(selected)
+                  void onImportLibraryReference(selected, controller.signal)
                     .then((asset) => {
                       if (request !== libraryRequest.current) return;
                       setReferenceAssetId(asset.id);
@@ -479,7 +485,10 @@ export function SpeechGenerationPanel({
                       setStatus(message);
                     })
                     .finally(() => {
-                      if (request === libraryRequest.current) setLibraryPending(false);
+                      if (request === libraryRequest.current) {
+                        libraryImport.current = undefined;
+                        setLibraryPending(false);
+                      }
                     });
                 }}
               >

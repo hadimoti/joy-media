@@ -1,8 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, readdirSync, unlinkSync } from 'node:fs';
-import { access, mkdir, open, rename, unlink, writeFile, type FileHandle } from 'node:fs/promises';
+import {
+  access,
+  link,
+  lstat,
+  mkdir,
+  open,
+  rename,
+  unlink,
+  writeFile,
+  type FileHandle,
+} from 'node:fs/promises';
 import { join } from 'node:path';
-import type { SqliteLocalAssetStore } from '../store/local-assets.js';
+import type { LocalAssetRegistration, SqliteLocalAssetStore } from '../store/local-assets.js';
 
 /** Largest original the editor may upload for a local render. */
 export const MAX_LOCAL_ORIGINAL_BYTES = 5 * 1024 * 1024 * 1024;
@@ -15,6 +25,11 @@ export type StoreOriginalResult =
 
 export interface LocalOriginalWriter {
   storeOriginal(assetId: string, bytes: Uint8Array): Promise<StoreOriginalResult>;
+  /** Stage and verify bytes before atomically publishing the registration. */
+  storeRegisteredOriginal?(
+    asset: LocalAssetRegistration,
+    bytes: Uint8Array,
+  ): Promise<StoreOriginalResult>;
   /** Starts a staged copy before its content hash and final asset ID are known. */
   beginOriginalUpload(uploadId: string, expectedBytes: number): Promise<StoreOriginalResult>;
   /**
@@ -104,6 +119,70 @@ export function createLocalOriginalWriter(options: {
   };
 
   return {
+    async storeRegisteredOriginal(asset, bytes) {
+      if (
+        bytes.byteLength !== asset.bytes ||
+        createHash('sha256').update(bytes).digest('hex') !== asset.sha256
+      )
+        return { ok: false, error: 'Original does not match its registration' };
+      const target = join(options.directory, `${asset.sha256}.bin`);
+      const partial = `${target}.${randomUUID()}.partial`;
+      try {
+        await mkdir(options.directory, { recursive: true });
+        const directory = await lstat(options.directory);
+        if (!directory.isDirectory() || directory.isSymbolicLink())
+          throw new Error('unsafe directory');
+        const staged = await open(partial, 'wx');
+        try {
+          await staged.writeFile(bytes);
+        } finally {
+          await staged.close();
+        }
+        try {
+          await link(partial, target);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        await unlink(partial);
+        const before = await lstat(target);
+        if (!before.isFile() || before.isSymbolicLink()) throw new Error('unsafe target');
+        const handle = await open(target, 'r');
+        try {
+          const opened = await handle.stat();
+          if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== asset.bytes)
+            throw new Error('changed target');
+          const hash = createHash('sha256');
+          for await (const chunk of handle.createReadStream({ autoClose: false }))
+            hash.update(chunk);
+          if (hash.digest('hex') !== asset.sha256) throw new Error('changed target');
+          const latest = await lstat(target);
+          const latestDirectory = await lstat(options.directory);
+          if (
+            !latest.isFile() ||
+            latest.isSymbolicLink() ||
+            latest.dev !== opened.dev ||
+            latest.ino !== opened.ino ||
+            !latestDirectory.isDirectory() ||
+            latestDirectory.isSymbolicLink() ||
+            latestDirectory.dev !== directory.dev ||
+            latestDirectory.ino !== directory.ino
+          )
+            throw new Error('changed target');
+          if (!options.assets.registerStored(asset, target))
+            return {
+              ok: false,
+              error: 'Speech reference registration conflicts with existing media',
+            };
+          return { ok: true };
+        } finally {
+          await handle.close().catch(() => undefined);
+        }
+      } catch {
+        await unlink(partial).catch(() => undefined);
+        return { ok: false, error: STORE_FAILED };
+      }
+    },
+
     async storeOriginal(assetId, bytes) {
       const asset = options.assets.get(assetId);
       if (asset === undefined) return { ok: false, error: 'Asset is not registered' };

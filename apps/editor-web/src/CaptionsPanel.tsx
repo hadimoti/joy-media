@@ -182,6 +182,7 @@ export function CaptionsPanel({
   readonly onLoadSpeechLibraryReferences?: () => Promise<readonly SpeechLibraryReference[]>;
   readonly onImportSpeechLibraryReference?: (
     reference: SpeechLibraryReference,
+    signal: AbortSignal,
   ) => Promise<SpeechReferenceAsset>;
   readonly onAddSpeechCaptions?: (
     documentId: string,

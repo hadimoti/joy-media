@@ -190,11 +190,8 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
     const action = jobRoute[2];
 
     if (action === 'source' && method === 'GET') {
-      const job = orchestrator.assertLeaseHolder(
-        workerId,
-        jobId,
-        headerValue(request, 'x-joy-lease-token'),
-      );
+      const leaseToken = headerValue(request, 'x-joy-lease-token');
+      const job = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
       if (job.jobType === 'speech.synthesize' && job.refId === BUILTIN_SPEECH_OUTPUT_REF_ID)
         throw new JobProtocolError(409, 'built-in speech output does not have a source file');
       const limit = options.maxSourceBytes ?? MAX_LOCAL_SOURCE_BYTES;
@@ -227,6 +224,9 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         }
         if (read !== size || hash.digest('hex') !== match[1])
           throw new JobProtocolError(409, 'speech reference is unavailable or changed');
+        const current = orchestrator.assertLeaseHolder(workerId, jobId, leaseToken);
+        if (current.cancelRequested)
+          throw new JobProtocolError(409, 'the speech job was cancelled');
         response.writeHead(200, {
           'content-type': 'application/octet-stream',
           'content-length': read,

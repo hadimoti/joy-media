@@ -3,6 +3,7 @@ import {
   listSpeechLibraryReferences,
   importSpeechLibraryReference,
   loadSpeechLibraryReference,
+  storeMaterializedSpeechReference,
 } from './speech-library-reference.js';
 
 const digest = 'a'.repeat(64);
@@ -66,6 +67,27 @@ describe('speech library reference', () => {
     );
     await expect(loadSpeechLibraryReference(ref, async () => response)).rejects.toThrow();
     expect(canceled).toBe(true);
+  });
+
+  it('does not persist after the project changes while materializing the reference', async () => {
+    let release!: (value: ArrayBuffer) => void;
+    const pendingBytes = new Promise<ArrayBuffer>((resolve) => {
+      release = resolve;
+    });
+    const blob = { arrayBuffer: () => pendingBytes } as Blob;
+    let active = true;
+    const persist = vi.fn(async () => undefined);
+    const pending = storeMaterializedSpeechReference(
+      blob,
+      () => {
+        if (!active) throw new Error('project changed');
+      },
+      persist,
+    );
+    active = false;
+    release(new ArrayBuffer(44));
+    await expect(pending).rejects.toThrow('project changed');
+    expect(persist).not.toHaveBeenCalled();
   });
 
   it('verifies bytes before import and rejects changed or oversized sources without registering them', async () => {
