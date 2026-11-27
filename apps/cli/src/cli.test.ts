@@ -38,6 +38,16 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
     expect(code).toBe(0);
   });
 
+  it('includes bundled title templates in catalog help', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      expect(await runCli(['catalog', '--help'])).toBe(0);
+      expect(output.mock.calls.flat().join('\n')).toContain('title and caption templates');
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it('exposes the versioned read-only operation descriptor as one JSON document', async () => {
     const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {

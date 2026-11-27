@@ -603,11 +603,11 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   catalog: {
-    summary: 'Discover bundled fonts, caption templates, motion presets, and Looks',
+    summary: 'Discover bundled fonts, title and caption templates, motion presets, and Looks',
     usage: 'joy-media catalog [list [family]|show <family> <id>] [--format json]',
     subcommands: [
       ['list [family]', 'Discover the local catalog families or entries'],
-      ['show <family> <id>', 'Read metadata and a Desktop entry point'],
+      ['show <family> <id>', 'Read metadata and available editor entry points'],
     ],
   },
   capabilities: {
