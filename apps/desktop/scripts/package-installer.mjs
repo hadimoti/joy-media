@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, writeFile, stat } from 'node:fs/promises';
+import { cp, mkdir, open, rm, writeFile, stat } from 'node:fs/promises';
 import { existsSync, createReadStream, readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -289,7 +289,13 @@ await mkdir(releasesDir, { recursive: true });
 const releaseZipName = `joy-media-windows-x64-v${version}.zip`;
 const releaseZipPath = resolve(releasesDir, releaseZipName);
 
-await rm(releaseZipPath, { force: true });
+if (preserveBuildOutputs) {
+  // Reserve the new path exclusively; tar will write this empty file below.
+  const reservation = await open(releaseZipPath, 'wx');
+  await reservation.close();
+} else {
+  await rm(releaseZipPath, { force: true });
+}
 
 // tar.exe writes zip entry names with forward slashes, relative to the folder given with -C. The
 // Compress-Archive fallback this replaces writes backslashes on Windows PowerShell 5.1, so it is gone:
