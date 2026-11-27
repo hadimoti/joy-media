@@ -222,6 +222,17 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
     reportError('usage_error', '--kind is supported only by assets list.', json);
     return 2;
   }
+  if (
+    flags.search !== undefined &&
+    (action !== 'list' || !flags.search.trim() || flags.search.length > 256)
+  ) {
+    reportError(
+      'usage_error',
+      '--search requires 1 to 256 characters and is supported only by assets list.',
+      json,
+    );
+    return 2;
+  }
   if (action !== 'list' && !id) {
     reportError('usage_error', `Usage: joy-media assets ${action} <id> [options]`, json);
     return 2;
@@ -237,8 +248,13 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
 
   const entries = (catalog?.assets ?? []).filter(isAssetEntry);
   if (action === 'list') {
+    const search = flags.search?.trim().normalize('NFC').toLowerCase();
     const matches = entries.filter(
-      (entry) => flags.kind === undefined || entry.kind === flags.kind,
+      (entry) =>
+        (flags.kind === undefined || entry.kind === flags.kind) &&
+        (search === undefined ||
+          entry.id.normalize('NFC').toLowerCase().includes(search) ||
+          entry.displayName.normalize('NFC').toLowerCase().includes(search)),
     );
     const safeEntries: Array<{ entry: AssetEntry; absolutePath: string }> = [];
     for (const entry of matches) {

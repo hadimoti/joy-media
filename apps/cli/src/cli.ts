@@ -122,6 +122,7 @@ export interface CliFlags {
   temperature?: string | undefined;
   maxOutputTokens?: string | undefined;
   kind?: string | undefined;
+  search?: string | undefined;
   library?: string | undefined;
   composition?: string | undefined;
   limit?: number | undefined;
@@ -216,6 +217,7 @@ export const CLI_OPTIONS = {
   temperature: { type: 'string' },
   'max-output-tokens': { type: 'string' },
   kind: { type: 'string' },
+  search: { type: 'string' },
   library: { type: 'string' },
   composition: { type: 'string' },
   limit: { type: 'string', numeric: true },
@@ -574,6 +576,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--kind <image|audio|video>', 'Filter assets by media kind'],
+      ['--search <text>', 'Filter asset names and IDs'],
       ['--library <dir>', 'Asset library directory'],
       ['--project <catalog-id>', 'Native project to update when importing media'],
       ['--sqlite-path <path>', 'Native Desktop project database'],
@@ -956,6 +959,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     temperature: str('temperature'),
     maxOutputTokens: str('max-output-tokens'),
     kind: str('kind'),
+    search: str('search'),
     library: str('library'),
     composition: str('composition'),
     limit: parseIntFlag('limit', v.limit, { min: 1, max: 200 }),
