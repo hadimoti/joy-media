@@ -196,8 +196,9 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
   },
   'text.setContent': { args: '<object-id> <text>' },
   'text.insertTemplate': {
-    args: 'clean-title <text> --start <seconds> --duration <seconds> --preset center',
-    coverage: 'The clean-title template with an explicit placement and timing.',
+    args: '<template-id> <text> --start <seconds> --duration <seconds> --preset center',
+    coverage:
+      'Bundled text template styles with supplied plain text, explicit placement, and timing. List template IDs with catalog list titles.',
   },
   'timeline.splitClip': {
     args: '--clip <clip-id> --track <track-id> --at <seconds>',

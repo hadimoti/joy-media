@@ -54,7 +54,7 @@ import type {
   WorkflowEdgeV2,
 } from '@joy-media/project-schema';
 import {
-  DEFAULT_TEXT_STYLE_V1,
+  textTemplateById,
   hasMalformedMonitorVisualLayerOrder,
   hasOpaqueMonitorVisualLayerOrder,
   moveMonitorVisualLayer,
@@ -1905,10 +1905,11 @@ function compileTitleInsertion(
   operation: TextInsertTemplateOperation,
   planId: string,
 ) {
-  if (operation.templateId !== 'clean-title')
+  const template = textTemplateById(operation.templateId);
+  if (template === undefined)
     throw new CommandFailure(
       'EDIT_TEMPLATE_UNAVAILABLE',
-      'Only the clean-title template is available in the deterministic CLI editor.',
+      'The requested text template is not in the local catalog.',
       2,
     );
   const timelineComposition =
@@ -1931,11 +1932,11 @@ function compileTitleInsertion(
   )
     throw new CommandFailure(
       'EDIT_RANGE_INVALID',
-      'The clean title must fit within the composition and last between 0.5 and 10 seconds.',
+      'The title must fit within the composition and last between 0.5 and 10 seconds.',
       2,
     );
 
-  const objectId = `text-clean-title-${planId}-0`;
+  const objectId = `text-${template.id}-${planId}-0`;
   const clipId = `clip-${objectId}`;
   const trackId = `text-track-${planId}`;
   const trackOrder =
@@ -1943,7 +1944,7 @@ function compileTitleInsertion(
   const clip = {
     id: clipId,
     kind: 'video' as const,
-    assetId: 'joy.text:clean-title',
+    assetId: `joy.text:${template.id}`,
     startUs: operation.startUs,
     durationUs: operation.durationUs,
     sourceInUs: 0,
@@ -1974,14 +1975,14 @@ function compileTitleInsertion(
       },
     },
   ];
-  const timeline = applyEditTransaction(head, 'Add text Clean Title', timelineCommands);
+  const timeline = applyEditTransaction(head, `Add text ${template.label}`, timelineCommands);
 
   const object = {
     id: objectId,
     kind: 'text' as const,
     text: operation.content,
     textDocument: textDocumentFromString(operation.content, `${objectId}-block`),
-    textStyle: { ...DEFAULT_TEXT_STYLE_V1, fontSizePx: 102, fontWeight: 600 },
+    textStyle: template.style,
     transform: {
       x: visualComposition.width / 2,
       y:

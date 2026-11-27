@@ -1,6 +1,6 @@
 import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { BUILT_IN_LOOK_PACKS, JOY_MOTION_PRESETS } from '@joy-media/motion-core';
-import { CONTENT_FONT_CATALOG } from '@joy-media/project-schema';
+import { CONTENT_FONT_CATALOG, TEXT_TEMPLATES } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';
 
@@ -14,6 +14,14 @@ const catalog = {
     source: font.source,
     bundled: font.bundled,
     entryPoint: 'Desktop text and caption font picker',
+  })),
+  titles: TEXT_TEMPLATES.map((template) => ({
+    id: template.id,
+    name: template.label,
+    description: template.description,
+    category: template.category,
+    style: template.style,
+    entryPoint: 'Desktop Text panel and CLI text.insertTemplate',
   })),
   captions: JOY_CAPTION_TEMPLATES.map((template) => ({
     id: template.id,

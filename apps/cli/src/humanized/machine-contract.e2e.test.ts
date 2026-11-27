@@ -4454,7 +4454,13 @@ describe('versioned machine interface at the normal process entry point', () => 
       command: 'catalog list',
       result: {
         kind: 'catalog-families',
-        families: [{ id: 'fonts' }, { id: 'captions' }, { id: 'motion' }, { id: 'looks' }],
+        families: [
+          { id: 'fonts' },
+          { id: 'titles' },
+          { id: 'captions' },
+          { id: 'motion' },
+          { id: 'looks' },
+        ],
       },
     });
     const font = await sandbox.run([

@@ -9781,6 +9781,106 @@ describe('native edit command', () => {
     ).toBe(2_000_000);
   });
 
+  it.each(['bold-stack', 'gradient-headline', 'rtl-editorial-title'])(
+    'inserts the desktop %s template with editable content and supports undo',
+    async (templateId) => {
+      const { textTemplateById } = await loadEditorPlacementModules();
+      const template = (textTemplateById as (id: string) => { style: unknown })(templateId);
+      const before = store.readHead(projectId)!;
+      const preview = await invoke([
+        'prepare',
+        'text.insertTemplate',
+        templateId,
+        'New title / عنوان',
+        '--start',
+        '5',
+        '--duration',
+        '2',
+        '--preset',
+        'lower-third',
+      ]);
+      expect(preview.code).toBe(0);
+      expect(store.readHead(projectId)).toEqual(before);
+      writeFileSync(planFile, JSON.stringify(preview.value));
+      expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+      const saved = store.readHead(projectId)!;
+      const objectId = `text-${templateId}-${preview.value.requestKey}-0`;
+      expect(saved.bundle.visual.visualObjects[objectId]).toMatchObject({
+        kind: 'text',
+        text: 'New title / عنوان',
+        textStyle: template.style,
+        textDocument: {
+          version: 1,
+          blocks: [{ id: `${objectId}-block`, runs: [{ text: 'New title / عنوان' }] }],
+        },
+        transform: {
+          x: before.bundle.visual.compositions.root!.width / 2,
+          y: before.bundle.visual.compositions.root!.height * 0.72,
+        },
+      });
+      expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+      expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+    },
+  );
+
+  it('discovers the same bundled text templates through the CLI catalog', async () => {
+    const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    try {
+      expect(await runCli(['catalog', 'list', 'titles', '--json'])).toBe(0);
+      expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({
+        family: 'titles',
+        entries: expect.arrayContaining([
+          expect.objectContaining({ id: 'bold-stack' }),
+          expect.objectContaining({ id: 'rtl-editorial-title' }),
+        ]),
+      });
+    } finally {
+      output.mockRestore();
+    }
+  });
+
+  it('rejects unknown title templates and stale template plans', async () => {
+    const before = store.readHead(projectId)!;
+    expect(
+      await invoke([
+        'prepare',
+        'text.insertTemplate',
+        'missing-template',
+        'Title',
+        '--start',
+        '5',
+        '--duration',
+        '2',
+      ]),
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_TEMPLATE_UNAVAILABLE' } });
+    const preview = await invoke([
+      'prepare',
+      'text.insertTemplate',
+      'bold-stack',
+      'Title',
+      '--start',
+      '5',
+      '--duration',
+      '2',
+    ]);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'later-template-edit',
+      policyDigest: 'fixture',
+      operationDigest: 'later-template-edit',
+      bundle: { ...before.bundle, visual: { ...before.bundle.visual, title: 'Later edit' } },
+    });
+    const later = store.readHead(projectId)!;
+    expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+      code: 1,
+      value: { code: 'PROJECT_HEAD_STALE' },
+    });
+    expect(store.readHead(projectId)).toEqual(later);
+  });
+
   it('prepares clip trim and move operations against the shared timeline compiler', async () => {
     const ambiguous = await invoke([
       'prepare',

@@ -391,3 +391,6 @@ export {
 } from './semantic-intelligence.js';
 
 export { createEmptyEditorProject } from './editor-project-factory.js';
+
+export { TEXT_TEMPLATES, textTemplateById } from './text-template-catalog.js';
+export type { TextTemplateV1 } from './text-template-catalog.js';
