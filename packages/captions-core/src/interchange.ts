@@ -68,7 +68,7 @@ export function formatWebVtt(document: CaptionDocumentV1): string {
 }
 
 const TIMING_LINE =
-  /^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})/;
+  /^(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})\s+-->\s+(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})[.,](\d{3})(?=\s|$)/;
 
 function parseCueBlocks(
   text: string,
@@ -78,7 +78,10 @@ function parseCueBlocks(
   const diagnostics: CaptionImportDiagnostic[] = [];
   const words: Record<string, CaptionWordV1> = {};
   const segments: CaptionSegmentV1[] = [];
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const lines = text
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n');
 
   let index = 0;
   if (flavor === 'vtt' && (lines[0] ?? '').startsWith('WEBVTT')) index = 1;
@@ -110,6 +113,14 @@ function parseCueBlocks(
     }
     const startUs = timestampUs(timing[1], timing[2]!, timing[3]!, timing[4]!);
     const endUs = timestampUs(timing[5], timing[6]!, timing[7]!, timing[8]!);
+    if (startUs === undefined || endUs === undefined) {
+      diagnostics.push({
+        code: 'CAPTION_IMPORT_BAD_TIMING',
+        message: 'cue timestamp minutes and seconds must be between 0 and 59',
+        line: blockStart + 1,
+      });
+      continue;
+    }
     const cueText = block
       .slice(timingLineIndex + 1)
       .join(' ')
@@ -182,7 +193,8 @@ function timestampUs(
   minutes: string,
   seconds: string,
   millis: string,
-): number {
+): number | undefined {
+  if (Number(minutes) > 59 || Number(seconds) > 59) return undefined;
   return (
     (Number(hours ?? '0') * 3600 + Number(minutes) * 60 + Number(seconds)) * 1_000_000 +
     Number(millis) * 1_000

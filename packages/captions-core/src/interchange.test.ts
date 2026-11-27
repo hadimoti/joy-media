@@ -45,6 +45,36 @@ describe('SRT import', () => {
     ]);
   });
 
+  it('rejects invalid timestamp components and attached garbage while keeping valid Persian cues', () => {
+    const input = [
+      '1',
+      '00:00:60,000 --> 00:01:01,000',
+      'invalid seconds',
+      '',
+      '2',
+      '00:60:01,000 --> 01:00:02,000',
+      'invalid minutes',
+      '',
+      '3',
+      '00:00:02,000 --> 00:00:03,000junk',
+      'invalid suffix',
+      '',
+      '4',
+      '00:00:04,000 --> 00:00:05,000',
+      'می‌خواهم بروم',
+      '',
+    ].join('\n');
+    const { document, diagnostics } = parseSrt(input, { documentId: 'doc', language: 'fa-IR' });
+    expect(diagnostics.map(({ code, line }) => ({ code, line }))).toEqual([
+      { code: 'CAPTION_IMPORT_BAD_TIMING', line: 1 },
+      { code: 'CAPTION_IMPORT_BAD_TIMING', line: 5 },
+      { code: 'CAPTION_IMPORT_BAD_TIMING', line: 9 },
+    ]);
+    expect(document.segments).toHaveLength(1);
+    expect(segmentDisplayText(document, document.segments[0]!)).toBe('می‌خواهم بروم');
+    expect(document.segments[0]).toMatchObject({ startUs: 4_000_000, endUs: 5_000_000 });
+  });
+
   it('produces documents that validate inside a v1 project shell', () => {
     const { document } = parseSrt(SRT, { documentId: 'doc' });
     const diagnostics = validateJoyProjectV1({
@@ -95,6 +125,27 @@ describe('WebVTT import/export and round-trips', () => {
     expect(diagnostics).toEqual([]);
     expect(document.segments).toHaveLength(1);
     expect(segmentDisplayText(document, document.segments[0]!)).toBe('Hello JOY');
+  });
+
+  it('accepts a UTF-8 BOM and cue settings while reporting invalid timestamp fields', () => {
+    const vtt = [
+      '\uFEFFWEBVTT',
+      '',
+      'bad',
+      '00:61.000 --> 01:02.000',
+      'bad',
+      '',
+      'good',
+      '00:02.000 --> 00:03.000 align:start',
+      'می‌خواهم',
+      '',
+    ].join('\n');
+    const { document, diagnostics } = parseWebVtt(vtt, { documentId: 'doc' });
+    expect(diagnostics.map(({ code, line }) => ({ code, line }))).toEqual([
+      { code: 'CAPTION_IMPORT_BAD_TIMING', line: 3 },
+    ]);
+    expect(document.segments).toHaveLength(1);
+    expect(segmentDisplayText(document, document.segments[0]!)).toBe('می‌خواهم');
   });
 
   it('round-trips display text through SRT and WebVTT', () => {
