@@ -61,6 +61,7 @@ import {
   monitorVisualLayerOrder,
   createIdentityColorGrade,
   normalizeUniversalTimeline,
+  rationalsEqual,
   canonicalBindingKey,
   normalizePropertyAnimations,
   migrateV0ToV1,
@@ -5034,6 +5035,22 @@ function compileTimelineReverse(head: ProjectHead, operation: ClipReverseOperati
 
 function compileTimelineFreeze(head: ProjectHead, operation: ClipFreezeOperation) {
   const { visual, composition, visualTrack, clip } = validateTimelineTimingTarget(head, operation);
+  const visualFrameRate = visual.compositions[operation.compositionId]!.frameRate;
+  const frameParts = [
+    composition.frameRate.num,
+    composition.frameRate.den,
+    visualFrameRate.num,
+    visualFrameRate.den,
+  ];
+  if (
+    !frameParts.every((part) => Number.isSafeInteger(part) && part > 0) ||
+    !rationalsEqual(composition.frameRate, visualFrameRate)
+  )
+    throw new CommandFailure(
+      'EDIT_FREEZE_SCOPE_MISMATCH',
+      'The saved timeline and render project have different or invalid frame rates.',
+      2,
+    );
   const timelineTrack = head.bundle.timeline.compositions[operation.compositionId]!.tracks.find(
     (entry) => entry.id === operation.trackId,
   )!;
@@ -5166,6 +5183,8 @@ function compileTimelineFreeze(head: ProjectHead, operation: ClipFreezeOperation
     !Number.isSafeInteger(operation.atUs + operation.holdUs) ||
     !isFrameAlignedUs(operation.atUs, composition.frameRate) ||
     !isFrameAlignedUs(operation.atUs + operation.holdUs, composition.frameRate) ||
+    !isFrameAlignedUs(operation.atUs, visualFrameRate) ||
+    !isFrameAlignedUs(operation.atUs + operation.holdUs, visualFrameRate) ||
     !Number.isSafeInteger(clip.startUs + clip.durationUs + operation.holdUs) ||
     clip.startUs + clip.durationUs + operation.holdUs > composition.durationUs
   )

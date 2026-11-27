@@ -10015,6 +10015,81 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
   });
 
+  it('refuses mismatched freeze frame grids but accepts equivalent rational rates', async () => {
+    const initial = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(initial.bundle, 'freeze-footage');
+    const root = bundle.timeline.compositions.root!;
+    const visualRoot = bundle.visual.compositions.root!;
+    const rateBundle = {
+      ...bundle,
+      timeline: {
+        ...bundle.timeline,
+        compositions: {
+          ...bundle.timeline.compositions,
+          root: { ...root, frameRate: { num: 25, den: 1 } },
+        },
+      },
+      visual: {
+        ...bundle.visual,
+        compositions: {
+          ...bundle.visual.compositions,
+          root: { ...visualRoot, frameRate: { num: 30, den: 1 } },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: initial.revision,
+      requestKey: 'freeze-grid-mismatch',
+      policyDigest: 'fixture',
+      operationDigest: 'freeze-grid-mismatch',
+      bundle: rateBundle,
+    });
+    const mismatch = store.readHead(projectId)!;
+    const command = [
+      'prepare',
+      'timeline.freezeFrame',
+      '--clip',
+      'freeze-footage',
+      '--track',
+      'movie-track',
+      '--at',
+      '3.04',
+      '--duration',
+      '1',
+    ];
+    expect(await invoke(command)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_FREEZE_SCOPE_MISMATCH' },
+    });
+    expect(store.readHead(projectId)).toEqual(mismatch);
+    const equivalentBundle = {
+      ...rateBundle,
+      visual: {
+        ...rateBundle.visual,
+        compositions: {
+          ...rateBundle.visual.compositions,
+          root: { ...rateBundle.visual.compositions.root, frameRate: { num: 50, den: 2 } },
+        },
+      },
+    };
+    store.commit({
+      projectId,
+      expectedRevision: mismatch.revision,
+      requestKey: 'freeze-grid-equivalent',
+      policyDigest: 'fixture',
+      operationDigest: 'freeze-grid-equivalent',
+      bundle: equivalentBundle,
+    });
+    const equivalent = store.readHead(projectId)!;
+    const plan = await invoke(command);
+    expect(plan.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(equivalent.bundle);
+  });
+
   it('refuses freeze on locked, dependent, unaligned, overflowing, and multi-clip tracks without writes', async () => {
     const initial = store.readHead(projectId)!;
     const clean = bundleWithRenamedRootMovieClip(initial.bundle, 'freeze-footage');
