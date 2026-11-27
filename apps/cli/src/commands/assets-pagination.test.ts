@@ -5,6 +5,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
 
 describe('asset library pagination', () => {
+  it('rejects paging flags before dispatching other asset actions', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      for (const action of ['import', 'relink', 'inspect']) {
+        await runCli(['assets', action, '--limit', '1']);
+        expect(error.mock.calls.at(-1)?.join(' ')).toContain(
+          '--limit and --cursor are supported only by assets list',
+        );
+        error.mockClear();
+      }
+    } finally {
+      error.mockRestore();
+    }
+  });
   it('pages a filtered catalog and refuses a cursor after the catalog changes', async () => {
     const library = mkdtempSync(join(tmpdir(), 'joy-assets-page-'));
     const catalog = {

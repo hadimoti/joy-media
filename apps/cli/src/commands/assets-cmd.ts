@@ -199,6 +199,10 @@ function printUnknownId(id: string, json: boolean): number {
 export async function handleAssetsCommand(args: string[], flags: CliFlags): Promise<number> {
   const [action, id] = args;
   const json = flags.json;
+  if (action !== 'list' && (flags.limit !== undefined || flags.cursor !== undefined)) {
+    reportError('usage_error', '--limit and --cursor are supported only by assets list.', json);
+    return 2;
+  }
   if (
     flags.search !== undefined &&
     (action !== 'list' || !flags.search.trim() || flags.search.length > 256)
@@ -232,10 +236,6 @@ export async function handleAssetsCommand(args: string[], flags: CliFlags): Prom
   }
   if (action !== 'list' && flags.kind !== undefined) {
     reportError('usage_error', '--kind is supported only by assets list.', json);
-    return 2;
-  }
-  if (action !== 'list' && (flags.limit !== undefined || flags.cursor !== undefined)) {
-    reportError('usage_error', '--limit and --cursor are supported only by assets list.', json);
     return 2;
   }
   if (action !== 'list' && !id) {
