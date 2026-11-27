@@ -438,6 +438,9 @@ importers:
       '@joy-media/render-ir':
         specifier: workspace:*
         version: link:../render-ir
+      entities:
+        specifier: 6.0.1
+        version: 6.0.1
 
   packages/collaboration-core: {}
 

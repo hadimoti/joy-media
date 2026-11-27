@@ -110,6 +110,57 @@ describe('SRT import', () => {
 });
 
 describe('WebVTT import/export and round-trips', () => {
+  it('decodes cue escapes after removing real markup, including mixed RTL text', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '00:01.000 --> 00:02.000',
+      '&nbsp;سلام <b>JOY</b> &amp; &lt;متن&gt; &rlm;ok&lrm; &copy; &#x1F680; A&nbsp;B&nbsp;',
+      '',
+    ].join('\n');
+    const { document, diagnostics } = parseWebVtt(vtt, { documentId: 'doc' });
+    expect(diagnostics).toEqual([]);
+    expect(segmentDisplayText(document, document.segments[0]!)).toBe(
+      '\u00a0سلام JOY & <متن> \u200fok\u200e © 🚀 A\u00a0B\u00a0',
+    );
+  });
+
+  it('escapes literal markup characters and round-trips without recursive decoding', () => {
+    const input = parseSrt(SRT, { documentId: 'doc' }).document;
+    const text = 'A <title> & B &lt; سلام';
+    const edited = {
+      ...input,
+      segments: [{ ...input.segments[0]!, textOverride: text }],
+    };
+    const vtt = formatWebVtt(edited);
+    expect(vtt).toContain('A &lt;title&gt; &amp; B &amp;lt; سلام');
+    const parsed = parseWebVtt(vtt, { documentId: 'again' });
+    expect(parsed.diagnostics).toEqual([]);
+    expect(segmentDisplayText(parsed.document, parsed.document.segments[0]!)).toBe(text);
+  });
+
+  it('keeps a cue containing only a nonbreaking space', () => {
+    const vtt = ['WEBVTT', '', '00:01.000 --> 00:02.000', '\u00a0', ''].join('\n');
+    const { document, diagnostics } = parseWebVtt(vtt, { documentId: 'doc' });
+    expect(diagnostics).toEqual([]);
+    expect(segmentDisplayText(document, document.segments[0]!)).toBe('\u00a0');
+  });
+
+  it('preserves other Unicode spaces and decodes references within each text span only', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      '00:01.000 --> 00:02.000',
+      '&#x202f;one&emsp;two&#x202f; &am<b></b>p;',
+      '',
+    ].join('\n');
+    const { document, diagnostics } = parseWebVtt(vtt, { documentId: 'doc' });
+    expect(diagnostics).toEqual([]);
+    expect(segmentDisplayText(document, document.segments[0]!)).toBe(
+      '\u202fone\u2003two\u202f &amp;',
+    );
+  });
+
   it('parses WEBVTT with cue ids, strips inline markup, skips NOTE blocks', () => {
     const vtt = [
       'WEBVTT',

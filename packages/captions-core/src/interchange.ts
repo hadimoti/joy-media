@@ -11,6 +11,7 @@
  */
 
 import type { CaptionDocumentV1, CaptionSegmentV1, CaptionWordV1 } from '@joy-media/project-schema';
+import { decodeHTML } from 'entities';
 import { segmentDisplayText } from './index.js';
 
 export interface CaptionImportDiagnostic {
@@ -62,7 +63,7 @@ export function formatWebVtt(document: CaptionDocumentV1): string {
       `${segment.id}\n${formatTimestamp(segment.startUs, '.')} --> ${formatTimestamp(
         segment.endUs,
         '.',
-      )}\n${segmentDisplayText(document, segment)}`,
+      )}\n${escapeWebVttText(segmentDisplayText(document, segment))}`,
   );
   return ['WEBVTT', ...cues].join('\n\n').concat('\n');
 }
@@ -82,17 +83,19 @@ function parseCueBlocks(
     .replace(/^\uFEFF/, '')
     .replace(/\r\n?/g, '\n')
     .split('\n');
+  const isBlankLine = (line: string) =>
+    flavor === 'vtt' ? /^[\t\n\v\f\r ]*$/u.test(line) : line.trim().length === 0;
 
   let index = 0;
   if (flavor === 'vtt' && (lines[0] ?? '').startsWith('WEBVTT')) index = 1;
 
   let cueNumber = 0;
   while (index < lines.length) {
-    while (index < lines.length && lines[index]!.trim().length === 0) index += 1;
+    while (index < lines.length && isBlankLine(lines[index]!)) index += 1;
     if (index >= lines.length) break;
     const blockStart = index;
     const block: string[] = [];
-    while (index < lines.length && lines[index]!.trim().length > 0) {
+    while (index < lines.length && !isBlankLine(lines[index]!)) {
       block.push(lines[index]!);
       index += 1;
     }
@@ -121,11 +124,20 @@ function parseCueBlocks(
       });
       continue;
     }
-    const cueText = block
-      .slice(timingLineIndex + 1)
-      .join(' ')
-      .replace(/<[^>]+>/g, '') // strip inline VTT/SRT markup tags
-      .trim();
+    const sourceCueText = block.slice(timingLineIndex + 1).join(' ');
+    // Decode within each text span, not across removed tags, so markup cannot
+    // join two pieces into a new character reference.
+    const rawCueText =
+      flavor === 'vtt'
+        ? sourceCueText
+            .split(/(<[^>]+>)/g)
+            .map((part, i) => (i % 2 === 0 ? decodeHTML(part) : ''))
+            .join('')
+        : sourceCueText.replace(/<[^>]+>/g, '');
+    const cueText =
+      flavor === 'vtt'
+        ? rawCueText.replace(/^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/gu, '')
+        : rawCueText.trim();
     if (endUs <= startUs || cueText.length === 0) {
       diagnostics.push({
         code: endUs <= startUs ? 'CAPTION_IMPORT_BAD_TIMING' : 'CAPTION_IMPORT_EMPTY_CUE',
@@ -140,7 +152,7 @@ function parseCueBlocks(
 
     cueNumber += 1;
     const segmentId = `${options.documentId}-seg-${cueNumber}`;
-    const wordIds = tokenizeCue(cueText, startUs, endUs, segmentId, words);
+    const wordIds = tokenizeCue(cueText, startUs, endUs, segmentId, words, flavor === 'vtt');
     segments.push({ id: segmentId, startUs, endUs, wordIds });
   }
 
@@ -168,8 +180,11 @@ function tokenizeCue(
   endUs: number,
   segmentId: string,
   words: Record<string, CaptionWordV1>,
+  preserveUnicodeWhitespace: boolean,
 ): readonly string[] {
-  const tokens = text.split(/\s+/).filter((token) => token.length > 0);
+  const tokens = text
+    .split(preserveUnicodeWhitespace ? /[\t\n\v\f\r ]+/u : /\s+/u)
+    .filter((token) => token.length > 0);
   const ids: string[] = [];
   const step = (endUs - startUs) / tokens.length;
   for (const [tokenIndex, token] of tokens.entries()) {
@@ -186,6 +201,10 @@ function tokenizeCue(
     ids.push(id);
   }
   return ids;
+}
+
+function escapeWebVttText(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function timestampUs(
