@@ -398,7 +398,14 @@ export async function retainSpeechSource(
     const before = regularFile(sourcePath, 'SOURCE_UNAVAILABLE');
     if (before.size !== BigInt(source.bytes)) fail('SOURCE_CHANGED');
     const parent = directoryIdentity(directory);
-    input = await open(sourcePath, INPUT_OPEN_FLAGS);
+    try {
+      input = await open(sourcePath, INPUT_OPEN_FLAGS);
+    } catch (error) {
+      checkCancellation(signal);
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? ''))
+        fail('SOURCE_CHANGED');
+      throw error;
+    }
     const opened = await input.stat({ bigint: true });
     if (!opened.isFile() || !sameVersion(before, opened)) fail('SOURCE_CHANGED');
     const hash = createHash('sha256');
