@@ -377,6 +377,13 @@ interface ClipEffectRemoveOperation {
   readonly effectInstanceId: string;
 }
 
+interface ClipReverseOperation {
+  readonly kind: 'timeline.toggleClipReverse';
+  readonly compositionId: string;
+  readonly trackId: string;
+  readonly clipId: string;
+}
+
 interface ClipRateOperation {
   readonly kind: 'timeline.setClipRate';
   readonly compositionId: string;
@@ -455,6 +462,7 @@ type EditOperation =
   | ClipEffectEnabledOperation
   | SceneSetCameraOperation
   | ClipRateOperation
+  | ClipReverseOperation
   | TransitionAddOperation
   | TransitionRemoveOperation;
 
@@ -1544,6 +1552,8 @@ function compileEdit(
   }
 
   if (operation.kind === 'timeline.setClipRate') return compileTimelineRate(head, operation);
+  if (operation.kind === 'timeline.toggleClipReverse')
+    return compileTimelineReverse(head, operation);
 
   if (operation.kind === 'timeline.trimClip') {
     if (operation.newEndUs <= operation.newStartUs)
@@ -4698,7 +4708,15 @@ function compileTimelineRemove(head: ProjectHead, operation: TimelineRemoveOpera
   };
 }
 
-function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
+function validateTimelineTimingTarget(
+  head: ProjectHead,
+  operation: ClipRateOperation | ClipReverseOperation,
+) {
+  const reverse = operation.kind === 'timeline.toggleClipReverse';
+  const scopeError = reverse ? 'EDIT_REVERSE_SCOPE_MISMATCH' : 'EDIT_RATE_SCOPE_MISMATCH';
+  const dependencyError = reverse
+    ? 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED'
+    : 'EDIT_RATE_DEPENDENCY_UNSUPPORTED';
   const { timeline, visual } = head.bundle;
   const composition = timeline.compositions[operation.compositionId];
   const visualComposition = visual.compositions[operation.compositionId];
@@ -4740,7 +4758,7 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
     (clip.reversed === true) !== (visualClip.reversed === true)
   )
     throw new CommandFailure(
-      'EDIT_RATE_SCOPE_MISMATCH',
+      scopeError,
       'The saved timeline and render project must identify one matching root visual clip.',
       2,
     );
@@ -4762,11 +4780,7 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
     (deck !== undefined &&
       (deck.family !== 'visual' || deck.order !== track.order || deck.enabled !== track.enabled))
   )
-    throw new CommandFailure(
-      'EDIT_RATE_SCOPE_MISMATCH',
-      'The saved track projections disagree.',
-      2,
-    );
+    throw new CommandFailure(scopeError, 'The saved track projections disagree.', 2);
   const items = normalizeUniversalTimeline(visual).document.items.filter(
     (item) => item.id === clip.id,
   );
@@ -4784,19 +4798,19 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
     visual.assets[clip.assetId]?.kind !== 'video'
   )
     throw new CommandFailure(
-      'EDIT_RATE_SCOPE_MISMATCH',
+      scopeError,
       'The clip has no exact video asset and universal timeline binding.',
       2,
     );
   if (
     clip.timeRemap !== undefined ||
     Reflect.get(visualClip as object, 'timeRemap') !== undefined ||
-    clip.reversed === true ||
+    (!reverse && clip.reversed === true) ||
     (clip.playbackRate ?? 1) === 0
   )
     throw new CommandFailure(
-      'EDIT_RATE_DEPENDENCY_UNSUPPORTED',
-      'Reverse, freeze and custom time remapping require Desktop editing.',
+      dependencyError,
+      'Freeze, custom time remapping, and unsupported direction require Desktop editing.',
       2,
     );
   const rawBindings = visual.pluginData['joy.clipObjects'];
@@ -4805,11 +4819,7 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
     (rawBindings !== undefined && mappedBindings === undefined) ||
     (Object.hasOwn(mappedBindings ?? {}, clip.id) && typeof mappedBindings?.[clip.id] !== 'string')
   )
-    throw new CommandFailure(
-      'EDIT_RATE_SCOPE_MISMATCH',
-      'The clip controller bindings are malformed.',
-      2,
-    );
+    throw new CommandFailure(scopeError, 'The clip controller bindings are malformed.', 2);
   const bindings = stringRecord(mappedBindings);
   const controllerId = bindings[clip.id];
   const controller = controllerId === undefined ? undefined : visual.visualObjects[controllerId];
@@ -4821,7 +4831,7 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
       Object.entries(bindings).some(([id, owner]) => id !== clip.id && owner === controllerId))
   )
     throw new CommandFailure(
-      'EDIT_RATE_SCOPE_MISMATCH',
+      scopeError,
       'The clip controller is missing or shared with another clip.',
       2,
     );
@@ -4854,10 +4864,15 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
     (controllerId !== undefined && graphText.includes(JSON.stringify(controllerId)))
   )
     throw new CommandFailure(
-      'EDIT_RATE_DEPENDENCY_UNSUPPORTED',
+      dependencyError,
       'The clip has timing-dependent audio, effects, animation, transition, Look, or graph data.',
       2,
     );
+  return { visual, composition, visualTrack, clip };
+}
+
+function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
+  const { visual, composition, visualTrack, clip } = validateTimelineTimingTarget(head, operation);
   if ((clip.playbackRate ?? 1) === operation.rate)
     throw new CommandFailure('EDIT_RATE_UNCHANGED', 'The clip already has that playback rate.', 2);
   const result = applyEditTransaction(head, `Set speed of ${clip.id}`, [
@@ -4918,6 +4933,81 @@ function compileTimelineRate(head: ProjectHead, operation: ClipRateOperation) {
       operation.compositionId,
       operation.trackId,
       operation.clipId,
+    ),
+  };
+}
+
+function compileTimelineReverse(head: ProjectHead, operation: ClipReverseOperation) {
+  const { visual, composition, clip } = validateTimelineTimingTarget(head, operation);
+  const rate = clip.playbackRate ?? 1;
+  const assetDuration = visual.assets[clip.assetId]?.descriptor?.durationUs;
+  // Integral rates guarantee exact mirroring at microsecond resolution; fractional rates
+  // can differ at rounding ties and are not claimed by this bounded route.
+  const span = (clip.durationUs - 1) * rate;
+  const low = clip.reversed === true ? clip.sourceInUs - span : clip.sourceInUs;
+  const high = clip.reversed === true ? clip.sourceInUs : clip.sourceInUs + span;
+  if (
+    !Number.isSafeInteger(rate) ||
+    rate < 1 ||
+    rate > 8 ||
+    !Number.isSafeInteger(clip.startUs) ||
+    clip.startUs < 0 ||
+    !Number.isSafeInteger(clip.durationUs) ||
+    clip.durationUs <= 0 ||
+    !Number.isSafeInteger(clip.startUs + clip.durationUs) ||
+    clip.startUs + clip.durationUs > composition.durationUs ||
+    !Number.isSafeInteger(span) ||
+    !Number.isSafeInteger(clip.sourceInUs) ||
+    !Number.isSafeInteger(assetDuration) ||
+    assetDuration === undefined ||
+    assetDuration <= 0 ||
+    low < 0 ||
+    high >= assetDuration ||
+    !Number.isSafeInteger(high)
+  )
+    throw new CommandFailure(
+      'EDIT_REVERSE_SOURCE_RANGE',
+      'Reverse requires an integral playback rate and a fully bounded source window.',
+      2,
+    );
+  const result = applyEditTransaction(head, `Reverse ${clip.id}`, [
+    {
+      type: 'timeline.toggleClipReverse',
+      payload: {
+        compositionId: operation.compositionId,
+        trackId: operation.trackId,
+        clipId: operation.clipId,
+      },
+    },
+  ]);
+  const updated = result.compositions[operation.compositionId]?.tracks
+    .find((row) => row.id === operation.trackId)
+    ?.clips.find((entry) => entry.id === clip.id);
+  const expectedStart = clip.reversed === true ? low : high;
+  if (
+    updated === undefined ||
+    updated.kind !== 'video' ||
+    updated.sourceInUs !== expectedStart ||
+    updated.startUs !== clip.startUs ||
+    updated.durationUs !== clip.durationUs ||
+    (updated.playbackRate ?? 1) !== rate ||
+    (updated.reversed === true) === (clip.reversed === true)
+  )
+    throw new CommandFailure(
+      'EDIT_REVERSE_SOURCE_RANGE',
+      'The shared reverse command did not preserve the requested source window.',
+      2,
+    );
+  return {
+    ...head.bundle,
+    timeline: result,
+    visual: updateVisualClipTiming(
+      visual,
+      result,
+      operation.compositionId,
+      operation.trackId,
+      operation.clipId,
+      true,
     ),
   };
 }
@@ -5564,6 +5654,7 @@ function updateVisualClipTiming(
   compositionId: string,
   trackId: string,
   clipId: string,
+  synchronizeDirection = false,
 ) {
   const spikeComposition = timeline.compositions[compositionId];
   const spikeClip = spikeComposition?.tracks
@@ -5589,13 +5680,17 @@ function updateVisualClipTiming(
   let projectedClip: ClipV1;
   if (spikeClip.kind === 'video' && companionClip.kind === 'video') {
     const { sourceInUs: _sourceInUs, playbackRate: _playbackRate, ...clipFields } = companionClip;
+    const { reversed: _reversed, ...withoutDirection } = clipFields;
     sourceInUs = spikeClip.sourceInUs;
     projectedClip = {
-      ...clipFields,
+      ...(synchronizeDirection ? withoutDirection : clipFields),
       startUs: spikeClip.startUs,
       durationUs: spikeClip.durationUs,
       sourceInUs: spikeClip.sourceInUs,
       ...(spikeClip.playbackRate === undefined ? {} : { playbackRate: spikeClip.playbackRate }),
+      ...(!synchronizeDirection || spikeClip.reversed === undefined
+        ? {}
+        : { reversed: spikeClip.reversed }),
     };
   } else if (spikeClip.kind === 'composition' && companionClip.kind === 'composition') {
     const { childOffsetUs: _childOffsetUs, ...clipFields } = companionClip;
@@ -6617,6 +6712,19 @@ function parseOperation(
       'Usage: joy-media edit prepare timeline.removeClip --clip <clip-id> --track <track-id> [--ripple] --project <catalog-id>.',
     );
   }
+  if (kind === 'timeline.toggleClipReverse') {
+    const target = findTimelineClip(head, flags.clip, flags.track);
+    if (args.length === 2 && target !== undefined && isSafeIdentifier(flags.track))
+      return {
+        kind,
+        compositionId: target.compositionId,
+        trackId: target.trackId,
+        clipId: target.clipId,
+      };
+    throw usageFailure(
+      'Usage: joy-media edit prepare timeline.toggleClipReverse --clip <clip-id> --track <track-id> --project <catalog-id>.',
+    );
+  }
   if (kind === 'timeline.setClipRate') {
     const target = findTimelineClip(head, flags.clip, flags.track);
     if (
@@ -6773,7 +6881,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -7259,6 +7367,20 @@ function operationFromPlan(
       clipId: value.clipId,
       ripple: value.ripple,
     };
+  if (
+    Object.keys(value).length === 4 &&
+    value.kind === 'timeline.toggleClipReverse' &&
+    isSafeIdentifier(value.compositionId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.clipId)
+  )
+    return {
+      kind: value.kind,
+      compositionId: value.compositionId,
+      trackId: value.trackId,
+      clipId: value.clipId,
+    };
+
   if (
     Object.keys(value).length === 5 &&
     value.kind === 'timeline.setClipRate' &&

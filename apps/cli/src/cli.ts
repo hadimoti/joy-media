@@ -645,6 +645,10 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Update saved 3D viewer camera; does not regenerate image-backed layers or enable 3D MP4 export',
       ],
       [
+        'prepare timeline.toggleClipReverse --clip <id> --track <id>',
+        'Prepare a bounded source-window-preserving video direction change',
+      ],
+      [
         'prepare timeline.setClipRate --clip <id> --track <id> --value <0.1..8>',
         'Prepare a source-range-preserving speed change on a supported root video clip',
       ],

@@ -9896,6 +9896,89 @@ describe('native edit command', () => {
     });
   });
 
+  it('reverses and restores a uniquely bound video while preserving the source window, replay and Undo', async () => {
+    const before = store.readHead(projectId)!;
+    const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'reverse-footage');
+    store.commit({
+      projectId,
+      expectedRevision: before.revision,
+      requestKey: 'seed-reverse',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-reverse',
+      bundle,
+    });
+    const original = store.readHead(projectId)!;
+    const args = [
+      'prepare',
+      'timeline.toggleClipReverse',
+      '--clip',
+      'reverse-footage',
+      '--track',
+      'movie-track',
+    ];
+    const plan = await invoke(args);
+    expect(plan.code).toBe(0);
+    expect(store.readHead(projectId)).toEqual(original);
+    writeFileSync(planFile, JSON.stringify(plan.value));
+    const applied = await invoke(['apply', planFile, '--apply']);
+    expect(applied.code).toBe(0);
+    const reversed = store.readHead(projectId)!;
+    const clip = reversed.bundle.timeline.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips[0];
+    const projected = reversed.bundle.visual.compositions.root!.tracks.find(
+      (track) => track.id === 'movie-track',
+    )!.clips[0];
+    expect(clip).toMatchObject({
+      id: 'reverse-footage',
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 6_999_998,
+      playbackRate: 2,
+      reversed: true,
+    });
+    expect(projected).toMatchObject({
+      id: 'reverse-footage',
+      startUs: 2_000_000,
+      durationUs: 3_000_000,
+      sourceInUs: 6_999_998,
+      playbackRate: 2,
+      reversed: true,
+    });
+    expect(reversed.bundle.visual.universalTimeline?.items).toContainEqual(
+      expect.objectContaining({
+        id: 'reverse-footage',
+        startUs: 2_000_000,
+        durationUs: 3_000_000,
+        sourceInUs: 6_999_998,
+      }),
+    );
+    expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
+    const next = await invoke(args);
+    expect(next.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(next.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const reversedAgain = store.readHead(projectId)!;
+    const restore = await invoke(args);
+    expect(restore.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(restore.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    const restored = store.readHead(projectId)!;
+    expect(
+      restored.bundle.timeline.compositions.root!.tracks.find(
+        (track) => track.id === 'movie-track',
+      )!.clips[0],
+    ).toMatchObject({ sourceInUs: 1_000_000, playbackRate: 2 });
+    expect(
+      restored.bundle.visual.compositions.root!.tracks.find((track) => track.id === 'movie-track')!
+        .clips[0],
+    ).not.toHaveProperty('reversed');
+    expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)?.bundle).toEqual(reversedAgain.bundle);
+  });
+
   it('retimes one uniquely bound root media clip with source range, replay, and exact Undo', async () => {
     const before = store.readHead(projectId)!;
     const bundle = bundleWithRenamedRootMovieClip(before.bundle, 'speed-footage');
@@ -9981,7 +10064,21 @@ describe('native edit command', () => {
       });
       return store.readHead(projectId)!;
     };
+    const reverseCommand = [
+      'prepare',
+      'timeline.toggleClipReverse',
+      '--clip',
+      'speed-footage',
+      '--track',
+      'movie-track',
+    ];
     const base = seed('speed-guard-seed', clean);
+    expect(
+      await invoke([...reverseCommand, '--expected-revision', initial.revision]),
+    ).toMatchObject({
+      code: 1,
+      value: { error: { code: 'STALE_REVISION' } },
+    });
     expect(await invoke([...command, '--expected-revision', initial.revision])).toMatchObject({
       code: 1,
       value: { error: { code: 'STALE_REVISION' } },
@@ -10004,6 +10101,10 @@ describe('native edit command', () => {
       },
     });
     expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_TRACK_LOCKED' },
+    });
     expect(store.readHead(projectId)).toEqual(locked);
     const visualRoot = clean.visual.compositions.root!;
     const visualLocked = seed('speed-guard-visual-lock', {
@@ -10022,6 +10123,10 @@ describe('native edit command', () => {
       },
     });
     expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_TRACK_LOCKED' },
+    });
     expect(store.readHead(projectId)).toEqual(visualLocked);
     const row = {
       compositionId: 'root',
@@ -10037,6 +10142,10 @@ describe('native edit command', () => {
       visual: { ...clean.visual, timelineTrackDeck: { schemaVersion: 1, rows: [row] } },
     });
     expect(await invoke(command)).toMatchObject({ code: 2, value: { code: 'EDIT_TRACK_LOCKED' } });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_TRACK_LOCKED' },
+    });
     expect(store.readHead(projectId)).toEqual(deckLocked);
     const mismatch = seed('speed-guard-mismatch', {
       ...clean,
@@ -10066,6 +10175,10 @@ describe('native edit command', () => {
       code: 2,
       value: { code: 'EDIT_RATE_SCOPE_MISMATCH' },
     });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_REVERSE_SCOPE_MISMATCH' },
+    });
     expect(store.readHead(projectId)).toEqual(mismatch);
     const binding = {
       ownerKind: 'clip' as const,
@@ -10091,6 +10204,10 @@ describe('native edit command', () => {
     expect(await invoke(command)).toMatchObject({
       code: 2,
       value: { code: 'EDIT_RATE_DEPENDENCY_UNSUPPORTED' },
+    });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_REVERSE_DEPENDENCY_UNSUPPORTED' },
     });
     expect(store.readHead(projectId)).toEqual(animated);
     const tinyClip = (clip: (typeof root.tracks)[number]['clips'][number]) =>
@@ -10142,6 +10259,92 @@ describe('native edit command', () => {
       value: { code: 'EDIT_RATE_SOURCE_RANGE' },
     });
     expect(store.readHead(projectId)).toEqual(tiny);
+    const fractional = seed('reverse-guard-fractional', {
+      ...clean,
+      timeline: {
+        ...clean.timeline,
+        compositions: {
+          ...clean.timeline.compositions,
+          root: {
+            ...root,
+            tracks: root.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'speed-footage' && clip.kind === 'video'
+                  ? { ...clip, playbackRate: 1.5 }
+                  : clip,
+              ),
+            })),
+          },
+        },
+      },
+      visual: {
+        ...clean.visual,
+        compositions: {
+          ...clean.visual.compositions,
+          root: {
+            ...visualRoot,
+            tracks: visualRoot.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'speed-footage' && clip.kind === 'video'
+                  ? { ...clip, playbackRate: 1.5 }
+                  : clip,
+              ),
+            })),
+          },
+        },
+      },
+    });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },
+    });
+    expect(store.readHead(projectId)).toEqual(fractional);
+    const outOfBounds = seed('reverse-guard-source-bounds', {
+      ...tiny.bundle,
+      timeline: {
+        ...tiny.bundle.timeline,
+        compositions: {
+          ...tiny.bundle.timeline.compositions,
+          root: {
+            ...tiny.bundle.timeline.compositions.root!,
+            tracks: tiny.bundle.timeline.compositions.root!.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'speed-footage' ? { ...clip, durationUs: 2 } : clip,
+              ),
+            })),
+          },
+        },
+      },
+      visual: {
+        ...tiny.bundle.visual,
+        compositions: {
+          ...tiny.bundle.visual.compositions,
+          root: {
+            ...tiny.bundle.visual.compositions.root!,
+            tracks: tiny.bundle.visual.compositions.root!.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.id === 'speed-footage' ? { ...clip, durationUs: 2 } : clip,
+              ),
+            })),
+          },
+        },
+        universalTimeline: {
+          ...tiny.bundle.visual.universalTimeline!,
+          items: tiny.bundle.visual.universalTimeline!.items.map((item) =>
+            item.id === 'speed-footage' ? { ...item, durationUs: 2 } : item,
+          ),
+        },
+      },
+    });
+    expect(await invoke(reverseCommand)).toMatchObject({
+      code: 2,
+      value: { code: 'EDIT_REVERSE_SOURCE_RANGE' },
+    });
+    expect(store.readHead(projectId)).toEqual(outOfBounds);
   });
 
   it('creates a saved audio row in the timeline and editor deck with exact replay and Undo', async () => {

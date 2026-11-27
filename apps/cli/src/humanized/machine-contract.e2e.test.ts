@@ -3163,8 +3163,76 @@ describe('versioned machine interface at the normal process entry point', () => 
     ]);
     expect(rateUndo.code, rateUndo.all).toBe(0);
     const undoneStore = new SqliteProjectHeadStore(sqlitePath);
-    expect(undoneStore.readHead(projectId)!.bundle).toEqual(rateHead.bundle);
+    const reverseHead = undoneStore.readHead(projectId)!;
+    expect(reverseHead.bundle).toEqual(rateHead.bundle);
     undoneStore.close();
+    const reversePlan = await run([
+      'edit',
+      'prepare',
+      'timeline.toggleClipReverse',
+      ...scope,
+      '--expected-revision',
+      reverseHead.revision,
+      '--format=json',
+    ]);
+    expect(reversePlan.code, reversePlan.all).toBe(0);
+    expect(reversePlan.json()).toMatchObject({
+      command: 'edit prepare',
+      result: { kind: 'prepared-edit', operation: { kind: 'timeline.toggleClipReverse', clipId } },
+    });
+    const reversePlanPath = sandbox.path('reviewed reverse.json');
+    writeFileSync(reversePlanPath, reversePlan.stdout);
+    const reverseArgs = [
+      'edit',
+      'apply',
+      '--input',
+      reversePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      reverseHead.revision,
+      '--apply',
+      '--format=json',
+    ];
+    const reverseApply = await run(reverseArgs);
+    expect(reverseApply.code, reverseApply.all).toBe(0);
+    const reverseReceipt = reverseApply.json<{
+      result: { receipt: { resultingRevision: string } };
+    }>();
+    const reverseStore = new SqliteProjectHeadStore(sqlitePath);
+    const reverseSaved = reverseStore.readHead(projectId)!;
+    reverseStore.close();
+    expect(
+      reverseSaved.bundle.timeline.compositions[root.id]!.tracks.find(
+        (track) => track.id === visualTrack.id,
+      )!.clips.find((entry) => entry.id === clipId),
+    ).toMatchObject({ sourceInUs: 1_999_999, durationUs: 2_000_000, reversed: true });
+    expect(
+      reverseSaved.bundle.visual.compositions[root.id]!.tracks.find(
+        (track) => track.id === visualTrack.id,
+      )!.clips.find((entry) => entry.id === clipId),
+    ).toMatchObject({ sourceInUs: 1_999_999, durationUs: 2_000_000, reversed: true });
+    expect((await run(reverseArgs)).code).toBe(0);
+    const reverseUndo = await run([
+      'edit',
+      'undo',
+      '--input',
+      reversePlanPath,
+      '--project',
+      projectId,
+      '--sqlite-path',
+      sqlitePath,
+      '--expected-revision',
+      reverseReceipt.result.receipt.resultingRevision,
+      '--apply',
+      '--format=json',
+    ]);
+    expect(reverseUndo.code, reverseUndo.all).toBe(0);
+    const finalStore = new SqliteProjectHeadStore(sqlitePath);
+    expect(finalStore.readHead(projectId)!.bundle).toEqual(reverseHead.bundle);
+    finalStore.close();
   });
 
   it('routes revision-bound opacity keyframe read, removal, replay and Undo through the machine process', async () => {

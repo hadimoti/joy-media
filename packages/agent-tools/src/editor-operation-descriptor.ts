@@ -301,6 +301,11 @@ const NATIVE_ONLY_CLI = [
     'Update the amount of one exact saved Sepia effect instance.',
   ],
   [
+    'timeline.toggleClipReverse',
+    '--clip <clip-id> --track <track-id>',
+    'Reverse or restore one uniquely bound root video clip with an integral playback rate and bounded source window; timing-dependent data, freeze and remap are refused.',
+  ],
+  [
     'timeline.setClipRate',
     '--clip <clip-id> --track <track-id> --value <0.1..8>',
     'Set the speed of a uniquely bound root video clip, preserving its source range; timing-dependent data and reverse, freeze or remap are refused.',
