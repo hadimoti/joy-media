@@ -222,7 +222,17 @@ it.each(['timeline', 'visual', 'audio', 'audio-clips', 'audio-clip', 'looks'] as
     const source = storage();
     const id = 'malformed-source';
     const seed = createBlankProjectDocuments(id, 'Source', at);
-    new EditorSession(source, seed.timeline, seed.visual);
+    const asset = {
+      id: 'fixture',
+      kind: 'image',
+      displayName: 'Fixture',
+      bytes: 1,
+      sha256: 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+    } as const;
+    new EditorSession(source, seed.timeline, {
+      ...seed.visual,
+      assets: { [asset.id]: asset },
+    });
     const entry = {
       id,
       title: 'Source',
@@ -232,16 +242,18 @@ it.each(['timeline', 'visual', 'audio', 'audio-clips', 'audio-clip', 'looks'] as
       visualProjectId: id,
     };
     upsertCatalogProject(source, entry);
-    const pkg = await createProjectPackage(entry, source);
+    const pkg = await createProjectPackage(entry, source, {
+      assetBlobLoader: async () => new Blob(['a'], { type: 'image/png' }),
+    });
+    expect(pkg.media).toEqual([
+      {
+        status: 'embedded',
+        dataBase64: 'YQ==',
+        asset: { ...asset, descriptor: { mimeType: 'image/png' } },
+      },
+    ]);
     const malformed = {
       ...pkg,
-      media: [
-        {
-          status: 'embedded',
-          dataBase64: 'AA==',
-          asset: { id: 'fixture', displayName: 'Fixture' },
-        },
-      ],
       documents: {
         ...pkg.documents,
         ...(domain === 'timeline'
