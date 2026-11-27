@@ -239,9 +239,11 @@ describe('T-L01 Timeline Tools Inventory: Exists and Works', () => {
 
       expect(result.project.compositions.root!.tracks[0]!.locked).toBe(true);
 
-      // Undo restores unlocked
+      // Undo restores the original track, including an absent optional lock field.
       const reverted = applyCommand(result.project, result.inverse);
-      expect(reverted.project.compositions.root!.tracks[0]!.locked).toBe(false);
+      expect(reverted.project.compositions.root!.tracks[0]).toStrictEqual(
+        project.compositions.root!.tracks[0],
+      );
     });
   });
 
