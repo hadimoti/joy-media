@@ -7,6 +7,7 @@ const SPEECH_RUNNER_FILES = [
   'synthesize_chatterbox.py',
   'owned_speech_controller.py',
   'owned_speech_linux.py',
+  'owned_speech_scratch.py',
 ];
 
 /** Stage only JOY-authored entrypoint scripts; local environments and model data stay opt-in. */

@@ -127,6 +127,52 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     retryable: false,
     remediation: 'Review the target project and pass --apply for the lifecycle change.',
   },
+  setup_required: {
+    code: 'SETUP_REQUIRED',
+    message: 'The requested local speech model is not configured.',
+    retryable: false,
+    remediation: 'Run speech status and complete local setup explicitly.',
+  },
+  consent_denied: {
+    code: 'CONSENT_DENIED',
+    message: 'Speech generation requires matching explicit consent.',
+    retryable: false,
+    remediation:
+      'Provide --consent and the intended purpose; Persian requires personal-noncommercial.',
+  },
+  source_unavailable: {
+    code: 'SOURCE_UNAVAILABLE',
+    message: 'The requested speech source is not an eligible available project original.',
+    retryable: false,
+    remediation:
+      'Select a registered project original; a voice reference must be placed on the root timeline.',
+  },
+  source_changed: {
+    code: 'SOURCE_CHANGED',
+    message: 'The registered speech source changed before publication.',
+    retryable: false,
+    remediation: 'Inspect the project source and retry with its current revision.',
+  },
+  output_unverified: {
+    code: 'OUTPUT_UNVERIFIED',
+    message: 'The output path changed during publication and could not be verified.',
+    retryable: false,
+    remediation:
+      'Inspect the destination before retrying with a new path; do not use an unverified output.',
+  },
+  cleanup_unverified: {
+    code: 'CLEANUP_UNVERIFIED',
+    message:
+      'The local speech process did not confirm termination; its private work was preserved.',
+    retryable: false,
+    remediation: 'Inspect local process and temporary work state before retrying.',
+  },
+  speech_failed: {
+    code: 'SPEECH_FAILED',
+    message: 'Local speech could not finish.',
+    retryable: false,
+    remediation: 'Inspect local speech setup and the selected source.',
+  },
   cancelled: {
     code: 'CANCELLED',
     message: 'The request was interrupted.',
@@ -391,7 +437,8 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 function errorDetail(value: unknown, code: number): MachineError {
-  const details = record(value);
+  const outer = record(value);
+  const details = outer?.kind === 'speech-job-error' ? record(outer.error) : outer;
   const raw =
     typeof details?.code === 'string' ? details.code.toLowerCase().replace(/-/gu, '_') : '';
   const key = raw === 'usage_error' ? 'usage' : raw;
@@ -468,7 +515,10 @@ export async function runMachineCommand(
     typeof values['request-id'] === 'string' && REQUEST_ID.test(values['request-id'])
       ? values['request-id']
       : randomUUID();
-  const isSpeechStatusRoute = (entry === 'worker' || entry === 'studio') && action === 'speech';
+  const isSpeechRoute = (entry === 'worker' || entry === 'studio') && action === 'speech';
+  const isSpeechStatusRoute = isSpeechRoute && positionals[2] === 'status';
+  const isSpeechDispatchRoute =
+    isSpeechRoute && (positionals[2] === 'transcribe' || positionals[2] === 'synthesize');
   const projectId =
     !isSpeechStatusRoute && typeof values.project === 'string' && ID.test(values.project)
       ? values.project
@@ -585,6 +635,7 @@ export async function runMachineCommand(
         !graphRead &&
         !sceneRead &&
         !assetRevision &&
+        !isSpeechDispatchRoute &&
         entry !== 'caption' &&
         command !== 'project rename' &&
         command !== 'project duplicate' &&
@@ -620,6 +671,7 @@ export async function runMachineCommand(
         command === 'monitor frame' ||
         command === 'job wait' ||
         assetInspect ||
+        isSpeechDispatchRoute ||
         values.input === '-';
       if (
         !abortable ||

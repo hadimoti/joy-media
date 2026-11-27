@@ -4,6 +4,7 @@ import './process-warnings.js';
 import { runCli, formatError, handleUnhandledError } from './cli.js';
 import { logError } from './utils/logger.js';
 import { signalMachineCommand, usesMachineContract } from './machine-command.js';
+import { signalSpeechCommand } from './commands/speech-command.js';
 
 let exiting = false;
 let versionedOutput = false;
@@ -96,6 +97,7 @@ function installSignalHandlers(): void {
       // A first signal must not split that record or contradict its result.
       if (exiting || signalMachineCommand(sig)) return;
     }
+    if (signalSpeechCommand(sig)) return;
     // A second signal while shutting down exits immediately.
     if (exiting) {
       process.exit(code);

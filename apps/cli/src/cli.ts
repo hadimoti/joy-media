@@ -124,6 +124,11 @@ export interface CliFlags {
   composition?: string | undefined;
   limit?: number | undefined;
   cursor?: string | undefined;
+  language?: string | undefined;
+  speechModel?: string | undefined;
+  textFile?: string | undefined;
+  consent?: boolean | undefined;
+  purpose?: string | undefined;
 }
 
 /**
@@ -153,6 +158,11 @@ export const CLI_OPTIONS = {
   name: { type: 'string', short: 'n' },
   provider: { type: 'string' },
   model: { type: 'string', short: 'm' },
+  language: { type: 'string' },
+  'speech-model': { type: 'string' },
+  'text-file': { type: 'string' },
+  consent: { type: 'boolean' },
+  purpose: { type: 'string' },
   'api-key': { type: 'string' },
   'base-url': { type: 'string' },
   url: { type: 'string', short: 'u' },
@@ -214,13 +224,40 @@ interface CommandHelp {
   readonly notes?: readonly string[];
 }
 
+const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  [
+    '--project <catalog-id> --asset <asset-id>',
+    'Registered original; a synthesis reference must be audio placed on the root timeline',
+  ],
+  ['--language en-US|fa-IR', 'Speech language'],
+  [
+    '--speech-model <id>',
+    'Whisper transcription, Kokoro English, or Chatterbox English/Persian; language-compatible defaults apply',
+  ],
+  ['--text-file <utf8.txt>', 'Synthesis text: at most 1,000 graphemes and 16 KiB'],
+  ['--consent', 'Explicit generation and reference-voice rights acknowledgement'],
+  [
+    '--purpose general|personal-noncommercial',
+    'Persian requires explicit personal-noncommercial purpose',
+  ],
+  ['--output <new.json|new.wav>', 'Verified speech output; existing files are never overwritten'],
+  ['--start <seconds> --end <seconds>', 'Optional transcription range; supply both'],
+  ['--expected-revision <revision>', 'Require the selected saved project revision'],
+  [
+    '--format json|ndjson --timeout-ms <1-300000>',
+    'Versioned output and a bounded speech deadline',
+  ],
+];
+
 const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   studio: {
-    summary: 'Model-free interactive local project editor',
+    summary: 'Interactive local project editor and explicit local speech',
     usage:
-      'joy-media studio [--project <catalog-id>] | joy-media studio speech status [--json|--format=json|--format=ndjson]',
+      'joy-media studio [--project <catalog-id>] | joy-media studio speech <status|transcribe|synthesize> [options]',
     subcommands: [
       ['speech status', 'Report local speech capability status; never dispatches a job'],
+      ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
+      ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['title', 'Prepare, review, and explicitly apply a clean title'],
       ['graph [cursor]', 'Inspect saved workflow topology'],
       ['scene inspect [id]', 'Inspect a saved 3D scene'],
@@ -229,8 +266,13 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['encode', 'Encode a verified local MP4'],
       ['/help, /search, /history, quit', 'Browse actions and session history'],
     ],
-    options: [['--project, -p <catalog-id>', 'Saved native project (required)']],
-    notes: ['Interactive terminal required. No provider, model, credential, or network access.'],
+    options: [
+      ['--project, -p <catalog-id>', 'Saved native project for the interactive editor'],
+      ...SPEECH_HELP_OPTIONS,
+    ],
+    notes: [
+      'The editor requires a terminal; direct speech commands also support scripts. Speech uses explicitly configured local runtimes and never installs models.',
+    ],
   },
   agent: {
     summary: 'Full-power Joy Agent AI editing commands',
@@ -397,15 +439,20 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     subcommands: [
       ['status', 'GPU, AI environments and model weights (default)'],
       ['speech status', 'Versioned local speech engine preflight; does not dispatch jobs'],
+      ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
+      ['speech synthesize', 'Generate a new local WAV with explicit consent'],
       ['upscale <input-image>', 'RealESRGAN upscale (--scale 1-16, default 4)'],
       ['denoise <input-audio>', 'DeepFilterNet noise reduction'],
     ],
     options: [
+      ...SPEECH_HELP_OPTIONS,
       ['--scale <n>', 'Upscale factor, integer 1-16'],
       ['--output, -o <file>', 'Output file (default: <input>-upscaled-4x.<ext>)'],
       ['--json', 'One JSON document on stdout'],
     ],
-    notes: ['Environment: JOY_MODELS_DIR overrides the model weights directory.'],
+    notes: [
+      'Environment: JOY_MODELS_DIR overrides legacy worker weights. Speech uses JOY_MEDIA_SPEECH_* local setup; speech status reports readiness. No runtime or model is installed automatically.',
+    ],
   },
   render: {
     summary: 'Headless batch render',
@@ -811,6 +858,11 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     name: str('name'),
     provider: str('provider'),
     model: str('model'),
+    language: str('language'),
+    speechModel: str('speech-model'),
+    textFile: str('text-file'),
+    consent: v.consent === true,
+    purpose: str('purpose'),
     apiKey: str('api-key'),
     baseUrl: str('base-url') ?? str('url'),
     output: str('output'),

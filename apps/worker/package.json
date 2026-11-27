@@ -11,6 +11,10 @@
     "./speech-status": {
       "types": "./dist/speech-status.d.ts",
       "default": "./dist/speech-status.js"
+    },
+    "./speech-dispatch": {
+      "types": "./dist/speech-dispatch.d.ts",
+      "default": "./dist/speech-dispatch.js"
     }
   },
   "scripts": {

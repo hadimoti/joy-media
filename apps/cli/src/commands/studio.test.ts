@@ -177,6 +177,33 @@ function handleStudioCommand(args: string[], flags: CliFlags, io: StudioIo): Pro
 }
 
 describe('joy-media studio', () => {
+  it('routes interactive speech synthesis and requires consent before reading text or changing the project', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-speech-interactive-'));
+    const database = join(profile, 'projects.sqlite3');
+    const output = join(profile, 'voice.wav');
+    const store = new SqliteProjectHeadStore(database);
+    const seeded = store.commit({
+      projectId,
+      requestKey: 'speech-interactive',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'speech-interactive',
+      bundle: bundle(),
+    });
+    store.close();
+    const io = streams(
+      'speech synthesize --language en-US --text-file "' +
+        join(profile, 'missing.txt') +
+        '" --output "' +
+        output +
+        '"\nquit\n',
+      true,
+    );
+    expect(await handleStudioCommand([], flags(database), io)).toBe(0);
+    expect(io.text()).toContain('Acknowledge the generation');
+    expect(readSavedProjectHead(database, projectId)?.revision).toBe(seeded.resultingRevision);
+  });
+
   it('answers direct and interactive speech status without touching project state', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-speech-status-'));
     const database = join(profile, 'projects.sqlite3');

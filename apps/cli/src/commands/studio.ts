@@ -13,7 +13,6 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { CliFlags, parseStudioEditArguments } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
-import { logLine, printJson } from '../utils/logger.js';
 import { handleAssetsImport } from './assets-import.js';
 import { handleCaptionCommand } from './caption-cmd.js';
 import { handleEditCommand } from './edit-cmd.js';
@@ -22,7 +21,7 @@ import { handleRenderEncodeCommand } from './render-encode.js';
 import { handleSavedTimelineQuery } from './saved-timeline-query.js';
 import { handleSavedGraphCommand } from './saved-graph-cmd.js';
 import { inspectSavedScene, sceneInspectionLines } from './scene-cmd.js';
-import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
+import { handleSpeechCommand, signalSpeechCommand } from './speech-command.js';
 import { packSavedProjectPackage } from './project-package-pack.js';
 import {
   inspectProjectPackageFile,
@@ -66,6 +65,8 @@ const ACTIONS = [
   'unpack-package',
   'workflow',
   'speech status',
+  'speech transcribe',
+  'speech synthesize',
   'cues',
   'keyframes',
   'effects',
@@ -92,33 +93,14 @@ interface StudioPreparedPlan {
   readonly summary: string;
 }
 
-/** Model-free interactive local editor. All writes go through the native edit/render authorities. */
+/** Interactive local editor. Saved project writes go through the native edit/render authorities. */
 export async function handleStudioCommand(
   args: string[],
   flags: CliFlags,
   parseEditArguments: typeof parseStudioEditArguments,
   io: StudioIo = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
-  if (args[0] === 'speech') {
-    if (args.length !== 2 || args[1] !== 'status' || hasUnsupportedSpeechStatusFlags(flags)) {
-      if (flags.json) {
-        printJson({
-          schemaVersion: 1,
-          kind: 'speech-capability-status-error',
-          error: { code: 'USAGE', message: 'Invalid local speech status invocation.' },
-        });
-      } else {
-        console.error(
-          'Usage: joy-media studio speech status [--json|--format=json|--format=ndjson].',
-        );
-      }
-      return 2;
-    }
-    const status = speechStatusFromEnvironment(process.env);
-    if (flags.json) printJson(status);
-    else for (const line of speechStatusSummaryLines(status)) logLine(line);
-    return 0;
-  }
+  if (args[0] === 'speech') return handleSpeechCommand(args.slice(1), flags);
   let projectId = flags.project;
   if (
     args.length !== 0 ||
@@ -203,6 +185,7 @@ export async function handleStudioCommand(
     waiting = undefined;
   });
   rl.on('SIGINT', () => {
+    signalSpeechCommand('SIGINT');
     interrupted = true;
     cancellation.abort();
     rl.close();
@@ -246,7 +229,7 @@ export async function handleStudioCommand(
     }
     const baseFlags = { ...flags, project: projectId, sqlitePath: database, json: false };
     printHeader(say, width(), `${head.bundle.visual.title} (${projectId})`, head.revision);
-    say('Model-free • local project authority only. Type /help for actions.');
+    say('Local project authority. Type /help for actions.');
     while (true) {
       const input = await ask('studio> ');
       if (input === undefined) {
@@ -268,13 +251,59 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; speech transcribe / speech synthesize - run explicitly configured local speech and save a new output; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
       if (action === 'speech status') {
         for (const line of speechStatusSummaryLines(speechStatusFromEnvironment(process.env)))
           say(line);
+        continue;
+      }
+      if (action === 'speech transcribe' || action === 'speech synthesize') {
+        const tokens = studioEditTokens(value.replace(/^speech\s+/iu, ''));
+        if (tokens === undefined) {
+          say('Use speech transcribe or synthesize followed by valid quoted arguments.');
+          continue;
+        }
+        try {
+          const parsed = parseEditArguments(tokens, [
+            'asset',
+            'language',
+            'speech-model',
+            'text-file',
+            'consent',
+            'purpose',
+            'output',
+            'start',
+            'end',
+          ]);
+          const current = readSavedProjectHead(database, projectId);
+          if (current === undefined) {
+            say('The saved local project was not found.');
+            continue;
+          }
+          const result = await captureConsoleAsync(() =>
+            handleSpeechCommand(parsed.positionals, {
+              ...parsed.flags,
+              project: projectId,
+              sqlitePath: database,
+              expectedRevision: current.revision,
+              json: true,
+            }),
+          );
+          if (result.code !== 0) say('Speech: ' + safeMessage(result.output));
+          else {
+            const receipt: unknown = JSON.parse(result.output);
+            say(
+              isRecord(receipt) && typeof receipt.output === 'string'
+                ? 'Saved local speech output: ' + receipt.output
+                : 'Speech did not return a valid output receipt.',
+            );
+          }
+        } catch {
+          say('Use speech transcribe or synthesize with supported local speech arguments.');
+        }
         continue;
       }
       if (action === 'package') {
@@ -1191,6 +1220,8 @@ function resolveAction(
   history: readonly string[],
 ): Action | undefined {
   const normalized = value.toLowerCase();
+  if (/^speech\s+transcribe(?:\s|$)/u.test(normalized)) return 'speech transcribe';
+  if (/^speech\s+synthesize(?:\s|$)/u.test(normalized)) return 'speech synthesize';
   if (/^edit\s/u.test(normalized)) return 'edit';
   if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';

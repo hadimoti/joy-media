@@ -1,19 +1,23 @@
 import { execFileSync } from 'node:child_process';
 import {
+  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as ChildProcess from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
@@ -110,7 +114,7 @@ describe('local speech worker runner', () => {
     const source = join(root, 'source.wav');
     writeFileSync(source, wavBytes());
     const jobId = 'unverified-' + randomUUID();
-    const prefix = 'joy-speech-' + jobId + '-';
+    const prefix = '.joy-speech-';
     const before = new Set(readdirSync(tmpdir()).filter((entry) => entry.startsWith(prefix)));
     const fake = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
@@ -121,7 +125,13 @@ describe('local speech worker runner', () => {
       unref: vi.fn(),
     });
     let started = false;
-    const spy = vi.spyOn(ChildProcess, 'spawn').mockImplementation(() => {
+    const actualSpawn = ChildProcess.spawn;
+    const spy = vi.spyOn(ChildProcess, 'spawn').mockImplementation((...args) => {
+      if (
+        Array.isArray(args[1]) &&
+        args[1].some((arg) => String(arg).endsWith('owned_speech_scratch.py'))
+      )
+        return actualSpawn(...args);
       started = true;
       return fake as unknown as ReturnType<typeof ChildProcess.spawn>;
     });
@@ -146,6 +156,9 @@ describe('local speech worker runner', () => {
       ).rejects.toMatchObject({ code: 'CLEANUP_UNVERIFIED' });
       expect(Date.now() - began).toBeLessThan(4000);
       expect(fake.unref).toHaveBeenCalled();
+      expect(
+        readdirSync(tmpdir()).some((entry) => entry.startsWith(prefix) && !before.has(entry)),
+      ).toBe(true);
     } finally {
       clearTimeout(fallback);
       fake.emit('close', null);
@@ -153,10 +166,6 @@ describe('local speech worker runner', () => {
       fake.stdout.destroy();
       fake.stderr.destroy();
       spy.mockRestore();
-      for (const entry of readdirSync(tmpdir()).filter(
-        (item) => item.startsWith(prefix) && !before.has(item),
-      ))
-        rmSync(join(tmpdir(), entry), { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });
     }
   }, 8000);
@@ -428,6 +437,108 @@ describe('local speech worker runner', () => {
     }
   });
 
+  it('stages the held source descriptor even when its original pathname is replaced', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-held-source-'));
+    const original = join(root, 'source.wav');
+    const bytes = Buffer.from('verified source bytes');
+    writeFileSync(original, bytes);
+    const fd = openSync(original, 'r');
+    renameSync(original, join(root, 'moved-original'));
+    writeFileSync(original, 'foreign replacement');
+    const script = [
+      "const fs=require('node:fs');const a=process.argv;const r=JSON.parse(fs.readFileSync(a[a.indexOf('--request')+1],'utf8'));const o=a[a.indexOf('--output-dir')+1];",
+      "if(fs.readFileSync(r.sourcePath,'utf8')!=='verified source bytes')process.exit(7);",
+      "fs.writeFileSync(o+'/transcript.json',JSON.stringify({language:r.language,words:[],speakers:[],provenance:{providerId:'local',modelId:r.modelId,createdAt:new Date().toISOString()}}));",
+    ].join('');
+    try {
+      const result = await runSpeechJob({
+        jobId: 'held-source',
+        jobType: 'speech.transcribe',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'faster-whisper-large-v3-turbo' },
+        sourcePath: original,
+        sourceFd: fd,
+        sourceBytes: bytes.length,
+        sourceSha256: createHash('sha256').update(bytes).digest('hex'),
+        availability: { transcribe: modelRunner(fixtureRunner(script), root), synthesis: {} },
+        derivativeDirectory: join(root, 'derivatives'),
+        cancelled: noCancel,
+        progress: noProgress,
+      });
+      expect(result.kind).toBe('speech.transcribe');
+      expect(readFileSync(original, 'utf8')).toBe('foreign replacement');
+      expect(readFileSync(join(root, 'moved-original'))).toEqual(bytes);
+    } finally {
+      closeSync(fd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects changed held source bytes before invoking the speech runner', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-held-tamper-'));
+    const path = join(root, 'source.wav');
+    const original = Buffer.from('verified source bytes');
+    writeFileSync(path, original);
+    const fd = openSync(path, 'r+');
+    const changed = Buffer.from('modified source bytes');
+    writeSync(fd, changed, 0, changed.length, 0);
+    const marker = join(root, 'runner-started');
+    const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started')`;
+    try {
+      await expect(
+        runSpeechJob({
+          jobId: 'held-tamper',
+          jobType: 'speech.transcribe',
+          payload: {
+            schemaVersion: 1,
+            language: 'en-US',
+            modelId: 'faster-whisper-large-v3-turbo',
+          },
+          sourceFd: fd,
+          sourceBytes: original.length,
+          sourceSha256: createHash('sha256').update(original).digest('hex'),
+          availability: { transcribe: modelRunner(fixtureRunner(script), root), synthesis: {} },
+          derivativeDirectory: join(root, 'derivatives'),
+          cancelled: noCancel,
+          progress: noProgress,
+        }),
+      ).rejects.toMatchObject({ code: 'SOURCE_UNAVAILABLE' });
+      expect(existsSync(marker)).toBe(false);
+      expect(readFileSync(path)).toEqual(changed);
+    } finally {
+      closeSync(fd);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('returns checked speech bytes in memory without creating a derivative directory', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-speech-memory-output-'));
+    const expected = wavBytes();
+    const runner = fixtureRunner(
+      [
+        "const fs=require('node:fs');const a=process.argv;const o=a[a.indexOf('--output-dir')+1];",
+        `fs.writeFileSync(o+'/voice.wav',Buffer.from(${JSON.stringify(expected.toString('base64'))},'base64'));`,
+        "fs.writeFileSync(o+'/timings.json',JSON.stringify({durationUs:100000,timingSource:'native',words:[]}));",
+      ].join(''),
+    );
+    try {
+      const result = await runSpeechJob({
+        jobId: 'memory-output',
+        jobType: 'speech.synthesize',
+        payload: { schemaVersion: 1, language: 'en-US', modelId: 'kokoro-82m', text: 'Hello' },
+        availability: { synthesis: { 'kokoro-82m': modelRunner(runner, root) } },
+        derivativeDirectory: join(root, 'must-not-exist'),
+        returnBytes: true,
+        consent: { acknowledged: true, purpose: 'general' },
+        cancelled: noCancel,
+        progress: noProgress,
+      });
+      expect(result.data).toEqual(expected);
+      expect(existsSync(join(root, 'must-not-exist'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('writes a staged transcription request, validates its JSON, and retains a checked derivative', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-speech-stt-'));
     const derivatives = join(root, 'derivatives');
@@ -604,6 +715,9 @@ describe('local speech worker runner', () => {
     async () => {
       const root = mkdtempSync(join(tmpdir(), 'joy-speech-align-unverified-'));
       const jobId = 'alignment-unverified-' + randomUUID();
+      const existingScratch = new Set(
+        readdirSync(tmpdir()).filter((entry) => entry.startsWith('.joy-speech-')),
+      );
       const runner = fixtureRunner(
         [
           "const fs=require('node:fs');const a=process.argv;const o=a[a.indexOf('--output-dir')+1];",
@@ -634,7 +748,9 @@ describe('local speech worker runner', () => {
         ).rejects.toMatchObject({ code: 'CLEANUP_UNVERIFIED' });
         expect(existsSync(join(root, 'derivatives'))).toBe(false);
         expect(
-          readdirSync(tmpdir()).some((entry) => entry.startsWith(`joy-speech-${jobId}-`)),
+          readdirSync(tmpdir()).some(
+            (entry) => entry.startsWith('.joy-speech-') && !existingScratch.has(entry),
+          ),
         ).toBe(true);
       } finally {
         // Preserve the synthetic root when the failure outcome is unverified.
@@ -744,6 +860,11 @@ describe('local speech worker runner', () => {
     let fallbackCancellation = false;
     const spawnSpy = vi.spyOn(ChildProcess, 'spawn').mockImplementation((...args) => {
       const child = actualSpawn(...args);
+      if (
+        Array.isArray(args[1]) &&
+        args[1].some((arg) => String(arg).endsWith('owned_speech_scratch.py'))
+      )
+        return child;
       ownedChild = child;
       child.once('spawn', () => child.kill('SIGTERM'));
       child.once('close', (code, signal) => {

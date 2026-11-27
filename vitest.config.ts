@@ -71,6 +71,7 @@ export default defineConfig({
       '@joy-media/workflow-engine': pkg('./packages/workflow-engine/src/index.ts'),
       '@joy-media/worker/media-qc': pkg('./apps/worker/src/media-qc.ts'),
       '@joy-media/worker/speech-status': pkg('./apps/worker/src/speech-status.ts'),
+      '@joy-media/worker/speech-dispatch': pkg('./apps/worker/src/speech-dispatch.ts'),
       '@joy-media/worker': pkg('./apps/worker/src/index.ts'),
       '@joy-media/adapter-openrouter': pkg('./packages/adapter-openrouter/src/index.ts'),
     },

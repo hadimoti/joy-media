@@ -1,12 +1,17 @@
 import {
+  closeSync,
   copyFileSync,
+  fstatSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -22,6 +27,7 @@ import {
   parseSpeechTranscribeV1,
 } from '@joy-media/job-protocol';
 import { killProcessTree } from './local-masking.js';
+import { settleSpeechScratch, acquireSpeechScratch } from './speech-scratch.js';
 import {
   runLinuxOwnedSpeechProcess,
   runWindowsOwnedSpeechProcess,
@@ -68,6 +74,7 @@ export interface SpeechWorkerDerivative {
   readonly sha256: string;
   readonly bytes: number;
   readonly localRef: string;
+  readonly data?: Uint8Array;
   readonly descriptor: {
     readonly mimeType: 'application/json' | 'audio/wav';
     readonly durationUs?: number;
@@ -81,10 +88,14 @@ export interface SpeechRunnerOptions {
   readonly payload: unknown;
   readonly availability: SpeechAvailability;
   readonly derivativeDirectory: string;
+  readonly returnBytes?: boolean;
   readonly cancelled: () => boolean;
   readonly progress: (progress: number) => Promise<void>;
   readonly assetId?: string;
   readonly sourcePath?: string;
+  readonly sourceFd?: number;
+  readonly sourceBytes?: number;
+  readonly sourceSha256?: string;
   readonly consent?: SpeechConsentRequest;
   readonly downloadJobAsset?: (
     jobId: string,
@@ -332,14 +343,31 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       'Chatterbox Fa is restricted to personal noncommercial use',
     );
 
-  const privateDir = mkdtempSync(join(tmpdir(), `joy-speech-${safeId(options.jobId)}-`));
+  let scratch: Awaited<ReturnType<typeof acquireSpeechScratch>> | undefined;
+  let privateDir: string;
+  if (process.platform === 'win32' || process.platform === 'linux') {
+    try {
+      scratch = await acquireSpeechScratch(
+        model.runner.supervisorPython ?? model.runner.command,
+        tmpdir(),
+      );
+    } catch {
+      throw new SpeechWorkerError(
+        'SETUP_REQUIRED',
+        'A protected local speech workspace is required',
+      );
+    }
+    privateDir = scratch.path;
+  } else {
+    privateDir = mkdtempSync(join(tmpdir(), `joy-speech-${safeId(options.jobId)}-`));
+  }
   const outputDir = join(privateDir, 'output');
   const requestPath = join(privateDir, 'request.json');
-  mkdirSync(outputDir, { recursive: true, mode: 0o700 });
   let retainedPath: string | undefined;
   let committed = false;
   let preservePrivate = false;
   try {
+    mkdirSync(outputDir, { recursive: true, mode: 0o700 });
     const sourcePath =
       transcribe !== undefined
         ? await stageSource(options, privateDir)
@@ -425,19 +453,26 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
     );
     const ext = isStt ? 'json' : 'wav';
     const localRef = `speech-${safeId(options.jobId)}-${sha256.slice(0, 16)}`;
-    mkdirSync(options.derivativeDirectory, { recursive: true });
-    const finalPath = join(options.derivativeDirectory, `${localRef}.${ext}`);
-    retainedPath = finalPath;
-    copyFileSync(outputPath, finalPath);
-    const verified = await hashFile(
-      finalPath,
-      isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
-    );
-    if (verified.sha256 !== sha256 || verified.bytes !== bytes)
-      throw new Error('speech derivative integrity check failed');
-    if (options.cancelled()) {
-      rmSync(finalPath, { force: true });
-      throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+    let data: Uint8Array | undefined;
+    if (options.returnBytes === true) {
+      data = readBounded(outputPath, isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES);
+      if (data.byteLength !== bytes || createHash('sha256').update(data).digest('hex') !== sha256)
+        throw new Error('speech derivative integrity check failed');
+    } else {
+      mkdirSync(options.derivativeDirectory, { recursive: true });
+      const finalPath = join(options.derivativeDirectory, `${localRef}.${ext}`);
+      retainedPath = finalPath;
+      copyFileSync(outputPath, finalPath);
+      const verified = await hashFile(
+        finalPath,
+        isStt ? SPEECH_TRANSCRIPT_MAX_BYTES : SPEECH_WAV_MAX_BYTES,
+      );
+      if (verified.sha256 !== sha256 || verified.bytes !== bytes)
+        throw new Error('speech derivative integrity check failed');
+      if (options.cancelled()) {
+        rmSync(finalPath, { force: true });
+        throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+      }
     }
     await options.progress(100);
     if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
@@ -450,6 +485,7 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       sha256,
       bytes,
       localRef,
+      ...(data === undefined ? {} : { data }),
       descriptor,
       ...(speech === undefined ? {} : { speech }),
     };
@@ -458,7 +494,26 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
       preservePrivate = true;
     throw error;
   } finally {
-    if (!preservePrivate) {
+    if (scratch !== undefined) {
+      if (preservePrivate) await scratch.preserve();
+      else {
+        try {
+          await settleSpeechScratch(
+            scratch,
+            !committed && retainedPath !== undefined
+              ? () => rmSync(retainedPath!, { force: true })
+              : undefined,
+          );
+        } catch {
+          // Cleanup uncertainty must override the job result so callers do not report success.
+          // eslint-disable-next-line no-unsafe-finally
+          throw new SpeechWorkerError(
+            'CLEANUP_UNVERIFIED',
+            'The local speech workspace could not be verified as cleaned; private work was preserved.',
+          );
+        }
+      }
+    } else if (!preservePrivate) {
       if (!committed && retainedPath !== undefined) rmSync(retainedPath, { force: true });
       rmSync(privateDir, { recursive: true, force: true });
     }
@@ -467,6 +522,65 @@ export async function runSpeechJob(options: SpeechRunnerOptions): Promise<Speech
 
 async function stageSource(options: SpeechRunnerOptions, privateDir: string): Promise<string> {
   const target = join(privateDir, 'source.wav');
+  if (options.sourceFd !== undefined) {
+    const { sourceFd, sourceBytes, sourceSha256 } = options;
+    if (
+      !Number.isSafeInteger(sourceFd) ||
+      sourceFd < 0 ||
+      !Number.isSafeInteger(sourceBytes) ||
+      sourceBytes === undefined ||
+      sourceBytes < 1 ||
+      sourceBytes > 128 * 1024 * 1024 ||
+      sourceSha256 === undefined ||
+      !/^[a-f0-9]{64}$/u.test(sourceSha256)
+    )
+      throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
+    const before = fstatSync(sourceFd, { bigint: true });
+    if (!before.isFile() || before.size !== BigInt(sourceBytes))
+      throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source is unavailable');
+    const output = openSync(target, 'wx', 0o600);
+    try {
+      const hash = createHash('sha256');
+      const buffer = Buffer.alloc(128 * 1024);
+      let count = 0;
+      while (count < sourceBytes) {
+        if (options.cancelled()) throw new SpeechWorkerError('CANCELED', 'Speech job canceled');
+        const read = readSync(
+          sourceFd,
+          buffer,
+          0,
+          Math.min(buffer.length, sourceBytes - count),
+          count,
+        );
+        if (read < 1) throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source changed');
+        hash.update(buffer.subarray(0, read));
+        let written = 0;
+        while (written < read) {
+          const amount = writeSync(output, buffer, written, read - written);
+          if (amount < 1)
+            throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source could not be staged');
+          written += amount;
+        }
+        count += read;
+      }
+      const after = fstatSync(sourceFd, { bigint: true });
+      if (
+        hash.digest('hex') !== sourceSha256 ||
+        before.dev !== after.dev ||
+        before.ino !== after.ino ||
+        before.size !== after.size ||
+        before.mtimeNs !== after.mtimeNs ||
+        before.ctimeNs !== after.ctimeNs
+      )
+        throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source changed');
+    } finally {
+      closeSync(output);
+    }
+    const verified = await hashFile(target, sourceBytes);
+    if (verified.bytes !== sourceBytes || verified.sha256 !== sourceSha256)
+      throw new SpeechWorkerError('SOURCE_UNAVAILABLE', 'Speech source changed');
+    return target;
+  }
   if (
     options.sourcePath !== undefined &&
     isAbsolute(options.sourcePath) &&
@@ -649,13 +763,31 @@ async function runRunner(
       resolveExit(code);
     });
   });
+  const cancelRunner = async (): Promise<false> => {
+    if (finished) return false;
+    killProcessTree(child);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = await Promise.race([
+      completed.then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 2000);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!stopped) {
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      throw new SpeechWorkerError(
+        'CLEANUP_UNVERIFIED',
+        'The local speech process did not confirm termination; private work was preserved.',
+      );
+    }
+    return false;
+  };
   try {
     while (!finished) {
-      if (cancelled()) {
-        killProcessTree(child);
-        await completed.catch(() => undefined);
-        return false;
-      }
+      if (cancelled()) return await cancelRunner();
       await sleep(50);
     }
     const code = await completed;
@@ -667,11 +799,8 @@ async function runRunner(
       );
     return true;
   } catch (error) {
-    if (cancelled()) {
-      killProcessTree(child);
-      await completed.catch(() => undefined);
-      return false;
-    }
+    if (error instanceof SpeechWorkerError && error.code === 'CLEANUP_UNVERIFIED') throw error;
+    if (cancelled()) return await cancelRunner();
     throw error;
   }
 }

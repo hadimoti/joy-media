@@ -12,6 +12,7 @@ test('stages only JOY speech entrypoints and the owned process controller', asyn
   const expected = [
     'owned_speech_controller.py',
     'owned_speech_linux.py',
+    'owned_speech_scratch.py',
     'synthesize_chatterbox.py',
     'synthesize_kokoro.py',
     'transcribe.py',

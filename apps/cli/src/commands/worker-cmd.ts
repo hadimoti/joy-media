@@ -4,11 +4,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, parse, resolve } from 'node:path';
 import { getJoyMediaHome } from '@joy-media/project-persistence/joy-media-home';
-import {
-  speechStatusFromEnvironment,
-  speechStatusSummaryLines,
-} from '@joy-media/worker/speech-status';
-import { hasUnsupportedSpeechStatusFlags } from './speech-status-command.js';
+import { handleSpeechCommand } from './speech-command.js';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES, suggest } from '../utils/flags.js';
 import {
@@ -149,27 +145,7 @@ export async function handleWorkerCommand(args: string[], flags: CliFlags): Prom
   const sub = args[0] ?? 'status';
 
   if (sub === 'status') return workerStatus(flags);
-  if (sub === 'speech') {
-    if (args.length !== 2 || args[1] !== 'status' || hasUnsupportedSpeechStatusFlags(flags)) {
-      const message =
-        'Usage: joy-media worker speech status [--json|--format=json|--format=ndjson]';
-      if (flags.json) {
-        printJson({
-          schemaVersion: 1,
-          kind: 'speech-capability-status-error',
-          error: { code: 'USAGE', message: 'Invalid local speech status invocation.' },
-        });
-      } else logError(message);
-      return 2;
-    }
-    const status = speechStatusFromEnvironment(process.env);
-    if (flags.json) {
-      printJson(status);
-      return 0;
-    }
-    for (const line of speechStatusSummaryLines(status)) logLine(line);
-    return 0;
-  }
+  if (sub === 'speech') return handleSpeechCommand(args.slice(1), flags);
 
   validateScale(flags.scale);
 
