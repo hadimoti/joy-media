@@ -9839,6 +9839,138 @@ describe('native edit command', () => {
     }
   });
 
+  it.each([
+    'object',
+    'universal',
+    'binding-key',
+    'binding-value',
+    'element-kind',
+    'media-kind',
+    'timeline-track',
+    'visual-track',
+    'opaque-metadata',
+  ])(
+    'rejects a generated title ID collision in %s without changing saved content',
+    async (collision) => {
+      const preview = await invoke([
+        'prepare',
+        'text.insertTemplate',
+        'bold-stack',
+        'Title',
+        '--start',
+        '5',
+        '--duration',
+        '2',
+      ]);
+      expect(preview.code).toBe(0);
+      const original = store.readHead(projectId)!;
+      const bundle = structuredClone(original.bundle);
+      const objectId = `text-bold-stack-${preview.value.requestKey}-0`;
+      const clipId = `clip-${objectId}`;
+      if (collision === 'object') {
+        Reflect.set(bundle.visual.visualObjects, objectId, {
+          ...bundle.visual.visualObjects.title!,
+          id: objectId,
+        });
+      } else if (collision === 'universal') {
+        const universal = bundle.visual.universalTimeline!;
+        Reflect.set(bundle.visual, 'universalTimeline', {
+          ...universal,
+          items: universal.items.map((item, index) =>
+            index === 0 ? { ...item, id: clipId } : item,
+          ),
+        });
+      } else if (collision === 'binding-key') {
+        Reflect.set(bundle.visual.pluginData, 'joy.clipObjects', {
+          [clipId]: 'title',
+          unrelated: { preserved: true },
+        });
+      } else if (collision === 'binding-value') {
+        Reflect.set(bundle.visual.pluginData, 'joy.clipObjects', { unrelated: objectId });
+      } else if (collision === 'element-kind') {
+        Reflect.set(bundle.visual.pluginData, 'joy.timelineElementKinds', { [clipId]: 'image' });
+      } else if (collision === 'media-kind') {
+        Reflect.set(bundle.visual.pluginData, 'joy.clipMediaKinds', { [clipId]: 'image' });
+      } else if (collision === 'timeline-track' || collision === 'visual-track') {
+        const composition =
+          collision === 'timeline-track'
+            ? bundle.timeline.compositions.root!
+            : bundle.visual.compositions.root!;
+        Reflect.set(composition, 'tracks', [
+          ...composition.tracks,
+          {
+            ...composition.tracks[0]!,
+            id: `text-track-${preview.value.requestKey}`,
+            order: 100,
+            clips: [],
+          },
+        ]);
+      } else {
+        Reflect.set(bundle.visual.pluginData, 'joy.clipObjects', ['opaque']);
+      }
+      store.commit({
+        projectId,
+        expectedRevision: original.revision,
+        requestKey: `seed-${collision}`,
+        policyDigest: 'fixture',
+        operationDigest: `seed-${collision}`,
+        bundle,
+      });
+      const before = store.readHead(projectId)!;
+      const intent = { ...preview.value, baseRevision: before.revision };
+      delete intent.operationDigest;
+      writeFileSync(
+        planFile,
+        JSON.stringify({
+          ...intent,
+          operationDigest: createHash('sha256').update(JSON.stringify(intent)).digest('hex'),
+        }),
+      );
+      expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+        code: 2,
+        value: {
+          code:
+            collision === 'opaque-metadata'
+              ? 'EDIT_TITLE_METADATA_MALFORMED'
+              : 'EDIT_TITLE_ID_COLLISION',
+        },
+      });
+      expect(store.readHead(projectId)).toEqual(before);
+    },
+  );
+
+  it('preserves unrelated opaque clip metadata entries when inserting a title', async () => {
+    const original = store.readHead(projectId)!;
+    const bundle = structuredClone(original.bundle);
+    Reflect.set(bundle.visual.pluginData, 'joy.clipObjects', { unrelated: { future: true } });
+    Reflect.set(bundle.visual.pluginData, 'joy.timelineElementKinds', { unrelated: { future: 7 } });
+    store.commit({
+      projectId,
+      expectedRevision: original.revision,
+      requestKey: 'seed-future-metadata',
+      policyDigest: 'fixture',
+      operationDigest: 'seed-future-metadata',
+      bundle,
+    });
+    const preview = await invoke([
+      'prepare',
+      'text.insertTemplate',
+      'bold-stack',
+      'Title',
+      '--start',
+      '5',
+      '--duration',
+      '2',
+    ]);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+    expect(store.readHead(projectId)!.bundle.visual.pluginData).toMatchObject({
+      'joy.clipObjects': { unrelated: { future: true } },
+      'joy.timelineElementKinds': { unrelated: { future: 7 } },
+    });
+  });
+
   it('rejects unknown title templates and stale template plans', async () => {
     const before = store.readHead(projectId)!;
     expect(

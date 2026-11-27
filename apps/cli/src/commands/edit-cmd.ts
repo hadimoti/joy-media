@@ -1939,6 +1939,51 @@ function compileTitleInsertion(
   const objectId = `text-${template.id}-${planId}-0`;
   const clipId = `clip-${objectId}`;
   const trackId = `text-track-${planId}`;
+  const visual = head.bundle.visual;
+  const metadataKeys = [
+    'joy.clipObjects',
+    'joy.timelineElementKinds',
+    'joy.clipMediaKinds',
+  ] as const;
+  const metadata = metadataKeys.map((key) => {
+    const value = visual.pluginData[key];
+    const record = value === undefined ? {} : projectMetadataRecord(value);
+    if (record === undefined)
+      throw new CommandFailure(
+        'EDIT_TITLE_METADATA_MALFORMED',
+        'The saved clip metadata is opaque and cannot be safely extended.',
+        2,
+      );
+    return record;
+  });
+  const [clipObjects, elementKinds] = metadata;
+  const universalItems = visual.universalTimeline?.items ?? [];
+  const allTracks = [
+    ...Object.values(head.bundle.timeline.compositions).flatMap(
+      (composition) => composition.tracks,
+    ),
+    ...Object.values(visual.compositions).flatMap((composition) => composition.tracks),
+  ];
+  if (
+    Object.hasOwn(visual.visualObjects, objectId) ||
+    Object.values(visual.visualObjects).some((object) => object.id === objectId) ||
+    allTracks.some(
+      (track) => track.id === trackId || track.clips.some((entry) => entry.id === clipId),
+    ) ||
+    universalItems.some(
+      (item) =>
+        item.id === clipId ||
+        item.trackId === trackId ||
+        (item.source.kind === 'object' && item.source.id === objectId),
+    ) ||
+    metadata.some((record) => Object.hasOwn(record, clipId)) ||
+    Object.values(clipObjects!).some((value) => value === objectId)
+  )
+    throw new CommandFailure(
+      'EDIT_TITLE_ID_COLLISION',
+      'The generated title identifiers are already owned by saved project content.',
+      2,
+    );
   const trackOrder =
     timelineComposition.tracks.reduce((highest, track) => Math.max(highest, track.order), -1) + 1;
   const clip = {
@@ -2005,9 +2050,7 @@ function compileTitleInsertion(
     normalized.items
       .filter((item) => item.compositionId === visualComposition.id && item.trackId === trackId)
       .reduce((highest, item) => Math.max(highest, item.withinTrackOrder), -1) + 1;
-  const clipObjects = stringRecord(head.bundle.visual.pluginData['joy.clipObjects']);
-  const elementKinds = stringRecord(head.bundle.visual.pluginData['joy.timelineElementKinds']);
-  const visual = {
+  const updatedVisual = {
     ...head.bundle.visual,
     visualObjects: { ...head.bundle.visual.visualObjects, [objectId]: object },
     compositions: {
@@ -2051,7 +2094,7 @@ function compileTitleInsertion(
       ],
     },
   };
-  return { ...head.bundle, timeline, visual };
+  return { ...head.bundle, timeline, visual: updatedVisual };
 }
 
 function resolveStaticTransformObject(
