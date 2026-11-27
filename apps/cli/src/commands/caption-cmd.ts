@@ -21,6 +21,7 @@ import {
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
 import { readBoundedEditPlanFile } from './edit-cmd.js';
+import { canRepresentSubtitleTimes } from './caption-export-timing.js';
 import type { CliFlags } from '../cli.js';
 import { logSuccess } from '../utils/logger.js';
 import {
@@ -155,6 +156,11 @@ export async function handleCaptionCommand(args: string[], flags: CliFlags): Pro
       });
       exportDocument = { ...document, segments };
     }
+    if (!canRepresentSubtitleTimes(exportDocument.segments))
+      throw new CommandFailure(
+        'CAPTION_EXPORT_TIMING_INVALID',
+        'A caption cue cannot be represented at subtitle millisecond precision.',
+      );
     const format = extension === '.srt' ? 'srt' : 'vtt';
     const bytes = Buffer.from(
       format === 'srt' ? formatSrt(exportDocument) : formatWebVtt(exportDocument),
