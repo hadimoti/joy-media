@@ -107,8 +107,11 @@ const PREVIEW_BOOTSTRAP = `(function () {
         ctx.font = ps.font || '16px sans-serif';
         ctx.textBaseline = 'alphabetic';
         var metrics = ctx.measureText(text);
-        var textY = (pr.top - rootRect.top) * sy + Math.max(parseFloat(ps.fontSize) || 16, 12) * sy * 0.85;
-        ctx.fillText(text, (pr.left - rootRect.left) * sx, textY, Math.max(1, pr.width * sx));
+        // Keep font shorthand and glyph layout in authored DOM coordinates; scale the
+        // canvas operation itself so font size, position and maximum width agree.
+        ctx.scale(sx, sy);
+        var textY = (pr.top - rootRect.top) + Math.max(parseFloat(ps.fontSize) || 16, 12) * 0.85;
+        ctx.fillText(text, pr.left - rootRect.left, textY, Math.max(1 / sx, pr.width));
         void metrics;
         ctx.restore();
         return;

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { registerSampleMedia, SAMPLE_MEDIA, SAMPLE_MEDIA_BASE_URL } from './sample-media-cache.js';
 import type { RelinkCache } from './media-relink.js';
@@ -57,6 +58,38 @@ describe('sample media on first open (T-R01)', () => {
     expect(intro?.descriptor.bytes).toBe(intro?.file.size);
     expect(intro?.descriptor.mimeType).toBe('video/mp4');
     expect(intro?.descriptor.sha256).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('copies the sharp variants under their own verified cache identities', async () => {
+    const { cache, puts } = memoryCache();
+    const copied = await registerSampleMedia(['asset-intro-sharp', 'asset-product-sharp'], {
+      cache,
+      fetchFile: async (url) => {
+        const bytes = readFileSync(new URL(`../public${url}`, import.meta.url));
+        return new Blob([new Uint8Array(bytes)], { type: 'video/mp4' });
+      },
+    });
+    expect(copied).toEqual(['asset-intro-sharp', 'asset-product-sharp']);
+    expect(
+      puts.map((entry) => [
+        entry.descriptor.assetId,
+        entry.descriptor.sha256,
+        entry.descriptor.bytes,
+      ]),
+    ).toEqual([
+      [
+        'asset-intro-sharp',
+        '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
+        2_413_161,
+      ],
+      [
+        'asset-product-sharp',
+        'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+        2_587_002,
+      ],
+    ]);
+    expect(await cache.get('asset-intro')).toBeUndefined();
+    expect(await cache.get('asset-product')).toBeUndefined();
   });
 
   it('does not copy a file that the project does not use', async () => {
@@ -172,8 +205,10 @@ describe('sample media on first open (T-R01)', () => {
     expect(SAMPLE_MEDIA.map((sample) => sample.assetId).sort()).toEqual(
       [
         'asset-intro',
+        'asset-intro-sharp',
         'asset-outro',
         'asset-product',
+        'asset-product-sharp',
         'product-still',
         'showcase-audio-asset',
       ].sort(),

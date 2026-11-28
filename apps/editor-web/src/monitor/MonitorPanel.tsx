@@ -269,6 +269,7 @@ function MonitorPanelContent({
   const [cropMode, setCropMode] = useState(false);
   const [cropObjectId, setCropObjectId] = useState<string | undefined>();
   const rendererRef = useRef<BrowserPixiRenderer | null>(null);
+  const [rendererReadyVersion, setRendererReadyVersion] = useState(0);
   const rendererPromiseRef = useRef<Promise<BrowserPixiRenderer> | null>(null);
   const rendererDisposeTimerRef = useRef<number | undefined>(undefined);
   const paintRef = useRef<() => void>(() => {});
@@ -895,6 +896,7 @@ function MonitorPanelContent({
     // A text or sticker bound to a clip is drawn only while that clip plays.
     const occurrences = timelineClipOccurrencesAt(timelineProject, state.playheadUs, drawnProject);
     const hidden = hiddenClipIds(timelineProject, drawnProject);
+    const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
         isBoundObjectActive(
@@ -904,7 +906,7 @@ function MonitorPanelContent({
           hidden,
           timelineProject,
           occurrences,
-          seedVisibilityBindings(drawnProject),
+          seedBindings,
         ),
       )
       .map((object) => ({
@@ -1052,6 +1054,7 @@ function MonitorPanelContent({
       .then((created) => {
         if (disposed) return;
         rendererRef.current = created;
+        setRendererReadyVersion((version) => version + 1);
         recordPreviewResourceCreated('pixi-renderer', rendererResourceToken);
         setMonitorPixelReader(() => created.readPixels());
         setMonitorUngradedPixelReader((maxWidth, maxHeight, region) => {
@@ -1107,8 +1110,16 @@ function MonitorPanelContent({
 
   useEffect(() => {
     let cancelled = false;
+    const renderer = rendererRef.current;
+    if (renderer !== null) applyViewRef.current(renderer);
+    const density =
+      renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
+    const captureOptions =
+      !state.playing && activePreviewQuality === 'full'
+        ? { pixelScale: density * monitorView.view.zoom }
+        : undefined;
     void sceneCacheRef.current
-      .sync(previewVisualProject.visualObjects, state.playheadUs)
+      .sync(previewVisualProject.visualObjects, state.playheadUs, captureOptions)
       .then(() => {
         if (cancelled) return;
         setSceneTick((value) => value + 1);
@@ -1116,7 +1127,16 @@ function MonitorPanelContent({
     return () => {
       cancelled = true;
     };
-  }, [state.playheadUs, previewVisualProject]);
+  }, [
+    state.playheadUs,
+    state.playing,
+    previewVisualProject,
+    activePreviewQuality,
+    devicePixelRatio,
+    monitorView.view.zoom,
+    monitorView.viewportSize,
+    rendererReadyVersion,
+  ]);
 
   useEffect(() => () => sceneCacheRef.current.destroy(), []);
 

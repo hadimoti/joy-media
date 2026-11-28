@@ -10,6 +10,8 @@ export const SAMPLE_MEDIA: readonly {
   readonly fileName: string;
   readonly mimeType: string;
 }[] = Object.freeze([
+  { assetId: 'asset-intro-sharp', fileName: 'asset-intro-sharp.mp4', mimeType: 'video/mp4' },
+  { assetId: 'asset-product-sharp', fileName: 'asset-product-sharp.mp4', mimeType: 'video/mp4' },
   { assetId: 'asset-intro', fileName: 'asset-intro.mp4', mimeType: 'video/mp4' },
   { assetId: 'asset-product', fileName: 'asset-product.mp4', mimeType: 'video/mp4' },
   { assetId: 'asset-outro', fileName: 'asset-outro.mp4', mimeType: 'video/mp4' },

@@ -431,6 +431,7 @@ import {
   readClipMediaKindMap,
   readImageMatteMap,
   resolveObjectIdForSelection,
+  resolveVideoClipObjectId,
   writeImageMatte,
 } from './sticker-bindings.js';
 import {
@@ -840,7 +841,7 @@ function videoClipSpecAt(
   height: number,
 ): VideoClipSpec {
   const colorGrade = colorGradeForClipAtTime(project, clip, timeUs);
-  const objectId = resolveObjectIdForSelection(project, [clip.id]);
+  const objectId = resolveVideoClipObjectId(project, timeline, clip.id);
   const object = objectId === undefined ? undefined : project.visualObjects[objectId];
   const effectInstances = effectInstancesForTimelineClip(project, timeline, clip.id, timeUs);
   const effects = evaluateEffectInstances(effectInstances, timeUs, project.propertyAnimations);

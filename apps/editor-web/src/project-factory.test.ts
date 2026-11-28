@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 import { DEFAULT_COMPOSITION_SIZE, INITIAL_EDITOR_PROJECT } from './editor-project.js';
@@ -6,6 +8,7 @@ import type { ProjectCatalogEntry } from './project-catalog.js';
 import { createBlankProjectDocuments, seedsForCatalogEntry } from './project-factory.js';
 import { readProjectBundle } from './project-lifecycle.js';
 import { SAMPLE_MEDIA } from './sample-media-cache.js';
+import { namesShippedSample } from './shipped-samples.js';
 import { TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
 
 const NOW = '2026-11-13T09:00:00.000Z';
@@ -155,6 +158,36 @@ describe('seedsForCatalogEntry: the sample projects keep their own sizes', () =>
 
     expect(seeds.timeline.id).toBe(TIMELINE_ELEMENTS_SHOWCASE.id);
     expect(seeds.visual.id).toBe('showcase-visual');
+  });
+
+  it('seeds sharper intro and product clips while keeping legacy sample identities', () => {
+    const seeds = seedsForCatalogEntry(
+      entry({ id: INITIAL_EDITOR_PROJECT.id, visualProjectId: INITIAL_EDITOR_PROJECT.id }),
+    );
+    const clips = Object.values(seeds.timeline.compositions)
+      .flatMap((composition) => composition.tracks.flatMap((track) => track.clips))
+      .filter((clip) => clip.kind === 'video');
+    expect(clips.map((clip) => [clip.id, clip.assetId])).toEqual([
+      ['intro', 'asset-intro-sharp'],
+      ['product', 'asset-product-sharp'],
+      ['outro', 'asset-outro'],
+    ]);
+    for (const id of ['asset-intro-sharp', 'asset-product-sharp']) {
+      const asset = seeds.visual.assets[id]!;
+      const sample = namesShippedSample(asset)!;
+      const file = readFileSync(new URL(`../public${sample.url}`, import.meta.url));
+      expect(file.byteLength).toBe(asset.bytes);
+      expect(createHash('sha256').update(file).digest('hex')).toBe(asset.sha256);
+      expect(SAMPLE_MEDIA.find((item) => item.assetId === id)?.fileName).toBe(
+        sample.url.split('/').at(-1),
+      );
+    }
+    expect(namesShippedSample(INITIAL_EDITOR_PROJECT.assets['asset-intro'])?.url).toBe(
+      '/media/reference/asset-intro.mp4',
+    );
+    expect(namesShippedSample(INITIAL_EDITOR_PROJECT.assets['asset-product'])?.url).toBe(
+      '/media/reference/asset-product.mp4',
+    );
   });
 
   it('seeds the Local editor sample without the clips whose media ships nowhere', () => {

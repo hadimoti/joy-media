@@ -53,7 +53,7 @@ import { waitForContentFonts } from '../font-readiness.js';
 import { effectInstancesForTimelineClip } from '../adjustment-render.js';
 import {
   readClipObjectIdsMap,
-  resolveObjectIdForSelection,
+  resolveVideoClipObjectId,
   seedVisibilityBindings,
 } from '../sticker-bindings.js';
 import { readImageMatteMap } from '../sticker-bindings.js';
@@ -275,6 +275,7 @@ export function createIsolatedCompositionCapture(
     const objectsById = visualProject.visualObjects as Readonly<Record<string, VisualObjectV1>>;
     const hidden = hiddenClipIds(timelineProject, visualProject);
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
+    const seedBindings = seedVisibilityBindings(visualProject, timelineProject);
     const resolved: ResolvedObject[] = Object.values(objectsById)
       .filter((object) =>
         isBoundObjectActive(
@@ -284,7 +285,7 @@ export function createIsolatedCompositionCapture(
           hidden,
           timelineProject,
           occurrences,
-          seedVisibilityBindings(visualProject),
+          seedBindings,
         ),
       )
       .map((object) => ({
@@ -315,6 +316,7 @@ export function createIsolatedCompositionCapture(
   async function prepareImages(timeUs: number, signal: AbortSignal): Promise<void> {
     const hidden = hiddenClipIds(timelineProject, visualProject);
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
+    const seedBindings = seedVisibilityBindings(visualProject, timelineProject);
     const mattes = readImageMatteMap(visualProject);
     const images = Object.values(visualProject.visualObjects).filter(
       (object) =>
@@ -326,7 +328,7 @@ export function createIsolatedCompositionCapture(
           hidden,
           timelineProject,
           occurrences,
-          seedVisibilityBindings(visualProject),
+          seedBindings,
         ),
     );
     for (const object of images) {
@@ -365,6 +367,7 @@ export function createIsolatedCompositionCapture(
     const bitmaps = new Map<string, BrowserVideoFrameBitmap>();
     const hidden = hiddenClipIds(timelineProject, visualProject);
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
+    const seedBindings = seedVisibilityBindings(visualProject, timelineProject);
     const activeObjectIds = new Set(
       Object.values(visualProject.visualObjects)
         .filter((object) =>
@@ -375,7 +378,7 @@ export function createIsolatedCompositionCapture(
             hidden,
             timelineProject,
             occurrences,
-            seedVisibilityBindings(visualProject),
+            seedBindings,
           ),
         )
         .map((object) => object.id),
@@ -393,7 +396,7 @@ export function createIsolatedCompositionCapture(
           hidden,
           timelineProject,
           occurrences,
-          seedVisibilityBindings(visualProject),
+          seedBindings,
         ),
     );
     if (scenes.length > 0) {
@@ -890,7 +893,7 @@ export function videoClipSpecAt(
   height: number,
 ): VideoClipSpec {
   const colorGrade = colorGradeForClipAtTime(project, clip, timeUs);
-  const objectId = resolveObjectIdForSelection(project, [clip.id]);
+  const objectId = resolveVideoClipObjectId(project, timeline, clip.id);
   const object = objectId === undefined ? undefined : project.visualObjects[objectId];
   const effectInstances = effectInstancesForTimelineClip(project, timeline, clip.id, timeUs);
   const effects = evaluateEffectInstances(effectInstances, timeUs, project.propertyAnimations);

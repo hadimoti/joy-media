@@ -16,6 +16,11 @@ import {
  * applies the New project default.
  */
 const OPEN_PATH_SEED_CANVAS: CanvasSize = Object.freeze({ width: 1080, height: 1920 });
+/** Separate content identities keep previously saved sample documents resolvable. */
+const SHARP_LOCAL_SAMPLE_IDS: Readonly<Record<string, string>> = {
+  'asset-intro': 'asset-intro-sharp',
+  'asset-product': 'asset-product-sharp',
+};
 
 /**
  * Blank creative documents for a brand-new library project (same id on both slices).
@@ -65,7 +70,13 @@ function localEditorSampleTimeline(): SpikeProject {
         ...composition,
         tracks: composition.tracks.map((track) => ({
           ...track,
-          clips: track.clips.filter((clip) => clip.kind !== 'video' || shipped.has(clip.assetId)),
+          clips: track.clips
+            .filter((clip) => clip.kind !== 'video' || shipped.has(clip.assetId))
+            .map((clip) =>
+              clip.kind === 'video' && SHARP_LOCAL_SAMPLE_IDS[clip.assetId] !== undefined
+                ? { ...clip, assetId: SHARP_LOCAL_SAMPLE_IDS[clip.assetId]! }
+                : clip,
+            ),
         })),
       },
     ]),
@@ -100,6 +111,21 @@ export function seedsForCatalogEntry(entry: ProjectCatalogEntry): {
       timeline: { ...localEditorSampleTimeline(), id: entry.timelineProjectId },
       visual: {
         ...INITIAL_EDITOR_PROJECT,
+        assets: {
+          ...INITIAL_EDITOR_PROJECT.assets,
+          'asset-intro-sharp': {
+            ...INITIAL_EDITOR_PROJECT.assets['asset-intro']!,
+            id: 'asset-intro-sharp',
+            sha256: '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
+            bytes: 2_413_161,
+          },
+          'asset-product-sharp': {
+            ...INITIAL_EDITOR_PROJECT.assets['asset-product']!,
+            id: 'asset-product-sharp',
+            sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+            bytes: 2_587_002,
+          },
+        },
         id: entry.visualProjectId,
         title: entry.title,
       },

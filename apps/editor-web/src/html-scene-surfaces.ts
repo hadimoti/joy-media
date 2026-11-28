@@ -88,6 +88,7 @@ export class HtmlSceneSurfaceCache {
   async sync(
     objects: Readonly<Record<string, VisualObjectV1>>,
     timeUs: number,
+    options?: { readonly pixelScale: number },
   ): Promise<HtmlSceneBitmapMap> {
     const generation = ++this.#generation;
     const htmlScenes = Object.values(objects).filter((object) => object.kind === 'html-scene');
@@ -121,9 +122,29 @@ export class HtmlSceneSurfaceCache {
         const variables = defaultVariablesForScene(packageId);
         host.update(timeUs, variables);
         const viewport = viewportForScene(packageId);
-        // Monitor-scale capture (¼) keeps playhead scrub responsive.
-        const width = Math.max(1, Math.round(viewport.width / 4));
-        const height = Math.max(1, Math.round(viewport.height / 4));
+        // Preserve the existing quarter-resolution path for playback and explicit reduced quality.
+        // A paused full-quality Monitor may request the displayed device-pixel density instead.
+        const requested = options?.pixelScale;
+        const transform = object.transform;
+        const objectScale = Math.max(
+          Math.abs(transform?.scaleX ?? 1),
+          Math.abs(transform?.scaleY ?? 1),
+        );
+        const density =
+          requested === undefined || !Number.isFinite(requested) || requested <= 0
+            ? 0.25
+            : requested * (Number.isFinite(objectScale) && objectScale > 0 ? objectScale : 1);
+        const memoryScale = Math.sqrt(
+          (64 * 1024 * 1024) / (4 * htmlScenes.length * viewport.width * viewport.height),
+        );
+        const scale = Math.min(
+          Math.max(0.25, density),
+          1.5,
+          3072 / Math.max(viewport.width, viewport.height),
+          memoryScale,
+        );
+        const width = Math.max(1, Math.floor(viewport.width * scale));
+        const height = Math.max(1, Math.floor(viewport.height * scale));
         try {
           const bitmap = await host.capture(width, height);
           if (generation !== this.#generation) return;

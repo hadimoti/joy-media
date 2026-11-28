@@ -117,7 +117,7 @@ export function exportVisibleObjectsAt(
   hiddenClipIds: ReadonlySet<string>,
 ): readonly VisualObjectV1[] {
   const occurrences = timelineClipOccurrencesAt(timeline, timeUs, project);
-  const bindings = seedVisibilityBindings(project);
+  const bindings = seedVisibilityBindings(project, timeline);
   return Object.values(project.visualObjects).filter((object) =>
     isBoundObjectActive(project, object.id, timeUs, hiddenClipIds, timeline, occurrences, bindings),
   );

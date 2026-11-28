@@ -108,3 +108,180 @@ describe('sandboxed scene preview protocol', () => {
     });
   });
 });
+import { runInNewContext } from 'node:vm';
+import { findFirstPartyScene } from './first-party.js';
+
+describe('HTML scene capture text metrics', () => {
+  it.each([
+    [
+      'joy.firstparty.lower-third',
+      { name: 'Alex Morgan', role: 'Creative Director', accent: '#e9b949' },
+      'Creative Director',
+    ],
+    [
+      'joy.firstparty.product-card',
+      { product: 'Signature Blend', price: '$24', accent: '#e9b949' },
+      'Signature Blend',
+    ],
+  ] as const)(
+    'keeps actual %s labels and plates aligned across capture densities',
+    (sceneId, variables, target) => {
+      const scene = findFirstPartyScene(sceneId)!;
+      const React = {
+        createElement: (
+          tag: string,
+          props: { style?: Record<string, unknown> } | null,
+          ...children: unknown[]
+        ) => ({ tag, props: props ?? {}, children: children.flat() }),
+      };
+      const sceneContext: { React: typeof React; __joyScene?: (ctx: unknown) => unknown } = {
+        React,
+      };
+      runInNewContext(scene.source, sceneContext);
+      const tree = sceneContext.__joyScene!({ variables, progress: 1, timeUs: 1_000_000 });
+      let serial = 0;
+      type ElementNode = {
+        nodeType: number;
+        firstChild?: unknown;
+        nextSibling?: unknown;
+        parentElement?: ElementNode;
+        textContent?: string;
+        style?: Record<string, unknown>;
+        getBoundingClientRect?: () => { left: number; top: number; width: number; height: number };
+      };
+      const makeNode = (item: unknown, parent?: ElementNode): ElementNode => {
+        if (typeof item === 'string' || typeof item === 'number')
+          return {
+            nodeType: 3,
+            textContent: String(item),
+            ...(parent === undefined ? {} : { parentElement: parent }),
+          };
+        const value = item as { props: { style?: Record<string, unknown> }; children: unknown[] };
+        const index = serial++;
+        const element: ElementNode = {
+          nodeType: 1,
+          style: value.props.style ?? {},
+          getBoundingClientRect: () => ({
+            left: 80 + index * 11,
+            top: 120 + index * 70,
+            width: 720,
+            height: 80,
+          }),
+        };
+        const children = value.children
+          .filter((child) => child !== null && child !== undefined && child !== false)
+          .map((child) => makeNode(child, element));
+        for (let i = 0; i + 1 < children.length; i++) children[i]!.nextSibling = children[i + 1];
+        element.firstChild = children[0];
+        return element;
+      };
+      const root: ElementNode = {
+        nodeType: 1,
+        style: {},
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1080, height: 1920 }),
+      };
+      root.firstChild = makeNode(tree, root);
+      const capture = (scale: number) => {
+        const draws: Array<{
+          text: string;
+          x: number;
+          y: number;
+          fontPixels: number;
+          maxWidth: number;
+        }> = [];
+        let rects = 0;
+        let sx = 1;
+        let sy = 1;
+        const stack: Array<[number, number]> = [];
+        const ctx = {
+          font: '',
+          fillStyle: '',
+          strokeStyle: '',
+          globalAlpha: 1,
+          lineWidth: 1,
+          textBaseline: '',
+          save: () => {
+            stack.push([sx, sy]);
+          },
+          restore: () => {
+            [sx, sy] = stack.pop()!;
+          },
+          scale: (x: number, y: number) => {
+            sx *= x;
+            sy *= y;
+          },
+          clearRect: () => undefined,
+          fillRect: () => {
+            rects++;
+          },
+          strokeRect: () => undefined,
+          measureText: () => ({ width: 100 }),
+          fillText: (text: string, x: number, y: number, maxWidth: number) => {
+            draws.push({
+              text,
+              x: x * sx,
+              y: y * sy,
+              fontPixels: (parseFloat(ctx.font) || 16) * sy,
+              maxWidth: maxWidth * sx,
+            });
+          },
+          getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+        };
+        let receive!: (event: unknown) => void;
+        const parent = { postMessage: () => undefined };
+        const window = {
+          parent,
+          addEventListener: (_: string, cb: typeof receive) => {
+            receive = cb;
+          },
+          getComputedStyle: (node: ElementNode) => {
+            const s = node.style ?? {};
+            const fontSize = typeof s.fontSize === 'number' ? s.fontSize : 16;
+            return {
+              display: 'block',
+              visibility: 'visible',
+              opacity: String(s.opacity ?? 1),
+              color: s.color ?? '#fff',
+              font: `${fontSize}px sans-serif`,
+              fontSize: `${fontSize}px`,
+              backgroundColor: s.background ?? 'transparent',
+              borderTopWidth: '0',
+              borderTopColor: 'transparent',
+            };
+          },
+        };
+        const document = {
+          getElementById: () => root,
+          createElement: () => ({ width: 0, height: 0, getContext: () => ctx }),
+        };
+        const descriptor = createSandboxedIframeDescriptor(starterManifest(), 'blob:scene');
+        const script = descriptor.srcDoc.match(/<script>([\s\S]*?)<\/script>/)![1]!;
+        runInNewContext(script, { window, document, Uint8ClampedArray });
+        receive({
+          source: parent,
+          data: {
+            type: 'joy.scene.capture.v1',
+            instanceId: 'x',
+            requestId: 'one',
+            width: Math.round(1080 * scale),
+            height: Math.round(1920 * scale),
+          },
+        });
+        expect(rects).toBeGreaterThan(0);
+        expect(draws.some((draw) => draw.text === target)).toBe(true);
+        return draws;
+      };
+      const reference = capture(1);
+      for (const scale of [0.25, 1.4]) {
+        const scaled = capture(scale);
+        expect(scaled.map((draw) => draw.text)).toEqual(reference.map((draw) => draw.text));
+        for (let i = 0; i < reference.length; i++) {
+          expect(scaled[i]!.x).toBeCloseTo(reference[i]!.x * scale, 4);
+          expect(scaled[i]!.y).toBeCloseTo(reference[i]!.y * scale, 4);
+          expect(scaled[i]!.fontPixels).toBeCloseTo(reference[i]!.fontPixels * scale, 4);
+          expect(scaled[i]!.maxWidth).toBeCloseTo(reference[i]!.maxWidth * scale, 4);
+        }
+      }
+    },
+  );
+});

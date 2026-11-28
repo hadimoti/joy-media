@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
-import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { buildReferenceSpikeProject, REFERENCE_PROJECT } from '@joy-media/test-fixtures';
+import { seedsForCatalogEntry } from './project-factory.js';
+import { exportVisibleObjectsAt } from './export-missing-media.js';
+import { videoClipSpecAt } from './media-observation/isolated-composition-capture.js';
+import type { VideoClip } from '@joy-media/project-schema';
 import { buildRenderFrameIR, isBoundObjectActive } from '@joy-media/visual-object-renderer';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
@@ -206,5 +210,166 @@ describe('local seed visual visibility', () => {
       ),
     ).toBe(true);
     expect(seedVisibilityBindings({ ...project, id: 'another-project' })).toBeUndefined();
+  });
+});
+
+describe('untouched Local editor sample overlay', () => {
+  function seed() {
+    return seedsForCatalogEntry({
+      id: 'local-editor-project',
+      title: 'Local editor project',
+      createdAt: '1970-01-01T00:00:00.000Z',
+      updatedAt: '1970-01-01T00:00:00.000Z',
+      timelineProjectId: REFERENCE_PROJECT.id,
+      visualProjectId: 'local-editor-project',
+    });
+  }
+  it('hides only the untouched product-still overlay while retaining the lower third and project data', () => {
+    const { timeline, visual } = seed();
+    const before = JSON.stringify({ timeline, visual });
+    const active = exportVisibleObjectsAt(visual, timeline, 15_000_000, new Set()).map(
+      (object) => object.id,
+    );
+    expect(active).not.toContain('product-image');
+    expect(active).toContain('scene-lower-third');
+    expect(JSON.stringify({ timeline, visual })).toBe(before);
+  });
+  it('hides the placeholder for the exact sharp sample while preserving changed assets', () => {
+    const { timeline, visual } = seed();
+    const sharpVisual = {
+      ...visual,
+      assets: {
+        ...visual.assets,
+        'asset-intro-sharp': {
+          ...visual.assets['asset-intro']!,
+          id: 'asset-intro-sharp',
+          sha256: '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
+          bytes: 2_413_161,
+        },
+        'asset-product-sharp': {
+          ...visual.assets['asset-product']!,
+          id: 'asset-product-sharp',
+          sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+          bytes: 2_587_002,
+        },
+      },
+    };
+    const sharpTimeline = {
+      ...timeline,
+      compositions: Object.fromEntries(
+        Object.entries(timeline.compositions).map(([id, composition]) => [
+          id,
+          {
+            ...composition,
+            tracks: composition.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.kind === 'video' && (clip.id === 'intro' || clip.id === 'product')
+                  ? { ...clip, assetId: `asset-${clip.id}-sharp` }
+                  : clip,
+              ),
+            })),
+          },
+        ]),
+      ),
+    };
+    expect(
+      exportVisibleObjectsAt(sharpVisual, sharpTimeline, 15_000_000, new Set()).map(
+        (object) => object.id,
+      ),
+    ).not.toContain('product-image');
+    const changed = {
+      ...sharpVisual,
+      assets: {
+        ...sharpVisual.assets,
+        'asset-product-sharp': { ...sharpVisual.assets['asset-product-sharp'], bytes: 1 },
+      },
+    };
+    expect(
+      exportVisibleObjectsAt(changed, sharpTimeline, 15_000_000, new Set()).map(
+        (object) => object.id,
+      ),
+    ).toContain('product-image');
+  });
+  it('does not apply the placeholder image offset to the sample product video', () => {
+    const { timeline, visual } = seed();
+    const clip = Object.values(timeline.compositions)
+      .flatMap((composition) => composition.tracks.flatMap((track) => track.clips))
+      .find((item) => item.id === 'product') as VideoClip;
+    expect(videoClipSpecAt(visual, timeline, clip, 15_000_000, 1920).transform.translateX).toBe(0);
+    const edited = { ...visual, title: 'My edit' };
+    expect(videoClipSpecAt(edited, timeline, clip, 15_000_000, 1920).transform.translateX).toBe(
+      400,
+    );
+  });
+
+  it('recognizes the saved untouched sample after default audio initialization without rewriting it', () => {
+    const { timeline, visual } = seed();
+    const audio = {
+      clips: Object.fromEntries(
+        ['intro', 'product', 'outro'].map((id) => [
+          id,
+          { gain: 1, pan: 0, mute: false, solo: false },
+        ]),
+      ),
+      buses: [
+        { id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] },
+      ],
+      effects: [],
+    };
+    const saved = { ...visual, updatedAt: '2026-11-28T13:36:09.974Z', audio };
+    const before = JSON.stringify(saved);
+    const active = exportVisibleObjectsAt(saved, timeline, 15_000_000, new Set()).map(
+      (object) => object.id,
+    );
+    expect(active).not.toContain('product-image');
+    expect(active).toContain('scene-lower-third');
+    expect(JSON.stringify(saved)).toBe(before);
+    const editedAudio = {
+      ...saved,
+      audio: {
+        ...audio,
+        clips: { ...audio.clips, intro: { gain: 0.5, pan: 0, mute: false, solo: false } },
+      },
+    };
+    expect(
+      exportVisibleObjectsAt(editedAudio, timeline, 15_000_000, new Set()).map(
+        (object) => object.id,
+      ),
+    ).toContain('product-image');
+  });
+
+  it('preserves the image after an author changes project data, clip placement, or bindings', () => {
+    const { timeline, visual } = seed();
+    const root = timeline.compositions[timeline.rootCompositionId]!;
+    const changedTimeline = {
+      ...timeline,
+      compositions: {
+        ...timeline.compositions,
+        [root.id]: {
+          ...root,
+          tracks: root.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((clip) =>
+              clip.id === 'product' ? { ...clip, startUs: clip.startUs + 1 } : clip,
+            ),
+          })),
+        },
+      },
+    };
+    const variants = [
+      { visual: { ...visual, title: 'My edit' }, timeline },
+      {
+        visual: { ...visual, pluginData: { 'joy.clipObjects': { product: 'product-image' } } },
+        timeline,
+      },
+      { visual, timeline: changedTimeline },
+    ];
+    for (const item of variants) {
+      const ids = exportVisibleObjectsAt(item.visual, item.timeline, 15_000_000, new Set()).map(
+        (object) => object.id,
+      );
+      expect(ids).toContain('product-image');
+    }
   });
 });

@@ -16,6 +16,26 @@ export interface ShippedSample {
  */
 export const SHIPPED_SAMPLES: ReadonlyMap<string, ShippedSample> = new Map([
   [
+    'asset-intro-sharp',
+    {
+      url: '/media/reference/asset-intro-sharp.mp4',
+      kind: 'video',
+      mimeType: 'video/mp4',
+      sha256: '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
+      bytes: 2_413_161,
+    },
+  ],
+  [
+    'asset-product-sharp',
+    {
+      url: '/media/reference/asset-product-sharp.mp4',
+      kind: 'video',
+      mimeType: 'video/mp4',
+      sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+      bytes: 2_587_002,
+    },
+  ],
+  [
     'asset-intro',
     {
       url: '/media/reference/asset-intro.mp4',

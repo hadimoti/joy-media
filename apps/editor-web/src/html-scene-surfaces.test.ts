@@ -133,3 +133,73 @@ describe('HTML scene export conformance', () => {
     expect(cache.exportMetrics().capturedFrames).toBe(0);
   });
 });
+
+describe('Monitor scene capture density', () => {
+  beforeEach(() => {
+    mocks.create.mockReset();
+    mocks.create.mockImplementation(() => host());
+  });
+
+  it('captures a paused zoomed scene at its displayed physical density', async () => {
+    const cache = new HtmlSceneSurfaceCache();
+    const frames = await cache.sync({ scene: scene() }, 0, { pixelScale: 0.8 * 1.75 });
+    expect(frames.get('scene')).toMatchObject({ width: 1512, height: 2688 });
+    expect(mocks.create.mock.results[0]!.value.capture).toHaveBeenCalledWith(1512, 2688);
+    cache.destroy();
+  });
+
+  it('retains quarter-size capture by default and bounds multi-scene memory', async () => {
+    const cache = new HtmlSceneSurfaceCache();
+    expect((await cache.sync({ scene: scene() }, 0)).get('scene')).toMatchObject({
+      width: 270,
+      height: 480,
+    });
+    const scenes = Object.fromEntries(
+      Array.from({ length: 8 }, (_, i) => [`scene-${i}`, scene(`scene-${i}`)]),
+    );
+    const frames = await cache.sync(scenes, 1, { pixelScale: 2 });
+    expect(
+      [...frames.values()].reduce((sum, frame) => sum + frame.data.byteLength, 0),
+    ).toBeLessThanOrEqual(64 * 1024 * 1024);
+    expect([...frames.values()].every((frame) => frame.width <= 3072 && frame.height <= 3072)).toBe(
+      true,
+    );
+    cache.destroy();
+  });
+});
+
+it('does not let an older low-resolution capture replace a newer zoom capture', async () => {
+  let release!: (value: { width: number; height: number; data: Uint8ClampedArray }) => void;
+  const first = new Promise<{ width: number; height: number; data: Uint8ClampedArray }>(
+    (resolve) => {
+      release = resolve;
+    },
+  );
+  const instance = host();
+  instance.capture.mockImplementationOnce(() => first);
+  mocks.create.mockReset();
+  mocks.create.mockReturnValue(instance);
+  const cache = new HtmlSceneSurfaceCache();
+  const old = cache.sync({ scene: scene() }, 0);
+  await vi.waitFor(() => expect(instance.capture).toHaveBeenCalledOnce());
+  const next = cache.sync({ scene: scene() }, 0, { pixelScale: 1.4 });
+  await next;
+  release({ width: 270, height: 480, data: new Uint8ClampedArray(270 * 480 * 4) });
+  await old;
+  expect(cache.bitmaps().get('scene')).toMatchObject({ width: 1512, height: 2688 });
+  cache.destroy();
+});
+
+it('accounts for an authored scene transform and limits extreme zoom', async () => {
+  mocks.create.mockReset();
+  mocks.create.mockImplementation(() => host());
+  const cache = new HtmlSceneSurfaceCache();
+  const transformed = { ...scene(), transform: { scaleX: 2, scaleY: 0.5 } } as VisualObjectV1;
+  expect(
+    (await cache.sync({ scene: transformed }, 0, { pixelScale: 0.4 })).get('scene'),
+  ).toMatchObject({ width: 864, height: 1536 });
+  expect(
+    (await cache.sync({ scene: transformed }, 0, { pixelScale: 8 })).get('scene'),
+  ).toMatchObject({ width: 1620, height: 2880 });
+  cache.destroy();
+});

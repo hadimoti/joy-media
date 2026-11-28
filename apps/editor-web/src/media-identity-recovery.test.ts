@@ -166,7 +166,36 @@ function savedBeforeDeclarations(seeds: {
   ) as JoyProjectV1['assets'];
   return { ...seeds, visual: { ...seeds.visual, assets } };
 }
-const legacyLocalEditor = () => savedBeforeDeclarations(seedsForCatalogEntry(LOCAL_EDITOR));
+const legacyLocalEditor = () => {
+  const seed = savedBeforeDeclarations(seedsForCatalogEntry(LOCAL_EDITOR));
+  // Older saved Local documents used the original ids, before the sharper seed existed.
+  const oldIds: Readonly<Record<string, string>> = {
+    'asset-intro-sharp': 'asset-intro',
+    'asset-product-sharp': 'asset-product',
+  };
+  return {
+    ...seed,
+    timeline: {
+      ...seed.timeline,
+      compositions: Object.fromEntries(
+        Object.entries(seed.timeline.compositions).map(([id, composition]) => [
+          id,
+          {
+            ...composition,
+            tracks: composition.tracks.map((track) => ({
+              ...track,
+              clips: track.clips.map((clip) =>
+                clip.kind === 'video' && oldIds[clip.assetId] !== undefined
+                  ? { ...clip, assetId: oldIds[clip.assetId]! }
+                  : clip,
+              ),
+            })),
+          },
+        ]),
+      ),
+    },
+  };
+};
 const legacyShowcase = () => savedBeforeDeclarations(seedsForCatalogEntry(SHOWCASE));
 
 function sessionFor(seeds: { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 }) {

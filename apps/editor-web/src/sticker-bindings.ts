@@ -4,8 +4,9 @@
  * while keeping seed mappings as defaults when pluginData is empty.
  */
 
-import type { JoyProjectV1, JsonValue } from '@joy-media/project-schema';
-import { TIMELINE_OBJECT_IDS } from './editor-project.js';
+import type { JoyProjectV1, JsonValue, SpikeProject } from '@joy-media/project-schema';
+import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { INITIAL_EDITOR_PROJECT, TIMELINE_OBJECT_IDS } from './editor-project.js';
 
 export const CLIP_OBJECTS_PLUGIN_KEY = 'joy.clipObjects';
 export const IMAGE_MATTE_PLUGIN_KEY = 'joy.imageMatte';
@@ -50,11 +51,125 @@ export function readClipObjectIdsMap(project: JoyProjectV1): ClipObjectIdsMap {
   return out;
 }
 
+// The original Local sample used an image placeholder before the real video was shipped.
+// Match the whole untouched seed, rather than deleting or changing any saved object.
+const referenceTimeline = buildReferenceSpikeProject();
+const legacySampleTimeline = {
+  ...referenceTimeline,
+  compositions: Object.fromEntries(
+    Object.entries(referenceTimeline.compositions).map(([id, composition]) => [
+      id,
+      {
+        ...composition,
+        tracks: composition.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.filter(
+            (clip) =>
+              clip.kind !== 'video' ||
+              ['asset-intro', 'asset-product', 'asset-outro'].includes(clip.assetId),
+          ),
+        })),
+      },
+    ]),
+  ),
+};
+const defaultSampleAudio = {
+  clips: Object.fromEntries(
+    ['intro', 'product', 'outro'].map((id) => [id, { gain: 1, pan: 0, mute: false, solo: false }]),
+  ),
+  buses: [{ id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] }],
+  effects: [],
+};
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_key, item: unknown) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(
+      Object.entries(item).sort(([left], [right]) => left.localeCompare(right)),
+    );
+  });
+}
+function withoutSampleEphemera(project: JoyProjectV1): unknown {
+  const { updatedAt: _updatedAt, audio: _audio, ...stable } = project;
+  return stable;
+}
+const legacyVisualSignature = canonicalJson(withoutSampleEphemera(INITIAL_EDITOR_PROJECT));
+const legacyTimelineSignature = canonicalJson(legacySampleTimeline);
+const sharpSampleVisual = {
+  ...INITIAL_EDITOR_PROJECT,
+  assets: {
+    ...INITIAL_EDITOR_PROJECT.assets,
+    'asset-intro-sharp': {
+      ...INITIAL_EDITOR_PROJECT.assets['asset-intro']!,
+      id: 'asset-intro-sharp',
+      sha256: '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
+      bytes: 2_413_161,
+    },
+    'asset-product-sharp': {
+      ...INITIAL_EDITOR_PROJECT.assets['asset-product']!,
+      id: 'asset-product-sharp',
+      sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+      bytes: 2_587_002,
+    },
+  },
+};
+const sharpSampleTimeline = {
+  ...legacySampleTimeline,
+  compositions: Object.fromEntries(
+    Object.entries(legacySampleTimeline.compositions).map(([id, composition]) => [
+      id,
+      {
+        ...composition,
+        tracks: composition.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.map((clip) =>
+            clip.kind === 'video' && (clip.id === 'intro' || clip.id === 'product')
+              ? { ...clip, assetId: `asset-${clip.id}-sharp` }
+              : clip,
+          ),
+        })),
+      },
+    ]),
+  ),
+};
+const sharpVisualSignature = canonicalJson(withoutSampleEphemera(sharpSampleVisual));
+const sharpTimelineSignature = canonicalJson(sharpSampleTimeline);
+
+const defaultSampleAudioSignature = canonicalJson(defaultSampleAudio);
+
+function isUntouchedLocalSample(
+  project: JoyProjectV1,
+  timeline: SpikeProject | undefined,
+): boolean {
+  return (
+    project.id === 'local-editor-project' &&
+    timeline !== undefined &&
+    (project.audio === undefined || canonicalJson(project.audio) === defaultSampleAudioSignature) &&
+    ((canonicalJson(withoutSampleEphemera(project)) === legacyVisualSignature &&
+      canonicalJson(timeline) === legacyTimelineSignature) ||
+      (canonicalJson(withoutSampleEphemera(project)) === sharpVisualSignature &&
+        canonicalJson(timeline) === sharpTimelineSignature))
+  );
+}
+
+/** The default image placeholder must not transform the real product video. */
+export function resolveVideoClipObjectId(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  clipId: string,
+): string | undefined {
+  if (clipId === 'product' && isUntouchedLocalSample(project, timeline)) return undefined;
+  return resolveObjectIdForSelection(project, [clipId]);
+}
+
 /** Seed-only effective bindings, including displaced seed objects after explicit overrides. */
-export function seedVisibilityBindings(project: JoyProjectV1) {
+export function seedVisibilityBindings(project: JoyProjectV1, timeline?: SpikeProject) {
   if (project.id !== 'local-editor-project') return undefined;
+  const byClip = readClipObjectIdsMap(project);
+  const untouchedSample = isUntouchedLocalSample(project, timeline);
   return {
-    byClip: readClipObjectIdsMap(project),
+    byClip: untouchedSample
+      ? { ...byClip, product: (byClip.product ?? []).filter((id) => id !== 'product-image') }
+      : byClip,
     reservedObjectIds: new Set(Object.values(TIMELINE_OBJECT_IDS).flat()),
   };
 }
