@@ -27,6 +27,47 @@ describe('local masking runner', () => {
     expect(maskingAvailabilityFromEnvironment({})).toEqual({});
   });
 
+  it('uses a short opaque temporary directory for a long logical job ID', async () => {
+    const derivativeDirectory = mkdtempSync(join(tmpdir(), 'joy-mask-result-'));
+    const sourcePath = join(repoRoot, 'apps', 'editor-web', 'public', 'assets', '24_pixel.png');
+    const checkRunner = [
+      "const fs=require('node:fs');",
+      "const path=require('node:path');",
+      "const i=process.argv.indexOf('--request');",
+      'const requestPath=process.argv[i+1];',
+      'if (!/^joy-mask-[A-Za-z0-9]{6}$/.test(path.basename(path.dirname(requestPath)))) process.exit(77);',
+      "const request=JSON.parse(fs.readFileSync(requestPath,'utf8'));",
+      'fs.copyFileSync(request.sourcePath,request.outputPath);',
+    ].join('');
+    try {
+      const result = await runMaskingJob({
+        jobId: `job-${'long-'.repeat(30)}`,
+        type: 'mask.image',
+        assetId: 'source-image',
+        sourcePath,
+        payload: {
+          arguments: {
+            schemaVersion: 1,
+            provider: 'birefnet',
+            selection: { mode: 'subject' },
+            edge: { featherPx: 2, expansionPx: 0, detail: 0.8, decontaminate: true },
+            invert: false,
+            output: 'matte',
+          },
+          generation: { providerId: 'local-worker' },
+        },
+        runner: { command: process.execPath, prefixArgs: ['-e', checkRunner, '--'] },
+        derivativeDirectory,
+        cancelled: () => false,
+        progress: async () => undefined,
+      });
+      expect(result.kind).toBe('mask.image');
+      expect(existsSync(join(derivativeDirectory, `${result.localRef}.png`))).toBe(true);
+    } finally {
+      rmSync(derivativeDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('runs a private JSON request, verifies the PNG, and retains an opaque result', async () => {
     const derivativeDirectory = mkdtempSync(join(tmpdir(), 'joy-mask-result-'));
     const sourcePath = join(repoRoot, 'apps', 'editor-web', 'public', 'assets', '24_pixel.png');

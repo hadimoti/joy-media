@@ -77,7 +77,7 @@ export async function runMaskingJob(options: {
   readonly progress: (progress: number) => Promise<void>;
 }): Promise<MaskWorkerDerivative> {
   const payload = validateMaskPayload(options.payload, options.type);
-  const temporaryDirectory = mkdtempSync(join(tmpdir(), `joy-mask-${options.jobId}-`));
+  const temporaryDirectory = mkdtempSync(join(tmpdir(), 'joy-mask-'));
   const extension = options.type === 'mask.image' ? 'png' : 'webm';
   const outputPath = join(temporaryDirectory, `output.${extension}`);
   const requestPath = join(temporaryDirectory, 'request.json');

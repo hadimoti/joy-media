@@ -513,7 +513,7 @@ export class WorkerRuntime {
       if (options.cancelled()) return { state: 'canceled' };
       const derivativeDirectory =
         this.options.derivativeDirectory ?? join(getJoyMediaHome(), 'derivatives');
-      const tempDir = mkdtempSync(join(tmpdir(), `joy-media-mask-${job.id}-`));
+      const tempDir = mkdtempSync(join(tmpdir(), 'joy-media-mask-'));
       this.log.write(`job ${job.id} started (${job.type})`);
       try {
         // A local-route job's source is not in this Worker's registry, so the desktop serves its bytes.

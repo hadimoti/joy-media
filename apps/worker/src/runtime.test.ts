@@ -11,7 +11,7 @@ import {
 import type * as nodeFs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -639,6 +639,40 @@ describe('Worker runtime', () => {
     ).rejects.toThrow();
     expect(staged).toEqual(['job-mask-1:lease-1']);
   }, 30_000);
+
+  it('uses and cleans a short masking staging directory for a long logical job ID', async () => {
+    let stagingDirectory = '';
+    const runtime = new WorkerRuntime(
+      { workerId: 'worker-mask-long', createdAt: '2026-11-22T00:00:00.000Z' },
+      {
+        ffmpeg: true,
+        ffprobe: true,
+        comfy: false,
+        mlDenoise: false,
+        aiBroker: false,
+        masking: { image: { command: process.execPath, prefixArgs: [] } },
+      },
+      {
+        downloadJobAsset: async (_jobId, _leaseToken, destinationPath) => {
+          stagingDirectory = dirname(destinationPath);
+          throw new Error('fixture staging stopped');
+        },
+      },
+    );
+    const job = {
+      id: `job-${'long-'.repeat(30)}`,
+      type: 'mask.image',
+      assetId: 'asset-1',
+      leaseToken: 'lease-1',
+      payload: { mode: 'subject' },
+    } as unknown as Parameters<WorkerRuntime['run']>[0];
+    await expect(
+      runtime.run(job, { cancelled: () => false, progress: async () => undefined }),
+    ).rejects.toThrow('fixture staging stopped');
+    expect(stagingDirectory).not.toBe('');
+    expect(existsSync(stagingDirectory)).toBe(false);
+    expect(basename(stagingDirectory)).toMatch(/^joy-media-mask-[A-Za-z0-9]{6}$/);
+  });
 
   it('cancels a media.qc job before it runs anything', async () => {
     const runtime = new WorkerRuntime(
