@@ -11,7 +11,10 @@ function loadPreloadForTest() {
   const listeners = new Map<string, (event: unknown) => void>();
   const exposed: Record<string, unknown> = {};
   const ipcRenderer = {
-    invoke: vi.fn(async () => ({ ok: true, data: { tickets: [] } })),
+    invoke: vi.fn(async (): Promise<{ ok: boolean; data?: unknown; error?: string }> => ({
+      ok: true,
+      data: { tickets: [] },
+    })),
     sendSync: vi.fn((): { ok: boolean; data?: unknown; error?: string; code?: string } => ({
       ok: true,
       data: { schemaVersion: 1 },
@@ -47,6 +50,7 @@ function loadPreloadForTest() {
     api: exposed['joyDesktop'] as {
       importDroppedFiles(files: readonly unknown[]): Promise<unknown>;
       profileSettings(request: unknown): unknown;
+      invoke(channel: string, payload?: unknown): Promise<unknown>;
     },
     dropListener: listeners.get('drop'),
     ipcRenderer,
@@ -54,6 +58,13 @@ function loadPreloadForTest() {
 }
 
 describe('preload channel allow-list', () => {
+  it('rejects a native exact-restore refusal through the actual preload bridge', async () => {
+    const { api, ipcRenderer } = loadPreloadForTest();
+    ipcRenderer.invoke.mockResolvedValueOnce({ ok: false, error: 'restore refused' });
+    await expect(api.invoke('desktop.media.project.original.restore.finish', {})).rejects.toThrow(
+      'restore refused',
+    );
+  });
   it('uses the dedicated synchronous profile endpoint and propagates refusal without exposing raw IPC', () => {
     const { api, ipcRenderer } = loadPreloadForTest();
     expect(api.profileSettings({ action: 'read' })).toEqual({ schemaVersion: 1 });

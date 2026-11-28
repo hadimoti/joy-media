@@ -330,6 +330,7 @@ import { EditorSession } from './editor-session.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
 import { usePublishedValue } from './published-resolver.js';
 import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
+import type { ReplacementVerdict } from './media-relink.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
@@ -746,6 +747,14 @@ const missingMediaHosts = new WeakMap<EditorSession, MissingMediaHost>();
 const sampleMediaCopies = new WeakMap<EditorSession, Promise<unknown>>();
 // The media resolver of each session's workspace, whose claims the missing-media list checks.
 const missingMediaResolvers = new WeakMap<EditorSession, ProjectMediaResolver>();
+const missingMediaInvalidators = new WeakMap<EditorSession, () => void>();
+type NativeRelink = (
+  entry: MissingMediaEntry,
+  file: Blob,
+  stillWanted: () => boolean,
+) => Promise<ReplacementVerdict>;
+const missingMediaNativeRelinks = new WeakMap<EditorSession, NativeRelink>();
+const noPublishedAction = () => {};
 function missingMediaHostFor(session: EditorSession): MissingMediaHost {
   let host = missingMediaHosts.get(session);
   if (host === undefined) {
@@ -757,6 +766,10 @@ function missingMediaHostFor(session: EditorSession): MissingMediaHost {
         // One bounded read of the catalog the session's resolver checks, per list, so the list shows
         // exactly what the resolver will not serve. No published resolver: only the records apply.
         catalogSnapshot: async () => missingMediaResolvers.get(session)?.catalogClaims(),
+        onExactRelink: () => missingMediaInvalidators.get(session)?.(),
+        restoreNative: (entry, file, stillWanted) =>
+          missingMediaNativeRelinks.get(session)?.(entry, file, stillWanted) ??
+          Promise.resolve({ ok: true }),
       },
     );
     missingMediaHosts.set(session, host);
@@ -2464,6 +2477,58 @@ function EditorWorkspace({
   const latestNativeSessionRef = useRef(session);
   latestNativeSessionRef.current = session;
   const browserProjectId = session.timelineProject.id;
+  const restoreNativeOriginal = useCallback<NativeRelink>(
+    async (entry, file, stillWanted) => {
+      if (nativeSave === undefined) return { ok: true };
+      const bridge = window.joyDesktop;
+      const prefix = 'desktop.media.project.original.restore.';
+      if (
+        !bridge ||
+        !['begin', 'chunk', 'finish', 'abort'].every((name) =>
+          bridge.channels.includes(prefix + name),
+        )
+      )
+        return { ok: false, reason: 'write-failed' };
+      const catalog = getCatalogProject(storage, projectId);
+      if (
+        catalog?.timelineProjectId !== session.timelineProject.id ||
+        catalog.visualProjectId !== session.visualProject.id
+      )
+        return { ok: false, reason: 'stale' };
+      const request = {
+        projectId,
+        expectedRevision: nativeSave.confirmedRevision,
+        assetId: entry.assetId,
+        bytes: file.size,
+      };
+      let begun = false;
+      try {
+        writer.assertActive();
+        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        await bridge.invoke(prefix + 'begin', request);
+        begun = true;
+        for (let offset = 0; offset < file.size; offset += 4 * 1024 * 1024) {
+          writer.assertActive();
+          if (!stillWanted()) return { ok: false, reason: 'stale' };
+          const chunk = new Uint8Array(
+            await file.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer(),
+          );
+          await bridge.invoke(prefix + 'chunk', { ...request, offset, chunk });
+        }
+        writer.assertActive();
+        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        await bridge.invoke(prefix + 'finish', request);
+        begun = false;
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: 'write-failed' };
+      } finally {
+        if (begun) await bridge.invoke(prefix + 'abort', request).catch(() => undefined);
+      }
+    },
+    [nativeSave, projectId, session, storage, writer],
+  );
+  usePublishedValue(missingMediaNativeRelinks, session, restoreNativeOriginal, noPublishedAction);
   const nativeProjectSessionHostFactory = useCallback(async () => {
     const bridge = window.joyDesktop;
     if (
@@ -2880,8 +2945,8 @@ function EditorWorkspace({
       }),
     [controlPlaneProject.controlPlaneProjectId, controlPlaneProjectReady, session.visualProject],
   );
-  useLayoutEffect(
-    () => () =>
+  const invalidateMediaResolver = useCallback(
+    () =>
       mediaResolver.clear(() => {
         mediaResolver.detachConsumerIfOwned(videoRef.current ?? lastVideoRef.current);
         mediaResolver.detachConsumerIfOwned(
@@ -2902,6 +2967,8 @@ function EditorWorkspace({
       }),
     [mediaResolver],
   );
+  useLayoutEffect(() => () => invalidateMediaResolver(), [invalidateMediaResolver]);
+  usePublishedValue(missingMediaInvalidators, session, invalidateMediaResolver, noPublishedAction);
   // Dockview holds panel component identities stable, so use the current
   // resolver through a host-only ref rather than capturing the resolver from
   // the panel's first render. Its only exposed operation returns a local Blob

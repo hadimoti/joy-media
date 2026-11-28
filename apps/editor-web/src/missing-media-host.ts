@@ -242,6 +242,13 @@ export function createMissingMediaHost(
      */
     readonly catalogSnapshot?: () => Promise<ReadonlyMap<string, IntegrityClaim> | undefined>;
     readonly catalogWaitMs?: number;
+    /** Invalidate playback sources only after a successful exact restore. */
+    readonly onExactRelink?: () => void;
+    readonly restoreNative?: (
+      entry: MissingMediaEntry,
+      file: Blob,
+      stillWanted: () => boolean,
+    ) => Promise<ReplacementVerdict>;
     /** Per-asset claims, for callers without a catalog snapshot (see media-identity). */
     readonly claimsFor?: (
       assetId: string,
@@ -642,6 +649,24 @@ export function createMissingMediaHost(
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
       const stillWanted = relinkFenceFor(entry);
+      if (options.restoreNative !== undefined) {
+        let checked: ReplacementVerdict;
+        try {
+          checked = await verifyReplacementMedia(entry.record, file);
+        } catch {
+          return { ok: false, reason: 'read-failed' };
+        }
+        if (!checked.ok) return checked;
+        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        let native: ReplacementVerdict;
+        try {
+          native = await options.restoreNative(entry, file, stillWanted);
+        } catch {
+          return { ok: false, reason: 'write-failed' };
+        }
+        if (!native.ok) return native;
+        if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
+      }
       let store: RelinkCache;
       try {
         store = await cache();
@@ -649,6 +674,7 @@ export function createMissingMediaHost(
         return { ok: false, reason: 'write-failed' };
       }
       const verdict = await relinkMissingMedia(store, entry.record, file, { stillWanted });
+      if (verdict.ok && stillWanted()) options.onExactRelink?.();
       if (!verdict.ok || stillWanted()) return verdict;
       // The project changed after the cache committed the write under its lock and released it.
       // The file is kept: removing the id now could delete a later writer's bytes.

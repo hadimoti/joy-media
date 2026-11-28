@@ -342,6 +342,7 @@ if (renderArgument !== undefined) {
     storageFlush.flushNow();
   });
   const mediaChannel = createMediaChannelHandlers({
+    nativeRestoreDatabasePath: paths.databaseFile,
     orchestrator: jobOrchestrator,
     jobStore: localDatabase.jobDispatch,
     workerStatus: () => workerSupervisor.status(),

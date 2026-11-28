@@ -43,7 +43,12 @@ function setup(
   mediaDeps: Partial<
     Pick<
       MediaChannelDeps,
-      'readDerivativeRange' | 'statDerivative' | 'voiceConsent' | 'workerStatus' | 'workerRunNonce'
+      | 'readDerivativeRange'
+      | 'statDerivative'
+      | 'voiceConsent'
+      | 'workerStatus'
+      | 'workerRunNonce'
+      | 'nativeRestoreDatabasePath'
     >
   > = {},
   filePath = ':memory:',
@@ -146,7 +151,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(43);
+    expect(MEDIA_CHANNELS).toHaveLength(47);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
@@ -2062,6 +2067,139 @@ describe('desktop.media channels', () => {
       data: { version: 1, projectId: maxProjectId, kind: 'missing' },
     });
     reopened.db.close();
+  });
+
+  it('restores only the exact saved native original without changing the project head', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'joy-native-exact-restore-'));
+    tempDirs.push(directory);
+    const databasePath = join(directory, 'profile.sqlite3');
+    const { db, handlers } = setup(
+      undefined,
+      undefined,
+      { nativeRestoreDatabasePath: databasePath },
+      databasePath,
+    );
+    try {
+      const bytes = new TextEncoder().encode('native exact original');
+      const sha256 = createHash('sha256').update(bytes).digest('hex');
+      const asset = {
+        id: `joylib-${sha256}`,
+        kind: 'video' as const,
+        displayName: 'clip.mp4',
+        sha256,
+        bytes: bytes.length,
+      };
+      const target = join(directory, 'media', 'originals', `${sha256}.bin`);
+      expect(db.localAssets.registerStored(asset, target)).toBe(true);
+      const bundle = {
+        timeline: { ...emptySpikeProject(), id: 'timeline-restore' },
+        visual: {
+          ...createLegacyAnimationFixture(),
+          id: 'visual-restore',
+          assets: { [asset.id]: asset },
+        },
+        lookInstances: { id: 'looks-restore', schemaVersion: 1, instances: {} },
+      } satisfies ProjectDocumentBundle;
+      const receipt = db.projectHeads.commit({
+        projectId: 'restore-project',
+        requestKey: 'seed',
+        expectedRevision: null,
+        policyDigest: 'fixture',
+        operationDigest: 'seed',
+        bundle,
+      });
+      const operations = handlers as unknown as Record<
+        string,
+        (payload: unknown) => Promise<{ ok: boolean; data?: unknown }>
+      >;
+      const begin = operations['desktop.media.project.original.restore.begin'];
+      expect(begin).toBeTypeOf('function');
+      let request = {
+        projectId: 'restore-project',
+        expectedRevision: receipt.resultingRevision,
+        assetId: asset.id,
+        bytes: bytes.length,
+      };
+      expect(await begin!({ ...request, expectedRevision: 'revision-stale' })).toMatchObject({
+        ok: false,
+      });
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      await handlers.discardProjectImports();
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: bytes,
+        }),
+      ).toMatchObject({ ok: false });
+      expect(existsSync(target)).toBe(false);
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: new Uint8Array(bytes.length),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.finish']!(request),
+      ).toMatchObject({ ok: false });
+      expect(existsSync(target)).toBe(false);
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: bytes,
+        }),
+      ).toMatchObject({ ok: true });
+      const next = db.projectHeads.commit({
+        projectId: 'restore-project',
+        requestKey: 'edit',
+        expectedRevision: receipt.resultingRevision,
+        policyDigest: 'fixture',
+        operationDigest: 'edit',
+        bundle: { ...bundle, visual: { ...bundle.visual, title: 'new title' } },
+      });
+      expect(
+        await operations['desktop.media.project.original.restore.finish']!(request),
+      ).toMatchObject({ ok: false });
+      expect(existsSync(target)).toBe(false);
+      request = { ...request, expectedRevision: next.resultingRevision };
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: bytes,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.finish']!(request),
+      ).toMatchObject({ ok: true });
+      expect(resolveNativeProjectOriginal(databasePath, asset)).toMatchObject({
+        status: 'ready',
+        sha256,
+        bytes: bytes.length,
+      });
+      expect(readFileSync(target)).toEqual(Buffer.from(bytes));
+      expect(db.projectHeads.readHead('restore-project')?.revision).toBe(next.resultingRevision);
+      writeFileSync(target, Buffer.alloc(bytes.length));
+      expect(await begin!(request)).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.chunk']!({
+          ...request,
+          offset: 0,
+          chunk: bytes,
+        }),
+      ).toMatchObject({ ok: true });
+      expect(
+        await operations['desktop.media.project.original.restore.finish']!(request),
+      ).toMatchObject({ ok: false });
+      expect(readFileSync(target)).toEqual(Buffer.alloc(bytes.length));
+    } finally {
+      db.close();
+    }
   });
 
   it('commits only reviewed existing heads and reads exact receipt identity without writing', () => {

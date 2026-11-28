@@ -1,6 +1,7 @@
 import { readFile, stat as statFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
+import { createNativeExactRestore } from './native-exact-restore.js';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import {
@@ -93,6 +94,10 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.import.asset.finish',
   'desktop.media.project.import.commit',
   'desktop.media.project.import.abort',
+  'desktop.media.project.original.restore.begin',
+  'desktop.media.project.original.restore.chunk',
+  'desktop.media.project.original.restore.finish',
+  'desktop.media.project.original.restore.abort',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
@@ -172,6 +177,7 @@ export interface LocalAssetPort {
 }
 
 export interface MediaChannelDeps {
+  readonly nativeRestoreDatabasePath?: string;
   readonly orchestrator: JobOrchestrator;
   readonly jobStore: JobDispatchStore;
   /** Current supervised process state; persisted hello is only historical without this source. */
@@ -759,6 +765,12 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   const readDerivativeRange = deps.readDerivativeRange ?? readDerivativeFileRange;
   const derivativeTransfers = new Map<string, DerivativeTransfer>();
   const projectImportAssets = new Map<string, Map<string, { finished: boolean }>>();
+  const nativeRestore =
+    deps.nativeRestoreDatabasePath && deps.projectHeads
+      ? createNativeExactRestore(deps.nativeRestoreDatabasePath, (id) =>
+          deps.projectHeads!.readHead(id),
+        )
+      : undefined;
   const projectImportQueues = new Map<string, Promise<void>>();
   const closedProjectImports = new Map<string, 'aborted' | 'committed'>();
   const queueProjectImport = <T>(importId: string, step: () => Promise<T>): Promise<T> => {
@@ -1803,6 +1815,14 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.import.asset.finish': finishProjectImportAsset,
     'desktop.media.project.import.commit': finishProjectImport,
     'desktop.media.project.import.abort': abortProjectImport,
+    'desktop.media.project.original.restore.begin': (payload) =>
+      nativeRestore?.begin(payload) ?? notAvailable(),
+    'desktop.media.project.original.restore.chunk': (payload) =>
+      nativeRestore?.chunk(payload) ?? notAvailable(),
+    'desktop.media.project.original.restore.finish': (payload) =>
+      nativeRestore?.finish(payload) ?? notAvailable(),
+    'desktop.media.project.original.restore.abort': (payload) =>
+      nativeRestore?.abort(payload) ?? notAvailable(),
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,
@@ -2026,6 +2046,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
   };
   return Object.assign(handlers, {
     async discardProjectImports() {
+      nativeRestore?.discard();
       for (const importId of projectImportAssets.keys()) await abortProjectImport({ importId });
     },
   });

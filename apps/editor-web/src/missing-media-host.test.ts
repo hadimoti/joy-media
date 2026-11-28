@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ProjectMediaResolver } from './project-media-resolver.js';
 import type { AssetRecordV1, JoyProjectV1, SpikeProject } from '@joy-media/project-schema';
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
 import {
@@ -154,6 +155,144 @@ function fakeSession(
 }
 
 describe('missing media host', () => {
+  it('does not claim success when the project closes during native restore', async () => {
+    const bytes = encode('pending native bridge');
+    const record = await recordFor('asset-1', bytes);
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1' }),
+    ]);
+    const cache = memoryCache([]);
+    let release!: () => void;
+    let started!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const host = createMissingMediaHost(
+      fakeSession(timeline, { 'asset-1': record }),
+      async () => cache,
+      undefined,
+      {
+        restoreNative: async () => {
+          started();
+          await pending;
+          return { ok: true };
+        },
+      },
+    );
+    const [entry] = await host.list();
+    const relink = host.relink(entry!, new Blob([bytes]));
+    await entered;
+    host.retire();
+    release();
+    expect(await relink).toEqual({ ok: false, reason: 'stale-kept' });
+    expect(cache.stored.size).toBe(0);
+  });
+  it('reports a rejected native bridge restore as a failure', async () => {
+    const bytes = encode('native bridge');
+    const record = await recordFor('asset-1', bytes);
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1' }),
+    ]);
+    const cache = memoryCache([]);
+    const host = createMissingMediaHost(
+      fakeSession(timeline, { 'asset-1': record }),
+      async () => cache,
+      undefined,
+      {
+        restoreNative: async () => {
+          throw new Error('IPC request failed');
+        },
+      },
+    );
+    const [entry] = await host.list();
+    expect(await host.relink(entry!, new Blob([bytes]))).toEqual({
+      ok: false,
+      reason: 'write-failed',
+    });
+  });
+  it('requires native restore to succeed before reporting an exact relink successful', async () => {
+    const bytes = encode('native original');
+    const record = await recordFor('asset-1', bytes);
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, SECOND_US, { assetId: 'asset-1' }),
+    ]);
+    const cache = memoryCache([]);
+    const guarded = {
+      ...cache,
+      supportsGuardedWrite: () => true,
+      putIfAbsent: async (descriptor: OriginalAssetDescriptor, file: Blob) => {
+        await cache.put(descriptor, file);
+        return true;
+      },
+    };
+    const restore = vi.fn(async () => ({ ok: false as const, reason: 'write-failed' as const }));
+    const host = createMissingMediaHost(
+      fakeSession(timeline, { 'asset-1': record }),
+      async () => guarded,
+      undefined,
+      { restoreNative: restore },
+    );
+    const [entry] = await host.list();
+    expect(await host.relink(entry!, new Blob([encode('wrong contents')]))).toMatchObject({
+      ok: false,
+    });
+    expect(restore).not.toHaveBeenCalled();
+    expect(await host.relink(entry!, new Blob([bytes]))).toEqual({
+      ok: false,
+      reason: 'write-failed',
+    });
+    expect(restore).toHaveBeenCalledTimes(1);
+  });
+  it('refreshes an already resolved desktop source after an exact relink', async () => {
+    vi.stubGlobal('window', { joyDesktop: {} });
+    const bytes = encode('restored clip');
+    const id = `joylib-${await sha256(bytes)}`;
+    const record = await recordFor(id, bytes);
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-1', 0, SECOND_US, { assetId: id }),
+    ]);
+    const session = fakeSession(timeline, { [id]: record });
+    const cache = memoryCache([]);
+    const guardedCache = {
+      ...cache,
+      supportsGuardedWrite: () => true,
+      putIfAbsent: async (
+        descriptor: OriginalAssetDescriptor,
+        file: Blob,
+        options?: { stillWanted?: () => boolean },
+      ) => {
+        if (cache.stored.has(descriptor.assetId) || options?.stillWanted?.() === false)
+          return false;
+        await cache.put(descriptor, file);
+        return true;
+      },
+    };
+    const resolver = new ProjectMediaResolver({
+      projectId: 'project-1',
+      project: session.visualProject,
+      controlPlaneReady: false,
+      client: { assets: async () => [] },
+      originalCache: guardedCache,
+    });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:restored');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    try {
+      expect((await resolver.resolve(id)).source).toBe('desktop');
+      const host = createMissingMediaHost(session, async () => guardedCache, undefined, {
+        onExactRelink: () => resolver.clear(),
+      });
+      const [entry] = await host.list();
+      expect(await host.relink(entry!, new Blob([bytes]))).toEqual({ ok: true });
+      expect(await resolver.resolve(id)).toMatchObject({ source: 'opfs', url: 'blob:restored' });
+    } finally {
+      resolver.clear();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
   it('keeps the export missing-media list on the frozen project while a catalog read waits', async () => {
     const asset = await recordFor('frozen-missing', encode('not cached'));
     const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
