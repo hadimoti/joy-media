@@ -983,7 +983,7 @@ function MonitorPanelContent({
       isDecodedPreviewClipVisible(
         previewVideoFrame.node.id,
         occurrences.visibleClipIds,
-        unavailable,
+        offlineClipIds,
         transition,
       )
         ? previewVideoFrame
@@ -1198,6 +1198,7 @@ function MonitorPanelContent({
     previewVideoFrame,
     state.playing,
     state.playheadUs,
+    timelineProject,
     visualProject,
     previewVisualProject,
     sceneTick,

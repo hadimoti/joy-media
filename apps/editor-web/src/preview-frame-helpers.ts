@@ -231,11 +231,11 @@ function hasVisiblePartners(transition: TransitionV1, hidden?: ReadonlySet<strin
 export function isDecodedPreviewClipVisible(
   clipId: string,
   visibleClipIds: ReadonlySet<string>,
-  unavailableClipIds: ReadonlySet<string>,
+  offlineClipIds: ReadonlySet<string>,
   transition: Pick<TransitionV1, 'leftClipId' | 'rightClipId'> | undefined,
 ): boolean {
   return (
-    !unavailableClipIds.has(clipId) &&
+    !offlineClipIds.has(clipId) &&
     (visibleClipIds.has(clipId) ||
       transition?.leftClipId === clipId ||
       transition?.rightClipId === clipId)
