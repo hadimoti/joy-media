@@ -43,6 +43,7 @@
     { "path": "tooling/golden-render" },
     { "path": "tooling/benchmark" },
     { "path": "tooling/archive" },
-    { "path": "apps/cli" }
+    { "path": "apps/cli" },
+    { "path": "tooling/host-parity" }
   ]
 }

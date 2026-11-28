@@ -155,17 +155,14 @@ describe('translateLookOperations', () => {
     }
   });
 
-  it('a text.setTemplate on a known object emits a dependent text.setContent that restores the copy', () => {
+  it('a template operation leaves rich copy preservation to the shared document compiler', () => {
     const operations: LookOperation[] = [
       { kind: 'text.setTemplate', bindingId: 'b1', objectId: 'title-1', templateId: 'clean-title' },
     ];
     const canonical = translateLookOperations(operations, 'look-x', {
       'title-1': 'Our real headline',
     });
-    expect(canonical.map((o) => o.kind)).toEqual(['text.setTemplate', 'text.setContent']);
-    const keep = canonical[1] as Extract<(typeof canonical)[number], { kind: 'text.setContent' }>;
-    expect(keep.content).toBe('Our real headline');
-    expect(keep.dependsOn).toEqual(['look-x-0']);
+    expect(canonical.map((o) => o.kind)).toEqual(['text.setTemplate']);
   });
 
   it('does not emit a text.setContent when the object text is unknown', () => {

@@ -136,6 +136,8 @@ export interface CliOptionSpec {
 }
 
 export interface ParsedCommandLine {
+  /** Known options repeated in the token stream, retained before value collapse. */
+  readonly repeatedOptions?: readonly string[];
   readonly values: Record<string, string | boolean | undefined>;
   readonly positionals: string[];
   /** `--help` / `-h` appeared before any `--` terminator. */
@@ -179,6 +181,8 @@ export function parseCommandLine(
   });
 
   const values: Record<string, string | boolean | undefined> = {};
+  const seenOptions = new Set<string>();
+  const repeatedOptions = new Set<string>();
   let help = false;
   let version = false;
   let error: UsageError | undefined;
@@ -203,6 +207,8 @@ export function parseCommandLine(
       fail(unknownOptionMessage(token.rawName, options));
       continue;
     }
+    if (seenOptions.has(token.name)) repeatedOptions.add(token.name);
+    seenOptions.add(token.name);
     if (token.name === 'help') help = true;
     if (token.name === 'version') version = true;
 
@@ -240,7 +246,14 @@ export function parseCommandLine(
     values[token.name] = value;
   }
 
-  return { values, positionals, help, version, error };
+  return {
+    values,
+    positionals,
+    help,
+    version,
+    error,
+    ...(repeatedOptions.size > 0 ? { repeatedOptions: [...repeatedOptions] } : {}),
+  };
 }
 
 function unknownOptionMessage(

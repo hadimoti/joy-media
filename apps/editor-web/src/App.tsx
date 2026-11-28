@@ -119,13 +119,12 @@ import {
   writeCanvasReframePreference,
 } from './canvas-reframe-preference.js';
 import { canvasFormatReadout } from './canvas-format.js';
+import { useExportPresetSelection } from './use-export-preset-selection.js';
 import {
   exportPresetMismatchMessage,
   exportPresetCanvasSize,
   isExportPresetId,
-  reconcileExportPresetOnLoad,
   resolveExportSettings,
-  type ExportPresetMismatch,
 } from './export-presets.js';
 import { inspectImageAnimation } from './animated-image-metadata.js';
 import {
@@ -1865,7 +1864,6 @@ function EditorWorkspace({
       .then((cache) => Promise.all(nonDownloadableIds.map((id) => cache.removeVerified(id))))
       .catch(() => undefined);
   }, [exportHistory]);
-  const [exportPresetMismatch, setExportPresetMismatch] = useState<ExportPresetMismatch>();
   const [canvasReframeDefault, setCanvasReframeDefault] = useState<CanvasReframeMode>(() =>
     readCanvasReframePreference(window.localStorage),
   );
@@ -1886,7 +1884,6 @@ function EditorWorkspace({
       }
     | undefined
   >(undefined);
-  const exportPresetLoadReconciledRef = useRef<string | undefined>(undefined);
   const allowLegacyAudio = initialSession === undefined;
   const [audioState, setAudioStateRaw] = useState<AudioState>(() =>
     initialSession === undefined
@@ -2569,47 +2566,13 @@ function EditorWorkspace({
     () => createMissingClipLookup(session.timelineProject, missingAssetIds),
     [session.timelineProject, missingAssetIds],
   );
-  const rootComposition =
-    session.visualProject.compositions[session.visualProject.rootCompositionId];
-  const exportCanvas = {
-    width: rootComposition?.width ?? 1080,
-    height: rootComposition?.height ?? 1920,
-  };
-  const exportPresetResolution = reconcileExportPresetOnLoad(
-    session.visualProject.exportPreset,
-    exportCanvas,
-  );
-  const exportPreset = exportPresetResolution.presetId;
+  const { exportPreset, exportCanvas, exportPresetMismatch, setExportPresetMismatch } =
+    useExportPresetSelection(session, showToast);
   const formatReadout = canvasFormatReadout(exportCanvas, exportPreset);
-  const exportPresetLoadKey = `${session.visualProject.id}:${session.visualProject.exportPreset ?? 'unset'}:${exportCanvas.width}x${exportCanvas.height}`;
   const exportPresetWarning =
     exportPresetMismatch === undefined
       ? undefined
       : exportPresetMismatchMessage(exportPresetMismatch);
-  useEffect(() => {
-    if (exportPresetLoadReconciledRef.current === exportPresetLoadKey) return;
-    exportPresetLoadReconciledRef.current = exportPresetLoadKey;
-    if (exportPresetResolution.mismatch !== undefined) {
-      setExportPresetMismatch(exportPresetResolution.mismatch);
-      showToast(exportPresetMismatchMessage(exportPresetResolution.mismatch));
-    }
-    if (session.visualProject.exportPreset !== exportPresetResolution.presetId) {
-      session.synchronizeVisualProject({
-        ...session.visualProject,
-        exportPreset: exportPresetResolution.presetId,
-        updatedAt: new Date().toISOString(),
-      });
-      setRevision((revision) => revision + 1);
-    }
-  }, [exportPresetLoadKey, exportPresetResolution, session, showToast]);
-  useEffect(() => {
-    if (exportPresetMismatch === undefined) return;
-    if (
-      exportPresetMismatch.canvas.width !== exportCanvas.width ||
-      exportPresetMismatch.canvas.height !== exportCanvas.height
-    )
-      setExportPresetMismatch(undefined);
-  }, [exportCanvas.height, exportCanvas.width, exportPresetMismatch]);
   useEffect(() => {
     if (window.__JOY_RELEASE_OBSERVER__ !== true) return;
     window.__JOY_RELEASE_TIMELINE_PROBE__ = () =>
@@ -4974,7 +4937,7 @@ function EditorWorkspace({
         );
       }
     },
-    [bumpProjectRevision, session, showToast],
+    [bumpProjectRevision, session, setExportPresetMismatch, showToast],
   );
   const applyFormatPreset = useCallback(
     (presetId: ExportPresetId, reframeMode: CanvasReframeMode = 'keep') => {
@@ -4988,7 +4951,7 @@ function EditorWorkspace({
         );
       }
     },
-    [bumpProjectRevision, session, showToast],
+    [bumpProjectRevision, session, setExportPresetMismatch, showToast],
   );
   const requestFormatCanvas = useCallback(
     (width: number, height: number, label: string) => {

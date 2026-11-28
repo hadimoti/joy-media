@@ -1,4 +1,31 @@
 import {
+  TRANSITION_EDIT_POLICY,
+  assertTransitionArguments,
+  compileTransitionEdit,
+  isTransitionOperation,
+  isTransitionOperationKind,
+  parseTransitionOperation,
+  readTransitionOperation,
+  readTransitionKeyframes,
+  savedTransitionCatalogData,
+  transitionEditEligibility,
+  type TransitionEditOperation,
+} from './transition-edit.js';
+import {
+  LOOK_POLICY,
+  compileNativeLook,
+  isNativeLookKind,
+  isNativeLookOperation,
+  markNativeLookOverrides,
+  parseNativeLookOperation,
+  readNativeLookOperation,
+  readNativeLooks,
+  type NativeLookOperation,
+} from './look-edit.js';
+import { prepareNativeLookAudio, verifyNativeLookAudio } from './look-audio-native.js';
+import type { LookAudioBakeInput } from '@joy-media/motion-core';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
+import {
   appearanceColorBinding,
   appearanceEffectDescriptor,
   appearanceKeyTimes,
@@ -45,11 +72,7 @@ import {
   isAudioMixClipIdAmbiguous,
 } from './audio-mix-edit.js';
 import type { AudioMixOperation } from './audio-mix-edit.js';
-import {
-  compileJoyCodeTransitionOperation,
-  compileTextContentEdit,
-  compileTextStyleEdit,
-} from '@joy-media/agent-tools';
+import { compileTextContentEdit, compileTextStyleEdit } from '@joy-media/agent-tools';
 import { listBuiltinEffects } from '@joy-media/visual-effects';
 import { isEditableSavedScene } from './scene-cmd.js';
 import { compileExpression } from '@joy-media/expression-core';
@@ -103,8 +126,6 @@ import {
   rationalsEqual,
   canonicalBindingKey,
   normalizePropertyAnimations,
-  migrateV0ToV1,
-  validateSpikeProject,
   textDocumentFromString,
   universalTimelineForProject,
 } from '@joy-media/project-schema';
@@ -133,22 +154,13 @@ const POLICY = 'joy-media-cli-deterministic-edit-v1';
 const OPACITY_REMOVE_POLICY = 'joy-media-cli-opacity-remove-authoritative-v2';
 const TRANSFORM_KEYFRAME_POLICY = 'joy-media-cli-transform-keyframe-authoritative-v1';
 const TRANSITION_REMOVE_POLICY = 'joy-media-cli-transition-remove-keyframes-v2';
-const CLI_REMOVABLE_TRANSITION_TYPES = ['gl:fade', 'dissolve'] as const;
-const TRANSITION_LIST_TYPES = [
-  'gl:fade',
-  'dissolve',
-  'gl:wipeLeft',
-  'wipe',
-  'gl:Directional',
-  'slide',
-  'joy:dipToBlack',
-] as const;
 type EditPolicy =
+  | typeof LOOK_POLICY
   | typeof POLICY
   | typeof OPACITY_REMOVE_POLICY
   | typeof TRANSFORM_KEYFRAME_POLICY
-  | typeof TRANSITION_REMOVE_POLICY;
-type TransitionListType = (typeof TRANSITION_LIST_TYPES)[number] | 'unknown';
+  | typeof TRANSITION_REMOVE_POLICY
+  | typeof TRANSITION_EDIT_POLICY;
 type TransitionPrepareEligibility =
   | { readonly state: 'eligible' }
   | {
@@ -158,13 +170,14 @@ type TransitionPrepareEligibility =
     };
 
 function policyForOperation(operation: EditOperation): EditPolicy {
+  if (isNativeLookOperation(operation)) return LOOK_POLICY;
   if (
     (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') &&
     isVisualTransformAnimationProperty(operation.propertyId)
   )
     return TRANSFORM_KEYFRAME_POLICY;
   if (operation.kind === 'motion.removeKeyframe') return OPACITY_REMOVE_POLICY;
-  if (operation.kind === 'transition.remove') return TRANSITION_REMOVE_POLICY;
+  if (isTransitionOperation(operation)) return TRANSITION_EDIT_POLICY;
   return POLICY;
 }
 
@@ -477,22 +490,8 @@ interface ClipEffectReorderOperation {
   readonly index: number;
 }
 
-interface TransitionAddOperation {
-  readonly kind: 'transition.addAtJunction';
-  readonly compositionId: string;
-  readonly trackId: string;
-  readonly outgoingClipId: string;
-  readonly incomingClipId: string;
-  readonly transitionId: 'gl:fade';
-  readonly durationUs: number;
-}
-
-interface TransitionRemoveOperation {
-  readonly kind: 'transition.remove';
-  readonly transitionId: string;
-}
-
 type EditOperation =
+  | NativeLookOperation
   | ScopedAppearanceOperation
   | MediaReplaceAssetOperation
   | ClipEffectParamOperation
@@ -531,8 +530,7 @@ type EditOperation =
   | ClipReverseOperation
   | ClipFreezeOperation
   | ClipDuplicateOperation
-  | TransitionAddOperation
-  | TransitionRemoveOperation;
+  | TransitionEditOperation;
 
 interface EditIntent {
   readonly version: 1;
@@ -549,13 +547,45 @@ interface PreparedEdit extends EditIntent {
 }
 
 /** Local deterministic edits on the same opaque revision Desktop reads. */
-export function handleEditCommand(args: string[], flags: CliFlags): number {
+export function handleEditCommand(args: string[], flags: CliFlags): number | Promise<number> {
   try {
+    assertEditActive(flags);
     const projectId = flags.project;
     if (projectId === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(projectId)) {
       throw usageFailure('Specify the target catalog ID with --project.');
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    if (args[0] === 'looks') {
+      if (
+        args.length > 2 ||
+        flags.apply ||
+        flags.params !== undefined ||
+        flags.object !== undefined ||
+        flags.clip !== undefined ||
+        flags.track !== undefined ||
+        flags.composition !== undefined ||
+        flags.scope !== undefined
+      )
+        throw usageFailure('Use edit looks [instance-id] --project <catalog-id>.');
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      const result = readNativeLooks(head, args[1]);
+      if (flags.json) emitJson(result);
+      else {
+        logStep('Saved revision', head.revision);
+        for (const entry of result.packs)
+          logStep(
+            entry.definition.id,
+            entry.definition.title + ' · ' + (entry.available ? 'available' : 'unavailable'),
+          );
+        for (const instance of result.instances)
+          logStep(
+            instance.id,
+            instance.definitionId + (instance.orphaned ? ' · rebind or detach' : ''),
+          );
+      }
+      return 0;
+    }
     if (args[0] === 'effects') {
       const objectScope = flags.object !== undefined;
       if (
@@ -798,7 +828,25 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       }
       return 0;
     }
+    if (args[0] === 'transition-keyframes') {
+      assertTransitionArguments(flags, ['param']);
+      if (
+        args.length !== 2 ||
+        !isSafeIdentifier(args[1]) ||
+        !isSafeIdentifier(flags.param) ||
+        flags.apply ||
+        flags.dryRun
+      )
+        throw usageFailure('Use edit transition-keyframes <transition-id> --param <name>.');
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      const result = readTransitionKeyframes(head, args[1], flags.param);
+      if (flags.json) emitJson(result);
+      else console.log(JSON.stringify(result, null, 2));
+      return 0;
+    }
     if (args[0] === 'transitions') {
+      assertTransitionArguments(flags, []);
       if (args.length !== 1 || flags.apply || flags.dryRun)
         throw usageFailure('Usage: joy-media edit transitions --project <catalog-id> [--json].');
       const head = readHead(database, projectId);
@@ -821,7 +869,7 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
           omittedCount += 1;
           return [];
         }
-        const eligibility = assessTransitionPrepareEligibility(
+        const eligibility = transitionEditEligibility(
           head,
           transition,
           transitionIdCounts.get(transition.id) ?? 0,
@@ -829,16 +877,13 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         return [
           {
             id: transition.id,
-            type: safeTransitionListType(transition.type),
+            ...savedTransitionCatalogData(transition),
             trackId: transition.trackId,
             leftClipId: transition.leftClipId,
             rightClipId: transition.rightClipId,
             ...(Number.isSafeInteger(transition.durationUs)
               ? { durationUs: transition.durationUs }
               : {}),
-            backendSupported: (CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(
-              transition.type,
-            ),
             prepareEligibility: eligibility,
           },
         ];
@@ -903,19 +948,42 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       const policyDigest = policyForOperation(operation);
       if (operation.kind === 'media.replaceAsset')
         verifyMediaReplacementOriginal(database, head, operation);
-      const preview = compileEdit(head, operation, requestKey, policyDigest);
-      verifyAppearanceLutOperation(database, preview.visual, operation);
-      const intent: EditIntent = {
-        version: 1,
-        kind: 'prepared-edit',
-        projectId,
-        baseRevision: head.revision,
-        requestKey,
-        operation,
-        policyDigest,
+      const finishPrepare = (
+        preparedOperation: EditOperation,
+        bakes?: readonly LookAudioBakeInput[],
+      ): number => {
+        assertEditActive(flags);
+        const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
+        verifyAppearanceLutOperation(database, preview.visual, preparedOperation);
+        assertEditActive(flags);
+        const intent: EditIntent = {
+          version: 1,
+          kind: 'prepared-edit',
+          projectId,
+          baseRevision: head.revision,
+          requestKey,
+          operation: preparedOperation,
+          policyDigest,
+        };
+        const plan = { ...intent, operationDigest: digest(intent) } satisfies PreparedEdit;
+        if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
+          throw new CommandFailure(
+            'EDIT_PLAN_INVALID',
+            'The prepared edit exceeds its bounded plan size.',
+            2,
+          );
+        emitJson(plan);
+        return 0;
       };
-      emitJson({ ...intent, operationDigest: digest(intent) } satisfies PreparedEdit);
-      return 0;
+      if (
+        isNativeLookOperation(operation) &&
+        operation.kind !== 'look.detach' &&
+        operation.bakeFromAudio
+      )
+        return prepareNativeLookAudio(database, head, operation, flags.machine?.signal)
+          .then((prepared) => finishPrepare(prepared.operation, prepared.bakes))
+          .catch((error) => editFailure(error, flags));
+      return finishPrepare(operation);
     }
     const action = args[0];
     if (
@@ -928,48 +996,94 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         args[1] === undefined
           ? validatePlan(flags.machine?.editPlan, projectId)
           : loadPlan(args[1], projectId);
-      if (flags.dryRun) {
-        const head = readHead(database, projectId);
-        requireRevision(head, flags.expectedRevision);
-        if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
-        if (plan.operation.kind === 'media.replaceAsset')
-          verifyMediaReplacementOriginal(database, head, plan.operation);
-        const preview = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
-        verifyAppearanceLutOperation(database, preview.visual, plan.operation);
-        emitJson({
-          kind: 'edit-validation',
-          projectId,
-          baseRevision: head.revision,
-          operationDigest: plan.operationDigest,
-          approval: 'required',
-        });
+      if (isTransitionOperation(plan.operation)) assertTransitionArguments(flags, ['dryRun']);
+      const finishApply = (bakes?: readonly LookAudioBakeInput[]): number => {
+        assertEditActive(flags);
+        if (flags.dryRun) {
+          const head = readHead(database, projectId);
+          requireRevision(head, flags.expectedRevision);
+          if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+          if (plan.operation.kind === 'media.replaceAsset')
+            verifyMediaReplacementOriginal(database, head, plan.operation);
+          if (isNativeLookOperation(plan.operation))
+            verifyNativeLookAudio(database, head, plan.operation);
+          const preview = compileEdit(
+            head,
+            plan.operation,
+            plan.requestKey,
+            plan.policyDigest,
+            bakes,
+          );
+          verifyAppearanceLutOperation(database, preview.visual, plan.operation);
+          assertEditActive(flags);
+          emitJson({
+            kind: 'edit-validation',
+            projectId,
+            baseRevision: head.revision,
+            operationDigest: plan.operationDigest,
+            approval: 'required',
+          });
+          return 0;
+        }
+        const receipt = commitEdit(
+          database,
+          plan,
+          action,
+          flags.expectedRevision,
+          flags.machine,
+          bakes,
+        );
+        if (flags.json) emitJson({ version: 1, kind: 'edit-receipt', receipt });
+        else logStep('Saved revision', receipt.resultingRevision);
         return 0;
+      };
+      if (
+        action === 'apply' &&
+        isNativeLookOperation(plan.operation) &&
+        plan.operation.kind !== 'look.detach' &&
+        plan.operation.bakeFromAudio
+      ) {
+        const head = readHead(database, projectId);
+        const replay = readSavedProjectOperationReceipt(database, {
+          projectId,
+          expectedRevision: plan.baseRevision,
+          requestKey: plan.requestKey,
+          policyDigest: plan.policyDigest,
+          operationDigest: plan.operationDigest,
+        });
+        // Replay is a receipt lookup and Undo uses the committed inverse, neither needs media/codec.
+        if (!flags.dryRun && replay !== undefined) return finishApply();
+        if (flags.expectedRevision !== undefined && flags.expectedRevision !== plan.baseRevision)
+          throw new StaleProjectHeadError(head.revision);
+        if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+        return prepareNativeLookAudio(database, head, plan.operation, flags.machine?.signal)
+          .then((prepared) => finishApply(prepared.bakes))
+          .catch((error) => editFailure(error, flags));
       }
-      const receipt = commitEdit(
-        database,
-        plan,
-        action,
-        flags.expectedRevision,
-        flags.machine !== undefined,
-      );
-      if (flags.json) emitJson({ version: 1, kind: 'edit-receipt', receipt });
-      else logStep('Saved revision', receipt.resultingRevision);
-      return 0;
+      return finishApply();
     }
     throw usageFailure(
       'Use edit prepare, or edit apply/undo <plan.json> --project <catalog-id> --apply.',
     );
   } catch (error) {
-    if (error instanceof StaleProjectHeadError && flags.json) {
-      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
-      return 1;
-    }
-    if (flags.machine !== undefined && error instanceof StaleProjectHeadError) {
-      emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
-      return 1;
-    }
-    return reportFailure(error, flags.json, 'edit');
+    return editFailure(error, flags);
   }
+}
+function assertEditActive(flags: { readonly machine?: CliFlags['machine'] }): void {
+  flags.machine?.assertActive?.();
+  flags.machine?.signal.throwIfAborted();
+}
+function editFailure(error: unknown, flags: CliFlags): number {
+  if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
+  if (error instanceof StaleProjectHeadError && flags.json) {
+    emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+    return 1;
+  }
+  if (flags.machine !== undefined && error instanceof StaleProjectHeadError) {
+    emitJson({ type: 'error', code: error.code, currentRevision: error.currentRevision });
+    return 1;
+  }
+  return reportFailure(error, flags.json, 'edit');
 }
 
 function requireRevision(head: ProjectHead, revision: string | undefined): void {
@@ -1286,6 +1400,20 @@ function resolveEditableMonitorLayer(
 function compileEdit(
   head: ProjectHead,
   operation: EditOperation,
+  planId: string,
+  policyDigest: EditPolicy = POLICY,
+  audioBakes?: readonly LookAudioBakeInput[],
+): ProjectDocumentBundle {
+  if (isNativeLookOperation(operation)) return compileNativeLook(head, operation, audioBakes);
+  return markNativeLookOverrides(
+    head.bundle,
+    compileEditOperation(head, operation, planId, policyDigest),
+    operation,
+  );
+}
+function compileEditOperation(
+  head: ProjectHead,
+  operation: Exclude<EditOperation, NativeLookOperation>,
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
@@ -1736,13 +1864,7 @@ function compileEdit(
     return compileTitleInsertion(head, operation, planId);
   }
 
-  if (operation.kind === 'transition.addAtJunction') {
-    return compileDissolveTransition(head, operation, planId);
-  }
-
-  if (operation.kind === 'transition.remove') {
-    return compileTransitionRemoval(head, operation);
-  }
+  if (isTransitionOperation(operation)) return compileTransitionEdit(head, operation, planId);
 
   if (operation.kind === 'timeline.splitClip') {
     return compileTimelineSplit(head, operation);
@@ -3001,573 +3123,6 @@ function compileOpacityKeyframeRemoval(
       2,
     );
   }
-}
-
-function compileDissolveTransition(
-  head: ProjectHead,
-  operation: TransitionAddOperation,
-  planId: string,
-) {
-  const timeline = head.bundle.timeline;
-  const visual = head.bundle.visual;
-  const compositionId = timeline.rootCompositionId;
-  const timelineComposition = timeline.compositions[compositionId];
-  const visualComposition = visual.compositions[compositionId];
-  if (
-    timeline.schemaVersion !== 0 ||
-    compositionId !== operation.compositionId ||
-    visual.rootCompositionId !== compositionId ||
-    timelineComposition === undefined ||
-    visualComposition === undefined ||
-    timelineComposition.id !== compositionId ||
-    visualComposition.id !== compositionId ||
-    timelineComposition.width !== visualComposition.width ||
-    timelineComposition.height !== visualComposition.height ||
-    timelineComposition.durationUs !== visualComposition.durationUs ||
-    timelineComposition.frameRate.num !== visualComposition.frameRate.num ||
-    timelineComposition.frameRate.den !== visualComposition.frameRate.den ||
-    validateSpikeProject(timeline).length > 0
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'A dissolve requires matching validated saved timeline and visual roots.',
-      2,
-    );
-
-  const timelineTrack = timelineComposition.tracks.find((track) => track.id === operation.trackId);
-  if (
-    timelineTrack === undefined ||
-    timelineTrack.kind !== 'video' ||
-    (timelineTrack.family ?? 'visual') !== 'visual'
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'A dissolve requires one saved visual root track.',
-      2,
-    );
-  const deckRows = visual.timelineTrackDeck?.rows.filter(
-    (row) => row.compositionId === compositionId && row.trackId === operation.trackId,
-  );
-  if (deckRows !== undefined && deckRows.length > 1)
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved editor deck contains duplicate target rows.',
-      2,
-    );
-  const deckRow = deckRows?.[0];
-  if (
-    timelineTrack.locked === true ||
-    deckRow?.locked === true ||
-    timelineTrack.enabled === false ||
-    deckRow?.enabled === false
-  )
-    throw new CommandFailure(
-      timelineTrack.locked === true || deckRow?.locked === true
-        ? 'EDIT_TRACK_LOCKED'
-        : 'EDIT_TRACK_DISABLED',
-      `The target visual track is ${timelineTrack.locked === true || deckRow?.locked === true ? 'locked' : 'disabled'}.`,
-      2,
-    );
-  if (
-    deckRow !== undefined &&
-    (deckRow.family !== 'visual' ||
-      deckRow.order !== timelineTrack.order ||
-      deckRow.enabled !== timelineTrack.enabled)
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved editor deck disagrees with the target visual track.',
-      2,
-    );
-  const visualTracks = visualComposition.tracks.filter((track) => track.id === operation.trackId);
-  if (visualTracks.length > 1)
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved visual document has an ambiguous target track.',
-      2,
-    );
-  const visualTrack = visualTracks[0];
-  if (
-    visualTrack !== undefined &&
-    (visualTrack.kind !== 'video' ||
-      (visualTrack.family ?? 'visual') !== 'visual' ||
-      visualTrack.locked === true ||
-      visualTrack.enabled !== timelineTrack.enabled ||
-      visualTrack.order !== timelineTrack.order)
-  )
-    throw new CommandFailure(
-      visualTrack?.locked === true ? 'EDIT_TRACK_LOCKED' : 'EDIT_TRANSITION_SCOPE_MISMATCH',
-      visualTrack?.locked === true
-        ? `Unlock track "${operation.trackId}" before editing it.`
-        : 'The saved visual track disagrees with the target native track.',
-      2,
-    );
-
-  const pair = [operation.outgoingClipId, operation.incomingClipId] as const;
-  const timelineTargets = pair.map((clipId) =>
-    Object.values(timeline.compositions).flatMap((composition) =>
-      composition.tracks.flatMap((track) =>
-        track.clips.flatMap((clip) => (clip.id === clipId ? [{ composition, track, clip }] : [])),
-      ),
-    ),
-  );
-  if (
-    timelineTargets.some(
-      (matches) =>
-        matches.length !== 1 ||
-        matches[0]?.composition.id !== compositionId ||
-        matches[0]?.track.id !== operation.trackId ||
-        matches[0]?.clip.kind !== 'video',
-    )
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'Choose two unique ordinary visual clips on the saved root track.',
-      2,
-    );
-  const clips = timelineTargets.map((matches) => matches[0]!.clip);
-  const [outgoing, incoming] = clips;
-  if (outgoing?.kind !== 'video' || incoming?.kind !== 'video')
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'Transitions support ordinary video-schema asset placements only.',
-      2,
-    );
-  const outgoingEndUs = outgoing.startUs + outgoing.durationUs;
-  const incomingEndUs = incoming.startUs + incoming.durationUs;
-  if (
-    !isFrameAlignedUs(outgoing.startUs, timelineComposition.frameRate) ||
-    !isFrameAlignedUs(outgoingEndUs, timelineComposition.frameRate) ||
-    !isFrameAlignedUs(incoming.startUs, timelineComposition.frameRate) ||
-    !isFrameAlignedUs(incomingEndUs, timelineComposition.frameRate) ||
-    !isFrameAlignedUs(operation.durationUs, timelineComposition.frameRate)
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_FRAME_ALIGNMENT_INVALID',
-      'Clip junction and dissolve duration must land on exact composition frames.',
-      2,
-    );
-  const assets = [visual.assets[outgoing.assetId], visual.assets[incoming.assetId]];
-  if (
-    assets.some(
-      (asset) => asset === undefined || (asset.kind !== 'video' && asset.kind !== 'image'),
-    )
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_MEDIA_MISMATCH',
-      'Both clips must reference published video or image assets in the saved project.',
-      2,
-    );
-
-  // A dissolve is only unambiguous when its visual interval contains these two
-  // clips alone on the selected row. The root transition compiler checks that
-  // the pair is adjacent, but it does not see additional native clips or items
-  // in the optional render and persisted editor projections.
-  const junctionUs = outgoingEndUs;
-  const dissolveWindowStartUs = junctionUs - operation.durationUs;
-  const dissolveWindowEndUs = junctionUs + operation.durationUs;
-  const persistedItems =
-    visual.universalTimeline?.items ?? normalizeUniversalTimeline(visual).document.items;
-  const overlapsDissolveWindow = (startUs: number, durationUs: number) =>
-    startUs < dissolveWindowEndUs && startUs + durationUs > dissolveWindowStartUs;
-  const thirdClipIds = new Set(pair);
-  if (
-    timelineTrack.clips.some(
-      (clip) => !thirdClipIds.has(clip.id) && overlapsDissolveWindow(clip.startUs, clip.durationUs),
-    ) ||
-    visualTrack?.clips.some(
-      (clip) => !thirdClipIds.has(clip.id) && overlapsDissolveWindow(clip.startUs, clip.durationUs),
-    ) ||
-    persistedItems.some(
-      (item) =>
-        item.compositionId === compositionId &&
-        item.trackId === operation.trackId &&
-        !thirdClipIds.has(item.id) &&
-        overlapsDissolveWindow(item.startUs, item.durationUs),
-    )
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_JUNCTION_INVALID',
-      'Another item overlaps the selected dissolve window on this visual track.',
-      2,
-    );
-
-  const visualClipMatches = pair.map((clipId) =>
-    Object.values(visual.compositions).flatMap((composition) =>
-      composition.tracks.flatMap((track) =>
-        track.clips.flatMap((clip) => (clip.id === clipId ? [{ composition, track, clip }] : [])),
-      ),
-    ),
-  );
-  const visualTwinCount = visualClipMatches.reduce((sum, matches) => sum + matches.length, 0);
-  if (visualTwinCount !== 0 && visualTwinCount !== pair.length)
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The optional visual clip projection is incomplete.',
-      2,
-    );
-  if (
-    visualTwinCount > 0 &&
-    visualClipMatches.some((matches, index) => {
-      const candidate = matches[0];
-      const timelineClip = index === 0 ? outgoing : incoming;
-      return (
-        matches.length !== 1 ||
-        candidate?.composition.id !== compositionId ||
-        candidate?.track.id !== operation.trackId ||
-        candidate?.clip.kind !== 'video' ||
-        candidate.clip.assetId !== timelineClip.assetId ||
-        candidate.clip.startUs !== timelineClip.startUs ||
-        candidate.clip.durationUs !== timelineClip.durationUs ||
-        candidate.clip.sourceInUs !== timelineClip.sourceInUs
-      );
-    })
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The optional visual clip projection disagrees with the native timeline pair.',
-      2,
-    );
-
-  const clipObjectMap = stringRecord(visual.pluginData['joy.clipObjects']);
-  const clipMediaKinds = stringRecord(visual.pluginData['joy.clipMediaKinds']);
-  const canonicalMatches = pair.map((clipId, index) => {
-    const timelineClip = index === 0 ? outgoing : incoming;
-    const asset = assets[index]!;
-    const matches = persistedItems.filter((item) => item.id === clipId);
-    const item = matches[0];
-    const objectId = clipObjectMap[clipId];
-    const object = objectId === undefined ? undefined : visual.visualObjects[objectId];
-    const ownsController =
-      objectId !== undefined &&
-      objectId === `media-controller-${clipId}` &&
-      object !== undefined &&
-      object.assetId === timelineClip.assetId &&
-      Object.entries(clipObjectMap).every(
-        ([ownerClipId, ownerObjectId]) => ownerClipId === clipId || ownerObjectId !== objectId,
-      ) &&
-      persistedItems.every(
-        (candidate) =>
-          candidate.id === clipId ||
-          !('id' in candidate.source && candidate.source.id === objectId),
-      );
-    const sourceMatches =
-      asset.kind === 'image'
-        ? (item?.elementKind === 'image' &&
-            item.source.kind === 'asset' &&
-            item.source.id === timelineClip.assetId) ||
-          (item?.elementKind === 'image' &&
-            item.source.kind === 'object' &&
-            item.source.id === objectId &&
-            object?.kind === 'image' &&
-            (object.assetId === undefined || object.assetId === timelineClip.assetId)) ||
-          (item?.elementKind === 'video' &&
-            item.source.kind === 'asset' &&
-            item.source.id === timelineClip.assetId &&
-            clipMediaKinds[clipId] === 'image' &&
-            ownsController &&
-            object?.kind === 'image')
-        : item?.elementKind === 'video' &&
-          item.source.kind === 'asset' &&
-          item.source.id === timelineClip.assetId &&
-          (clipMediaKinds[clipId] === undefined ||
-            (clipMediaKinds[clipId] === 'video' && ownsController && object?.kind === 'null'));
-    return (
-      matches.length === 1 &&
-      item?.compositionId === compositionId &&
-      item.trackId === operation.trackId &&
-      item.startUs === timelineClip.startUs &&
-      item.durationUs === timelineClip.durationUs &&
-      (item.sourceInUs === timelineClip.sourceInUs ||
-        (asset.kind === 'image' && item.sourceInUs === undefined)) &&
-      (clipMediaKinds[clipId] === undefined || clipMediaKinds[clipId] === asset.kind) &&
-      sourceMatches
-    );
-  });
-  if (canonicalMatches.some((matches) => !matches))
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The canonical timeline bindings do not identify this exact visible root-track pair.',
-      2,
-    );
-
-  const ephemeral = migrateV0ToV1(timeline).project;
-  const ephemeralRoot = ephemeral.compositions[compositionId]!;
-  const ephemeralProject = {
-    ...ephemeral,
-    compositions: {
-      ...ephemeral.compositions,
-      [compositionId]: {
-        ...ephemeralRoot,
-        tracks: ephemeralRoot.tracks.map((track) =>
-          track.id === operation.trackId ? { ...track, locked: false } : track,
-        ),
-      },
-    },
-    assets: {
-      ...ephemeral.assets,
-      [outgoing.assetId]: assets[0]!,
-      [incoming.assetId]: assets[1]!,
-    },
-    transitions: visual.transitions ?? [],
-  };
-  const compiled = compileJoyCodeTransitionOperation({
-    project: ephemeralProject,
-    planId,
-    operationIndex: 0,
-    operation: {
-      id: `${planId}-transition-0`,
-      dependsOn: [],
-      kind: 'transition.addAtJunction',
-      outgoingClipId: operation.outgoingClipId,
-      incomingClipId: operation.incomingClipId,
-      transitionId: 'dissolve',
-      durationUs: operation.durationUs,
-    },
-  });
-  if (!compiled.ok) {
-    const code =
-      compiled.error.code === 'JOY_CODE_TRANSITION_DURATION_INVALID'
-        ? 'EDIT_TRANSITION_DURATION_INVALID'
-        : compiled.error.code === 'JOY_CODE_TRANSITION_DUPLICATE'
-          ? 'EDIT_TRANSITION_EXISTS'
-          : 'EDIT_TRANSITION_JUNCTION_INVALID';
-    throw new CommandFailure(code, compiled.error.message, 2);
-  }
-  const generatedId = `transition-${planId}-0`;
-  const additions = (compiled.project.transitions ?? []).filter(
-    (transition) => transition.id === generatedId,
-  );
-  if (additions.length !== 1)
-    throw new CommandFailure(
-      'EDIT_TRANSITION_COMPILE_FAILED',
-      'The shared transition compiler did not return one reviewed dissolve.',
-      2,
-    );
-  const addition = additions[0]!;
-  return {
-    ...head.bundle,
-    visual: {
-      ...visual,
-      transitions: [...(visual.transitions ?? []), { ...addition, type: 'gl:fade' }],
-    },
-  };
-}
-
-function compileTransitionRemoval(head: ProjectHead, operation: TransitionRemoveOperation) {
-  const timeline = head.bundle.timeline;
-  const visual = head.bundle.visual;
-  const compositionId = timeline.rootCompositionId;
-  const timelineComposition = timeline.compositions[compositionId];
-  const visualComposition = visual.compositions[compositionId];
-  const transitions = visual.transitions ?? [];
-  const matches = transitions.filter((transition) => transition.id === operation.transitionId);
-  if (
-    timeline.schemaVersion !== 0 ||
-    visual.rootCompositionId !== compositionId ||
-    timelineComposition === undefined ||
-    visualComposition === undefined ||
-    timelineComposition.id !== compositionId ||
-    visualComposition.id !== compositionId ||
-    validateSpikeProject(timeline).length > 0 ||
-    matches.length !== 1
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      matches.length === 0
-        ? `Transition "${operation.transitionId}" does not exist.`
-        : 'The saved transition target or project roots are ambiguous.',
-      2,
-    );
-
-  const transition = matches[0]!;
-  if (
-    !isSafeIdentifier(transition.id) ||
-    !isSafeIdentifier(transition.trackId) ||
-    !isSafeIdentifier(transition.leftClipId) ||
-    !isSafeIdentifier(transition.rightClipId)
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved transition contains an unaddressable target reference.',
-      2,
-    );
-  if (!(CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(transition.type))
-    throw new CommandFailure(
-      'EDIT_TRANSITION_BACKEND_UNSUPPORTED',
-      `Transition "${operation.transitionId}" uses an unsupported saved backend.`,
-      2,
-    );
-  const timelineTrackMatches = timelineComposition.tracks.filter(
-    (track) => track.id === transition.trackId,
-  );
-  const visualTrackMatches = visualComposition.tracks.filter(
-    (track) => track.id === transition.trackId,
-  );
-  const deckRows = (visual.timelineTrackDeck?.rows ?? []).filter(
-    (row) => row.compositionId === compositionId && row.trackId === transition.trackId,
-  );
-  const timelineTrack = timelineTrackMatches[0];
-  const visualTrack = visualTrackMatches[0];
-  const deckRow = deckRows[0];
-  if (
-    timelineTrackMatches.length !== 1 ||
-    visualTrackMatches.length > 1 ||
-    deckRows.length > 1 ||
-    timelineTrack?.kind !== 'video' ||
-    (timelineTrack.family ?? 'visual') !== 'visual'
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved transition must belong to one root visual track.',
-      2,
-    );
-  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
-    throw new CommandFailure(
-      'EDIT_TRACK_LOCKED',
-      'Unlock the saved visual track before removing its transition.',
-      2,
-    );
-  if (
-    timelineTrack.enabled === false ||
-    visualTrack?.enabled === false ||
-    deckRow?.enabled === false
-  )
-    throw new CommandFailure(
-      'EDIT_TRACK_DISABLED',
-      'Enable the saved visual track before removing its transition.',
-      2,
-    );
-  if (
-    (visualTrack !== undefined &&
-      (visualTrack.kind !== 'video' ||
-        (visualTrack.family ?? 'visual') !== 'visual' ||
-        visualTrack.enabled !== timelineTrack.enabled ||
-        visualTrack.order !== timelineTrack.order)) ||
-    (deckRow !== undefined &&
-      (deckRow.family !== 'visual' ||
-        deckRow.enabled !== timelineTrack.enabled ||
-        deckRow.order !== timelineTrack.order))
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved transition must belong to one editable root visual track.',
-      2,
-    );
-
-  const pair = [transition.leftClipId, transition.rightClipId] as const;
-  const clipMatches = pair.map((clipId) =>
-    timelineTrack.clips.filter((clip) => clip.id === clipId),
-  );
-  const leftClip = clipMatches[0]?.[0];
-  const rightClip = clipMatches[1]?.[0];
-  if (
-    leftClip === undefined ||
-    rightClip === undefined ||
-    clipMatches[0]?.length !== 1 ||
-    clipMatches[1]?.length !== 1 ||
-    leftClip.kind !== 'video' ||
-    rightClip.kind !== 'video' ||
-    leftClip.startUs + leftClip.durationUs !== rightClip.startUs ||
-    !isPositiveInteger(transition.durationUs) ||
-    transition.durationUs > Math.min(leftClip.durationUs, rightClip.durationUs) / 2
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved transition no longer identifies one valid adjacent visual junction.',
-      2,
-    );
-
-  const leftVisualMatches =
-    visualTrack?.clips.filter((clip) => clip.id === transition.leftClipId) ?? [];
-  const rightVisualMatches =
-    visualTrack?.clips.filter((clip) => clip.id === transition.rightClipId) ?? [];
-  const hasVisualMirror = leftVisualMatches.length > 0 || rightVisualMatches.length > 0;
-  const visualLeft = leftVisualMatches[0];
-  const visualRight = rightVisualMatches[0];
-  if (
-    !clipWithinComposition(leftClip, timelineComposition.durationUs) ||
-    !clipWithinComposition(rightClip, timelineComposition.durationUs) ||
-    (hasVisualMirror &&
-      (leftVisualMatches.length !== 1 ||
-        rightVisualMatches.length !== 1 ||
-        visualLeft?.kind !== 'video' ||
-        visualRight?.kind !== 'video' ||
-        visualLeft.startUs !== leftClip.startUs ||
-        visualLeft.durationUs !== leftClip.durationUs ||
-        visualRight.startUs !== rightClip.startUs ||
-        visualRight.durationUs !== rightClip.durationUs ||
-        !clipWithinComposition(visualLeft, visualComposition.durationUs) ||
-        !clipWithinComposition(visualRight, visualComposition.durationUs)))
-  )
-    throw new CommandFailure(
-      'EDIT_TRANSITION_SCOPE_MISMATCH',
-      'The saved transition projections do not identify one matching in-bounds junction.',
-      2,
-    );
-
-  return {
-    ...head.bundle,
-    visual: {
-      ...visual,
-      transitions: transitions.filter((candidate) => candidate.id !== operation.transitionId),
-      ...(visual.propertyAnimations === undefined
-        ? {}
-        : {
-            propertyAnimations: Object.fromEntries(
-              Object.entries(visual.propertyAnimations).filter(
-                ([, animation]) =>
-                  animation.binding.ownerKind !== 'transition' ||
-                  animation.binding.ownerId !== operation.transitionId,
-              ),
-            ),
-          }),
-    },
-  };
-}
-
-function clipWithinComposition(
-  clip: { readonly startUs: number; readonly durationUs: number },
-  compositionDurationUs: number,
-): boolean {
-  const endUs = clip.startUs + clip.durationUs;
-  return (
-    Number.isSafeInteger(clip.startUs) &&
-    clip.startUs >= 0 &&
-    isPositiveInteger(clip.durationUs) &&
-    Number.isSafeInteger(endUs) &&
-    Number.isSafeInteger(compositionDurationUs) &&
-    compositionDurationUs > 0 &&
-    endUs <= compositionDurationUs
-  );
-}
-
-function assessTransitionPrepareEligibility(
-  head: ProjectHead,
-  transition: NonNullable<ProjectHead['bundle']['visual']['transitions']>[number],
-  matches: number,
-): TransitionPrepareEligibility {
-  if (matches !== 1) return { state: 'blocked', reason: 'ambiguous-target' };
-  if (!(CLI_REMOVABLE_TRANSITION_TYPES as readonly string[]).includes(transition.type))
-    return { state: 'blocked', reason: 'unsupported-backend' };
-  try {
-    compileTransitionRemoval(head, { kind: 'transition.remove', transitionId: transition.id });
-    return { state: 'eligible' };
-  } catch (error) {
-    if (error instanceof CommandFailure) {
-      if (error.code === 'EDIT_TRACK_LOCKED') return { state: 'blocked', reason: 'locked' };
-      if (error.code === 'EDIT_TRACK_DISABLED') return { state: 'blocked', reason: 'disabled' };
-      if (error.code === 'EDIT_TRANSITION_BACKEND_UNSUPPORTED')
-        return { state: 'blocked', reason: 'unsupported-backend' };
-    }
-    return { state: 'blocked', reason: 'scope-mismatch' };
-  }
-}
-
-function safeTransitionListType(value: unknown): TransitionListType {
-  return typeof value === 'string' && (TRANSITION_LIST_TYPES as readonly string[]).includes(value)
-    ? (value as TransitionListType)
-    : 'unknown';
 }
 
 function transitionEligibilityLabel(value: TransitionPrepareEligibility): string {
@@ -6885,8 +6440,10 @@ function commitEdit(
   plan: PreparedEdit,
   action: 'apply' | 'undo',
   expectedRevision: string | undefined,
-  machine: boolean,
+  machine: CliFlags['machine'],
+  audioBakes?: readonly LookAudioBakeInput[],
 ): ProjectHeadReceipt {
+  assertEditActive({ machine });
   const head = readHead(database, plan.projectId);
   const identity = {
     projectId: plan.projectId,
@@ -6931,6 +6488,7 @@ function commitEdit(
           'The reviewed edit has no matching undo snapshot.',
         );
       }
+      assertEditActive({ machine });
       return store.commit({ ...undo, bundle: inverse.bundle });
     }
     if (expectedRevision !== undefined && expectedRevision !== plan.baseRevision) {
@@ -6940,12 +6498,23 @@ function commitEdit(
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
     if (plan.operation.kind === 'media.replaceAsset')
       verifyMediaReplacementOriginal(database, head, plan.operation);
-    const bundle = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+    if (isNativeLookOperation(plan.operation))
+      verifyNativeLookAudio(database, head, plan.operation);
+    const bundle = compileEdit(
+      head,
+      plan.operation,
+      plan.requestKey,
+      plan.policyDigest,
+      audioBakes,
+    );
     verifyAppearanceLutOperation(database, bundle.visual, plan.operation);
+    assertEditActive({ machine });
     store = new SqliteProjectHeadStore(database);
+    assertEditActive({ machine });
     // The store still checks the revision and request identity inside its commit transaction.
     return store.commitWithUndo({ ...identity, bundle });
   } catch (error) {
+    if (machine?.signal.aborted === true) throw machine.signal.reason;
     if (error instanceof CommandFailure) throw error;
     if (error instanceof StaleProjectHeadError && machine) throw error;
     if (
@@ -7006,7 +6575,9 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     (value.policyDigest === POLICY ||
       value.policyDigest === OPACITY_REMOVE_POLICY ||
       value.policyDigest === TRANSFORM_KEYFRAME_POLICY ||
-      value.policyDigest === TRANSITION_REMOVE_POLICY) &&
+      value.policyDigest === TRANSITION_REMOVE_POLICY ||
+      value.policyDigest === TRANSITION_EDIT_POLICY ||
+      value.policyDigest === LOOK_POLICY) &&
     typeof value.baseRevision === 'string' &&
     value.baseRevision.length > 0 &&
     value.baseRevision.length <= 256 &&
@@ -7017,12 +6588,17 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
     const operation = operationFromPlan(value.operation, value.requestKey);
     const validPolicy =
       operation !== undefined &&
-      ((value.policyDigest === POLICY &&
-        operation.kind !== 'transition.remove' &&
-        !(
-          (operation.kind === 'motion.setKeyframe' || operation.kind === 'motion.removeKeyframe') &&
-          (operation.propertyId !== 'opacity' || operation.transformAuthority !== undefined)
-        )) ||
+      ((value.policyDigest === LOOK_POLICY && isNativeLookOperation(operation)) ||
+        (value.policyDigest === POLICY &&
+          !isNativeLookOperation(operation) &&
+          (!isTransitionOperation(operation) ||
+            (operation.kind === 'transition.addAtJunction' &&
+              operation.transitionId === 'gl:fade')) &&
+          !(
+            (operation.kind === 'motion.setKeyframe' ||
+              operation.kind === 'motion.removeKeyframe') &&
+            (operation.propertyId !== 'opacity' || operation.transformAuthority !== undefined)
+          )) ||
         (value.policyDigest === OPACITY_REMOVE_POLICY &&
           operation.kind === 'motion.removeKeyframe' &&
           operation.propertyId === 'opacity' &&
@@ -7032,7 +6608,8 @@ function validatePlan(value: unknown, projectId: string): PreparedEdit {
           isVisualTransformAnimationProperty(operation.propertyId) &&
           operation.transformAuthority !== undefined) ||
         (value.policyDigest === TRANSITION_REMOVE_POLICY &&
-          operation.kind === 'transition.remove'));
+          operation.kind === 'transition.remove') ||
+        (value.policyDigest === TRANSITION_EDIT_POLICY && isTransitionOperation(operation)));
     if (operation !== undefined && validPolicy) {
       const intent: EditIntent = {
         version: 1,
@@ -7136,6 +6713,10 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  const transition = parseTransitionOperation(args, flags, head);
+  if (transition !== undefined) return transition;
+  const look = parseNativeLookOperation(args, flags, head, requestKey);
+  if (look !== undefined) return look;
   assertClipAppearanceArguments(kind, flags);
   const scopedAppearance = parseScopedAppearanceOperation(args, flags);
   if (scopedAppearance !== undefined) return scopedAppearance;
@@ -7498,38 +7079,6 @@ function parseOperation(
       };
     throw usageFailure(
       'Usage: joy-media edit prepare caption.setSegmentTiming --clip <caption-clip-id> <segment-id> --start <seconds> --end <seconds> --project <catalog-id>.',
-    );
-  }
-  if (kind === 'transition.addAtJunction') {
-    const outgoingClipId = args[2];
-    const incomingClipId = args[3];
-    const durationUs = secondsToMicroseconds(flags.duration);
-    const compositionId = head.bundle.timeline.rootCompositionId;
-    if (
-      args.length === 4 &&
-      isSafeIdentifier(outgoingClipId) &&
-      isSafeIdentifier(incomingClipId) &&
-      isSafeIdentifier(flags.track) &&
-      durationUs !== undefined
-    )
-      return {
-        kind,
-        compositionId,
-        trackId: flags.track,
-        outgoingClipId,
-        incomingClipId,
-        transitionId: 'gl:fade',
-        durationUs,
-      };
-    throw usageFailure(
-      'Usage: joy-media edit prepare transition.addAtJunction <outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds> --project <catalog-id>.',
-    );
-  }
-  if (kind === 'transition.remove') {
-    const transitionId = args[2];
-    if (args.length === 3 && isSafeIdentifier(transitionId)) return { kind, transitionId };
-    throw usageFailure(
-      'Usage: joy-media edit prepare transition.remove <transition-id> --project <catalog-id>.',
     );
   }
   if (kind === 'audio.mixClip') {
@@ -7997,7 +7546,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.setClipParam, effect.setClipKeyframe, effect.removeClipKeyframe, color.setClipKeyframe, color.removeClipKeyframe, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.setClipParam, effect.setClipKeyframe, effect.removeClipKeyframe, color.setClipKeyframe, color.removeClipKeyframe, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.setPreset, transition.setParam, transition.setKeyframe, transition.removeKeyframe, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -8005,6 +7554,8 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (isTransitionOperationKind(value.kind)) return readTransitionOperation(value);
+  if (isNativeLookKind(value.kind)) return readNativeLookOperation(value, requestKey);
   if (isScopedAppearanceKind(value.kind)) return readScopedAppearanceOperation(value);
   if (value.kind === 'media.replaceAsset') return readMediaReplacementOperation(value);
   if (
@@ -8218,13 +7769,6 @@ function operationFromPlan(
     };
 
   if (
-    Object.keys(value).length === 2 &&
-    value.kind === 'transition.remove' &&
-    isSafeIdentifier(value.transitionId)
-  )
-    return { kind: value.kind, transitionId: value.transitionId };
-
-  if (
     Object.keys(value).length === 6 &&
     value.kind === 'caption.joinCue' &&
     isSafeIdentifier(value.captionClipId) &&
@@ -8303,26 +7847,6 @@ function operationFromPlan(
       segmentId: value.segmentId,
       startUs: value.startUs,
       endUs: value.endUs,
-    };
-
-  if (
-    Object.keys(value).length === 7 &&
-    value.kind === 'transition.addAtJunction' &&
-    isSafeIdentifier(value.compositionId) &&
-    isSafeIdentifier(value.trackId) &&
-    isSafeIdentifier(value.outgoingClipId) &&
-    isSafeIdentifier(value.incomingClipId) &&
-    value.transitionId === 'gl:fade' &&
-    isPositiveInteger(value.durationUs)
-  )
-    return {
-      kind: value.kind,
-      compositionId: value.compositionId,
-      trackId: value.trackId,
-      outgoingClipId: value.outgoingClipId,
-      incomingClipId: value.incomingClipId,
-      transitionId: value.transitionId,
-      durationUs: value.durationUs,
     };
 
   if (Object.keys(value).length === 3 && value.kind === 'text.setContent')

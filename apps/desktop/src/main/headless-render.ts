@@ -2,10 +2,11 @@ import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  constants,
+  fstatSync,
   existsSync,
   mkdirSync,
   openSync,
-  readFileSync,
   realpathSync,
   readSync,
   statSync,
@@ -27,6 +28,54 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/;
 const MAX_MEDIA_BYTES = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024 * 1024;
 const MAX_CHUNK_BYTES = 1024 * 1024;
+
+function readBoundedPrivateBytes(
+  filePath: string,
+  limit: number,
+  expectedBytes?: number,
+  expectedSha256?: string,
+): Buffer {
+  const fd = openSync(filePath, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const before = fstatSync(fd);
+    if (
+      !before.isFile() ||
+      before.nlink !== 1 ||
+      !Number.isSafeInteger(before.size) ||
+      before.size < 1 ||
+      before.size > limit ||
+      (expectedBytes !== undefined && before.size !== expectedBytes)
+    )
+      throw new Error('The private decode data changed or exceeds its byte limit.');
+    const bytes = Buffer.alloc(before.size + 1);
+    let count = 0;
+    while (count < bytes.length) {
+      const n = readSync(fd, bytes, count, Math.min(64 * 1024, bytes.length - count), null);
+      if (n === 0) break;
+      count += n;
+    }
+    const after = fstatSync(fd);
+    if (
+      count !== before.size ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.nlink !== after.nlink ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs
+    )
+      throw new Error('The private decode data changed while it was read.');
+    const result = bytes.subarray(0, count);
+    if (
+      expectedSha256 !== undefined &&
+      createHash('sha256').update(result).digest('hex') !== expectedSha256
+    )
+      throw new Error('The private decode data changed while it was read.');
+    return result;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 interface RenderRequest {
   readonly version: 1;
@@ -58,10 +107,59 @@ interface ProbeVideoRequest {
   readonly inputPath: string;
 }
 
-type HeadlessRequest = RenderRequest | SampleFrameRequest | VerifyExportRequest | ProbeVideoRequest;
+interface DecodeLookAudioRequest {
+  readonly version: 1;
+  readonly kind: 'decode-look-audio';
+  readonly inputPath: string;
+  readonly bytes: number;
+  readonly sha256: string;
+  readonly sourceInUs: number;
+  readonly durationUs: number;
+}
+type HeadlessRequest =
+  | RenderRequest
+  | SampleFrameRequest
+  | VerifyExportRequest
+  | ProbeVideoRequest
+  | DecodeLookAudioRequest;
 
 function readRequest(requestPath: string): HeadlessRequest {
-  const request: unknown = JSON.parse(readFileSync(requestPath, 'utf8'));
+  const request: unknown = JSON.parse(readBoundedPrivateBytes(requestPath, 8192).toString('utf8'));
+  if (
+    isRecord(request) &&
+    request.version === 1 &&
+    request.kind === 'decode-look-audio' &&
+    Object.keys(request).length === 7 &&
+    Object.keys(request).every((key) =>
+      ['version', 'kind', 'inputPath', 'bytes', 'sha256', 'sourceInUs', 'durationUs'].includes(key),
+    ) &&
+    typeof request.inputPath === 'string' &&
+    request.inputPath === resolve(request.inputPath) &&
+    typeof request.bytes === 'number' &&
+    Number.isSafeInteger(request.bytes) &&
+    request.bytes > 0 &&
+    request.bytes <= MAX_MEDIA_BYTES &&
+    typeof request.sha256 === 'string' &&
+    /^[a-f0-9]{64}$/u.test(request.sha256) &&
+    typeof request.sourceInUs === 'number' &&
+    Number.isSafeInteger(request.sourceInUs) &&
+    request.sourceInUs >= 0 &&
+    typeof request.durationUs === 'number' &&
+    Number.isSafeInteger(request.durationUs) &&
+    request.durationUs > 0 &&
+    Number.isSafeInteger(request.sourceInUs + request.durationUs)
+  )
+    return {
+      version: 1,
+      kind: 'decode-look-audio',
+      inputPath: request.inputPath,
+      bytes: request.bytes,
+      sha256: request.sha256,
+      sourceInUs: request.sourceInUs,
+      durationUs: request.durationUs,
+    };
+  if (isRecord(request) && request.kind === 'decode-look-audio')
+    throw new Error('Invalid Look audio decode request.');
   if (
     request !== null &&
     typeof request === 'object' &&
@@ -237,6 +335,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   const chromiumProfile = join(directory, 'browser');
   mkdirSync(chromiumProfile, { recursive: true });
   app.setPath('userData', chromiumProfile);
+  app.setPath('sessionData', chromiumProfile);
   app.commandLine.appendSwitch('disable-background-networking');
 
   let outputPath = join(directory, 'encoded.mp4');
@@ -257,6 +356,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     .then(async () => {
       if (statSync(requestPath).size > 8192) throw new Error('Invalid offscreen render request.');
       const request = readRequest(requestPath);
+      let lookAudioInput: Uint8Array<ArrayBuffer> | undefined;
       if (request.kind === 'render' || request.kind === 'sample-frame')
         head = readSavedProjectHead(request.databasePath, request.projectId);
       if (request.kind === 'render' || request.kind === 'sample-frame') {
@@ -269,6 +369,22 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             throw new Error('The requested sample time is outside the saved composition.');
           outputPath = join(directory, 'frame.png');
         }
+      } else if (request.kind === 'decode-look-audio') {
+        head = undefined;
+        if (
+          dirname(request.inputPath) !== directory ||
+          basename(request.inputPath) !== 'input.audio' ||
+          realpathSync(request.inputPath) !== request.inputPath
+        )
+          throw new Error('The staged Look audio is outside its private decode directory.');
+        const data = readBoundedPrivateBytes(
+          request.inputPath,
+          MAX_MEDIA_BYTES,
+          request.bytes,
+          request.sha256,
+        );
+        lookAudioInput = new Uint8Array(data);
+        outputPath = join(directory, 'decoded.pcm');
       } else {
         head = undefined;
         if (
@@ -315,6 +431,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         if (
           request.kind === 'verify-export' ||
           request.kind === 'probe-video' ||
+          request.kind === 'decode-look-audio' ||
           !ID.test(id) ||
           head === undefined ||
           !Object.hasOwn(head.bundle.visual.assets, id)
@@ -346,6 +463,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         const url = new URL(input.url);
         if (input.method !== 'GET' || url.hostname !== 'renderer' || url.search !== '')
           return new Response(null, { status: 403 });
+        if (url.pathname === '/headless-look-audio' && request.kind === 'decode-look-audio')
+          return lookAudioInput === undefined
+            ? new Response(null, { status: 404 })
+            : new Response(lookAudioInput, {
+                headers: { 'content-type': 'application/octet-stream' },
+              });
         if (url.pathname.startsWith(ASSET_PREFIX)) {
           const id = decodeURIComponent(url.pathname.slice(ASSET_PREFIX.length));
           let asset = assetResponses.get(id);
@@ -410,6 +533,13 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       const hash = createHash('sha256');
       ipcMain.handle('joy.headless-render.request', (event) => {
         trusted(event);
+        if (request.kind === 'decode-look-audio')
+          return {
+            kind: 'decode-look-audio',
+            inputUrl: '/headless-look-audio',
+            sourceInUs: request.sourceInUs,
+            durationUs: request.durationUs,
+          };
         if (request.kind === 'verify-export')
           return { kind: 'verify-export', inputUrl: '/headless-input.mp4' };
         if (request.kind === 'probe-video')
@@ -441,6 +571,48 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       });
       ipcMain.handle('joy.headless-render.finish', (event, verification: unknown) => {
         trusted(event);
+        if (request.kind === 'decode-look-audio') {
+          if (
+            !isRecord(verification) ||
+            verification.format !== 'f32le-planar' ||
+            !Number.isSafeInteger(verification.firstSample) ||
+            (verification.firstSample as number) < 0 ||
+            !Number.isSafeInteger(verification.frames) ||
+            (verification.frames as number) < 1 ||
+            !Number.isSafeInteger(verification.sampleRate) ||
+            (verification.sampleRate as number) < 8000 ||
+            (verification.sampleRate as number) > 192000 ||
+            (verification.channels !== 1 && verification.channels !== 2) ||
+            verification.firstSample !==
+              Math.floor((request.sourceInUs / 1_000_000) * (verification.sampleRate as number)) ||
+            (verification.frames as number) >
+              Math.ceil(
+                ((request.sourceInUs + request.durationUs) / 1_000_000) *
+                  (verification.sampleRate as number),
+              ) -
+                (verification.firstSample as number) ||
+            verification.bytes !== outputBytes ||
+            outputBytes !== (verification.frames as number) * verification.channels * 4 ||
+            outputBytes === 0 ||
+            appending
+          )
+            throw new Error('The Look audio PCM receipt is invalid.');
+          void settle(
+            {
+              version: 1,
+              kind: 'decoded-look-audio',
+              format: 'f32le-planar',
+              frames: verification.frames,
+              firstSample: verification.firstSample,
+              sampleRate: verification.sampleRate,
+              channels: verification.channels,
+              bytes: outputBytes,
+              sha256: hash.digest('hex'),
+            },
+            0,
+          );
+          return;
+        }
         if (request.kind === 'probe-video') {
           const report = checkedImportedVideo(verification);
           void settle({ version: 1, kind: 'probed-video', descriptor: report }, 0);

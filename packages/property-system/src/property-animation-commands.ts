@@ -1,6 +1,7 @@
 import {
   COLOR_CURVE_SNAPSHOT_SAMPLES,
   canonicalBindingKey,
+  findColorPropertyDescriptor,
   normalizePropertyAnimations,
   type AnimationValueV2,
   type JoyProjectV1,
@@ -102,7 +103,13 @@ export function applyPropertyAnimationCommand(
       break;
     case 'propertyAnimation.setKey':
       if (previous === undefined) throw new RangeError('cannot set a key on a disabled animation');
-      next = { binding, value: setKey(previous.value, command.payload.key) };
+      next = {
+        binding,
+        value: setKey(
+          signedHslShiftForKey(binding, previous.value, command.payload.key),
+          command.payload.key,
+        ),
+      };
       break;
     case 'propertyAnimation.removeKey':
       if (previous === undefined)
@@ -210,6 +217,23 @@ function assertColorCurveSnapshot(animation: PropertyAnimationV2): void {
         `color curve snapshots require one ${COLOR_CURVE_SNAPSHOT_SAMPLES}-sample "${channel}" channel`,
       );
   }
+}
+
+// Lazily correct only a saved Color hue-shift channel when its next scalar key
+// is authored. The original animation remains the command's exact Undo state.
+function signedHslShiftForKey(
+  binding: PropertyBindingV2,
+  value: AnimationValueV2,
+  key: PropertyAnimationKey,
+): AnimationValueV2 {
+  return (binding.ownerKind === 'color-output' || binding.ownerKind === 'color-clip') &&
+    binding.propertyId.startsWith('hsl.') &&
+    binding.propertyId.endsWith('.hueShift') &&
+    findColorPropertyDescriptor(binding.propertyId)?.valueKind === 'scalar' &&
+    value.kind === 'hue' &&
+    key.kind === 'scalar'
+    ? { kind: 'scalar', curve: value.curve }
+    : value;
 }
 
 function setKey(value: AnimationValueV2, key: PropertyAnimationKey): AnimationValueV2 {

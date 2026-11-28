@@ -219,13 +219,14 @@ const PREPARED_CLI: Readonly<Record<string, PreparedCliArguments>> = {
     coverage: 'Remove a scoped ordinary asset clip, optionally closing its gap on that track.',
   },
   'transition.addAtJunction': {
-    args: '<outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds>',
+    args: '<outgoing-clip-id> <incoming-clip-id> --track <visual-track-id> --duration <seconds> [--preset <catalog-id>]',
     coverage:
-      'The gl:fade dissolve between adjacent ordinary visual assets on the saved root track.',
+      'A shared-catalog preset between an editable saved root visual asset pair; default gl:fade. Touching, overlapping, or Desktop rounding-gap junctions are supported. Discover presets and float controls with catalog list transitions.',
   },
   'transition.remove': {
     args: '<transition-id>',
-    coverage: 'One exact gl:fade/dissolve transition on the editable saved root visual track.',
+    coverage:
+      'One exact known catalog preset or legacy alias on the editable saved root visual track, including its owned animation keys and exact Undo.',
   },
   'timeline.trimClip': {
     args: '--clip <clip-id> --start <seconds> --end <seconds>',
@@ -256,6 +257,47 @@ function preparedCliRoute(
 }
 
 const NATIVE_ONLY_CLI = [
+  [
+    'transition.setPreset',
+    '<transition-id> --preset <catalog-id>',
+    'Replace one known saved transition preset using shared catalog defaults. Preserve its identity, duration, ownership and animation channels, with exact Undo.',
+  ],
+  [
+    'transition.setParam',
+    '<transition-id> --param <name> --param-value <JSON-number>',
+    'Set one declared Desktop float control; animated controls require an explicit transition-local keyframe edit.',
+  ],
+  [
+    'transition.setKeyframe',
+    '<transition-id> --param <name> --at <local-seconds> --param-value <JSON-number>',
+    'Set or replace one linear float key within the saved transition-local duration, using the same clock as the Desktop inspector and renderer.',
+  ],
+  [
+    'transition.removeKeyframe',
+    '<transition-id> --param <name> --at <local-seconds>',
+    'Remove one exact saved transition-local float key, including a retained key beyond a subsequently shortened transition duration.',
+  ],
+  [
+    'look.apply',
+    '<pack-id> --params <bindings-controls-json>',
+    'Apply one built-in Living Look atomically, preserving text and recording a linked instance. Optional bakeFromAudio uses verified composition audio.',
+  ],
+  [
+    'look.update',
+    '<instance-id> --params <bindings-controls-json>',
+    'Update a saved Look while retaining its protected manual overrides; optionally rebake verified audio.',
+  ],
+  [
+    'look.resetOverrides',
+    '<instance-id> --params <binding-ids-json>',
+    'Reset the named manual override bindings to their pinned Look control values.',
+  ],
+  [
+    'look.detach',
+    '<instance-id>',
+    'Detach a saved Look instance while leaving its authored appearance and motion intact.',
+  ],
+
   [
     'media.replaceAsset',
     '<old-asset-id> <imported-replacement-id>',
@@ -531,6 +573,11 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
     },
     readOnlyCli: [
       {
+        id: 'look.catalog',
+        availability: 'available',
+        example: 'joy-media edit looks --project <catalog-id> --format json',
+      },
+      {
         id: 'project.show',
         availability: 'available',
         example: 'joy-media project show <project-id> --json',
@@ -578,6 +625,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         availability: 'available',
         example:
           'joy-media edit appearance-keyframes --project <catalog-id> --clip <id> --track <id> --property <color-channel> --format json',
+      },
+      {
+        id: 'transition.keyframes',
+        availability: 'available',
+        example:
+          'joy-media edit transition-keyframes <transition-id> --param <name> --project <catalog-id> --format json',
       },
       {
         id: 'transition.list',

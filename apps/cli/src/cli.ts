@@ -12,6 +12,7 @@ import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
 import { handleEditCommand } from './commands/edit-cmd.js';
+import { isTransitionOperationKind } from './commands/transition-edit.js';
 import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
 import { handleQcCommand } from './commands/qc-cmd.js';
@@ -56,6 +57,8 @@ import { handleProfileCommand } from './commands/profile-command.js';
 import { handleMonitorFrameCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
+  /** Token-level duplicates for transition plans whose kind is known only after loading. */
+  repeatedOptions?: readonly string[];
   desktopProfile?: string | undefined;
   expectedProfileRevision?: string | undefined;
   frameExtent?: number | undefined;
@@ -63,6 +66,7 @@ export interface CliFlags {
     readonly editPlan?: unknown;
     readonly signal: AbortSignal;
     readonly claimPublication?: () => boolean;
+    readonly assertActive?: () => void;
   };
   expectedRevision?: string | undefined;
   expectedPackageDigest?: string | undefined;
@@ -704,8 +708,28 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   edit: {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
     usage:
-      'joy-media edit <effects|keyframes|appearance-keyframes|prepare|apply|undo> --project <catalog-id> [options]',
+      'joy-media edit <looks|effects|keyframes|appearance-keyframes|prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
+      [
+        'looks [instance-id]',
+        'Read all five Look packs, slots, control options, and saved instances',
+      ],
+      [
+        'prepare look.apply <pack-id> --params <JSON>',
+        'Apply bindings and controls; optional bakeFromAudio uses verified composition audio',
+      ],
+      [
+        'prepare look.update <instance-id> --params <JSON>',
+        'Update bindings/controls while protecting manual overrides',
+      ],
+      [
+        'prepare look.resetOverrides <instance-id> --params <JSON>',
+        'Reset the explicitly named bindingIds',
+      ],
+      [
+        'prepare look.detach <instance-id>',
+        'Detach the instance while retaining its appearance and motion',
+      ],
       [
         'prepare effect.addObject --object <id> --effect <catalog-id> [--params <JSON>]',
         'Prepare an effect on a supported placed visual object',
@@ -806,7 +830,11 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'keyframes --object <id> --property <opacity|x|y|scaleX|scaleY|rotationDeg>',
         'List exact saved key times and interpolation for one root visual property',
       ],
-      ['transitions', 'List exact saved transition IDs and their removal support'],
+      ['transitions', 'List saved transition IDs, presets, float controls and removal support'],
+      [
+        'transition-keyframes <transition-id> --param <name>',
+        'List exact saved transition-local key times and values',
+      ],
       [
         'prepare motion.removeKeyframe --object <id> --property <opacity|x|y|scaleX|scaleY|rotationDeg> --at <seconds>',
         'Prepare removal of one exact root visual keyframe',
@@ -817,8 +845,24 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Prepare a source-continuous asset split',
       ],
       [
-        'prepare transition.addAtJunction <outgoing-id> <incoming-id> --track <id> --duration <seconds>',
-        'Prepare an adjacent root-track dissolve',
+        'prepare transition.addAtJunction <outgoing-id> <incoming-id> --track <id> --duration <seconds> [--preset <catalog-id>]',
+        'Prepare a root-track preset transition; default gl:fade, discover with catalog list transitions',
+      ],
+      [
+        'prepare transition.setPreset <transition-id> --preset <catalog-id>',
+        'Replace a saved transition preset and reset its static defaults while retaining keys',
+      ],
+      [
+        'prepare transition.setParam <transition-id> --param <name> --param-value <JSON-number>',
+        'Set one unanimated Desktop float control',
+      ],
+      [
+        'prepare transition.setKeyframe <transition-id> --param <name> --at <local-seconds> --param-value <JSON-number>',
+        'Set one exact transition-local float key',
+      ],
+      [
+        'prepare transition.removeKeyframe <transition-id> --param <name> --at <local-seconds>',
+        'Remove one exact transition-local float key',
       ],
       [
         'prepare transition.remove <transition-id>',
@@ -1095,6 +1139,7 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
 export function parseStudioEditArguments(
   args: readonly string[],
   optionNames: readonly string[],
+  rejectRepeatedOptions = false,
 ): { readonly positionals: string[]; readonly flags: CliFlags } {
   const options: Record<string, CliOptionSpec> = {};
   for (const name of optionNames) {
@@ -1104,6 +1149,11 @@ export function parseStudioEditArguments(
   }
   const parsed = parseCommandLine(args, options);
   if (parsed.error) throw parsed.error;
+  if (rejectRepeatedOptions && (parsed.repeatedOptions?.length ?? 0) > 0)
+    throw new UsageError(
+      'Transition options must not be repeated: ' +
+        parsed.repeatedOptions!.map((name) => '--' + name).join(', '),
+    );
   return { positionals: parsed.positionals, flags: parseFlags(parsed.values) };
 }
 
@@ -1259,9 +1309,30 @@ async function dispatchParsed(
     return 0;
   }
 
+  if (
+    command === 'edit' &&
+    subArgs[0] === 'prepare' &&
+    isTransitionOperationKind(subArgs[1]) &&
+    (parsed.repeatedOptions?.length ?? 0) > 0
+  ) {
+    reportUsageError(
+      command,
+      'Transition options must not be repeated: ' +
+        parsed.repeatedOptions!.map((name) => '--' + name).join(', '),
+      values.json === true,
+    );
+    return 2;
+  }
+
   let flags: CliFlags;
   try {
     flags = parseFlags(values);
+    if (
+      command === 'edit' &&
+      (subArgs[0] === 'apply' || subArgs[0] === 'undo') &&
+      parsed.repeatedOptions !== undefined
+    )
+      flags.repeatedOptions = parsed.repeatedOptions;
     if (machine !== undefined) {
       flags.machine = machine;
       flags.expectedRevision =

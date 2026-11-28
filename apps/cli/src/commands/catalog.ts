@@ -1,3 +1,4 @@
+import { transitionCatalogEntries } from './transition-edit.js';
 import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { BUILT_IN_LOOK_PACKS, JOY_MOTION_PRESETS } from '@joy-media/motion-core';
 import {
@@ -10,6 +11,7 @@ import type { CliFlags } from '../cli.js';
 import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';
 
 const catalog = {
+  transitions: transitionCatalogEntries(),
   effects: listBuiltinEffects().map((effect) => ({
     id: effect.id,
     name: effect.label,
@@ -109,7 +111,7 @@ const catalog = {
     description: look.description,
     requiredFonts: look.requiredFonts,
     requiredOperationKinds: look.requiredOperationKinds,
-    entryPoint: 'Desktop Looks panel',
+    entryPoint: 'Desktop Looks panel; CLI and Studio reviewed Look edits',
   })),
 };
 

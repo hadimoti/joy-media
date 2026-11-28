@@ -16,6 +16,7 @@
  */
 
 import { validateLookDefinition } from './validate.js';
+import { canonicalBindingKey } from '@joy-media/project-schema';
 import {
   type LookCompileInput,
   type LookCompileResult,
@@ -129,6 +130,42 @@ export function compileLook(input: LookCompileInput): LookCompileResult {
   );
   const overridden = new Set(input.overriddenBindingIds);
   const reset = new Set(input.resetBindingIds ?? []);
+  // A manual channel can have several slot aliases. Reset is explicit consent
+  // to replace that channel, so every alias must be named together.
+  const aliases = new Map<string, string[]>();
+  for (const target of definition.bindingTargets) {
+    if (target.channel !== 'keyframe') continue;
+    const ownerId = input.entityBindings[target.ownerSlotId];
+    if (ownerId === undefined) continue;
+    const channel = canonicalBindingKey({
+      ownerKind: target.ownerKind,
+      ownerId,
+      propertyId: target.propertyId,
+      timeDomain: target.timeDomain,
+    });
+    aliases.set(channel, [...(aliases.get(channel) ?? []), target.bindingId]);
+  }
+  for (const ids of aliases.values()) {
+    if (ids.some((id) => reset.has(id)) && !ids.every((id) => reset.has(id)))
+      return fail([
+        {
+          code: 'LOOK_COMPILE_RESET_ALIAS_REQUIRED',
+          message: 'Reset every Look binding sharing the requested motion channel together.',
+        },
+      ]);
+    // A rebind must not open another binding name for a protected channel.
+    // Refuse mixed protection atomically; a complete explicit reset above
+    // releases every alias, while an entirely protected group stays unwritten.
+    const protectedCount = ids.filter((id) => overridden.has(id) && !reset.has(id)).length;
+    if (protectedCount > 0 && protectedCount < ids.length)
+      return fail([
+        {
+          code: 'LOOK_COMPILE_PROTECTED_CHANNEL_ALIAS',
+          message:
+            'Reset the protected motion channel before sharing it with another Look binding.',
+        },
+      ]);
+  }
   const isWritable = (bindingId: string): boolean =>
     !overridden.has(bindingId) || reset.has(bindingId);
 

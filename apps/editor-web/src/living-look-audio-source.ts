@@ -1,69 +1,16 @@
-/**
- * Resolve + decode the active composition's audio for a Living Looks audio bake
- * (R2 / GAP 2).
- *
- * `selectCompositionAudioClip` is a pure pick from the universal timeline;
- * `loadCompositionAudioForLook` orchestrates the browser side (resolve asset
- * URL → fetch → `decodeAudioData`) with those two effects injected so it stays
- * testable. The decoded PCM + clip placement feed `bakeLookFromAudio`.
- */
-
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { DecodedCompositionAudio, LookAudioClipPlacement } from './living-look-audio.js';
-
-export interface CompositionAudioClip {
-  readonly clipId: string;
-  readonly assetId: string;
-  readonly startUs: number;
-  readonly durationUs: number;
-  readonly sourceInUs: number;
-}
-
-/**
- * The first audio-backed timeline item in the root composition (earliest start,
- * then track order). `undefined` when the composition has no audio to analyse.
- */
-export function selectCompositionAudioClip(visual: JoyProjectV1): CompositionAudioClip | undefined {
-  const rootId = visual.rootCompositionId;
-  const items = (visual.universalTimeline?.items ?? [])
-    .filter(
-      (item) =>
-        item.compositionId === rootId &&
-        item.elementKind === 'audio' &&
-        item.source.kind === 'asset' &&
-        visual.assets[item.source.id]?.kind === 'audio',
-    )
-    .sort((a, b) => a.startUs - b.startUs || a.withinTrackOrder - b.withinTrackOrder);
-  const chosen = items[0];
-  if (chosen === undefined || chosen.source.kind !== 'asset') return undefined;
-  return {
-    clipId: chosen.id,
-    assetId: chosen.source.id,
-    startUs: chosen.startUs,
-    durationUs: chosen.durationUs,
-    sourceInUs: chosen.sourceInUs ?? 0,
-  };
-}
-
-/** Minimal AudioContext surface — only what a bake decode needs. */
-export interface LookAudioDecodeContext {
-  decodeAudioData(data: ArrayBuffer): Promise<{
-    readonly sampleRate: number;
-    readonly numberOfChannels: number;
-    getChannelData(channel: number): Float32Array;
-  }>;
-}
+import { selectCompositionAudioClip } from '@joy-media/motion-core';
+import { decodeLookAudioWindow, MAX_LOOK_AUDIO_INPUT_BYTES } from './look-audio-window.js';
+export { selectCompositionAudioClip, type CompositionAudioClip } from '@joy-media/motion-core';
 
 export interface LoadCompositionAudioDeps {
   readonly visual: JoyProjectV1;
-  /** Resolve one asset id to a fetchable object/URL. */
   readonly resolveAssetUrl: (assetId: string) => Promise<string>;
-  readonly fetchBytes?: (url: string) => Promise<ArrayBuffer>;
-  readonly createAudioContext: () => LookAudioDecodeContext & {
-    close?: () => Promise<void> | void;
-  };
+  readonly fetchBytes?: (url: string, signal?: AbortSignal) => Promise<ArrayBuffer>;
+  readonly decodeWindow?: typeof decodeLookAudioWindow;
+  readonly signal?: AbortSignal;
 }
-
 export type LoadCompositionAudioResult =
   | {
       readonly kind: 'ready';
@@ -73,60 +20,78 @@ export type LoadCompositionAudioResult =
   | { readonly kind: 'no-audio' }
   | { readonly kind: 'error'; readonly message: string };
 
-const defaultFetchBytes = async (url: string): Promise<ArrayBuffer> => {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`audio fetch failed (${response.status})`);
-  return response.arrayBuffer();
-};
-
+async function fetchBoundedAudio(url: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const response = await fetch(url, signal === undefined ? undefined : { signal });
+  if (!response.ok || response.body === null)
+    throw new Error('The Look audio input is unavailable.');
+  const reader = response.body.getReader(),
+    chunks: Uint8Array[] = [];
+  let length = 0,
+    completed = false;
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const result = await reader.read();
+      if (result.done) {
+        completed = true;
+        break;
+      }
+      length += result.value.byteLength;
+      if (length > MAX_LOOK_AUDIO_INPUT_BYTES)
+        throw new Error('The Look audio input exceeds its encoded byte limit.');
+      chunks.push(result.value);
+    }
+    if (length === 0) throw new Error('The Look audio input is empty.');
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return bytes.buffer;
+  } finally {
+    if (!completed) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
 export async function loadCompositionAudioForLook(
   deps: LoadCompositionAudioDeps,
 ): Promise<LoadCompositionAudioResult> {
+  deps.signal?.throwIfAborted();
   const clip = selectCompositionAudioClip(deps.visual);
   if (clip === undefined) return { kind: 'no-audio' };
-
-  const fetchBytes = deps.fetchBytes ?? defaultFetchBytes;
-  let context: (LookAudioDecodeContext & { close?: () => Promise<void> | void }) | undefined;
   try {
     const url = await deps.resolveAssetUrl(clip.assetId);
-    const bytes = await fetchBytes(url);
-    context = deps.createAudioContext();
-    const decoded = await context.decodeAudioData(bytes);
-    if (decoded.numberOfChannels < 1 || decoded.numberOfChannels > 2) {
-      return { kind: 'error', message: 'Audio must be mono or stereo to bake motion from it.' };
-    }
-    const channels = Array.from(
-      { length: decoded.numberOfChannels },
-      (_, channel) => new Float32Array(decoded.getChannelData(channel)),
+    deps.signal?.throwIfAborted();
+    const bytes = await (deps.fetchBytes ?? fetchBoundedAudio)(url, deps.signal);
+    deps.signal?.throwIfAborted();
+    const decoded = await (deps.decodeWindow ?? decodeLookAudioWindow)(
+      bytes,
+      { sourceInUs: clip.sourceInUs, durationUs: clip.durationUs },
+      deps.signal,
     );
+    deps.signal?.throwIfAborted();
+    if (decoded.channels.length < 1 || decoded.channels.length > 2)
+      throw new Error('Audio must be mono or stereo to bake motion from it.');
     return {
       kind: 'ready',
       audio: {
         sampleRate: decoded.sampleRate,
-        channels,
-        // The decoded buffer starts at the clip's source in-point.
-        sourceOffsetUs: clip.sourceInUs,
+        channels: decoded.channels,
+        sourceOffsetUs: Math.round((decoded.firstSample / decoded.sampleRate) * 1_000_000),
       },
       clip: {
         compositionStartUs: clip.startUs,
         compositionDurationUs: clip.durationUs,
         sourceAnchorUs: clip.sourceInUs,
-        // R2 assumes normal-speed audio clips; a per-clip speed control is a
-        // separate feature. A stale bake from before a speed edit is caught by
-        // the operator re-baking (and by the deterministic timing derivation).
         sourcePerComposition: { numerator: 1, denominator: 1 },
       },
     };
   } catch (error) {
+    if (deps.signal?.aborted === true) throw deps.signal.reason;
     return {
       kind: 'error',
       message: error instanceof Error ? error.message.slice(0, 200) : 'audio decode failed',
     };
-  } finally {
-    try {
-      await context?.close?.();
-    } catch {
-      // closing a one-shot decode context is best effort.
-    }
   }
 }

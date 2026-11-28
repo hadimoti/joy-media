@@ -465,7 +465,7 @@ export class SqliteProjectHeadStore {
       this.db.exec('COMMIT');
       return makeLifecycleReceipt(request, request.expectedRevision, false);
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -478,7 +478,7 @@ export class SqliteProjectHeadStore {
       this.db.exec('COMMIT');
       return result;
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -655,7 +655,7 @@ export class SqliteProjectHeadStore {
         replayed: false,
       };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -768,7 +768,7 @@ export class SqliteProjectHeadStore {
         resultingRevision,
       };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -821,7 +821,7 @@ export class SqliteProjectHeadStore {
       this.db.exec('COMMIT');
       return { kind: 'retired' };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -928,7 +928,7 @@ export class SqliteProjectHeadStore {
       }
       this.db.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -981,7 +981,7 @@ export class SqliteProjectHeadStore {
       this.db.exec('COMMIT');
       return { kind: 'retired' };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -1060,7 +1060,7 @@ export function readSavedProjectHead(filePath: string, projectId: string): Proje
       .get();
     return table === undefined ? undefined : readProjectHeadRow(db, projectId);
   } finally {
-    if (transactionStarted) db.exec('ROLLBACK');
+    if (transactionStarted && db.isTransaction) db.exec('ROLLBACK');
     db.close();
   }
 }
@@ -1201,7 +1201,7 @@ export function readSavedProjectPackageImportPreflight(
     }
     return { kind: 'available' };
   } finally {
-    if (transactionStarted) db.exec('ROLLBACK');
+    if (transactionStarted && db.isTransaction) db.exec('ROLLBACK');
     db.close();
   }
 }
@@ -1367,7 +1367,7 @@ export function readSavedProjectLifecycle(
       lifecycleRevision: row.lifecycle_revision,
     };
   } finally {
-    if (transactionStarted) db.exec('ROLLBACK');
+    if (transactionStarted && db.isTransaction) db.exec('ROLLBACK');
     db.close();
   }
 }

@@ -7,12 +7,14 @@ import {
   type TransitionV1,
 } from '@joy-media/project-schema';
 import { sampleCurve } from '@joy-media/motion-core';
+import { resolvePropertyAnimationTime } from '@joy-media/evaluator';
 import {
   TRANSITION_CATEGORIES,
   listTransitionShaders,
   listTransitionUniformDescriptors,
   mergeTransitionParams,
   resolveTransitionShaderId,
+  transitionLocalTimeRange,
   type TransitionCategoryId,
 } from '@joy-media/transition-shaders';
 import type { VisualObjectTransaction } from '@joy-media/property-system';
@@ -66,7 +68,7 @@ function TransitionUniformRow({
   propertyId,
   defaultValue,
   project,
-  playheadUs,
+  transitionTimeUs,
   onUpdateTransition,
   onDispatch,
 }: {
@@ -74,7 +76,7 @@ function TransitionUniformRow({
   readonly propertyId: string;
   readonly defaultValue: number;
   readonly project: JoyProjectV1;
-  readonly playheadUs: number;
+  readonly transitionTimeUs: number;
   readonly onUpdateTransition: (transitionId: string, updates: Partial<TransitionV1>) => void;
   readonly onDispatch: ((transaction: VisualObjectTransaction) => void) | undefined;
 }) {
@@ -82,10 +84,10 @@ function TransitionUniformRow({
   const animation = project.propertyAnimations?.[canonicalBindingKey(binding)];
   const curve = animation?.value.kind === 'scalar' ? animation.value.curve : undefined;
   const staticValue = transition.params?.[propertyId] ?? defaultValue;
-  const resolvedValue = curve === undefined ? staticValue : sampleCurve(curve, playheadUs);
+  const resolvedValue = curve === undefined ? staticValue : sampleCurve(curve, transitionTimeUs);
   const [previewValue, setPreviewValue] = useState(resolvedValue);
   useEffect(() => setPreviewValue(resolvedValue), [resolvedValue]);
-  const keyed = curve?.keyframes.some((key) => key.timeUs === playheadUs) === true;
+  const keyed = curve?.keyframes.some((key) => key.timeUs === transitionTimeUs) === true;
   const animationState: PropertyAnimationState = keyed
     ? 'keyed'
     : curve === undefined
@@ -104,7 +106,7 @@ function TransitionUniformRow({
               binding,
               key: {
                 kind: 'scalar',
-                keyframe: { timeUs: playheadUs, value: next, interpolation: 'linear' },
+                keyframe: { timeUs: transitionTimeUs, value: next, interpolation: 'linear' },
               },
             },
           },
@@ -133,7 +135,7 @@ function TransitionUniformRow({
         keyed
           ? {
               type: 'propertyAnimation.removeKey',
-              payload: { binding, timeUs: playheadUs },
+              payload: { binding, timeUs: transitionTimeUs },
             }
           : curve === undefined
             ? {
@@ -144,7 +146,7 @@ function TransitionUniformRow({
                     kind: 'scalar',
                     curve: {
                       keyframes: [
-                        { timeUs: playheadUs, value: previewValue, interpolation: 'linear' },
+                        { timeUs: transitionTimeUs, value: previewValue, interpolation: 'linear' },
                       ],
                     },
                   },
@@ -156,7 +158,11 @@ function TransitionUniformRow({
                   binding,
                   key: {
                     kind: 'scalar',
-                    keyframe: { timeUs: playheadUs, value: previewValue, interpolation: 'linear' },
+                    keyframe: {
+                      timeUs: transitionTimeUs,
+                      value: previewValue,
+                      interpolation: 'linear',
+                    },
                   },
                 },
               },
@@ -190,13 +196,13 @@ function TransitionUniformRow({
 function SelectedTransitionInspector({
   transition,
   project,
-  playheadUs,
+  transitionTimeUs,
   onUpdateTransition,
   onDispatch,
 }: {
   readonly transition: TransitionV1;
   readonly project: JoyProjectV1;
-  readonly playheadUs: number;
+  readonly transitionTimeUs: number;
   readonly onUpdateTransition: (transitionId: string, updates: Partial<TransitionV1>) => void;
   readonly onDispatch: ((transaction: VisualObjectTransaction) => void) | undefined;
 }) {
@@ -226,7 +232,7 @@ function SelectedTransitionInspector({
               propertyId={descriptor.propertyId}
               defaultValue={defaultValue}
               project={project}
-              playheadUs={playheadUs}
+              transitionTimeUs={transitionTimeUs}
               onUpdateTransition={onUpdateTransition}
               onDispatch={onDispatch}
             />
@@ -365,6 +371,19 @@ export function TransitionsPanel({
 
   const selectedJunction = availableJunctions[0] ?? null;
   const selectedTransition = transitionAtJunction(project.transitions ?? [], selectedJunction);
+  const incoming =
+    selectedTransition === undefined
+      ? undefined
+      : rootComp?.tracks
+          .find((track) => track.id === selectedTransition.trackId)
+          ?.clips.find((clip) => clip.id === selectedTransition.rightClipId);
+  const selectedTransitionTimeUs =
+    selectedTransition === undefined || incoming === undefined
+      ? 0
+      : resolvePropertyAnimationTime('transition-local', {
+          compositionTimeUs: playheadUs,
+          transition: transitionLocalTimeRange(incoming.startUs, selectedTransition.durationUs),
+        }).timeUs;
   const selectedShaderId =
     selectedTransition === undefined
       ? undefined
@@ -513,7 +532,7 @@ export function TransitionsPanel({
             <SelectedTransitionInspector
               transition={selectedTransition}
               project={project}
-              playheadUs={playheadUs}
+              transitionTimeUs={selectedTransitionTimeUs}
               onUpdateTransition={onUpdateTransition}
               onDispatch={onDispatch}
             />

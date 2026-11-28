@@ -87,12 +87,20 @@ describe('LookInstance validation', () => {
     }
   });
 
-  it('rejects an override that does not name a known binding', () => {
-    const result = validateLookInstance(
-      baseInstance({ overriddenBindingIds: ['headline', 'not-a-binding'] }),
-    );
-    expect(result.map((d) => d.code)).toContain('PROJECT_SCHEMA_LOOK_INSTANCE_OVERRIDE');
+  it('accepts property binding IDs that differ from the instance slot IDs', () => {
+    expect(
+      validateLookInstance(
+        baseInstance({ overriddenBindingIds: ['headline-opacity', 'headline-x'] }),
+      ),
+    ).toEqual([]);
   });
+  it.each(['', 'x'.repeat(129), 'https://example.test/binding', '../binding', '() => code'])(
+    'rejects malformed override binding identity %j',
+    (binding) =>
+      expect(
+        validateLookInstance(baseInstance({ overriddenBindingIds: [binding] })).map((d) => d.code),
+      ).toContain('PROJECT_SCHEMA_LOOK_INSTANCE_OVERRIDE'),
+  );
 
   it('rejects a duplicated override or created entity id', () => {
     expect(

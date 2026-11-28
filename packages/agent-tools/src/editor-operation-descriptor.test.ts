@@ -152,6 +152,11 @@ describe('JOY editor operation discovery descriptor', () => {
     });
     expect(descriptor.readOnlyCli).toEqual([
       {
+        id: 'look.catalog',
+        availability: 'available',
+        example: 'joy-media edit looks --project <catalog-id> --format json',
+      },
+      {
         id: 'project.show',
         availability: 'available',
         example: 'joy-media project show <project-id> --json',
@@ -199,6 +204,12 @@ describe('JOY editor operation discovery descriptor', () => {
         availability: 'available',
         example:
           'joy-media edit appearance-keyframes --project <catalog-id> --clip <id> --track <id> --property <color-channel> --format json',
+      },
+      {
+        id: 'transition.keyframes',
+        availability: 'available',
+        example:
+          'joy-media edit transition-keyframes <transition-id> --param <name> --project <catalog-id> --format json',
       },
       {
         id: 'transition.list',
@@ -272,8 +283,7 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(transition?.availability.deterministicCli).toBe('prepared-native');
     expect(transition?.preparedCli).toMatchObject({
       scope: 'saved-native-project',
-      coverage:
-        'The gl:fade dissolve between adjacent ordinary visual assets on the saved root track.',
+      coverage: expect.stringContaining('shared-catalog preset'),
       apply: 'joy-media edit apply <plan.json> --project <catalog-id> --apply --json',
       undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
     });
@@ -289,11 +299,31 @@ describe('JOY editor operation discovery descriptor', () => {
     expect(transition?.availability.deterministicCli).toBe('prepared-native');
     expect(transition?.preparedCli).toMatchObject({
       scope: 'saved-native-project',
-      coverage: 'One exact gl:fade/dissolve transition on the editable saved root visual track.',
+      coverage: expect.stringContaining('known catalog preset or legacy alias'),
       undo: 'joy-media edit undo <plan.json> --project <catalog-id> --apply --json',
     });
     expect(transition?.preparedCli?.prepare).toContain(
       'edit prepare transition.remove <transition-id>',
     );
+  });
+
+  it('discovers the shared transition preset and float/keyframe prepared routes', () => {
+    const descriptor = createJoyEditorOperationDescriptor();
+    const add = descriptor.operations.find(({ id }) => id === 'transition.addAtJunction');
+    expect(add?.preparedCli?.prepare).toContain('--preset <catalog-id>');
+    expect(add?.preparedCli?.coverage).toContain('shared-catalog preset');
+    for (const id of [
+      'transition.setPreset',
+      'transition.setParam',
+      'transition.setKeyframe',
+      'transition.removeKeyframe',
+    ]) {
+      const route = descriptor.nativeOnlyCli.find((entry) => entry.id === id);
+      expect(route?.preparedCli.prepare).toContain('edit prepare ' + id);
+      expect(route?.preparedCli.undo).toContain('edit undo');
+    }
+    expect(
+      descriptor.readOnlyCli.find(({ id }) => id === 'transition.keyframes')?.example,
+    ).toContain('--param <name>');
   });
 });

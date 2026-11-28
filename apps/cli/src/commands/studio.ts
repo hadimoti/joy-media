@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createJoyEditorOperationDescriptor } from '@joy-media/agent-tools';
+import { listTransitionShaders, LEGACY_TRANSITION_ALIASES } from '@joy-media/transition-shaders';
 import {
   speechStatusFromEnvironment,
   speechStatusSummaryLines,
@@ -43,21 +44,18 @@ const IMPORT_LABELS = {
   video: 'H.264 MP4 video',
 };
 const SAFE_TRANSITION_DISPLAY_TYPES = new Set([
-  'gl:fade',
-  'dissolve',
-  'gl:wipeLeft',
-  'wipe',
-  'gl:Directional',
-  'slide',
-  'joy:dipToBlack',
+  ...listTransitionShaders().map((entry) => entry.id),
+  ...Object.keys(LEGACY_TRANSITION_ALIASES),
   'unknown',
 ]);
 const ACTIONS = [
+  'looks',
   'title',
   'import',
   'place',
   'timeline',
   'transitions',
+  'transition-keyframes',
   'tracks',
   'graph',
   'scene',
@@ -230,7 +228,19 @@ export async function handleStudioCommand(
       say('The saved local project was not found.');
       return 1;
     }
-    const baseFlags = { ...flags, project: projectId, sqlitePath: database, json: false };
+    const baseFlags = {
+      ...flags,
+      project: projectId,
+      sqlitePath: database,
+      json: false,
+      machine: {
+        ...flags.machine,
+        signal:
+          flags.machine === undefined
+            ? cancellation.signal
+            : AbortSignal.any([cancellation.signal, flags.machine.signal]),
+      },
+    };
     printHeader(say, width(), `${head.bundle.visual.title} (${projectId})`, head.revision);
     say('Local project authority. Type /help for actions.');
     while (true) {
@@ -254,7 +264,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; speech transcribe / speech synthesize - run explicitly configured local speech and save a new output; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> or --object <id> — list ordered effect IDs and parameters; appearance-keyframes <clip-id> <track-id> <color-property> or <clip-id> <track-id> <effect-instance-id> <parameter> — list saved appearance keys; appearance-keyframes output <property> or --object <id> <effect> <param> — inspect output/object keys; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; speech transcribe / speech synthesize - run explicitly configured local speech and save a new output; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved presets, controls and removal eligibility; transition-keyframes <id> <parameter> — inspect saved transition-local keys; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> or --object <id> — list ordered effect IDs and parameters; appearance-keyframes <clip-id> <track-id> <color-property> or <clip-id> <track-id> <effect-instance-id> <parameter> — list saved appearance keys; appearance-keyframes output <property> or --object <id> <effect> <param> — inspect output/object keys; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -495,6 +505,59 @@ export async function handleStudioCommand(
         showCaptionCues(result, say);
         continue;
       }
+      if (action === 'looks') {
+        const tokens = studioEditTokens(value.replace(/^looks\s*/iu, ''));
+        if (tokens === undefined || tokens.length > 1) {
+          say('Use looks with at most one saved instance ID.');
+          continue;
+        }
+        const result = await captureConsoleAsync(() =>
+          handleEditCommand(['looks', ...tokens], { ...baseFlags, json: true }),
+        );
+        if (result.code !== 0) say('Could not read Looks: ' + safeMessage(result.output));
+        else {
+          const resultValue: unknown = JSON.parse(result.output);
+          if (
+            isRecord(resultValue) &&
+            Array.isArray(resultValue.packs) &&
+            Array.isArray(resultValue.instances)
+          ) {
+            for (const entry of resultValue.packs)
+              if (isRecord(entry) && isRecord(entry.definition)) {
+                say(String(entry.definition.id) + ' · ' + String(entry.definition.title));
+                if (Array.isArray(entry.definition.slots))
+                  say(
+                    '  Slots: ' +
+                      entry.definition.slots
+                        .filter(isRecord)
+                        .map(
+                          (slot) => String(slot.id) + (slot.required === true ? ' (required)' : ''),
+                        )
+                        .join(', '),
+                  );
+                if (Array.isArray(entry.definition.controls))
+                  say(
+                    '  Controls: ' +
+                      entry.definition.controls
+                        .filter(isRecord)
+                        .map(
+                          (control) => String(control.id) + '=' + JSON.stringify(control.default),
+                        )
+                        .join(', '),
+                  );
+              }
+            for (const instance of resultValue.instances)
+              if (isRecord(instance))
+                say(
+                  String(instance.id) +
+                    ' · ' +
+                    String(instance.definitionId) +
+                    (instance.orphaned === true ? ' · rebind or detach' : ''),
+                );
+          }
+        }
+        continue;
+      }
       if (action === 'keyframes') {
         const tokens = studioEditTokens(value.replace(/^keyframes\s*/iu, ''));
         if (tokens === undefined || tokens.length > 2) {
@@ -513,7 +576,7 @@ export async function handleStudioCommand(
           say('The saved local project was not found.');
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['keyframes'], {
             ...baseFlags,
             object: objectId,
@@ -545,7 +608,7 @@ export async function handleStudioCommand(
           say('The saved local project was not found.');
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['appearance-keyframes'], {
             ...baseFlags,
             json: true,
@@ -616,7 +679,7 @@ export async function handleStudioCommand(
           say('The saved local project was not found.');
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['effects'], {
             ...baseFlags,
             ...(objectScope ? { object: tokens[1] } : { clip: clipId, track: trackId }),
@@ -665,14 +728,18 @@ export async function handleStudioCommand(
             operation.usage.matchAll(/--([a-z][a-z-]*)/gu),
             (match) => match[1]!,
           );
-          parsedEdit = parseEditArguments(operands, optionNames);
+          parsedEdit = parseEditArguments(
+            operands,
+            optionNames,
+            operation.id.startsWith('transition.'),
+          );
         } catch (error) {
           say(
             `Could not prepare edit: ${error instanceof Error ? error.message : 'Invalid arguments.'}`,
           );
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['prepare', operation.id, ...parsedEdit.positionals], {
             ...parsedEdit.flags,
             project: projectId,
@@ -680,6 +747,7 @@ export async function handleStudioCommand(
             expectedRevision: current.revision,
             apply: false,
             json: true,
+            machine: baseFlags.machine,
           }),
         );
         if (result.code !== 0) {
@@ -837,13 +905,63 @@ export async function handleStudioCommand(
         showSavedQuery(result, 'tracks', say);
         continue;
       }
+      if (action === 'transition-keyframes') {
+        const tokens = studioEditTokens(value.replace(/^transition-keyframes\s*/iu, ''));
+        if (tokens === undefined || tokens.length !== 2) {
+          say('Use transition-keyframes <transition-id> <parameter>.');
+          continue;
+        }
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = await captureConsoleAsync(() =>
+          handleEditCommand(['transition-keyframes', tokens[0]!], {
+            ...baseFlags,
+            param: tokens[1],
+            json: true,
+            expectedRevision: queryHead.revision,
+          }),
+        );
+        if (result.code !== 0) {
+          say('Could not inspect transition keyframes: ' + safeMessage(result.output));
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(result.output) as {
+            kind?: string;
+            binding?: { propertyId?: string; timeDomain?: string };
+            keyTimesUs?: number[];
+            value?: unknown;
+          };
+          if (parsed.kind !== 'transition-keyframe-list' || !Array.isArray(parsed.keyTimesUs))
+            throw new Error('Incomplete transition keyframe response.');
+          say(
+            'Saved transition keys · ' +
+              parsed.binding?.propertyId +
+              ' · ' +
+              parsed.binding?.timeDomain +
+              ' time.',
+          );
+          say(
+            parsed.keyTimesUs.length === 0
+              ? 'No keys on this channel.'
+              : parsed.keyTimesUs.map((time) => time / 1_000_000 + 's').join(', '),
+          );
+          say(JSON.stringify(parsed.value));
+        } catch {
+          say('The saved transition keyframes could not be displayed.');
+        }
+        continue;
+      }
       if (action === 'transitions') {
         const queryHead = readSavedProjectHead(database, projectId);
         if (queryHead === undefined) {
           say('The saved local project was not found.');
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['transitions'], {
             ...baseFlags,
             json: true,
@@ -867,7 +985,7 @@ export async function handleStudioCommand(
         }
         const start = (await ask('Start time in seconds [0]: '))?.trim() ?? '0';
         const duration = (await ask('Duration in seconds [3]: '))?.trim() || '3';
-        const planResult = captureConsole(() =>
+        const planResult = await captureConsoleAsync(() =>
           handleEditCommand(['prepare', 'text.insertTemplate', 'clean-title', content], {
             ...baseFlags,
             start: Number(start),
@@ -919,7 +1037,7 @@ export async function handleStudioCommand(
           say('Plan remains pending. Type apply to commit this plan or discard to remove it.');
           continue;
         }
-        const applied = captureConsole(() =>
+        const applied = await captureConsoleAsync(() =>
           handleEditCommand(['apply', path], { ...baseFlags, apply: true }),
         );
         if (applied.code !== 0) {
@@ -1069,7 +1187,7 @@ export async function handleStudioCommand(
             : '3';
         const duration =
           (await ask(`Duration in seconds [${naturalDuration}]: `))?.trim() || naturalDuration;
-        const prepared = captureConsole(() =>
+        const prepared = await captureConsoleAsync(() =>
           handleEditCommand(['prepare', 'timeline.insertExistingAsset'], {
             ...baseFlags,
             asset: selectedAsset.id,
@@ -1129,7 +1247,7 @@ export async function handleStudioCommand(
           continue;
         }
         say(`Applying reviewed request ${activePlan.reference}: ${activePlan.summary}.`);
-        const applied = captureConsole(() =>
+        const applied = await captureConsoleAsync(() =>
           handleEditCommand(['apply', activePlan!.path], { ...baseFlags, apply: true }),
         );
         if (applied.code !== 0) {
@@ -1175,7 +1293,7 @@ export async function handleStudioCommand(
           say('The saved project changed after this Studio edit; undo is unavailable.');
           continue;
         }
-        const result = captureConsole(() =>
+        const result = await captureConsoleAsync(() =>
           handleEditCommand(['undo', applied.path], { ...baseFlags, apply: true }),
         );
         if (result.code !== 0) {
@@ -1244,6 +1362,10 @@ export async function handleStudioCommand(
       }
     }
   } catch (error) {
+    if (interrupted) {
+      say('Studio cancelled.');
+      return 130;
+    }
     say(
       `Studio stopped safely: ${error instanceof Error ? error.message : 'local operation failed'}`,
     );
@@ -1301,6 +1423,8 @@ function resolveAction(
   if (/^speech\s+synthesize(?:\s|$)/u.test(normalized)) return 'speech synthesize';
   if (/^edit\s/u.test(normalized)) return 'edit';
   if (/^appearance-keyframes(?:\s|$)/u.test(normalized)) return 'appearance-keyframes';
+  if (/^transition-keyframes(?:\s|$)/u.test(normalized)) return 'transition-keyframes';
+  if (/^looks(?:\s|$)/u.test(normalized)) return 'looks';
   if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';
   if (/^scene(?:\s|$)/u.test(normalized)) return 'scene';
@@ -1554,6 +1678,11 @@ function showSavedTransitions(
     say(
       `${transition.id} · ${transitionType} · ${transition.trackId} · ${transition.leftClipId} → ${transition.rightClipId} · ${eligibility}`,
     );
+    if (Array.isArray(transition.editableParameters)) {
+      const parameters = transition.editableParameters.filter(isSafeTransitionDisplayId);
+      if (parameters.length > 0)
+        say('Float controls: ' + parameters.join(', ') + ' · transition-local keys.');
+    }
   }
 }
 
@@ -1671,7 +1800,7 @@ function captureConsole(operation: () => number): { code: number; output: string
 }
 
 async function captureConsoleAsync(
-  operation: () => Promise<number>,
+  operation: () => number | Promise<number>,
 ): Promise<{ code: number; output: string }> {
   const original = console.log;
   const originalWrite = process.stdout.write;

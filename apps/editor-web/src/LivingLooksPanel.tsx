@@ -11,7 +11,7 @@
 import { useMemo, useState, type ReactElement } from 'react';
 import { BoltIcon, ChevronLeftIcon, PlayIcon } from './icons.js';
 import type { LookCatalogEntry } from './joy-agent/look-operations.js';
-import type { LookAudioBakeInput, LookControl } from '@joy-media/motion-core';
+import type { LivingLookIntent, LookControl } from '@joy-media/motion-core';
 
 export interface LivingLooksEntityOption {
   readonly id: string;
@@ -26,32 +26,7 @@ export interface LivingLooksEntityOption {
  * leaves the authored keyframes. The panel and an agent capability emit the
  * identical shape and it flows through one host op (GAP 1b + 5).
  */
-export type LivingLooksRunInput =
-  | {
-      readonly kind: 'apply';
-      readonly definitionId: string;
-      readonly definitionVersion: number;
-      readonly entityBindings: Readonly<Record<string, string>>;
-      readonly controlValues: Readonly<Record<string, number | string | boolean>>;
-      readonly targetTrack?: string;
-      /**
-       * Pre-baked audio-reactive keyframe tracks (R2 / L4, GAP 2). When present
-       * the baked keys supersede the slider drive on those bindings.
-       */
-      readonly audioBakes?: readonly LookAudioBakeInput[];
-    }
-  | {
-      readonly kind: 'update';
-      readonly instanceId: string;
-      /** Omit to change only bindings; omit both for a no-op recompile. */
-      readonly nextControlValues?: Readonly<Record<string, number | string | boolean>>;
-      /** An agent may rebind slots (e.g. after an object was replaced). */
-      readonly nextEntityBindings?: Readonly<Record<string, string>>;
-      /** Re-bake audio-reactive tracks for this instance (GAP 2). */
-      readonly audioBakes?: readonly LookAudioBakeInput[];
-    }
-  | { readonly kind: 'reset'; readonly instanceId: string; readonly bindingIds: readonly string[] }
-  | { readonly kind: 'detach'; readonly instanceId: string };
+export type LivingLooksRunInput = LivingLookIntent;
 
 /** An applied Look instance, as the panel needs to render + adjust it. */
 export interface LivingLooksAppliedView {

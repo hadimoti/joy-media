@@ -13,7 +13,7 @@ Edit locally without a JOY account. Use Desktop to design on the canvas or use t
    ```
 
 3. For installation, use the native setup EXE. It is unsigned. Windows may warn or block it under local policy. The ZIP's `install.cmd` calls `Setup-JoyMedia.ps1`, which can be refused by the existing PowerShell execution policy.
-4. For portable use, extract the whole ZIP. Open `joy-media.exe` inside `joy-media-win32-x64`. For terminal work, use `.\bin\joy-media.cmd` from that folder. The standalone CLI bundle alone lacks the companion renderer needed for MP4 encoding and frame sampling.
+4. For portable use, extract the whole ZIP. Open `joy-media.exe` inside `joy-media-win32-x64`. For terminal work, use `.\bin\joy-media.cmd` from that folder. The standalone CLI bundle alone lacks the companion renderer needed for MP4 encoding, frame sampling, and audio-baked Looks.
 
 After installing, open a new PowerShell window and run `joy-media --version`. The installed `joy` alias uses the same CLI. To follow the examples from a portable folder, replace `joy-media` with `.\bin\joy-media.cmd`, or set a PowerShell alias for the current shell.
 
@@ -90,6 +90,30 @@ joy-media edit undo --input $planPath --project $projectId --expected-revision $
 
 For scripts, `--format json` returns one versioned document and `--format ndjson` streams records with a terminal result. `--non-interactive` defaults to versioned JSON. Legacy `--json` keeps command-specific shapes, including the legacy render progress stream. Use `--input -` on `edit apply` or `edit undo` to read a reviewed UTF-8 plan from a pipe. [Machine interface and exit codes](architecture/cli-machine-v1.md)
 
+## Effects, Color, transitions, and Living Looks
+
+Inspect the actual installed catalog and the saved project before preparing an edit. Replace the quoted IDs below with IDs from your project.
+
+```powershell
+joy-media catalog list effects --format json
+joy-media catalog list color --format json
+joy-media catalog list transitions --format json
+joy-media catalog show transitions "gl:fade" --format json
+joy-media edit transitions --project $projectId --format json
+joy-media edit looks --project $projectId --format json
+joy-media help edit
+```
+
+Effect and Color operations use the same prepare, dry-run, apply, and Undo workflow as the title example. Read an effect's catalog entry for its parameters, supported targets, and animatable numeric controls. Static-only controls cannot receive keyframes. Effect key times use composition time; clip Color keys use time relative to the clip; output Color keys use output time. Hue Shift is signed: negative and positive values remain on their respective sides of zero, and editing an inherited animation preserves the other saved keys.
+
+A transition joins eligible consecutive clips on the same root track. Use `transition.addAtJunction` with the outgoing and incoming clip IDs, track, duration, and an optional catalog preset; the default is `gl:fade`. Use `transition.setPreset`, `transition.setParam`, `transition.setKeyframe`, `transition.removeKeyframe`, or `transition.remove` to prepare later changes. Transition key times are relative to the transition window. `edit transition-keyframes TRANSITION_ID --param NAME` reads those saved times. A preset change resets static parameter defaults while retaining saved keys. Locks, an ambiguous junction, a shared clip controller, or an unsupported target cause a refusal before Apply.
+
+`edit looks` exposes the five built-in packs, required and optional slots, complete control options, and saved instances. `look.apply PACK_ID --params JSON` accepts `bindings` from slot IDs to saved object or caption-clip IDs, `controls`, and optional `bakeFromAudio`. It is an `edit prepare` operation; it does not apply a change by itself. After Apply, use the saved instance ID with `look.update`, `look.resetOverrides`, or `look.detach`.
+
+Look updates retain manually overridden bindings. Reset requires the explicit `bindingIds` you want the Look to control again; it replaces those bindings' motion with the newly compiled curves. Detach removes the Look link while keeping the current appearance and motion. Review each plan against the current saved revision, especially after changing an owner, track lock, or source.
+
+For an audio bake, use the full Windows package and an eligible saved mono or stereo audio original. The selected root composition clip supplies its placement and source in-point. The decoder reads only that source window, with a 128 MiB encoded-file limit and a 512 MiB decoded-window limit. The bake measures loudness or transients; it does not use a model or infer musical meaning. Silence can produce a flat rest line. A window outside the source, a Look with no numeric motion to drive, a missing original, or invalid audio is refused. Cancel an in-progress bake before Apply when you do not want to stage the result.
+
 ## Inspect media, captions, and packages
 
 For the following examples, replace the quoted sample IDs with IDs from your project. `timeline query` and `track list` give saved clip and track IDs.
@@ -114,7 +138,7 @@ A `.joyproject.json` package carries an editable document and can embed eligible
 
 ## Work interactively in Studio
 
-Run `joy-media studio` in a real terminal for the project picker, or `joy-media studio --project PROJECT_ID` to open a saved project. At the Studio prompt, use `/help`, `/search`, `/history`, and Tab completion. Try `title`, `timeline`, `tracks`, or `edit`. Use `apply` or `discard` when reviewing a plan, `undo` for the last eligible edit, and `frame` or `encode` for saved output. Read the exact prompts before confirming.
+Run `joy-media studio` in a real terminal for the project picker, or `joy-media studio --project PROJECT_ID` to open a saved project. At the Studio prompt, use `/help`, `/search`, `/history`, and Tab completion. Try `title`, `timeline`, `tracks`, `looks`, `transitions`, or `edit`. Use `apply` or `discard` when reviewing a plan, `undo` for the last eligible edit, and `frame` or `encode` for saved output. Read the exact prompts before confirming.
 
 ## Use a Desktop profile from the terminal
 

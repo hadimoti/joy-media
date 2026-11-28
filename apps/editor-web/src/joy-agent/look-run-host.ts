@@ -23,6 +23,7 @@ import type { PreparedChangeAuthority, PreparedChangeStore } from './prepared-ch
 import type { CreativeSkillRunScope } from './skill-runner.js';
 import { prepareLookPlan } from './look-operations.js';
 import type { LookCompileInput } from '@joy-media/motion-core';
+import type { JoyCodeModelPlanV1 } from '@joy-media/agent-tools';
 import type { LookInstancesDocument } from '@joy-media/project-schema';
 
 export interface LookRunDeps {
@@ -232,8 +233,51 @@ async function runLookStaging(
   }
 }
 
+// The deterministic host can author a complete bounded audio curve and remove
+// its prior keys in one approved compound. Model proposals retain their 24-op
+// budget. 4096 covers every bundled pack at 96 old + 96 new keys per channel,
+// plus styling and manual keys, while bounding canonical compilation work.
+const MAX_HOST_LOOK_OPERATIONS = 4096;
+const MAX_HOST_LOOK_PLAN_BYTES = 2 * 1024 * 1024;
+function validateHostCompiledLookPlan(
+  plan: JoyCodeModelPlanV1,
+): ReturnType<typeof validateBrowserProposal> {
+  if (
+    plan.operations.length > MAX_HOST_LOOK_OPERATIONS ||
+    new TextEncoder().encode(JSON.stringify(plan)).byteLength > MAX_HOST_LOOK_PLAN_BYTES
+  )
+    throw new Error('LOOK_HOST_OPERATION_LIMIT');
+  const ids = new Set<string>();
+  let previous: string | undefined;
+  const operations = plan.operations.map((operation) => {
+    if (
+      ids.has(operation.id) ||
+      operation.dependsOn.length !== (previous === undefined ? 0 : 1) ||
+      (previous !== undefined && operation.dependsOn[0] !== previous)
+    )
+      throw new Error('LOOK_HOST_DEPENDENCY_INVALID');
+    ids.add(operation.id);
+    previous = operation.id;
+    // The same parser still checks every kind, target, value and operation
+    // field. Only the trusted host-generated count and linear graph differ.
+    const checked = validateBrowserProposal({
+      summary: plan.summary,
+      operations: [{ ...operation, dependsOn: [] }],
+    }).operations[0]!;
+    return { ...checked, dependsOn: operation.dependsOn };
+  });
+  return { summary: plan.summary.slice(0, 512), operations };
+}
+
 export async function stageLookRun(deps: LookRunDeps, input: LookRunInput): Promise<LookRunResult> {
-  const planResult = prepareLookPlan(input.compileInput, input.goal, input.currentTextByObjectId);
+  input.signal?.throwIfAborted();
+  const planResult = prepareLookPlan(
+    input.compileInput,
+    input.goal,
+    input.currentTextByObjectId,
+    deps.getSession().visualProject,
+  );
+  input.signal?.throwIfAborted();
   if (!planResult.ok || planResult.plan === undefined) {
     return {
       kind: 'blocked',
@@ -247,10 +291,7 @@ export async function stageLookRun(deps: LookRunDeps, input: LookRunInput): Prom
 
   let proposal: ReturnType<typeof validateBrowserProposal>;
   try {
-    proposal = validateBrowserProposal({
-      summary: planResult.plan.summary,
-      operations: planResult.plan.operations,
-    });
+    proposal = validateHostCompiledLookPlan(planResult.plan);
   } catch {
     return { kind: 'blocked', reason: 'invalid-proposal', diagnostics: [] };
   }

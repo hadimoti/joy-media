@@ -22,7 +22,7 @@ import type { ProjectDiagnostic } from './model.js';
 /**
  * One Look definition applied to one composition.
  *
- * - `entityBindings` maps a definition slot's stable binding id to the id of
+ * - `entityBindings` maps a definition slot's stable slot id to the id of
  *   the project entity that slot resolved to. Keys are binding identity, not a
  *   translated display label.
  * - `controlValues` is the operator's setting for each declared control. Only
@@ -152,7 +152,6 @@ export function validateLookInstance(value: unknown, path = ''): ProjectDiagnost
     });
   }
 
-  const bindingIds = new Set<string>();
   if (!isPlainObject(candidate.entityBindings)) {
     diagnostics.push({
       code: CODE.entityBindings,
@@ -161,7 +160,6 @@ export function validateLookInstance(value: unknown, path = ''): ProjectDiagnost
     });
   } else {
     for (const [bindingId, target] of Object.entries(candidate.entityBindings)) {
-      bindingIds.add(bindingId);
       if (!LOOK_ID_PATTERN.test(bindingId)) {
         diagnostics.push({
           code: CODE.entityBindings,
@@ -238,10 +236,10 @@ export function validateLookInstance(value: unknown, path = ''): ProjectDiagnost
   } else {
     const seen = new Set<string>();
     candidate.overriddenBindingIds.forEach((entry, index) => {
-      if (typeof entry !== 'string' || entry.length === 0) {
+      if (typeof entry !== 'string' || !LOOK_ID_PATTERN.test(entry)) {
         diagnostics.push({
           code: CODE.override,
-          message: 'override entry must be a non-empty binding id',
+          message: 'override entry must be a bounded stable binding id',
           path: at(`overriddenBindingIds[${index}]`),
         });
         return;
@@ -254,15 +252,9 @@ export function validateLookInstance(value: unknown, path = ''): ProjectDiagnost
         });
       }
       seen.add(entry);
-      // An override that names no known binding is dead state that would keep a
-      // binding locked with nothing able to explain why.
-      if (bindingIds.size > 0 && !bindingIds.has(entry)) {
-        diagnostics.push({
-          code: CODE.override,
-          message: `override "${entry}" does not name a known binding`,
-          path: at(`overriddenBindingIds[${index}]`),
-        });
-      }
+      // Slot IDs (entityBindings keys) and property binding IDs are different
+      // namespaces: e.g. headline versus headline-opacity. Definition membership
+      // is checked by the Look compiler host, which has the pinned definition.
     });
   }
 

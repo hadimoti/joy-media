@@ -1,6 +1,19 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "src", "outDir": "dist" },
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist"
+  },
   "include": ["src"],
-  "references": [{ "path": "../project-schema" }, { "path": "../expression-core" }]
+  "references": [
+    {
+      "path": "../project-schema"
+    },
+    {
+      "path": "../expression-core"
+    },
+    {
+      "path": "../audio-core"
+    }
+  ]
 }

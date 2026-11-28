@@ -8,6 +8,7 @@ export default defineConfig({
     // Resolve workspace packages to source so tests never require a prior build.
     alias: {
       '@joy-media/project-schema': pkg('./packages/project-schema/src/index.ts'),
+      '@joy-media/transition-shaders': pkg('./packages/transition-shaders/src/index.ts'),
       '@joy-media/evaluator': pkg('./packages/evaluator/src/index.ts'),
       '@joy-media/commands': pkg('./packages/commands/src/index.ts'),
       '@joy-media/test-fixtures': pkg('./packages/test-fixtures/src/index.ts'),

@@ -50,25 +50,25 @@ describe('selectCompositionAudioClip', () => {
 });
 
 describe('loadCompositionAudioForLook', () => {
-  const fakeDecoded = {
-    sampleRate: 48_000,
-    numberOfChannels: 1,
-    getChannelData: () => new Float32Array(48_000),
-  };
-
-  it('resolves, fetches and decodes the audio, mapping the clip placement', async () => {
+  const decoded = { sampleRate: 48_000, firstSample: 5760, channels: [new Float32Array(48_000)] };
+  it('resolves and decodes only the selected source window with its real sample origin', async () => {
     const resolveAssetUrl = vi.fn(async () => 'blob:audio-1');
-    const fetchBytes = vi.fn(async () => new ArrayBuffer(8));
-    const close = vi.fn();
+    const bytes = new ArrayBuffer(8);
+    const fetchBytes = vi.fn(async () => bytes);
+    const decodeWindow = vi.fn(async () => decoded);
     const result = await loadCompositionAudioForLook({
       visual: projectWithAudioClip(),
       resolveAssetUrl,
       fetchBytes,
-      createAudioContext: () => ({ decodeAudioData: async () => fakeDecoded, close }),
+      decodeWindow,
     });
     expect(resolveAssetUrl).toHaveBeenCalledWith('audio-1');
-    expect(fetchBytes).toHaveBeenCalledWith('blob:audio-1');
-    expect(close).toHaveBeenCalled();
+    expect(fetchBytes).toHaveBeenCalledWith('blob:audio-1', undefined);
+    expect(decodeWindow).toHaveBeenCalledWith(
+      bytes,
+      { sourceInUs: 120_000, durationUs: 8_000_000 },
+      undefined,
+    );
     expect(result).toMatchObject({
       kind: 'ready',
       audio: { sampleRate: 48_000, sourceOffsetUs: 120_000 },
@@ -80,49 +80,58 @@ describe('loadCompositionAudioForLook', () => {
       },
     });
   });
-
   it('reports no-audio without touching the resolver', async () => {
     const resolveAssetUrl = vi.fn(async () => 'x');
-    const result = await loadCompositionAudioForLook({
-      visual: INITIAL_EDITOR_PROJECT,
-      resolveAssetUrl,
-      fetchBytes: async () => new ArrayBuffer(0),
-      createAudioContext: () => ({ decodeAudioData: async () => fakeDecoded }),
-    });
-    expect(result).toEqual({ kind: 'no-audio' });
+    expect(
+      await loadCompositionAudioForLook({
+        visual: INITIAL_EDITOR_PROJECT,
+        resolveAssetUrl,
+      }),
+    ).toEqual({ kind: 'no-audio' });
     expect(resolveAssetUrl).not.toHaveBeenCalled();
   });
-
-  it('returns a redacted error when decode fails', async () => {
+  it('reports a decoder failure without a ready result', async () => {
     const result = await loadCompositionAudioForLook({
       visual: projectWithAudioClip(),
       resolveAssetUrl: async () => 'blob:x',
       fetchBytes: async () => new ArrayBuffer(8),
-      createAudioContext: () => ({
-        decodeAudioData: async () => {
-          throw new Error('bad audio bytes');
-        },
-      }),
+      decodeWindow: async () => {
+        throw new Error('bad audio bytes');
+      },
     });
     expect(result).toEqual({ kind: 'error', message: 'bad audio bytes' });
   });
-
-  it('rejects more than two channels', async () => {
+  it('rejects more than two returned channels', async () => {
     const result = await loadCompositionAudioForLook({
       visual: projectWithAudioClip(),
       resolveAssetUrl: async () => 'blob:x',
       fetchBytes: async () => new ArrayBuffer(8),
-      createAudioContext: () => ({
-        decodeAudioData: async () => ({
-          sampleRate: 48_000,
-          numberOfChannels: 6,
-          getChannelData: () => new Float32Array(1),
-        }),
+      decodeWindow: async () => ({
+        ...decoded,
+        channels: Array.from({ length: 6 }, () => new Float32Array(1)),
       }),
     });
     expect(result).toEqual({
       kind: 'error',
       message: 'Audio must be mono or stereo to bake motion from it.',
     });
+  });
+  it('does not start decoding after the fetch is cancelled', async () => {
+    const controller = new AbortController(),
+      reason = new Error('owned cancel');
+    const decodeWindow = vi.fn(async () => decoded);
+    await expect(
+      loadCompositionAudioForLook({
+        visual: projectWithAudioClip(),
+        resolveAssetUrl: async () => 'blob:x',
+        fetchBytes: async () => {
+          controller.abort(reason);
+          return new ArrayBuffer(8);
+        },
+        decodeWindow,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(decodeWindow).not.toHaveBeenCalled();
   });
 });

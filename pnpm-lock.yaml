@@ -125,6 +125,9 @@ importers:
       '@joy-media/renderer-pixi':
         specifier: workspace:*
         version: link:../../packages/renderer-pixi
+      '@joy-media/transition-shaders':
+        specifier: workspace:*
+        version: link:../../packages/transition-shaders
       '@joy-media/visual-effects':
         specifier: workspace:*
         version: link:../../packages/visual-effects
@@ -141,6 +144,9 @@ importers:
       '@joy-media/evaluator':
         specifier: workspace:*
         version: link:../../packages/evaluator
+      '@joy-media/visual-object-renderer':
+        specifier: workspace:*
+        version: link:../../packages/visual-object-renderer
       '@types/node':
         specifier: ^22.16.0
         version: 22.20.1
@@ -530,6 +536,9 @@ importers:
 
   packages/motion-core:
     dependencies:
+      '@joy-media/audio-core':
+        specifier: workspace:*
+        version: link:../audio-core
       '@joy-media/expression-core':
         specifier: workspace:*
         version: link:../expression-core
@@ -702,6 +711,8 @@ importers:
       '@joy-media/timeline-engine':
         specifier: workspace:*
         version: link:../../packages/timeline-engine
+
+  tooling/host-parity: {}
 
   tooling/golden-render:
     dependencies:

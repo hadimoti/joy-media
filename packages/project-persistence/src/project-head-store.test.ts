@@ -1,9 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type {
   CreativeArtifactV2,
   LookInstancesDocument,
@@ -1015,5 +1015,150 @@ describe('SqliteProjectHeadStore', () => {
     });
     expect(store.readReceipt('catalog-a', 'request-😀')).toEqual(result);
     store.close();
+  });
+});
+
+describe('native SQLite automatic transaction rollback', () => {
+  function readDurableRows(filePath: string) {
+    const reader = new DatabaseSync(filePath, { readOnly: true });
+    try {
+      expect(reader.prepare('PRAGMA integrity_check').all()).toEqual([{ integrity_check: 'ok' }]);
+      return {
+        heads: reader.prepare('SELECT * FROM project_heads ORDER BY project_id').all(),
+        undo: reader.prepare('SELECT * FROM project_head_undo ORDER BY project_id').all(),
+        receipts: reader
+          .prepare('SELECT * FROM project_head_receipts ORDER BY project_id, request_key_digest')
+          .all(),
+      };
+    } finally {
+      reader.close();
+    }
+  }
+
+  it('preserves a real SQLITE_FULL error and durable state from a bounded native commit', () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'joy-project-native-full-')), 'head.sqlite3');
+    const store = new SqliteProjectHeadStore(filePath);
+    const first = store.commit(request('catalog-a', bundle(), 'first', null));
+    const second = store.commitWithUndo(
+      request('catalog-a', bundle('Current'), 'second', first.resultingRevision),
+    );
+    const before = readDurableRows(filePath);
+    const nativeExec = DatabaseSync.prototype.exec;
+    let boundedTransactionActive: (() => boolean) | undefined;
+    let boundedBytes: number | undefined;
+    const exec = vi.spyOn(DatabaseSync.prototype, 'exec').mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
+      if (sql === 'BEGIN IMMEDIATE' && boundedTransactionActive === undefined) {
+        const main = this.prepare('PRAGMA database_list')
+          .all()
+          .find((row) => row['name'] === 'main');
+        if (typeof main?.['file'] === 'string' && resolve(main['file']) === resolve(filePath)) {
+          const pages = Number(this.prepare('PRAGMA page_count').get()?.['page_count']);
+          const pageSize = Number(this.prepare('PRAGMA page_size').get()?.['page_size']);
+          expect(Number.isSafeInteger(pages) && pages > 0).toBe(true);
+          boundedBytes = pages * pageSize;
+          expect(boundedBytes).toBeLessThanOrEqual(512 * 1024);
+          const cap = this.prepare('PRAGMA max_page_count = ' + pages).get()?.['max_page_count'];
+          expect(cap).toBe(pages);
+          boundedTransactionActive = () => this.isTransaction;
+        }
+      }
+      return nativeExec.call(this, sql);
+    });
+    let escaped: unknown;
+    try {
+      const original = bundle('Must Roll Back');
+      const next = {
+        ...original,
+        visual: {
+          ...original.visual,
+          pluginData: {
+            ...original.visual.pluginData,
+            'joy.test.capacity': 'x'.repeat(1024 * 1024),
+          },
+        },
+      };
+      try {
+        store.commitWithUndo(request('catalog-a', next, 'native-full', second.resultingRevision));
+      } catch (error) {
+        escaped = error;
+      }
+      // Independent read-only observation precedes error classification or store closure.
+      const after = readDurableRows(filePath);
+      expect(after).toEqual(before);
+      expect(boundedTransactionActive).toBeDefined();
+      expect(boundedBytes).toBeGreaterThan(0);
+      expect(boundedTransactionActive?.()).toBe(false);
+      expect(escaped).toMatchObject({
+        code: 'ERR_SQLITE_ERROR',
+        errcode: 13,
+        errstr: 'database or disk is full',
+      });
+      expect(store.readHead('catalog-a')).toMatchObject({
+        revision: second.resultingRevision,
+        bundle: bundle('Current'),
+      });
+      expect(store.readUndoHead('catalog-a', second.resultingRevision)).toMatchObject({
+        revision: first.resultingRevision,
+        bundle: bundle(),
+      });
+      expect(store.readReceipt('catalog-a', 'native-full')).toBeUndefined();
+    } finally {
+      exec.mockRestore();
+      store.close();
+    }
+  });
+
+  it('preserves a native RAISE ROLLBACK fault after head and inverse writes', () => {
+    const filePath = join(
+      mkdtempSync(join(tmpdir(), 'joy-project-native-rollback-')),
+      'head.sqlite3',
+    );
+    const store = new SqliteProjectHeadStore(filePath);
+    const first = store.commit(request('catalog-a', bundle(), 'first', null));
+    const second = store.commitWithUndo(
+      request('catalog-a', bundle('Current'), 'second', first.resultingRevision),
+    );
+    const fault = new DatabaseSync(filePath);
+    try {
+      fault.exec(
+        'CREATE TRIGGER fail_receipt_rollback BEFORE INSERT ON project_head_receipts ' +
+          "BEGIN SELECT RAISE(ROLLBACK, 'owned receipt transaction rollback'); END",
+      );
+      const before = readDurableRows(filePath);
+      let escaped: unknown;
+      try {
+        store.commitWithUndo(
+          request(
+            'catalog-a',
+            bundle('Must Roll Back'),
+            'native-rollback',
+            second.resultingRevision,
+          ),
+        );
+      } catch (error) {
+        escaped = error;
+      }
+      const after = readDurableRows(filePath);
+      expect(after).toEqual(before);
+      expect(escaped).toMatchObject({
+        code: 'ERR_SQLITE_ERROR',
+        message: 'owned receipt transaction rollback',
+      });
+      expect(store.readHead('catalog-a')).toMatchObject({
+        revision: second.resultingRevision,
+        bundle: bundle('Current'),
+      });
+      expect(store.readUndoHead('catalog-a', second.resultingRevision)).toMatchObject({
+        revision: first.resultingRevision,
+        bundle: bundle(),
+      });
+      expect(store.readReceipt('catalog-a', 'native-rollback')).toBeUndefined();
+    } finally {
+      fault.close();
+      store.close();
+    }
   });
 });

@@ -443,7 +443,50 @@ function desktopLegacyStillDissolveBundle(bundle: ProjectDocumentBundle): Projec
 describe('native edit command', () => {
   it('prepares, applies, replays, and undoes removal of one exact supported root transition', async () => {
     const beforeSeed = store.readHead(projectId)!;
-    const fixture = adjacentDissolveBundle(beforeSeed.bundle, 'image');
+    const pair = adjacentDissolveBundle(beforeSeed.bundle, 'image');
+    const later = {
+      id: 'fade-after',
+      kind: 'video' as const,
+      assetId: 'movie-source',
+      startUs: 8_000_000,
+      durationUs: 1_000_000,
+      sourceInUs: 0,
+    };
+    const fixture = {
+      ...pair,
+      timeline: {
+        ...pair.timeline,
+        compositions: {
+          ...pair.timeline.compositions,
+          root: {
+            ...pair.timeline.compositions.root!,
+            tracks: pair.timeline.compositions.root!.tracks.map((track) =>
+              track.id === 'movie-track' ? { ...track, clips: [...track.clips, later] } : track,
+            ),
+          },
+        },
+      },
+      visual: {
+        ...pair.visual,
+        universalTimeline: {
+          ...pair.visual.universalTimeline!,
+          items: [
+            ...pair.visual.universalTimeline!.items,
+            {
+              id: later.id,
+              compositionId: 'root',
+              trackId: 'movie-track',
+              elementKind: 'video' as const,
+              startUs: later.startUs,
+              durationUs: later.durationUs,
+              sourceInUs: later.sourceInUs,
+              source: { kind: 'asset' as const, id: later.assetId },
+              withinTrackOrder: 4,
+            },
+          ],
+        },
+      },
+    };
     const savedTransition = {
       id: 'saved-dissolve',
       trackId: 'movie-track',
@@ -456,8 +499,8 @@ describe('native edit command', () => {
     const unrelatedTransition = {
       id: 'other-junction',
       trackId: 'movie-track',
-      leftClipId: 'fade-out',
-      rightClipId: 'fade-in',
+      leftClipId: 'fade-in',
+      rightClipId: 'fade-after',
       type: 'gl:fade',
       durationUs: 200_000,
     };
@@ -529,7 +572,7 @@ describe('native edit command', () => {
       kind: 'transition.remove',
       transitionId: 'saved-dissolve',
     });
-    expect(prepared.value.policyDigest).toBe('joy-media-cli-transition-remove-keyframes-v2');
+    expect(prepared.value.policyDigest).toBe('joy-media-cli-transition-catalog-v1');
     expect(store.readHead(projectId)).toEqual(before);
     const intent = Object.fromEntries(
       Object.entries(prepared.value).filter(([key]) => key !== 'operationDigest'),
@@ -590,7 +633,7 @@ describe('native edit command', () => {
       ...before.bundle,
       visual: {
         ...before.bundle.visual,
-        transitions: [{ ...transition, type: 'joy:dipToBlack' }],
+        transitions: [{ ...transition, type: 'gl:unknown-preset' }],
       },
     };
     baseRevision = store.commit({
@@ -1914,7 +1957,7 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)).toEqual(before);
   });
 
-  it('refuses non-frame duration, a gap, and a dissolve longer than half either clip', async () => {
+  it('accepts Desktop transition durations and refuses a gap beyond its junction tolerance', async () => {
     const current = store.readHead(projectId)!;
     const pair = adjacentDissolveBundle(current.bundle, 'video');
     const seeded = store.commit({
@@ -1938,10 +1981,7 @@ describe('native edit command', () => {
       '--duration',
       '0.41',
     ]);
-    expect(result.value).toMatchObject({
-      type: 'error',
-      code: 'EDIT_TRANSITION_FRAME_ALIGNMENT_INVALID',
-    });
+    expect(result).toMatchObject({ code: 0, value: { operation: { durationUs: 410_000 } } });
     expect(store.readHead(projectId)).toEqual(before);
 
     const gapBundle = {
@@ -2055,7 +2095,7 @@ describe('native edit command', () => {
       '--duration',
       '1.2',
     ]);
-    expect(result.value).toMatchObject({ type: 'error', code: 'EDIT_TRANSITION_DURATION_INVALID' });
+    expect(result).toMatchObject({ code: 0, value: { operation: { durationUs: 1_200_000 } } });
     expect(store.readHead(projectId)).toEqual(before);
   });
 

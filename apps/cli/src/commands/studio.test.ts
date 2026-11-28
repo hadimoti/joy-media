@@ -637,6 +637,50 @@ describe('joy-media studio', () => {
     );
   });
 
+  it('inspects only the requested saved Look instance in Studio without changing native state', async () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-studio-look-instance-'));
+    const database = join(profile, 'projects.sqlite3');
+    const saved = bundle();
+    const instance = {
+      definitionId: 'editorial-clean',
+      definitionVersion: 1,
+      compositionId: saved.visual.rootCompositionId,
+      entityBindings: {},
+      controlValues: { energy: 0.4 },
+      overriddenBindingIds: [],
+      createdEntityIds: [],
+    };
+    const store = new SqliteProjectHeadStore(database);
+    store.commit({
+      projectId,
+      requestKey: 'seed-studio-look-instance',
+      expectedRevision: null,
+      policyDigest: 'fixture',
+      operationDigest: 'seed-studio-look-instance',
+      bundle: {
+        ...saved,
+        lookInstances: {
+          ...saved.lookInstances,
+          instances: {
+            'look-one': { ...instance, id: 'look-one' },
+            'look-two': { ...instance, id: 'look-two' },
+          },
+        },
+      },
+    });
+    store.close();
+    const before = readSavedProjectHead(database, projectId);
+    const databaseBefore = readFileSync(database);
+    const io = streams('looks look-one\nquit\n', true);
+
+    expect(await handleStudioCommand([], flags(database), io), io.text()).toBe(0);
+    expect(readSavedProjectHead(database, projectId)).toEqual(before);
+    expect(readFileSync(database)).toEqual(databaseBefore);
+    const output = io.text().replace(/\s+/gu, ' ');
+    expect(output).toContain('look-one · editorial-clean');
+    expect(output).not.toContain('look-two');
+  });
+
   it('lists saved opacity keys and reviews, applies and undoes an exact key removal', async () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-studio-keyframes-'));
     const database = join(profile, 'projects.sqlite3');
@@ -963,10 +1007,44 @@ describe('joy-media studio', () => {
           ...base.visual.compositions,
           root: {
             ...rootVisual,
-            tracks: rootVisual.tracks.map((track) =>
-              track.id === 'visual-track' ? { ...track, clips } : track,
-            ),
+            width: rootTimeline.width,
+            height: rootTimeline.height,
+            tracks: rootTimeline.tracks.map((track) => ({
+              id: track.id,
+              kind: track.kind,
+              ...(track.family === undefined ? {} : { family: track.family }),
+              name: track.name ?? track.id,
+              order: track.order,
+              enabled: track.enabled,
+              locked: track.locked ?? false,
+              clips: track.id === 'visual-track' ? clips : track.clips,
+            })),
           },
+        },
+        assets: Object.fromEntries(
+          clips.map((clip) => [
+            clip.assetId,
+            {
+              id: clip.assetId,
+              kind: 'video' as const,
+              displayName: clip.assetId,
+              descriptor: { mimeType: 'video/mp4', durationUs: 4_000_000 },
+            },
+          ]),
+        ),
+        universalTimeline: {
+          schemaVersion: 1 as const,
+          items: clips.map((clip, index) => ({
+            id: clip.id,
+            compositionId: 'root',
+            trackId: transition.trackId,
+            elementKind: 'video' as const,
+            startUs: clip.startUs,
+            durationUs: clip.durationUs,
+            sourceInUs: clip.sourceInUs,
+            source: { kind: 'asset' as const, id: clip.assetId },
+            withinTrackOrder: index,
+          })),
         },
         transitions: [transition],
       },

@@ -89,6 +89,17 @@ describe.each(['clip', 'output'] as const)(
       });
       expect(value.project).toEqual(before);
     });
+    it.each(['', 'invalid-reference', 'asset:missing:invalid-hash'])(
+      'keeps static fallback for an unresolvable animated reference %j',
+      (reference) => {
+        const value = fixture(scope, reference),
+          before = structuredClone(value.project);
+        expect(at(scope, value, 1_500_000)).toMatchObject({
+          lut: { builtIn: 'clean-contrast', intensity: 0.4 },
+        });
+        expect(value.project).toEqual(before);
+      },
+    );
     it('selects a custom hold reference only when the project retains the exact asset/hash', () => {
       const value = fixture(scope, 'asset:cube:' + 'a'.repeat(64), true);
       expect(at(scope, value, 1_500_000)).toMatchObject({

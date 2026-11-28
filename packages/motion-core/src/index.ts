@@ -245,3 +245,10 @@ export {
   type LookCompileResult,
   type LookDefinitionDiagnostic,
 } from './looks/index.js';
+
+export * from './looks/instances.js';
+export * from './looks/catalog.js';
+export * from './looks/run.js';
+export * from './looks/audio-bridge.js';
+export * from './looks/audio-bake.js';
+export * from './looks/audio-source.js';

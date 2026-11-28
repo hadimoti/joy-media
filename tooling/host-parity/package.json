@@ -1,0 +1,11 @@
+{
+  "name": "@joy-media/host-parity",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Cross-host semantic parity tests for the native CLI and Desktop",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -b",
+    "test": "vitest run"
+  }
+}

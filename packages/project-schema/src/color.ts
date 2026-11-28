@@ -338,7 +338,8 @@ const WHEEL_DESCRIPTORS: readonly ColorPropertyDescriptorV2[] = (
 
 const HSL_PROPERTY_DEFINITIONS = [
   ['hue', 'Hue', 'hue'],
-  ['hueShift', 'Hue shift', 'hue'],
+  // A signed displacement is weighted by the band; it is not an absolute hue.
+  ['hueShift', 'Hue shift', 'scalar'],
   ['hueWidth', 'Range', 'hue'],
   ['softness', 'Softness', 'scalar'],
   ['saturation', 'Saturation', 'scalar'],

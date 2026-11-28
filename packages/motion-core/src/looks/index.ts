@@ -54,3 +54,10 @@ export {
   quietDocumentary,
   musicPulse,
 } from './packs/index.js';
+
+export * from './instances.js';
+export * from './catalog.js';
+export * from './run.js';
+export * from './audio-bridge.js';
+export * from './audio-bake.js';
+export * from './audio-source.js';

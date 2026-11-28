@@ -1,3 +1,4 @@
+import { decodeHeadlessLookAudio } from './headless-look-audio.js';
 import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
@@ -10,6 +11,12 @@ type HeadlessRequest =
       readonly kind: 'sample-frame';
       readonly bundle: ProjectDocumentBundle;
       readonly timeUs: number;
+    }
+  | {
+      readonly kind: 'decode-look-audio';
+      readonly inputUrl: string;
+      readonly sourceInUs: number;
+      readonly durationUs: number;
     }
   | { readonly kind: 'verify-export'; readonly inputUrl: string }
   | { readonly kind: 'probe-video'; readonly inputUrl: string };
@@ -27,6 +34,24 @@ const bridge = (window as Window & { readonly joyHeadlessRender?: HeadlessRender
 async function run(transport: HeadlessRenderBridge): Promise<void> {
   try {
     const request = await transport.request();
+    if (request.kind === 'decode-look-audio') {
+      const response = await fetch(new URL(request.inputUrl, window.location.href));
+      if (!response.ok) throw new Error('The verified Look audio input is unavailable.');
+      const decoded = await decodeHeadlessLookAudio(await response.arrayBuffer(), {
+        sourceInUs: request.sourceInUs,
+        durationUs: request.durationUs,
+      });
+      await appendArrayBufferInChunks(decoded.bytes, transport.append);
+      await transport.finish({
+        format: decoded.format,
+        sampleRate: decoded.sampleRate,
+        channels: decoded.channels,
+        frames: decoded.frames,
+        firstSample: decoded.firstSample,
+        bytes: decoded.bytes.byteLength,
+      });
+      return;
+    }
     if (request.kind === 'verify-export' || request.kind === 'probe-video') {
       const verification = await verifyExistingMp4(
         new URL(request.inputUrl, window.location.href),

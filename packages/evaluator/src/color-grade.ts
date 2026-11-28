@@ -57,7 +57,16 @@ export function evaluateColorGradeAtTime(
     const animation = animations?.[canonicalBindingKey(binding(propertyId))];
     if (animation === undefined) return fallback;
     const resolved = resolvePropertyAnimationTime(animation.binding.timeDomain, time);
-    const value = sampleAnimationValue(animation.value, resolved.timeUs);
+    // Older Color documents encoded signed HSL displacement as circular hue.
+    // Sample those stored signed values numerically without rewriting the document.
+    // In particular +180 and -180 differ after the band weight is applied.
+    const sampledValue =
+      animation.value.kind === 'hue' &&
+      propertyId.startsWith('hsl.') &&
+      propertyId.endsWith('.hueShift')
+        ? { kind: 'scalar' as const, curve: animation.value.curve }
+        : animation.value;
+    const value = sampleAnimationValue(sampledValue, resolved.timeUs);
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
   };
   const sampleColor = (

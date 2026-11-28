@@ -1,6 +1,10 @@
 import type { SpikeProject, JoyProjectV1 } from '@joy-media/project-schema';
 import { textDocumentFromString } from '@joy-media/project-schema';
-import { compileTextContentEdit, type JoyCodePlanOperationV1 } from '@joy-media/agent-tools';
+import {
+  compileTextTemplateEdit,
+  compileTextContentEdit,
+  type JoyCodePlanOperationV1,
+} from '@joy-media/agent-tools';
 import { textTemplateById } from './text-template-catalog.js';
 import {
   prepareTextTemplateInsertion,
@@ -114,36 +118,10 @@ export function compileJoyCodeTextOperation(
       affectedIds: [operation.objectId],
     };
   }
-  const object = input.visualProject.visualObjects[operation.objectId];
-  if (object === undefined || object.kind !== 'text')
-    return {
-      ok: false,
-      error: {
-        code: 'JOY_CODE_TEXT_OBJECT_UNKNOWN',
-        message: `text object "${operation.objectId}" does not exist`,
-      },
-    };
-  const template = textTemplateById(operation.templateId);
-  if (template === undefined)
-    return {
-      ok: false,
-      error: {
-        code: 'JOY_CODE_TEXT_TEMPLATE_UNKNOWN',
-        message: `text template "${operation.templateId}" is not in the catalog`,
-      },
-    };
-  const document: JoyProjectV1 = {
-    ...input.visualProject,
-    visualObjects: {
-      ...input.visualProject.visualObjects,
-      [operation.objectId]: {
-        ...object,
-        text: template.sample,
-        textDocument: template.document,
-        textStyle: template.style,
-      },
-    },
-  };
+  const result = compileTextTemplateEdit(input.visualProject, operation);
+  if (!result.ok) return result;
+  const template = textTemplateById(operation.templateId)!;
+  const document = result.document;
   return {
     ok: true,
     inserted: { clipId: '', objectId: operation.objectId },

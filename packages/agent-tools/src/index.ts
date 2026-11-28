@@ -433,6 +433,7 @@ export {
 } from './async-creative-brief.js';
 export {
   compileTextContentEdit,
+  compileTextTemplateEdit,
   compileTextStyleEdit,
   type TextContentEditResult,
   type TextStyleEditOperation,

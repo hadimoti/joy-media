@@ -1,6 +1,8 @@
 import {
   DEFAULT_TEXT_STYLE_V1,
   textDocumentFromString,
+  textDocumentToString,
+  textTemplateById,
   type JoyProjectV1,
 } from '@joy-media/project-schema';
 
@@ -109,6 +111,55 @@ export function compileTextStyleEdit(
               ? {}
               : { fill: { kind: 'solid' as const, color: operation.color } }),
           },
+        },
+      },
+    },
+  };
+}
+
+/** Change catalog styling while preserving the existing document and operator copy. */
+export function compileTextTemplateEdit(
+  project: JoyProjectV1,
+  { objectId, templateId }: { readonly objectId: string; readonly templateId: string },
+): TextContentEditResult {
+  const object = Object.hasOwn(project.visualObjects, objectId)
+    ? project.visualObjects[objectId]
+    : undefined;
+  if (object?.kind !== 'text')
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_OBJECT_UNKNOWN',
+        message: 'The text template target does not exist.',
+      },
+    };
+  const template = textTemplateById(templateId);
+  if (template === undefined)
+    return {
+      ok: false,
+      error: {
+        code: 'JOY_CODE_TEXT_TEMPLATE_UNKNOWN',
+        message: 'The text template is not in the catalog.',
+      },
+    };
+  return {
+    ok: true,
+    document: {
+      ...project,
+      visualObjects: {
+        ...project.visualObjects,
+        [objectId]: {
+          ...object,
+          text:
+            object.textDocument === undefined
+              ? (object.text ?? template.sample)
+              : textDocumentToString(object.textDocument),
+          textDocument:
+            object.textDocument ??
+            (object.text === undefined
+              ? template.document
+              : textDocumentFromString(object.text, objectId + '-block')),
+          textStyle: template.style,
         },
       },
     },

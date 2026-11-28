@@ -11,7 +11,7 @@
 
 - **Desktop.** Reopen projects saved by the CLI, recover supported missing media, and work with track Solo, layer ordering, and keyboard-accessible Monitor guides.
 - **Terminal.** Edit saved projects with revision-checked plans, use interactive Studio, and encode and verify supported MP4 exports from the Windows package.
-- **Appearance and settings.** Script supported clip and object effects, Color controls, keyframes, and selected Desktop preferences.
+- **Appearance and settings.** Script supported effects, signed Color animation, preset transitions, and all five Living Looks, with reviewed updates and Undo. Read or change selected Desktop preferences.
 - **Joy Code.** Keep multiple sessions per project and review supported edits before approving them.
 
 Core editing runs locally without a JOY account. Headless editing and MP4 encoding need no AI model. Local speech requires opt-in Python and model setup. Optional Joy Code and generation requests use the provider you configure, subject to its quotas and charges. [Release notes and limits](RELEASE_NOTES_v1.1.3.md) · [Windows and terminal guide](docs/USER-GUIDE-v1.1.3.md)

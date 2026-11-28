@@ -15,67 +15,21 @@
 
 import {
   compileLook,
-  validateLookDefinition,
   type LookCompileInput,
   type LookCompileResult,
   type LookDefinition,
   type LookOperation,
 } from '@joy-media/motion-core';
 import {
-  JOY_CODE_OPERATION_KINDS,
   JOY_CODE_PLAN_SCHEMA_VERSION,
   type JoyCodeModelPlanV1,
-  type JoyCodeOperationKind,
   type JoyCodePlanOperationV1,
 } from '@joy-media/agent-tools';
 
-export interface LookCatalogEntry {
-  readonly definition: LookDefinition;
-  readonly available: boolean;
-  readonly missingOperationKinds: readonly JoyCodeOperationKind[];
-  readonly missingFonts: readonly string[];
-  readonly definitionDiagnostics: readonly string[];
-}
+import { canonicalBindingKey, type JoyProjectV1 } from '@joy-media/project-schema';
+import { readLegacyPropertyAnimation } from '@joy-media/property-system';
 
-export interface LookCatalogContext {
-  /** Operation kinds this runtime advertises (defaults to the full canonical set). */
-  readonly availableOperationKinds?: readonly JoyCodeOperationKind[];
-  /** Bundled font families available to the editor. */
-  readonly availableFonts: readonly string[];
-}
-
-const CANONICAL_KINDS = new Set<string>(JOY_CODE_OPERATION_KINDS);
-
-/** Read-only: the honest availability matrix for a set of Look definitions. */
-export function catalog(
-  definitions: readonly LookDefinition[],
-  context: LookCatalogContext,
-): readonly LookCatalogEntry[] {
-  const availableKinds = new Set<string>(
-    context.availableOperationKinds ?? JOY_CODE_OPERATION_KINDS,
-  );
-  const availableFonts = new Set(context.availableFonts);
-
-  return definitions.map((definition) => {
-    const definitionDiagnostics = validateLookDefinition(definition).map(
-      (d) => `${d.path}: ${d.message}`,
-    );
-    const missingOperationKinds = definition.requiredOperationKinds.filter(
-      (kind) => !CANONICAL_KINDS.has(kind) || !availableKinds.has(kind),
-    ) as readonly JoyCodeOperationKind[];
-    const missingFonts = definition.requiredFonts.filter((font) => !availableFonts.has(font));
-    return {
-      definition,
-      available:
-        definitionDiagnostics.length === 0 &&
-        missingOperationKinds.length === 0 &&
-        missingFonts.length === 0,
-      missingOperationKinds,
-      missingFonts,
-      definitionDiagnostics,
-    };
-  });
-}
+export { catalog, type LookCatalogEntry, type LookCatalogContext } from '@joy-media/motion-core';
 
 export interface LookDescription {
   readonly id: string;
@@ -113,34 +67,87 @@ export function describe(definition: LookDefinition): LookDescription {
 }
 
 /**
- * One or two canonical operations per `LookOperation`. A `text.setTemplate`
- * that lands on an object whose current text is known also emits a dependent
- * `text.setContent` restoring that text — `motion-core` is pure and cannot see
- * the live document, so a bare template swap would replace the operator's words
- * with the template's sample copy. `currentTextByObjectId` is the host's
- * snapshot of the bound objects' text at plan time.
+ * Ordinary Look writes merge at their authored key times. Only an explicit
+ * reset or audio bake reconciles an entire channel. Templates preserve rich copy
+ * in the shared text compiler.
  */
 export function translateLookOperations(
   operations: readonly LookOperation[],
   idPrefix: string,
-  currentTextByObjectId: Readonly<Record<string, string>> = {},
+  _currentTextByObjectId: Readonly<Record<string, string>> = {},
+  currentProject?: JoyProjectV1,
+  replacementBindingIds: ReadonlySet<string> = new Set(),
 ): readonly JoyCodePlanOperationV1[] {
   const out: JoyCodePlanOperationV1[] = [];
+  const channels = new Set<string>();
+  const replacementChannels = new Set(
+    operations.flatMap((operation) =>
+      operation.kind === 'motion.setKeyframe' && replacementBindingIds.has(operation.bindingId)
+        ? [
+            canonicalBindingKey({
+              ownerKind: operation.ownerKind,
+              ownerId: operation.ownerId,
+              propertyId: operation.propertyId,
+              timeDomain: operation.timeDomain,
+            }),
+          ]
+        : [],
+    ),
+  );
+  let previous: string | undefined;
+  const append = (operation: JoyCodePlanOperationV1) => {
+    out.push({ ...operation, dependsOn: previous === undefined ? [] : [previous] });
+    previous = operation.id;
+  };
   operations.forEach((operation, index) => {
-    const id = `${idPrefix}-${index}`;
-    out.push(translateOne(operation, id));
-    if (operation.kind === 'text.setTemplate') {
-      const preserved = currentTextByObjectId[operation.objectId];
-      if (typeof preserved === 'string' && preserved.length > 0) {
-        out.push({
-          id: `${id}-keep-text`,
-          dependsOn: [id],
-          kind: 'text.setContent',
-          objectId: operation.objectId,
-          content: preserved,
-        });
+    const id = idPrefix + '-' + index;
+    if (operation.kind === 'motion.setKeyframe' && currentProject !== undefined) {
+      const binding = {
+        ownerKind: operation.ownerKind,
+        ownerId: operation.ownerId,
+        propertyId: operation.propertyId,
+        timeDomain: operation.timeDomain,
+      };
+      const channel = canonicalBindingKey(binding);
+      if (replacementChannels.has(channel) && !channels.has(channel)) {
+        channels.add(channel);
+        const value = currentProject.propertyAnimations?.[channel]?.value;
+        const curve =
+          value === undefined
+            ? readLegacyPropertyAnimation(currentProject, binding)?.curve
+            : value.kind === 'scalar' || value.kind === 'angle' || value.kind === 'hue'
+              ? value.curve
+              : undefined;
+        const nextTimes = new Set(
+          operations
+            .filter(
+              (candidate) =>
+                candidate.kind === 'motion.setKeyframe' &&
+                canonicalBindingKey({
+                  ownerKind: candidate.ownerKind,
+                  ownerId: candidate.ownerId,
+                  propertyId: candidate.propertyId,
+                  timeDomain: candidate.timeDomain,
+                }) === channel,
+            )
+            .map(
+              (candidate) =>
+                (candidate as Extract<LookOperation, { kind: 'motion.setKeyframe' }>).timeUs,
+            ),
+        );
+        for (const key of curve?.keyframes ?? []) {
+          if (!nextTimes.has(key.timeUs))
+            append({
+              id: id + '-remove-' + key.timeUs,
+              dependsOn: [],
+              kind: 'motion.removeKeyframe',
+              binding,
+              timeUs: key.timeUs,
+            });
+        }
       }
     }
+    append(translateOne(operation, id));
   });
   return out;
 }
@@ -159,7 +166,7 @@ function translateOne(operation: LookOperation, id: string): JoyCodePlanOperatio
           timeDomain: operation.timeDomain,
         },
         key: {
-          kind: 'scalar',
+          kind: operation.propertyId === 'rotationDeg' ? 'angle' : 'scalar',
           timeUs: operation.timeUs,
           value: operation.value,
           interpolation: operation.interpolation,
@@ -218,6 +225,7 @@ export function prepareLookPlan(
   input: LookCompileInput,
   goal: string,
   currentTextByObjectId: Readonly<Record<string, string>> = {},
+  currentProject?: JoyProjectV1,
 ): LookPlanResult {
   const compilation = compileLook(input);
   if (!compilation.ok) return { ok: false, compilation };
@@ -226,6 +234,11 @@ export function prepareLookPlan(
     compilation.operations,
     `look-${input.definition.id}-v${input.definition.version}`,
     currentTextByObjectId,
+    currentProject,
+    new Set([
+      ...(input.resetBindingIds ?? []),
+      ...(input.audioBakes ?? []).map((bake) => bake.bindingId),
+    ]),
   );
   const plan: JoyCodeModelPlanV1 = {
     schemaVersion: JOY_CODE_PLAN_SCHEMA_VERSION,

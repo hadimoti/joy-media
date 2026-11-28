@@ -49,7 +49,17 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   graph: ['inspect'],
   scene: ['inspect'],
   workflow: ['list', 'inspect'],
-  edit: ['effects', 'keyframes', 'appearance-keyframes', 'transitions', 'prepare', 'apply', 'undo'],
+  edit: [
+    'looks',
+    'effects',
+    'keyframes',
+    'appearance-keyframes',
+    'transitions',
+    'transition-keyframes',
+    'prepare',
+    'apply',
+    'undo',
+  ],
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
@@ -277,6 +287,19 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
 };
 
 const SPECIFIC_FAILURES = new Set([
+  'EDIT_LOOK_ARGUMENT_INVALID',
+  'EDIT_LOOK_AUDIO_CHANGED',
+  'EDIT_LOOK_AUDIO_DECODER_UNAVAILABLE',
+  'EDIT_LOOK_AUDIO_DECODE_FAILED',
+  'EDIT_LOOK_AUDIO_EMPTY',
+  'EDIT_LOOK_AUDIO_LIMIT',
+  'EDIT_LOOK_AUDIO_UNAVAILABLE',
+  'EDIT_LOOK_COMPILE_REJECTED',
+  'EDIT_LOOK_DEFINITION_CHANGED',
+  'EDIT_LOOK_INSTANCE_CONFLICT',
+  'EDIT_LOOK_INSTANCE_MISSING',
+  'EDIT_LOOK_SCOPE_MISMATCH',
+  'EDIT_LOOK_TARGET_INVALID',
   'ASSET_NOT_FOUND',
   'CAPABILITY_NOT_FOUND',
   'CATALOG_ENTRY_NOT_FOUND',
@@ -439,6 +462,7 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_TRANSITION_FRAME_ALIGNMENT_INVALID',
   'EDIT_TRANSITION_JUNCTION_INVALID',
   'EDIT_TRANSITION_MEDIA_MISMATCH',
+  'EDIT_TRANSITION_PARAMETER_INVALID',
   'EDIT_TRANSITION_BACKEND_UNSUPPORTED',
   'EDIT_TRANSITION_SCOPE_MISMATCH',
   'EDIT_UNDO_UNAVAILABLE',
@@ -802,12 +826,16 @@ export async function runMachineCommand(
       );
     }
     const limit = values['timeout-ms'];
+    let deadlineAt: number | undefined;
     if (limit !== undefined) {
       const abortable =
         entry === 'render' ||
         command === 'verify export' ||
         command === 'monitor frame' ||
         command === 'job wait' ||
+        command === 'edit prepare' ||
+        command === 'edit apply' ||
+        command === 'edit undo' ||
         assetInspect ||
         isSpeechDispatchRoute ||
         values.input === '-';
@@ -819,8 +847,14 @@ export async function runMachineCommand(
       ) {
         throw failure('usage');
       }
+      deadlineAt = performance.now() + Number(limit);
       deadline = setTimeout(() => controller.abort(failure('request_timeout', 1)), Number(limit));
     }
+    const assertActive = () => {
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt && !controller.signal.aborted)
+        controller.abort(failure('request_timeout', 1));
+      controller.signal.throwIfAborted();
+    };
     let editPlan: unknown;
     if (typeof values.input === 'string') {
       editPlan = await readPlanInput(values.input, controller.signal);
@@ -850,7 +884,7 @@ export async function runMachineCommand(
       () =>
         dispatch(
           { ...parsed, values: { ...values, json: true } },
-          { editPlan, signal: controller.signal },
+          { editPlan, signal: controller.signal, assertActive },
         ),
     );
     if (exitCode !== 0) {

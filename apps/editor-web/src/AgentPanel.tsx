@@ -293,7 +293,7 @@ import {
 } from './joy-agent/entry-points.js';
 import type { CreativeBriefRunOptions } from './joy-agent/entry-points.js';
 import type { CreativeSkillRunScope } from './joy-agent/skill-runner.js';
-import { BUILT_IN_LOOK_PACKS, type LookDefinition } from '@joy-media/motion-core';
+import { BUILT_IN_LOOK_PACKS } from '@joy-media/motion-core';
 import { CONTENT_FONT_FAMILIES } from '@joy-media/project-schema';
 import { catalog as buildLookCatalog } from './joy-agent/look-operations.js';
 import { detachLookInstance } from './joy-agent/look-instance-operations.js';
@@ -4649,7 +4649,7 @@ export function AgentPanel({
     );
   }
 
-  async function runLook(request: LivingLooksRunInput): Promise<void> {
+  async function runLook(request: LivingLooksRunInput, bakeFromAudio = false): Promise<void> {
     if (!canStartJoyAgentSurfaceRun(activeModelRunIdRef.current)) return;
     if (request.kind === 'detach') {
       detachLook(request.instanceId);
@@ -4681,7 +4681,10 @@ export function AgentPanel({
     });
     if (resolution.kind !== 'run') return;
     const { definition, compileInput: lookCompileInput, verb } = resolution;
-    const failedLook: JoyCodeRetryRequest = { kind: 'look', request };
+    const failedLook: JoyCodeRetryRequest =
+      bakeFromAudio && (request.kind === 'apply' || request.kind === 'update')
+        ? { kind: 'bake', request }
+        : { kind: 'look', request };
 
     const threadId = activeThread.id;
     const scope: CreativeSkillRunScope = {
@@ -4706,6 +4709,51 @@ export function AgentPanel({
 
     try {
       beginRunLifecycle(lifecycleRun);
+      let preparedCompileInput = lookCompileInput;
+      if (bakeFromAudio) {
+        if (resolveAudioAssetUrl === undefined || compositionAudioClip === undefined)
+          throw new Error('AUDIO_PREPARE_FAILED');
+        appendMessage(threadId, 'assistant', 'Decoding the composition audio…');
+        const loaded = await loadCompositionAudioForLook({
+          visual: session.visualProject,
+          resolveAssetUrl: resolveAudioAssetUrl,
+          signal: lookController.signal,
+        });
+        lookController.signal.throwIfAborted();
+        if (!isRecipeAuthorityCurrent(scope)) {
+          cancelRecipeInvocation(scope.runId, 'Look audio authority changed.');
+          return;
+        }
+        if (loaded.kind !== 'ready') {
+          appendFailure(threadId, 'audio-not-prepared', 'AUDIO_PREPARE_FAILED', failedLook);
+          cancelRecipeInvocation(scope.runId, 'Look audio was not prepared.');
+          setAgentPhase('failed');
+          return;
+        }
+        const baked = bakeLookFromAudio({
+          definition,
+          controlValues: lookCompileInput.controlValues,
+          audio: loaded.audio,
+          clip: loaded.clip,
+        });
+        lookController.signal.throwIfAborted();
+        if (baked.audioBakes.length === 0) {
+          for (const code of codesFromDiagnostics(baked.diagnostics)) reportJoyCodeFailure(code);
+          appendFailure(threadId, 'look-no-operations', 'NO_AUDIO_BINDING', failedLook);
+          cancelRecipeInvocation(scope.runId, 'Look audio has no driven binding.');
+          setAgentPhase('failed');
+          return;
+        }
+        preparedCompileInput = { ...lookCompileInput, audioBakes: baked.audioBakes };
+        appendMessage(
+          threadId,
+          'assistant',
+          baked.silent
+            ? 'The audio reads as silent — baking a flat rest line (no beat invented).'
+            : 'Prepared audio-reactive Look motion for preview.',
+        );
+      }
+      lookController.signal.throwIfAborted();
       // The reopenable Look Instance is persisted atomically with the keyframes
       // (R2 / GAP 1b) — instance record and keyframes commit + undo together via
       // the approval compound.
@@ -4728,7 +4776,7 @@ export function AgentPanel({
           scope,
           goal: `${verb} the "${definition.title}" Look`,
           currentTextByObjectId,
-          compileInput: lookCompileInput,
+          compileInput: preparedCompileInput,
           lookInstancesWrite,
           signal: lookController.signal,
         },
@@ -4798,66 +4846,7 @@ export function AgentPanel({
   async function bakeLookFromCompositionAudio(
     request: Extract<LivingLooksRunInput, { kind: 'apply' | 'update' }>,
   ): Promise<void> {
-    if (resolveAudioAssetUrl === undefined || compositionAudioClip === undefined) {
-      appendMessage(
-        activeThread.id,
-        'assistant',
-        'This composition has no audio track to bake motion from.',
-      );
-      return;
-    }
-    let definition: LookDefinition | undefined;
-    let controlValues: Readonly<Record<string, number | string | boolean>>;
-    if (request.kind === 'apply') {
-      definition = BUILT_IN_LOOK_PACKS.find((pack) => pack.id === request.definitionId);
-      controlValues = request.controlValues;
-    } else {
-      const stored = session.lookInstances.instances[request.instanceId];
-      if (stored === undefined) return;
-      definition = BUILT_IN_LOOK_PACKS.find((pack) => pack.id === stored.definitionId);
-      controlValues = { ...stored.controlValues, ...(request.nextControlValues ?? {}) };
-    }
-    if (definition === undefined) return;
-    const failedBake: JoyCodeRetryRequest = { kind: 'bake', request };
-
-    appendMessage(activeThread.id, 'assistant', 'Decoding the composition audio…');
-    const loaded = await loadCompositionAudioForLook({
-      visual: session.visualProject,
-      resolveAssetUrl: resolveAudioAssetUrl,
-      createAudioContext: () => new AudioContext(),
-    });
-    if (loaded.kind === 'no-audio') {
-      appendMessage(activeThread.id, 'assistant', 'No audio track was found to bake from.');
-      return;
-    }
-    if (loaded.kind === 'error') {
-      // The loader's text can name a path or a provider detail, so the card
-      // carries only the table entry and the log only the fixed code. Try again
-      // re-runs this bake request.
-      appendFailure(activeThread.id, 'audio-not-prepared', 'AUDIO_PREPARE_FAILED', failedBake);
-      return;
-    }
-
-    const baked = bakeLookFromAudio({
-      definition,
-      controlValues,
-      audio: loaded.audio,
-      clip: loaded.clip,
-    });
-    if (baked.audioBakes.length === 0) {
-      // The bake's diagnostic text stays out of the chat; its codes go to the log.
-      for (const code of codesFromDiagnostics(baked.diagnostics)) reportJoyCodeFailure(code);
-      appendFailure(activeThread.id, 'look-no-operations', 'NO_AUDIO_BINDING', failedBake);
-      return;
-    }
-    appendMessage(
-      activeThread.id,
-      'assistant',
-      baked.silent
-        ? 'The audio reads as silent — baking a flat rest line (no beat invented).'
-        : `Baked ${baked.audioBakes.length} audio-reactive track(s) from the composition beat (confidence ${(baked.confidence * 100).toFixed(0)}%).`,
-    );
-    await runLook({ ...request, audioBakes: baked.audioBakes });
+    await runLook(request, true);
   }
 
   /**

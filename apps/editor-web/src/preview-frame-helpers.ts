@@ -51,7 +51,7 @@ export function renderFrameOptions(
           { compositionTimeUs: timeUs, outputTimeUs: timeUs },
           {
             isLutReferenceAvailable: (reference) =>
-              isColorLutReferenceAvailable(reference, project.assets),
+              reference !== undefined && isColorLutReferenceAvailable(reference, project.assets),
           },
         )
       : project.colorGrade;
@@ -191,7 +191,7 @@ export function colorGradeForClipAtTime(
     },
     {
       isLutReferenceAvailable: (reference) =>
-        isColorLutReferenceAvailable(reference, project.assets),
+        reference !== undefined && isColorLutReferenceAvailable(reference, project.assets),
     },
   );
   return normalizeColorGrade(evaluated);

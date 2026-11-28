@@ -39,7 +39,7 @@ export const HSL_CONTROLS: readonly HslControl[] = [
     min: -180,
     max: 180,
     step: 1,
-    valueKind: 'hue',
+    valueKind: 'scalar',
     primary: true,
   },
   {

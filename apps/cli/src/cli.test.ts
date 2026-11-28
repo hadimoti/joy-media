@@ -1,8 +1,13 @@
 ﻿import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './cli.js';
+import {
+  SqliteProjectHeadStore,
+  readSavedProjectHead,
+} from '@joy-media/project-persistence/desktop';
+import { createEmptyEditorProject } from '@joy-media/project-schema';
 import { CliJoyAgentToolBridge } from './agent/bridge.js';
 import { resolveByokConfig } from './agent/provider.js';
 import { loadAiProviders } from './utils/config.js';
@@ -70,6 +75,7 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         deterministicCli: 'prepared-native',
       });
       expect(descriptor.readOnlyCli.map(({ id }) => id)).toEqual([
+        'look.catalog',
         'project.show',
         'project.open',
         'track.list',
@@ -79,6 +85,7 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         'motion.keyframes.opacity',
         'motion.keyframes.transform',
         'appearance.keyframes',
+        'transition.keyframes',
         'transition.list',
         'assets.list.audio',
       ]);
@@ -145,6 +152,107 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         'fileExists',
       ]);
     } finally {
+      output.mockRestore();
+      stdout.mockRestore();
+    }
+  });
+
+  it('preserves typed transition parameter refusals in the versioned machine envelope', async () => {
+    const evidence = mkdtempSync(join(tmpdir(), 'joy-transition-machine-evidence-'));
+    const database = join(evidence, 'project.sqlite3');
+    const projectId = 'transition-machine-error';
+    const pair = createEmptyEditorProject({
+      projectId,
+      title: 'Typed transition refusal',
+      now: '2026-11-28T00:00:00.000Z',
+      width: 640,
+      height: 360,
+      fps: 30,
+      durationUs: 4_000_000,
+    });
+    const store = new SqliteProjectHeadStore(database);
+    try {
+      store.commit({
+        projectId,
+        requestKey: 'seed-transition-error',
+        expectedRevision: null,
+        policyDigest: 'fixture',
+        operationDigest: 'seed-transition-error',
+        bundle: {
+          timeline: pair.timeline,
+          visual: pair.visual,
+          lookInstances: { id: projectId, schemaVersion: 1, instances: {} },
+        },
+      });
+    } finally {
+      store.close();
+    }
+    const beforeHead = readSavedProjectHead(database, projectId);
+    const beforeBytes = readFileSync(database);
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const output = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const args = [
+      'edit',
+      'prepare',
+      'transition.setParam',
+      'saved-transition',
+      '--param',
+      'strength',
+      '--param-value',
+      'nope',
+      '--project',
+      projectId,
+      '--sqlite-path',
+      database,
+    ];
+    const invoke = async (suffix: string[]) => {
+      stdout.mockClear();
+      output.mockClear();
+      const code = await runCli([...args, ...suffix]);
+      const chunks = [
+        ...stdout.mock.calls.map((call) => String(call[0])),
+        ...output.mock.calls.map((call) => call.map(String).join(' ')),
+      ];
+      expect(chunks).toHaveLength(1);
+      return { code, value: JSON.parse(chunks[0]!) as Record<string, unknown> };
+    };
+    try {
+      const legacy = await invoke(['--json']);
+      expect(legacy.code).toBe(2);
+      expect(legacy.value).toEqual({
+        type: 'error',
+        code: 'EDIT_TRANSITION_PARAMETER_INVALID',
+        message: 'Supply one finite JSON number.',
+      });
+      const machine = await invoke([
+        '--format',
+        'json',
+        '--non-interactive',
+        '--request-id',
+        'transition-invalid-value',
+      ]);
+      const afterHead = readSavedProjectHead(database, projectId);
+      writeFileSync(
+        join(evidence, 'actual-responses.json'),
+        JSON.stringify({ legacy, machine, beforeHead, afterHead }, null, 2),
+        'utf8',
+      );
+      expect(afterHead).toEqual(beforeHead);
+      expect(readFileSync(database)).toEqual(beforeBytes);
+      expect(machine.code).toBe(2);
+      expect(machine.value.result).toBeUndefined();
+      expect(machine.value, 'Retained native evidence: ' + evidence).toMatchObject({
+        schemaVersion: 1,
+        command: 'edit prepare',
+        requestId: 'transition-invalid-value',
+        projectId,
+        ok: false,
+        exitCode: 2,
+        error: { code: 'EDIT_TRANSITION_PARAMETER_INVALID', retryable: false },
+      });
+    } finally {
+      stderr.mockRestore();
       output.mockRestore();
       stdout.mockRestore();
     }

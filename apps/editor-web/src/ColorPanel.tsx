@@ -14,6 +14,7 @@ import {
   colorPropertyBinding,
   createIdentityColorGrade,
   encodeColorLutReference,
+  findColorPropertyDescriptor,
   IDENTITY_COLOR_ADJUSTMENTS,
   IDENTITY_COLOR_WHEELS,
   isColorLutReferenceAvailable,
@@ -310,7 +311,15 @@ export function ColorPanel({
           )
         : playheadUs;
     const current = project.propertyAnimations?.[canonicalBindingKey(binding)];
-    const isCurrentKind = current?.value.kind === kind;
+    // Saved HSL hue shifts used hue-kind curves. Keep their keys and let the
+    // shared setKey command migrate only this registered signed displacement.
+    const isCurrentKind =
+      current?.value.kind === kind ||
+      (current?.value.kind === 'hue' &&
+        kind === 'scalar' &&
+        propertyId.startsWith('hsl.') &&
+        propertyId.endsWith('.hueShift') &&
+        findColorPropertyDescriptor(propertyId)?.valueKind === 'scalar');
     const hasKey =
       isCurrentKind &&
       'curve' in current.value &&

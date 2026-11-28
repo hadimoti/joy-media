@@ -289,3 +289,5 @@ void main() {
 }
 `;
 }
+
+export { transitionLocalTimeRange } from './timing.js';

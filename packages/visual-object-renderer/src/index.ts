@@ -35,7 +35,11 @@ import type {
 } from '@joy-media/render-ir';
 import { resolveTextWrapWidth } from '@joy-media/render-ir';
 import type { TimeUs, TransitionV1 } from '@joy-media/project-schema';
-import { mergeTransitionParams, resolveTransitionShaderId } from '@joy-media/transition-shaders';
+import {
+  mergeTransitionParams,
+  resolveTransitionShaderId,
+  transitionLocalTimeRange,
+} from '@joy-media/transition-shaders';
 import {
   evaluateColorGradeAtTime,
   evaluateFrameProperty,
@@ -437,10 +441,7 @@ export function sampleTransitionParams(
   const right = clipTimes.get(transition.rightClipId);
   const defaults = mergeTransitionParams(transition.type, transition.params);
   if (right === undefined) return numericParams(defaults);
-  const range = {
-    startUs: Math.max(0, right.startUs - transition.durationUs),
-    durationUs: transition.durationUs,
-  };
+  const range = transitionLocalTimeRange(right.startUs, transition.durationUs);
   const params: Record<string, number> = {};
   for (const [propertyId, staticValue] of Object.entries(defaults)) {
     if (typeof staticValue !== 'number') continue;

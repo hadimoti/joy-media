@@ -9,7 +9,8 @@
   },
   "dependencies": {
     "@joy-media/project-schema": "workspace:*",
-    "@joy-media/expression-core": "workspace:*"
+    "@joy-media/expression-core": "workspace:*",
+    "@joy-media/audio-core": "workspace:*"
   },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
