@@ -69,6 +69,7 @@ import {
   applyClipGradesToTransitionBitmaps,
   findVideoClipById,
   imageSizesFromCache,
+  isDecodedPreviewClipVisible,
   renderFrameOptions,
   transitionClipTimes,
 } from '../preview-frame-helpers.js';
@@ -918,6 +919,12 @@ function MonitorPanelContent({
     const hidden = hiddenClipIds(timelineProject, drawnProject);
     const unavailable =
       offlineClipIds.size === 0 ? hidden : new Set([...hidden, ...offlineClipIds]);
+    const transition = activeTransitionAt(
+      gradedProject,
+      state.playheadUs,
+      transitionClipTimes(timelineProject),
+      unavailable,
+    );
     const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
@@ -972,7 +979,13 @@ function MonitorPanelContent({
       hidden,
     );
     const decodedFrame =
-      previewVideoFrame !== undefined && !offlineClipIds.has(previewVideoFrame.node.id)
+      previewVideoFrame !== undefined &&
+      isDecodedPreviewClipVisible(
+        previewVideoFrame.node.id,
+        occurrences.visibleClipIds,
+        unavailable,
+        transition,
+      )
         ? previewVideoFrame
         : undefined;
     const frame =
@@ -1009,12 +1022,7 @@ function MonitorPanelContent({
     }
     applyClipGradesToTransitionBitmaps(
       gradedProject,
-      activeTransitionAt(
-        gradedProject,
-        state.playheadUs,
-        transitionClipTimes(timelineProject),
-        unavailable,
-      ),
+      transition,
       state.playheadUs,
       videoBitmaps,
       (grade) => colorLutResolverRef.current?.resolveColorLut(grade),

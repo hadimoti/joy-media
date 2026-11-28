@@ -227,6 +227,21 @@ function hasVisiblePartners(transition: TransitionV1, hidden?: ReadonlySet<strin
   );
 }
 
+/** A retained decoded frame can only paint if its clip contributes at the current playhead. */
+export function isDecodedPreviewClipVisible(
+  clipId: string,
+  visibleClipIds: ReadonlySet<string>,
+  unavailableClipIds: ReadonlySet<string>,
+  transition: Pick<TransitionV1, 'leftClipId' | 'rightClipId'> | undefined,
+): boolean {
+  return (
+    !unavailableClipIds.has(clipId) &&
+    (visibleClipIds.has(clipId) ||
+      transition?.leftClipId === clipId ||
+      transition?.rightClipId === clipId)
+  );
+}
+
 /**
  * A copy of a bitmap with new pixels. A browser `ImageData` keeps `width` and `height` as accessors on its
  * prototype, so an object spread drops them and the renderer then sizes the transition texture from nothing.
