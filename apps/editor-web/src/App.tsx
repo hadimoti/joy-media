@@ -1,3 +1,4 @@
+import { planSeedSceneClip } from './seed-scene-clip.js';
 import {
   lazy,
   Suspense,
@@ -327,11 +328,7 @@ import { EMPTY_EDITOR_STATE, searchActions, selectedClipSupportsSpeed } from './
 import { EditorSession } from './editor-session.js';
 import { createMissingMediaHost, type MissingMediaHost } from './missing-media-host.js';
 import { usePublishedValue } from './published-resolver.js';
-import {
-  createMissingClipLookup,
-  missingAssetIdSet,
-  type MissingMediaEntry,
-} from './missing-media.js';
+import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
@@ -2560,11 +2557,14 @@ function EditorWorkspace({
     () => missingAssetIdSet(missingMediaEntries),
     [missingMediaEntries],
   );
-  // The monitor's offline lookup flattens the root timeline once per project, not on every playhead
-  // tick (T-R03). Only the interval scan runs per frame.
-  const missingClipAt = useMemo(
-    () => createMissingClipLookup(session.timelineProject, missingAssetIds),
-    [session.timelineProject, missingAssetIds],
+  const confirmedMissingAssetIds = useMemo(
+    () =>
+      missingAssetIdSet(
+        missingMediaEntries.filter(
+          (entry) => entry.state !== 'copying' && entry.reason !== 'catalog-unchecked',
+        ),
+      ),
+    [missingMediaEntries],
   );
   const { exportPreset, exportCanvas, exportPresetMismatch, setExportPresetMismatch } =
     useExportPresetSelection(session, showToast);
@@ -4032,6 +4032,22 @@ function EditorWorkspace({
       setRevision((revision) => revision + 1);
     },
     [audioState, resyncTimelineMedia, session],
+  );
+  const makeSeedTitleEditable = useCallback(
+    (clipId: string) => {
+      const plan = planSeedSceneClip(session.visualProject, session.timelineProject, clipId);
+      if (plan === undefined) {
+        showToast('This title can no longer be separated safely.', 'info');
+        return;
+      }
+      session.dispatchCompound(plan.label, { timeline: plan.timeline, document: plan.document });
+      invalidateAgentPreviewAfterEdit(session);
+      resyncTimelineMedia();
+      setState((current) => ({ ...current, selectedIds: [plan.clipId] }));
+      setRevision((revision) => revision + 1);
+      showToast('Title added as an editable timeline clip.', 'success');
+    },
+    [resyncTimelineMedia, session, showToast],
   );
   const dispatchTimelineAndProjectAudio = useCallback(
     (
@@ -7780,6 +7796,14 @@ function EditorWorkspace({
       return (
         <InspectorPanel
           object={object}
+          onMakeSampleTitleEditable={
+            state.selectedIds.length === 1 &&
+            state.selectedIds[0] !== undefined &&
+            planSeedSceneClip(visualProject, context.timelineProject, state.selectedIds[0]) !==
+              undefined
+              ? () => context.makeSeedTitleEditable(state.selectedIds[0]!)
+              : undefined
+          }
           tabRequest={context.inspectorTabRequest}
           onTabRequestApplied={context.onInspectorTabRequestApplied}
           {...(state.selectedIds[0] !== undefined ? { selectedClipId: state.selectedIds[0] } : {})}
@@ -8593,6 +8617,7 @@ function EditorWorkspace({
               })}
           onOpenAssetLibrary={() => context.activatePanel('media')}
           missingAssetIds={context.missingAssetIds}
+          confirmedMissingAssetIds={context.confirmedMissingAssetIds}
           onRelinkMissing={() => {
             // The same path as the export's Relink: the Assets panel's Review dialog opens (T-R03).
             setMissingReviewRequested(true);
@@ -8926,13 +8951,6 @@ function EditorWorkspace({
             setMissingReviewRequested(true);
             context.activatePanel('media');
           }}
-          {...(() => {
-            const offlineAssetId = missingClipAt(state.playheadUs);
-            if (offlineAssetId === undefined) return {};
-            return {
-              mediaOfflineName: visualProject.assets[offlineAssetId]?.displayName ?? offlineAssetId,
-            };
-          })()}
         />
       );
     if (api.id === 'workflows') {
@@ -9535,6 +9553,7 @@ function EditorWorkspace({
               // closure of their first render, so a workspace state value would never update there (defect 208).
               droppedImportProgress,
               missingAssetIds,
+              confirmedMissingAssetIds,
               missingReviewRequested,
               onMissingReviewRequestHandled: () => setMissingReviewRequested(false),
               previewVideoFrame,
@@ -9580,6 +9599,7 @@ function EditorWorkspace({
               addTreatmentLayer,
               addCaptionLayer,
               addHtmlSceneToSelectedClip,
+              makeSeedTitleEditable,
               addJoyCode3DRender,
               stickerTick,
               audioState,

@@ -48,4 +48,8 @@ describe('Monitor "Media offline" note (T-R03)', () => {
     expect(rule).not.toMatch(/inset:\s*0/);
     expect(rule).not.toMatch(/background:\s*#15161a/);
   });
+
+  it('lets the review button receive pointer events without blocking the rest of the stage', () => {
+    expect(declarationsOf('.monitor-media-offline button')).toContain('pointer-events: auto;');
+  });
 });

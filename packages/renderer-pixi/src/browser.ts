@@ -527,6 +527,9 @@ export async function createBrowserPixiRenderer(
   ): Pick<LayerContainer, 'visual' | 'videoCanvas' | 'videoTexture'> => {
     const canvas = document.createElement('canvas');
     const texture = Texture.from(canvas, true);
+    // Canvas dimensions can change between frames; tell Pixi to invalidate
+    // retained sprite geometry when the texture's frame is resized.
+    texture.dynamic = true;
     const sprite = new Sprite(texture);
     sprite.label = `video-frame:${node.id}`;
     const layer = { visual: sprite, videoCanvas: canvas, videoTexture: texture };

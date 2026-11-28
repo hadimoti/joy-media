@@ -207,6 +207,7 @@ const IDLE_OBJECT: VisualObjectV1 = {
 interface InspectorPanelProps {
   readonly object: VisualObjectV1 | undefined;
   readonly selectedClipId?: string;
+  readonly onMakeSampleTitleEditable?: (() => void) | undefined;
   /** Human-readable selection metadata supplied by the timeline controller. */
   readonly selectedKind?: string | undefined;
   readonly selectedName?: string | undefined;
@@ -638,6 +639,7 @@ function CropPropertyControl({
 export function InspectorPanel({
   object,
   selectedClipId,
+  onMakeSampleTitleEditable,
   selectedKind,
   selectedName,
   selectedTrackName,
@@ -1184,6 +1186,18 @@ export function InspectorPanel({
               <strong>{formatDuration(selectedTimelineDurationUs)}</strong>
             </div>
           </div>
+        </div>
+      )}
+      {onMakeSampleTitleEditable !== undefined && (
+        <div className="inspector-missing-source" role="status">
+          <span>A sample title is attached to this video.</span>
+          <button
+            type="button"
+            className="inspector-missing-source-relink"
+            onClick={onMakeSampleTitleEditable}
+          >
+            Make title editable
+          </button>
         </div>
       )}
       {selectedSourceMissing === true && !inspectorInactive && (

@@ -190,13 +190,25 @@ export function createMissingClipLookup(
   project: SpikeProject,
   missingAssetIds: ReadonlySet<string>,
 ): (timeUs: number) => string | undefined {
-  if (missingAssetIds.size === 0) return () => undefined;
-  const missingClips = flattenRootTimelineVideoClips(project).filter((clip) =>
-    missingAssetIds.has(clip.assetId),
-  );
+  const missingClips = missingPreviewClips(project, missingAssetIds);
   return (timeUs) =>
     missingClips.find((clip) => timeUs >= clip.startUs && timeUs < clip.startUs + clip.durationUs)
       ?.assetId;
+}
+
+/** Clip IDs and actual playback assets whose verified sources are offline. */
+export function missingPreviewClips(
+  project: SpikeProject,
+  missingAssetIds: ReadonlySet<string>,
+  playbackSources: Readonly<Record<string, string>> = {},
+) {
+  if (missingAssetIds.size === 0) return [];
+  return flattenRootTimelineVideoClips(project).flatMap((clip) => {
+    const assetId = playbackSources[clip.id] ?? clip.assetId;
+    return missingAssetIds.has(assetId)
+      ? [{ id: clip.id, assetId, startUs: clip.startUs, durationUs: clip.durationUs }]
+      : [];
+  });
 }
 
 /**

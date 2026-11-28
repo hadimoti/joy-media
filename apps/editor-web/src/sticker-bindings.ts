@@ -9,6 +9,7 @@ import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
 import { INITIAL_EDITOR_PROJECT, TIMELINE_OBJECT_IDS } from './editor-project.js';
 
 export const CLIP_OBJECTS_PLUGIN_KEY = 'joy.clipObjects';
+export const MATERIALIZED_SEED_SCENES_KEY = 'joy.materializedSeedScenes';
 export const IMAGE_MATTE_PLUGIN_KEY = 'joy.imageMatte';
 export const CLIP_MEDIA_KINDS_PLUGIN_KEY = 'joy.clipMediaKinds';
 
@@ -48,6 +49,18 @@ export function readClipObjectIdsMap(project: JoyProjectV1): ClipObjectIdsMap {
         ? [...seedObjectIds]
         : [objectId];
   }
+  const marker = project.pluginData[MATERIALIZED_SEED_SCENES_KEY];
+  if (
+    project.id === 'local-editor-project' &&
+    marker !== null &&
+    typeof marker === 'object' &&
+    !Array.isArray(marker)
+  ) {
+    const migrated = marker as Record<string, unknown>;
+    if (migrated.intro === true) out.intro = (out.intro ?? []).filter((id) => id !== 'scene-title');
+    if (migrated.product === true)
+      out.product = (out.product ?? []).filter((id) => id !== 'scene-lower-third');
+  }
   return out;
 }
 
@@ -73,13 +86,6 @@ const legacySampleTimeline = {
     ]),
   ),
 };
-const defaultSampleAudio = {
-  clips: Object.fromEntries(
-    ['intro', 'product', 'outro'].map((id) => [id, { gain: 1, pan: 0, mute: false, solo: false }]),
-  ),
-  buses: [{ id: 'master', name: 'Master', gain: 1, pan: 0, mute: false, solo: false, inputs: [] }],
-  effects: [],
-};
 function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
@@ -88,66 +94,78 @@ function canonicalJson(value: unknown): string {
     );
   });
 }
-function withoutSampleEphemera(project: JoyProjectV1): unknown {
-  const { updatedAt: _updatedAt, audio: _audio, ...stable } = project;
-  return stable;
-}
-const legacyVisualSignature = canonicalJson(withoutSampleEphemera(INITIAL_EDITOR_PROJECT));
-const legacyTimelineSignature = canonicalJson(legacySampleTimeline);
-const sharpSampleVisual = {
-  ...INITIAL_EDITOR_PROJECT,
-  assets: {
-    ...INITIAL_EDITOR_PROJECT.assets,
-    'asset-intro-sharp': {
-      ...INITIAL_EDITOR_PROJECT.assets['asset-intro']!,
-      id: 'asset-intro-sharp',
-      sha256: '226eb7a8b17a03c04b4ec8286893366dab93989cb6bfd4fdc6cf0d434f1fadf8',
-      bytes: 2_413_161,
-    },
-    'asset-product-sharp': {
-      ...INITIAL_EDITOR_PROJECT.assets['asset-product']!,
-      id: 'asset-product-sharp',
-      sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
-      bytes: 2_587_002,
-    },
-  },
+const sharpProductAsset = {
+  ...INITIAL_EDITOR_PROJECT.assets['asset-product']!,
+  id: 'asset-product-sharp',
+  sha256: 'f1377aaf1fbadbec5129d521228e428d9d4222f87055960d326ee2703279f57d',
+  bytes: 2_587_002,
 };
-const sharpSampleTimeline = {
-  ...legacySampleTimeline,
-  compositions: Object.fromEntries(
-    Object.entries(legacySampleTimeline.compositions).map(([id, composition]) => [
-      id,
-      {
-        ...composition,
-        tracks: composition.tracks.map((track) => ({
-          ...track,
-          clips: track.clips.map((clip) =>
-            clip.kind === 'video' && (clip.id === 'intro' || clip.id === 'product')
-              ? { ...clip, assetId: `asset-${clip.id}-sharp` }
-              : clip,
-          ),
-        })),
-      },
-    ]),
-  ),
-};
-const sharpVisualSignature = canonicalJson(withoutSampleEphemera(sharpSampleVisual));
-const sharpTimelineSignature = canonicalJson(sharpSampleTimeline);
+const referenceProductEntry = Object.values(legacySampleTimeline.compositions)
+  .flatMap((composition) =>
+    composition.tracks.flatMap((track) =>
+      track.clips.map((clip) => ({ compositionId: composition.id, trackKind: track.kind, clip })),
+    ),
+  )
+  .find((entry) => entry.clip.id === 'product');
+const referenceProductClip = referenceProductEntry?.clip;
 
-const defaultSampleAudioSignature = canonicalJson(defaultSampleAudio);
-
+/** Identify the untouched implicit sample placeholder without inspecting unrelated edits. */
 function isUntouchedLocalSample(
   project: JoyProjectV1,
   timeline: SpikeProject | undefined,
 ): boolean {
+  if (
+    project.id !== 'local-editor-project' ||
+    !timeline ||
+    !referenceProductClip ||
+    referenceProductClip.kind !== 'video'
+  )
+    return false;
+  const bindings = project.pluginData[CLIP_OBJECTS_PLUGIN_KEY];
+  if (bindings !== undefined && bindings !== null) {
+    if (typeof bindings !== 'object' || Array.isArray(bindings)) return false;
+    if (Object.hasOwn(bindings, 'product') || Object.values(bindings).includes('product-image'))
+      return false;
+  }
+  if (
+    canonicalJson(project.visualObjects['product-image']) !==
+      canonicalJson(INITIAL_EDITOR_PROJECT.visualObjects['product-image']) ||
+    canonicalJson(project.assets['product-still']) !==
+      canonicalJson(INITIAL_EDITOR_PROJECT.assets['product-still'])
+  )
+    return false;
+  if (Object.values(project.visualObjects).some((object) => object.parentId === 'product-image'))
+    return false;
+  const matches = Object.values(timeline.compositions)
+    .flatMap((composition) =>
+      composition.tracks.flatMap((track) =>
+        track.clips.map((clip) => ({ compositionId: composition.id, trackKind: track.kind, clip })),
+      ),
+    )
+    .filter((entry) => entry.clip.id === 'product');
+  if (
+    matches.length !== 1 ||
+    matches[0]!.clip.kind !== 'video' ||
+    matches[0]!.compositionId !== referenceProductEntry?.compositionId ||
+    matches[0]!.trackKind !== 'video'
+  )
+    return false;
+  const clip = matches[0]!.clip;
+  const isLegacy =
+    clip.assetId === 'asset-product' &&
+    canonicalJson(project.assets['asset-product']) ===
+      canonicalJson(INITIAL_EDITOR_PROJECT.assets['asset-product']);
+  const isSharp =
+    clip.assetId === 'asset-product-sharp' &&
+    canonicalJson(project.assets['asset-product-sharp']) === canonicalJson(sharpProductAsset);
   return (
-    project.id === 'local-editor-project' &&
-    timeline !== undefined &&
-    (project.audio === undefined || canonicalJson(project.audio) === defaultSampleAudioSignature) &&
-    ((canonicalJson(withoutSampleEphemera(project)) === legacyVisualSignature &&
-      canonicalJson(timeline) === legacyTimelineSignature) ||
-      (canonicalJson(withoutSampleEphemera(project)) === sharpVisualSignature &&
-        canonicalJson(timeline) === sharpTimelineSignature))
+    (isLegacy || isSharp) &&
+    canonicalJson({
+      ...clip,
+      startUs: referenceProductClip.startUs,
+      durationUs: referenceProductClip.durationUs,
+      sourceInUs: referenceProductClip.sourceInUs,
+    }) === canonicalJson({ ...referenceProductClip, assetId: clip.assetId })
   );
 }
 

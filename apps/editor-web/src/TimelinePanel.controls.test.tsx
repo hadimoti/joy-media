@@ -51,6 +51,9 @@ interface MountOptions {
   readonly activeCompositionId?: string;
   readonly dataLanes?: ComponentProps<typeof TimelinePanel>['dataLanes'];
   readonly visualProject?: ComponentProps<typeof TimelinePanel>['visualProject'];
+  readonly missingAssetIds?: ReadonlySet<string>;
+  readonly confirmedMissingAssetIds?: ReadonlySet<string>;
+  readonly onRelinkMissing?: (assetId: string) => void;
 }
 
 function project(locked = false, muted = false): ComponentProps<typeof TimelinePanel>['project'] {
@@ -123,6 +126,15 @@ async function mount(options: MountOptions = {}): Promise<Mounted> {
         onRemoveMarker={callbacks.removeMarker}
         onPasteClips={callbacks.paste}
         onOpenAssetLibrary={callbacks.openAssetLibrary}
+        {...(options.missingAssetIds === undefined
+          ? {}
+          : { missingAssetIds: options.missingAssetIds })}
+        {...(options.confirmedMissingAssetIds === undefined
+          ? {}
+          : { confirmedMissingAssetIds: options.confirmedMissingAssetIds })}
+        {...(options.onRelinkMissing === undefined
+          ? {}
+          : { onRelinkMissing: options.onRelinkMissing })}
       />,
     );
   const dispatch = vi.fn<(transaction: CommandTransaction) => void>((transaction) => {
@@ -182,6 +194,43 @@ afterEach(async () => {
 });
 
 describe('TimelinePanel toolbar and track controls', () => {
+  it('offers a separate keyboard accessible relink action only for confirmed missing clips', async () => {
+    const current = project();
+    const clip = current.compositions.root!.tracks[0]!.clips[0]!;
+    if (clip.kind !== 'video') throw new Error('expected video');
+    const relink = vi.fn();
+    mounted = await mount({
+      customProject: current,
+      missingAssetIds: new Set([clip.assetId]),
+      confirmedMissingAssetIds: new Set([clip.assetId]),
+      onRelinkMissing: relink,
+    });
+    const node = mounted.container.querySelector('[data-clip-id="clip-a"]')!;
+    const button = mounted.container.querySelector(
+      'button[data-relink-asset-id]',
+    ) as HTMLButtonElement | null;
+    expect(button).not.toBeNull();
+    expect(node.contains(button)).toBe(false);
+    expect(button!.closest('[role="button"]')).toBeNull();
+    expect(button!.getAttribute('aria-label')).toContain('Relink');
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+    button!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    expect(mounted.callbacks.seek).not.toHaveBeenCalled();
+    await click(button!);
+    expect(relink).toHaveBeenCalledExactlyOnceWith(clip.assetId);
+    expect(mounted.callbacks.toggleSelection).not.toHaveBeenCalled();
+    await unmount(mounted);
+    mounted = undefined;
+    mounted = await mount({
+      customProject: current,
+      missingAssetIds: new Set([clip.assetId]),
+      confirmedMissingAssetIds: new Set(),
+      onRelinkMissing: relink,
+    });
+    expect(mounted.container.querySelector('button[data-relink-asset-id]')).toBeNull();
+  });
+
   it('shows effective Deck solo, including an explicit false over Creative and Classic', async () => {
     const currentProject = project();
     const trackId = currentProject.compositions.root!.tracks[0]!.id;

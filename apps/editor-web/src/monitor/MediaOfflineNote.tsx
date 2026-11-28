@@ -1,13 +1,28 @@
-/**
- * The Program Monitor's "Media offline" note, shown while the video clip at the playhead has a
- * missing file (T-R03). It is a small corner card and never covers the stage: pointer events are off,
- * so the picture, the layers beneath it and the monitor handles stay usable.
- */
-export function MediaOfflineNote({ name }: { readonly name: string }) {
+/** Keep the picture and handles usable outside the media recovery button. */
+export function MediaOfflineNote({
+  name,
+  missingCount = 0,
+  onReview,
+}: {
+  readonly name?: string | undefined;
+  readonly missingCount?: number | undefined;
+  readonly onReview?: (() => void) | undefined;
+}) {
   return (
-    <div className="monitor-media-offline" role="status" data-monitor-media-offline="">
-      <strong>Media offline</strong>
-      <span dir="ltr">{name}</span>
+    <div className="monitor-media-offline" data-monitor-media-offline="">
+      <div className="monitor-media-offline-status" role="status">
+        <strong>
+          {name === undefined
+            ? `${missingCount} ${missingCount === 1 ? 'asset' : 'assets'} offline`
+            : 'Media offline'}
+        </strong>
+        {name !== undefined && <span dir="ltr">{name}</span>}
+      </div>
+      {onReview !== undefined && (
+        <button type="button" onClick={onReview}>
+          Review missing media
+        </button>
+      )}
     </div>
   );
 }

@@ -522,7 +522,7 @@ function TimelineClip({
     clip.kind === 'composition' ? 'timeline-clip--comp' : `timeline-clip--${elementKind}`;
   const laneClass = `timeline-clip--lane-${Math.min(laneIndex, 3)}`;
 
-  return (
+  const clipElement = (
     <div
       role="button"
       tabIndex={0}
@@ -541,7 +541,7 @@ function TimelineClip({
       data-element-kind={elementKind}
       title={
         missingName !== undefined
-          ? `Media is missing: ${missingName}. Click to relink`
+          ? `Media is missing: ${missingName}.`
           : `${label} · ${(clip.startUs / 1_000_000).toFixed(1)}s–${((clip.startUs + clip.durationUs) / 1_000_000).toFixed(1)}s${clip.kind === 'composition' ? ' · Double-click to edit the merged timeline' : ''}`
       }
       style={{
@@ -850,24 +850,38 @@ function TimelineClip({
         </span>
       )}
       {missingName !== undefined && (
-        // Not a button: a button inside the clip's role="button" is nested-interactive. Keyboard users
-        // reach Relink from the Inspector alert and the clip's context menu; the clip's aria-label
-        // already says the media is missing.
-        <span
-          className="timeline-clip-missing-badge"
-          aria-hidden="true"
-          title={`Media is missing: ${missingName}. Click to relink`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onMouseDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onRelinkMissing?.();
-          }}
-        >
+        <span className="timeline-clip-missing-badge" aria-hidden="true">
           !
         </span>
       )}
     </div>
+  );
+  return (
+    <>
+      {clipElement}
+      {missingName !== undefined && onRelinkMissing !== undefined && 'assetId' in clip && (
+        <button
+          type="button"
+          className="timeline-clip-relink"
+          data-relink-asset-id={clip.assetId}
+          aria-label={`Relink ${missingName}`}
+          title={`Relink ${missingName}`}
+          style={{
+            left: `${timeToPixel(displayStartUs, viewport) + Math.max(0, layoutWidthPx - 52)}px`,
+            width: `${Math.min(layoutWidthPx, 52)}px`,
+          }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onRelinkMissing();
+          }}
+        >
+          Relink
+        </button>
+      )}
+    </>
   );
 }
 
@@ -1035,6 +1049,7 @@ export function TimelinePanel({
   visualProject,
   assetDisplayNames,
   missingAssetIds,
+  confirmedMissingAssetIds,
   onRelinkMissing,
   showToast,
   trackFlags: trackFlagsProp,
@@ -1111,7 +1126,8 @@ export function TimelinePanel({
   /** Asset ids whose file is missing from this profile; their clips are drawn as missing (T-R03). */
   readonly missingAssetIds?: ReadonlySet<string>;
   /** Opens the relink step (the Assets panel's Review dialog) from a missing clip's badge or menu. */
-  readonly onRelinkMissing?: () => void;
+  readonly confirmedMissingAssetIds?: ReadonlySet<string> | undefined;
+  readonly onRelinkMissing?: (assetId: string) => void;
   readonly showToast?: (message: string, kind: 'info' | 'success' | 'error') => void;
   /** Shared with Dual Lens so lock/visibility/solo stay one source of truth. */
   readonly trackFlags?: readonly TimelineTrackView[];
@@ -1141,6 +1157,8 @@ export function TimelinePanel({
   readonly onAgentPreviewRendered?: (runId: string, bundleVersion: number) => void;
 }) {
   const panelContext = useContext(EditorPanelContext);
+  const liveConfirmedMissingAssetIds =
+    panelContext?.confirmedMissingAssetIds ?? confirmedMissingAssetIds;
   const [localTrackFlags, setLocalTrackFlags] = useState<readonly TimelineTrackView[]>([]);
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(
     project.rootCompositionId,
@@ -2819,11 +2837,19 @@ export function TimelinePanel({
             action: () => undefined,
             disabled: true,
           };
-    const clipMissing = missingAssetIds !== undefined && isClipMissing(clip, missingAssetIds);
+    const clipMissing =
+      liveConfirmedMissingAssetIds !== undefined &&
+      isClipMissing(clip, liveConfirmedMissingAssetIds);
     const relinkItems: ContextMenuItem[] =
       clipMissing && onRelinkMissing !== undefined
         ? [
-            { label: 'Relink…', icon: WarningIcon, action: onRelinkMissing },
+            {
+              label: 'Relink…',
+              icon: WarningIcon,
+              action: () => {
+                if ('assetId' in clip) onRelinkMissing(clip.assetId);
+              },
+            },
             { label: '', action: () => undefined, dividerBefore: true },
           ]
         : [];
@@ -4037,7 +4063,13 @@ export function TimelinePanel({
                     className="timeline-lane"
                     data-track-id={track.id}
                     data-editor-pointer-dnd-target="timeline-track"
-                    role="button"
+                    role={
+                      onRelinkMissing !== undefined &&
+                      liveConfirmedMissingAssetIds !== undefined &&
+                      source.clips.some((clip) => isClipMissing(clip, liveConfirmedMissingAssetIds))
+                        ? 'group'
+                        : 'button'
+                    }
                     tabIndex={0}
                     aria-label={`Insert media on ${trackCode} track`}
                     aria-keyshortcuts="Enter Space"
@@ -4371,7 +4403,11 @@ export function TimelinePanel({
                         isClipMissing(clip, missingAssetIds)
                           ? {
                               missingName: assetDisplayNames?.[clip.assetId] ?? 'this file',
-                              ...(onRelinkMissing === undefined ? {} : { onRelinkMissing }),
+                              ...(onRelinkMissing === undefined ||
+                              liveConfirmedMissingAssetIds === undefined ||
+                              !isClipMissing(clip, liveConfirmedMissingAssetIds)
+                                ? {}
+                                : { onRelinkMissing: () => onRelinkMissing(clip.assetId) }),
                             }
                           : {})}
                         selected={selectedIds.includes(clip.id)}

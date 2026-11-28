@@ -54,6 +54,8 @@ import {
 } from '../preview-quality.js';
 import { timelineEffectiveDurationUs } from '../timeline-layout.js';
 import { hiddenClipIds } from '../timeline-hidden-clips.js';
+import { readVideoMaskSourceMap } from '../masking.js';
+import { missingPreviewClips } from '../missing-media.js';
 import { timelineClipOccurrencesAt } from '../timeline-nested-playback.js';
 import { COVER_MAX_SIDE, saveProjectCard } from '../project-card-save.js';
 import { AgentPreviewBadge } from '../AgentPreviewBadge.js';
@@ -179,7 +181,6 @@ export function MonitorPanel({
   droppedImportProgress,
   onCancelDroppedImport,
   formatMenu,
-  mediaOfflineName,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -190,8 +191,6 @@ export function MonitorPanel({
   readonly onCancelDroppedImport?: () => void;
   /** The App-owned Format popup; the monitor bar's read-out opens the same popover. */
   readonly formatMenu: PopupControl;
-  /** Set while the video clip at the playhead has a missing file: its name, for the "Media offline" frame (T-R03). */
-  readonly mediaOfflineName?: string;
   readonly missingAssetIds?: ReadonlySet<string>;
   readonly onRelinkMissing?: () => void;
 }) {
@@ -211,7 +210,6 @@ export function MonitorPanel({
       droppedImportProgress={droppedImportProgress}
       onCancelDroppedImport={onCancelDroppedImport}
       formatMenu={formatMenu}
-      mediaOfflineName={mediaOfflineName}
       missingAssetIds={currentMissingAssetIds(context.missingAssetIds, missingAssetIds)}
       onRelinkMissing={onRelinkMissing}
     />
@@ -226,7 +224,6 @@ function MonitorPanelContent({
   droppedImportProgress,
   onCancelDroppedImport,
   formatMenu,
-  mediaOfflineName,
   missingAssetIds,
   onRelinkMissing,
 }: {
@@ -235,7 +232,6 @@ function MonitorPanelContent({
   readonly onFilesDrop?: ((files: readonly File[]) => void) | undefined;
   readonly onAssetDrop?: ((asset: EditorPointerMediaAsset) => void) | undefined;
   readonly droppedImportProgress?: DroppedImportProgressState | undefined;
-  readonly mediaOfflineName?: string | undefined;
   readonly missingAssetIds?: ReadonlySet<string> | undefined;
   readonly onRelinkMissing?: (() => void) | undefined;
   readonly onCancelDroppedImport?: (() => void) | undefined;
@@ -261,6 +257,30 @@ function MonitorPanelContent({
     toggleSelection,
     clearSelection,
   } = context;
+  const confirmedMissingAssetIds = context.confirmedMissingAssetIds;
+  const offlineClips = useMemo(
+    () =>
+      confirmedMissingAssetIds === undefined || confirmedMissingAssetIds.size === 0
+        ? []
+        : missingPreviewClips(
+            timelineProject,
+            confirmedMissingAssetIds,
+            readVideoMaskSourceMap(visualProject),
+          ),
+    [confirmedMissingAssetIds, timelineProject, visualProject],
+  );
+  const offlineClipIds = useMemo(
+    () => new Set(offlineClips.map((clip) => clip.id)),
+    [offlineClips],
+  );
+  const offlineAssetId = offlineClips.find(
+    (clip) => state.playheadUs >= clip.startUs && state.playheadUs < clip.startUs + clip.durationUs,
+  )?.assetId;
+  const mediaOfflineName =
+    offlineAssetId === undefined
+      ? undefined
+      : (visualProject.assets[offlineAssetId]?.displayName ?? offlineAssetId);
+  const projectMissingCount = confirmedMissingAssetIds?.size ?? 0;
   const agentPreviewState = useAgentPreviewSnapshot();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [monitorDragOver, setMonitorDragOver] = useState(false);
@@ -896,6 +916,8 @@ function MonitorPanelContent({
     // A text or sticker bound to a clip is drawn only while that clip plays.
     const occurrences = timelineClipOccurrencesAt(timelineProject, state.playheadUs, drawnProject);
     const hidden = hiddenClipIds(timelineProject, drawnProject);
+    const unavailable =
+      offlineClipIds.size === 0 ? hidden : new Set([...hidden, ...offlineClipIds]);
     const seedBindings = seedVisibilityBindings(drawnProject, timelineProject);
     const resolved: ResolvedObject[] = Object.values(drawnProject.visualObjects)
       .filter((object) =>
@@ -908,6 +930,12 @@ function MonitorPanelContent({
           occurrences,
           seedBindings,
         ),
+      )
+      .filter(
+        (object) =>
+          object.kind !== 'image' ||
+          object.assetId === undefined ||
+          confirmedMissingAssetIds?.has(object.assetId) !== true,
       )
       .map((object) => ({
         object,
@@ -933,7 +961,7 @@ function MonitorPanelContent({
             timelineProject,
             state.playheadUs,
             imageSizesFromCache(state.playheadUs),
-            hidden,
+            unavailable,
           ),
           // Nothing drawn means transparent here, so the Monitor shows its checkerboard (or the black or
           // grey it was set to) instead of a solid colour. Export keeps its own solid background.
@@ -943,16 +971,18 @@ function MonitorPanelContent({
       previewVisualProject,
       hidden,
     );
+    const decodedFrame =
+      previewVideoFrame !== undefined && !offlineClipIds.has(previewVideoFrame.node.id)
+        ? previewVideoFrame
+        : undefined;
     const frame =
-      previewVideoFrame === undefined
+      decodedFrame === undefined
         ? visualFrame
         : withVideoFrameNode(
             visualFrame,
             withPreviewVideoNode(
               withColorGradePreviewNode(
-                withoutGrade
-                  ? withoutVideoNodeGrade(previewVideoFrame.node)
-                  : previewVideoFrame.node,
+                withoutGrade ? withoutVideoNodeGrade(decodedFrame.node) : decodedFrame.node,
                 drawnGrade,
                 gradedProject,
                 state.playheadUs,
@@ -967,8 +997,9 @@ function MonitorPanelContent({
           );
     currentFrameRef.current = frame;
     const videoBitmaps = new Map(clipFrameCache);
-    if (previewVideoFrame !== undefined) {
-      videoBitmaps.set(previewVideoFrame.node.id, previewVideoFrame.bitmap);
+    for (const id of offlineClipIds) videoBitmaps.delete(id);
+    if (decodedFrame !== undefined) {
+      videoBitmaps.set(decodedFrame.node.id, decodedFrame.bitmap);
     }
     for (const [id, bitmap] of sceneCacheRef.current.bitmaps()) {
       videoBitmaps.set(id, bitmap);
@@ -982,7 +1013,7 @@ function MonitorPanelContent({
         gradedProject,
         state.playheadUs,
         transitionClipTimes(timelineProject),
-        hidden,
+        unavailable,
       ),
       state.playheadUs,
       videoBitmaps,
@@ -1165,6 +1196,8 @@ function MonitorPanelContent({
     livePatches,
     liveGrade,
     gradeBypassed,
+    confirmedMissingAssetIds,
+    offlineClipIds,
   ]);
 
   // The read-out follows the persisted canvas, so Undo, Redo and reload keep it true.
@@ -1494,7 +1527,13 @@ function MonitorPanelContent({
         onContextMenu={openMonitorContextMenu}
       >
         <div ref={containerRef} className="monitor-canvas" />
-        {mediaOfflineName !== undefined && <MediaOfflineNote name={mediaOfflineName} />}
+        {(mediaOfflineName !== undefined || projectMissingCount > 0) && (
+          <MediaOfflineNote
+            name={mediaOfflineName}
+            missingCount={projectMissingCount}
+            onReview={onRelinkMissing}
+          />
+        )}
         <MonitorOverlays
           view={monitorView.view}
           frame={frameSize}

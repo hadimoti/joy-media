@@ -7,6 +7,7 @@ import {
   isClipMissing,
   matchReplacementFiles,
   missingAssetIdSet,
+  missingPreviewClips,
 } from './missing-media.js';
 import type { RelinkCache } from './media-relink.js';
 import { sha256OfBlob } from './blob-sha256.js';
@@ -358,6 +359,21 @@ describe('missing clips on the timeline (T-R03)', () => {
     expect(lookup(10)).toBeUndefined();
     expect(lookup(2 * SECOND_US)).toBeUndefined();
     expect(createMissingClipLookup(project, new Set())(SECOND_US + 10)).toBeUndefined();
+  });
+
+  it('identifies offline cached clips by their current playback source and timing', () => {
+    const project = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('clip-relinked', 0, SECOND_US, { assetId: 'asset-missing' }),
+      makeVideoClip('clip-moved', 2 * SECOND_US, SECOND_US, { assetId: 'asset-original' }),
+    ]);
+    expect(
+      missingPreviewClips(project, new Set(['asset-missing']), {
+        'clip-relinked': 'asset-replacement',
+        'clip-moved': 'asset-missing',
+      }),
+    ).toEqual([
+      { id: 'clip-moved', assetId: 'asset-missing', startUs: 2 * SECOND_US, durationUs: SECOND_US },
+    ]);
   });
 
   it('flattens the root timeline once per project, so a playhead tick only scans the missing clips', () => {

@@ -83,6 +83,7 @@ export interface EditorPanelContextValue {
   readonly droppedImportProgress?: DroppedImportProgressState | undefined;
   /** Missing project media, kept current for dock panels with first-render closures. */
   readonly missingAssetIds: ReadonlySet<string>;
+  readonly confirmedMissingAssetIds?: ReadonlySet<string>;
   /** Opens the Missing media review from dock-panel relink actions. */
   readonly missingReviewRequested: boolean;
   readonly onMissingReviewRequestHandled: () => void;
@@ -146,6 +147,7 @@ export interface EditorPanelContextValue {
   ) => void;
   readonly addCaptionLayer: () => void;
   readonly addHtmlSceneToSelectedClip: (scenePackageId: string) => void;
+  readonly makeSeedTitleEditable: (clipId: string) => void;
   readonly addJoyCode3DRender: (asset: JoyCode3DRenderAsset) => Promise<void>;
   readonly stickerTick: number;
   readonly audioState: AudioState;

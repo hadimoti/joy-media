@@ -23,6 +23,7 @@ const harness = vi.hoisted(() => ({
     visible: boolean;
     style: object;
   }>,
+  stage: undefined as Pixi.Container | undefined,
 }));
 
 vi.mock('pixi.js', async (importOriginal) => {
@@ -93,6 +94,7 @@ vi.mock('pixi.js', async (importOriginal) => {
       });
     }
     async init(options: { width: number; height: number; resolution: number }): Promise<void> {
+      harness.stage = this.stage;
       this.renderer.resize(options.width, options.height, options.resolution);
     }
     destroy(): void {}
@@ -144,6 +146,54 @@ afterEach(() => {
 });
 
 describe('export safety (ADR-0046 B7)', () => {
+  it('updates retained scene sprite bounds when its bitmap changes resolution', async () => {
+    class Canvas {
+      width = 300;
+      height = 150;
+      getContext() {
+        return { putImageData() {} };
+      }
+    }
+    class TestImageData {
+      constructor(
+        readonly data: Uint8ClampedArray,
+        readonly width: number,
+        readonly height: number,
+      ) {}
+    }
+    vi.stubGlobal('HTMLCanvasElement', Canvas);
+    vi.stubGlobal('ImageData', TestImageData);
+    vi.stubGlobal('document', { createElement: () => new Canvas() });
+    const renderer = await createBrowserPixiRenderer({ width: 1080, height: 1920 });
+    const node = {
+      id: 'scene',
+      kind: 'video-frame' as const,
+      zIndex: 0,
+      opacity: 1,
+      transform: { translateX: 0, translateY: 0, scaleX: 1, scaleY: 1 },
+      width: 1080,
+      height: 1920,
+      sourceTimeUs: 0,
+      color: { r: 0, g: 0, b: 0, a: 0 },
+    };
+    const renderBitmap = (width: number, height: number) =>
+      renderer.render(
+        { ...frame(1080, 1920), nodes: [node] },
+        new Map([['scene', { width, height, data: new Uint8ClampedArray(width * height * 4) }]]),
+      );
+    renderBitmap(27, 48);
+    const sprite = harness.stage?.getChildByLabel('video-frame:scene', true) as Pixi.Sprite;
+    const texture = sprite.texture;
+    expect(sprite.bounds.maxX).toBe(27);
+    renderBitmap(151, 268);
+    expect(harness.stage?.getChildByLabel('video-frame:scene', true)).toBe(sprite);
+    expect(sprite.texture).toBe(texture);
+    expect(sprite.bounds.maxX).toBe(151);
+    expect(sprite.bounds.maxY).toBe(268);
+    expect(sprite.width).toBeCloseTo(1080);
+    expect(sprite.height).toBeCloseTo(1920);
+    renderer.destroy();
+  });
   it('keeps the export canvas at the composition width after another renderer calls setPixelScale(4)', async () => {
     const monitor = await createBrowserPixiRenderer({ resolution: 0.25 });
     monitor.setPixelScale(4);

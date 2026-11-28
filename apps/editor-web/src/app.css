@@ -20481,7 +20481,7 @@ body:not([data-editor-pointer-dragging])
   background: var(--joy-warning);
   color: #1b1b1f;
   font: 700 12px/18px var(--font-ui, system-ui, sans-serif);
-  cursor: pointer;
+  pointer-events: none;
 }
 /* T-R03: a small corner note, not a cover. It never hides the picture, the layers beneath it or the
    monitor handles, so pointer events pass through. */
@@ -20505,6 +20505,23 @@ body:not([data-editor-pointer-dragging])
   flex: none;
   color: var(--joy-warning);
   font-weight: 600;
+}
+.monitor-media-offline-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.monitor-media-offline button {
+  flex: none;
+  pointer-events: auto;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  padding: 2px 6px;
+  background: transparent;
+  color: var(--joy-warning);
+  font: inherit;
+  cursor: pointer;
 }
 .monitor-media-offline span {
   min-width: 0;
@@ -20841,4 +20858,23 @@ body:not([data-editor-pointer-dragging])
 .joy-code-decision-cards [role='button'] {
   -webkit-user-select: none;
   user-select: none;
+}
+
+.timeline-clip-relink {
+  position: absolute;
+  top: 2px;
+  z-index: 5;
+  overflow: hidden;
+  height: 20px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--joy-warning);
+  color: #1b1b1f;
+  font: 700 11px/20px var(--font-ui, system-ui, sans-serif);
+  cursor: pointer;
+}
+.timeline-clip-relink:focus-visible {
+  outline: 2px solid var(--joy-accent);
+  outline-offset: 1px;
 }
