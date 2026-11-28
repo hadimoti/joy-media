@@ -1,3 +1,4 @@
+import type * as NodeCrypto from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -27,6 +28,11 @@ import type {
   TextStyleV1,
 } from '@joy-media/project-schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const uuidOverride = vi.hoisted(() => ({ value: undefined as string | undefined }));
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeCrypto>();
+  return { ...actual, randomUUID: () => uuidOverride.value ?? actual.randomUUID() };
+});
 import { runCli } from '../cli.js';
 import { createDefaultProject } from '../utils/project-loader.js';
 
@@ -10539,6 +10545,217 @@ describe('native edit command', () => {
     expect(store.readHead(projectId)?.bundle).toEqual(original.bundle);
   });
 
+  it.each(['freeze', 'duplicate'] as const)(
+    'preserves a public video controller through %s with replay and exact Undo',
+    async (kind) => {
+      const initial = store.readHead(projectId)!;
+      store.commit({
+        projectId,
+        expectedRevision: initial.revision,
+        requestKey: 'seed-insert-timing',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-insert-timing',
+        bundle: bundleWithRenamedRootMovieClip(initial.bundle, 'other-root-movie'),
+      });
+      const track = await invoke([
+        'prepare',
+        'timeline.addTrack',
+        'visual',
+        'Fresh video',
+        '--track',
+        'fresh-video',
+      ]);
+      expect(track.code).toBe(0);
+      writeFileSync(planFile, JSON.stringify(track.value));
+      expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+      const placement = await invoke([
+        'prepare',
+        'timeline.insertExistingAsset',
+        '--asset',
+        'movie-source',
+        '--track',
+        'fresh-video',
+        '--start',
+        '0',
+        '--duration',
+        '3',
+      ]);
+      expect(placement.code).toBe(0);
+      writeFileSync(planFile, JSON.stringify(placement.value));
+      expect((await invoke(['apply', planFile, '--apply'])).code).toBe(0);
+      const before = store.readHead(projectId)!;
+      const clip = placement.value.operation.clipId;
+      const controller = `media-controller-${clip}`;
+      const action =
+        kind === 'freeze'
+          ? [
+              'prepare',
+              'timeline.freezeFrame',
+              '--clip',
+              clip,
+              '--track',
+              'fresh-video',
+              '--at',
+              '1',
+              '--duration',
+              '1',
+            ]
+          : [
+              'prepare',
+              'timeline.duplicateClip',
+              '--clip',
+              clip,
+              '--track',
+              'fresh-video',
+              '--start',
+              '5',
+            ];
+      const prepared = await invoke(action);
+      expect(prepared.code).toBe(0);
+      expect(store.readHead(projectId)).toEqual(before);
+      writeFileSync(planFile, JSON.stringify(prepared.value));
+      const applied = await invoke(['apply', planFile, '--apply']);
+      expect(applied.code).toBe(0);
+      const saved = store.readHead(projectId)!;
+      const ids =
+        kind === 'freeze'
+          ? [prepared.value.operation.freezeClipId, prepared.value.operation.rightClipId]
+          : [prepared.value.operation.newClipId];
+      const bindings = saved.bundle.visual.pluginData['joy.clipObjects'] as Record<string, string>;
+      for (const id of ids) {
+        const target = `media-controller-${id}`;
+        expect(bindings[id]).toBe(target);
+        expect(saved.bundle.visual.visualObjects[target]).toEqual({
+          ...before.bundle.visual.visualObjects[controller],
+          id: target,
+        });
+      }
+      expect(await invoke(['apply', planFile, '--apply'])).toEqual(applied);
+      expect((await invoke(['undo', planFile, '--apply'])).code).toBe(0);
+      expect(store.readHead(projectId)?.bundle).toEqual(before.bundle);
+      const afterUndo = store.readHead(projectId)!;
+      const { universalTimeline: _discarded, ...legacyVisual } = before.bundle.visual;
+      const companionVisual =
+        kind === 'duplicate'
+          ? legacyVisual
+          : {
+              ...before.bundle.visual,
+              universalTimeline: {
+                ...before.bundle.visual.universalTimeline!,
+                items: [
+                  ...before.bundle.visual.universalTimeline!.items,
+                  {
+                    id: 'cross-track-controller-companion',
+                    compositionId: 'root',
+                    trackId: 'movie-track',
+                    elementKind: 'controller' as const,
+                    startUs: 0,
+                    durationUs: 3_000_000,
+                    source: { kind: 'object' as const, id: controller },
+                    withinTrackOrder: 99,
+                  },
+                ],
+              },
+            };
+      store.commit({
+        projectId,
+        expectedRevision: afterUndo.revision,
+        requestKey: 'seed-controller-companion',
+        policyDigest: 'fixture',
+        operationDigest: 'seed-controller-companion',
+        bundle: { ...before.bundle, visual: companionVisual },
+      });
+      const companion = store.readHead(projectId)!;
+      expect(normalizeUniversalTimeline(companion.bundle.visual).document.items).toContainEqual(
+        expect.objectContaining({ source: { kind: 'object', id: controller } }),
+      );
+      expect(await invoke(action)).toMatchObject({
+        code: 2,
+        value: {
+          code:
+            kind === 'freeze'
+              ? 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED'
+              : 'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+        },
+      });
+      expect(store.readHead(projectId)).toEqual(companion);
+      store.commit({
+        projectId,
+        expectedRevision: companion.revision,
+        requestKey: 'restore-controller-seed',
+        policyDigest: 'fixture',
+        operationDigest: 'restore-controller-seed',
+        bundle: before.bundle,
+      });
+      const stable = store.readHead(projectId)!;
+      const originalObject = before.bundle.visual.visualObjects[controller]!;
+      const changed = store.commit({
+        projectId,
+        expectedRevision: stable.revision,
+        requestKey: 'authored-controller',
+        policyDigest: 'fixture',
+        operationDigest: 'authored-controller',
+        bundle: {
+          ...before.bundle,
+          visual: {
+            ...before.bundle.visual,
+            visualObjects: {
+              ...before.bundle.visual.visualObjects,
+              [controller]: {
+                ...originalObject,
+                transform: { ...originalObject.transform, opacity: 0.5 },
+              },
+            },
+          },
+        },
+      });
+      const authored = store.readHead(projectId)!;
+      expect(authored.revision).toBe(changed.resultingRevision);
+      expect(await invoke(action)).toMatchObject({
+        code: 2,
+        value: {
+          code:
+            kind === 'freeze'
+              ? 'EDIT_FREEZE_DEPENDENCY_UNSUPPORTED'
+              : 'EDIT_DUPLICATE_DEPENDENCY_UNSUPPORTED',
+        },
+      });
+      expect(store.readHead(projectId)).toEqual(authored);
+      const fixedRequest = '11111111-2222-4333-8444-555555555555';
+      const generated = kind === 'freeze' ? `${fixedRequest}-freeze-0` : `${fixedRequest}-copy-0`;
+      const collisionController = `media-controller-${generated}`;
+      store.commit({
+        projectId,
+        expectedRevision: authored.revision,
+        requestKey: 'collision-seed',
+        policyDigest: 'fixture',
+        operationDigest: 'collision-seed',
+        bundle: {
+          ...before.bundle,
+          visual: {
+            ...before.bundle.visual,
+            visualObjects: {
+              ...before.bundle.visual.visualObjects,
+              [collisionController]: { ...originalObject, id: collisionController },
+            },
+          },
+        },
+      });
+      const collision = store.readHead(projectId)!;
+      uuidOverride.value = fixedRequest;
+      try {
+        expect(await invoke(action)).toMatchObject({
+          code: 2,
+          value: {
+            code: kind === 'freeze' ? 'EDIT_FREEZE_ID_COLLISION' : 'EDIT_DUPLICATE_ID_COLLISION',
+          },
+        });
+        expect(store.readHead(projectId)).toEqual(collision);
+      } finally {
+        uuidOverride.value = undefined;
+      }
+    },
+  );
   it('inserts a silent freeze between source-continuous video segments with replay and exact Undo', async () => {
     const before = store.readHead(projectId)!;
     const seededBundle = bundleWithRenamedRootMovieClip(before.bundle, 'freeze-footage');
