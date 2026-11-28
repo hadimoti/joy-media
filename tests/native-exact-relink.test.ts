@@ -163,152 +163,229 @@ function fakeSession(
 }
 
 describe('native local-only relink', () => {
-  it('relinks a saved local-only replacement using the exact verified file', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'joy-local-relink-'));
-    const databasePath = join(directory, 'profile.sqlite');
-    const db = new LocalDatabase({ filePath: databasePath, now: () => 'T0' });
-    try {
-      const original = await recordFor('old', encode('old bytes'));
-      const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
-        makeVideoClip('clip', 0, SECOND_US, { assetId: 'old' }),
-      ]);
-      const cache = memoryCache([]);
-      const guarded = {
-        ...cache,
-        supportsGuardedWrite: () => true,
-        putIfAbsent: async (descriptor: OriginalAssetDescriptor, file: Blob) => {
-          await cache.put(descriptor, file);
-          return true;
-        },
-      };
-      const session = fakeSession(timeline, { old: original });
-      session.state.visual = {
-        ...createLegacyAnimationFixture(),
-        id: 'visual-local',
-        assets: { old: original },
-      };
-      const initial = createMissingMediaHost(session, async () => guarded);
-      const [old] = await initial.list();
-      const bytes = encode('new replacement bytes');
-      const replacement = await initial.useDifferentFile(old!, new Blob([bytes]));
-      expect(replacement.ok).toBe(true);
-      if (!replacement.ok) throw new Error('replacement failed');
-      await cache.remove(replacement.replacementId);
-      const saved = db.projectHeads.commit({
-        projectId: 'local-project',
-        requestKey: 'seed',
-        expectedRevision: null,
-        policyDigest: 'test',
-        operationDigest: 'seed',
-        bundle: {
-          timeline: session.timelineProject,
-          visual: session.visualProject,
-          lookInstances: { id: 'looks', schemaVersion: 1, instances: {} },
-        },
-      });
-      const service = createNativeExactRestore(databasePath, (id) => db.projectHeads.readHead(id));
-      const channels: string[] = [];
-      const bridge = {
-        invoke: async (channel: string, payload: unknown) => {
-          channels.push(channel);
-          const result = channel.endsWith('.begin')
-            ? service.begin(payload)
-            : channel.endsWith('.chunk')
-              ? service.chunk(payload)
-              : channel.endsWith('.finish')
-                ? await service.finish(payload)
-                : channel.endsWith('.abort')
-                  ? service.abort(payload)
-                  : { ok: false, error: 'unexpected channel' };
-          if (!result.ok) throw new Error(result.error);
-          return result.data;
-        },
-      };
-      const host = createMissingMediaHost(session, async () => guarded, undefined, {
-        restoreNative: (entry, file, stillWanted) =>
-          restoreDesktopOriginal(
-            bridge,
-            {
+  it.each(['sized', 'sha-only', 'sha-only-empty'] as const)(
+    'relinks a saved %s local-only replacement using the exact verified file',
+    async (variant) => {
+      const directory = mkdtempSync(join(tmpdir(), 'joy-local-relink-'));
+      const databasePath = join(directory, 'profile.sqlite');
+      const db = new LocalDatabase({ filePath: databasePath, now: () => 'T0' });
+      try {
+        const original = await recordFor('old', encode('old bytes'));
+        const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+          makeVideoClip('clip', 0, SECOND_US, { assetId: 'old' }),
+        ]);
+        const cache = memoryCache([]);
+        const guarded = {
+          ...cache,
+          supportsGuardedWrite: () => true,
+          putIfAbsent: async (descriptor: OriginalAssetDescriptor, file: Blob) => {
+            await cache.put(descriptor, file);
+            return true;
+          },
+        };
+        const session = fakeSession(timeline, { old: original });
+        session.state.visual = {
+          ...createLegacyAnimationFixture(),
+          id: 'visual-local',
+          assets: { old: original },
+        };
+        const initial = createMissingMediaHost(session, async () => guarded);
+        const [old] = await initial.list();
+        const bytes = variant === 'sha-only-empty' ? encode('') : encode('new replacement bytes');
+        const replacement = await initial.useDifferentFile(
+          old!,
+          new Blob([encode('new replacement bytes')]),
+        );
+        expect(replacement.ok).toBe(true);
+        if (!replacement.ok) throw new Error('replacement failed');
+        if (variant !== 'sized') {
+          const { bytes: _bytes, ...shaOnly } =
+            session.state.visual.assets[replacement.replacementId]!;
+          session.state.visual = {
+            ...session.state.visual,
+            assets: {
+              ...session.state.visual.assets,
+              [replacement.replacementId]: { ...shaOnly, sha256: await sha256(bytes) },
+            },
+          };
+        }
+        await cache.remove(replacement.replacementId);
+        const saved = db.projectHeads.commit({
+          projectId: 'local-project',
+          requestKey: 'seed',
+          expectedRevision: null,
+          policyDigest: 'test',
+          operationDigest: 'seed',
+          bundle: {
+            timeline: session.timelineProject,
+            visual: session.visualProject,
+            lookInstances: { id: 'looks', schemaVersion: 1, instances: {} },
+          },
+        });
+        const service = createNativeExactRestore(databasePath, (id) =>
+          db.projectHeads.readHead(id),
+        );
+        const channels: string[] = [];
+        const bridge = {
+          invoke: async (channel: string, payload: unknown) => {
+            channels.push(channel);
+            const result = channel.endsWith('.begin')
+              ? service.begin(payload)
+              : channel.endsWith('.chunk')
+                ? service.chunk(payload)
+                : channel.endsWith('.finish')
+                  ? await service.finish(payload)
+                  : channel.endsWith('.abort')
+                    ? service.abort(payload)
+                    : { ok: false, error: 'unexpected channel' };
+            if (!result.ok) throw new Error(result.error);
+            return result.data;
+          },
+        };
+        const host = createMissingMediaHost(session, async () => guarded, undefined, {
+          restoreNative: (entry, file, stillWanted) =>
+            restoreDesktopOriginal(
+              bridge,
+              {
+                projectId: 'local-project',
+                expectedRevision: saved.resultingRevision,
+                assetId: entry.assetId,
+                bytes: file.size,
+              },
+              file,
+              stillWanted,
+              () => {},
+            ),
+        });
+        const [missing] = await host.list();
+        expect(missing?.assetId).toBe(replacement.replacementId);
+        expect(await host.relink(missing!, new Blob([bytes]))).toEqual({ ok: true });
+        expect(channels).toEqual(['desktop.media.project.original.restore.begin']);
+        expect(await cache.get(replacement.replacementId)).toBeDefined();
+        expect(db.localAssets.get(replacement.replacementId)).toBeUndefined();
+        expect(db.projectHeads.readHead('local-project')?.revision).toBe(saved.resultingRevision);
+        if (variant !== 'sized') {
+          const asset = session.visualProject.assets[replacement.replacementId]!;
+          if (variant === 'sha-only-empty') {
+            const current = db.projectHeads.readHead('local-project')!;
+            const malformed = createNativeExactRestore(databasePath, () => ({
+              ...current,
+              bundle: {
+                ...current.bundle,
+                visual: {
+                  ...current.bundle.visual,
+                  assets: { ...current.bundle.visual.assets, [asset.id]: { ...asset, bytes: 0 } },
+                },
+              },
+            }));
+            expect(
+              malformed.begin({
+                projectId: 'local-project',
+                expectedRevision: saved.resultingRevision,
+                assetId: asset.id,
+                bytes: 0,
+              }),
+            ).toMatchObject({ ok: false });
+          }
+          expect(
+            service.begin({
               projectId: 'local-project',
               expectedRevision: saved.resultingRevision,
-              assetId: entry.assetId,
-              bytes: file.size,
-            },
-            file,
-            stillWanted,
-            () => {},
-          ),
-      });
-      const [missing] = await host.list();
-      expect(missing?.assetId).toBe(replacement.replacementId);
-      expect(await host.relink(missing!, new Blob([bytes]))).toEqual({ ok: true });
-      expect(channels).toEqual(['desktop.media.project.original.restore.begin']);
-      expect(await cache.get(replacement.replacementId)).toBeDefined();
-      expect(db.localAssets.get(replacement.replacementId)).toBeUndefined();
-      expect(db.projectHeads.readHead('local-project')?.revision).toBe(saved.resultingRevision);
-      await cache.remove(replacement.replacementId);
-      const wrong = await host.relink(missing!, new Blob([encode('bad replacement data')]));
-      expect(wrong.ok).toBe(false);
-      expect(channels).toHaveLength(1);
-      const storedRecord = session.visualProject.assets[replacement.replacementId]!;
-      expect(
-        db.localAssets.register({
-          id: storedRecord.id,
-          kind: storedRecord.kind,
-          displayName: storedRecord.displayName,
-          sha256: storedRecord.sha256!,
-          bytes: storedRecord.bytes!,
-        }),
-      ).toEqual({ kind: 'registered' });
-      expect(await host.relink(missing!, new Blob([bytes]))).toEqual({
-        ok: false,
-        reason: 'write-failed',
-      });
-      expect(await cache.get(replacement.replacementId)).toBeUndefined();
-      const nativePath = join(directory, 'media', 'originals', `${storedRecord.sha256}.bin`);
-      expect(db.localAssets.markStored(replacement.replacementId, nativePath)).toBe(true);
-      expect(await host.relink(missing!, new Blob([bytes]))).toEqual({ ok: true });
-      expect(channels.slice(-3)).toEqual([
-        'desktop.media.project.original.restore.begin',
-        'desktop.media.project.original.restore.chunk',
-        'desktop.media.project.original.restore.finish',
-      ]);
-      expect(readFileSync(nativePath)).toEqual(Buffer.from(bytes));
-      await cache.remove(replacement.replacementId);
-      const newer = db.projectHeads.commit({
-        projectId: 'local-project',
-        requestKey: 'next',
-        expectedRevision: saved.resultingRevision,
-        policyDigest: 'test',
-        operationDigest: 'next',
-        bundle: {
-          timeline: session.timelineProject,
-          visual: { ...session.visualProject, title: 'changed' },
-          lookInstances: { id: 'looks', schemaVersion: 1, instances: {} },
-        },
-      });
-      expect(await host.relink(missing!, new Blob([bytes]))).toEqual({
-        ok: false,
-        reason: 'write-failed',
-      });
-      expect(db.projectHeads.readHead('local-project')?.revision).toBe(newer.resultingRevision);
-      expect(await cache.get(replacement.replacementId)).toBeUndefined();
-      const latestHead = db.projectHeads.readHead('local-project');
-      const rawDb = new DatabaseSync(databasePath);
-      rawDb.exec('DROP TABLE local_assets');
-      rawDb.close();
-      const missingRegistry = createNativeExactRestore(databasePath, () => latestHead);
-      expect(
-        missingRegistry.begin({
+              assetId: asset.id,
+              bytes: 5 * 1024 ** 3 + 1,
+            }),
+          ).toMatchObject({ ok: true, data: { kind: 'local-only' } });
+          if (bytes.length > 0) {
+            expect(
+              db.localAssets.register({
+                id: asset.id,
+                kind: asset.kind,
+                displayName: asset.displayName,
+                sha256: asset.sha256!,
+                bytes: bytes.length,
+              }),
+            ).toEqual({ kind: 'registered' });
+            expect(
+              db.localAssets.markStored(
+                asset.id,
+                join(directory, 'media', 'originals', `${asset.sha256}.bin`),
+              ),
+            ).toBe(true);
+            expect(
+              service.begin({
+                projectId: 'local-project',
+                expectedRevision: saved.resultingRevision,
+                assetId: asset.id,
+                bytes: bytes.length,
+              }),
+            ).toMatchObject({ ok: false });
+          }
+          return;
+        }
+        await cache.remove(replacement.replacementId);
+        const wrong = await host.relink(missing!, new Blob([encode('bad replacement data')]));
+        expect(wrong.ok).toBe(false);
+        expect(channels).toHaveLength(1);
+        const storedRecord = session.visualProject.assets[replacement.replacementId]!;
+        expect(
+          db.localAssets.register({
+            id: storedRecord.id,
+            kind: storedRecord.kind,
+            displayName: storedRecord.displayName,
+            sha256: storedRecord.sha256!,
+            bytes: storedRecord.bytes!,
+          }),
+        ).toEqual({ kind: 'registered' });
+        expect(await host.relink(missing!, new Blob([bytes]))).toEqual({
+          ok: false,
+          reason: 'write-failed',
+        });
+        expect(await cache.get(replacement.replacementId)).toBeUndefined();
+        const nativePath = join(directory, 'media', 'originals', `${storedRecord.sha256}.bin`);
+        expect(db.localAssets.markStored(replacement.replacementId, nativePath)).toBe(true);
+        expect(await host.relink(missing!, new Blob([bytes]))).toEqual({ ok: true });
+        expect(channels.slice(-3)).toEqual([
+          'desktop.media.project.original.restore.begin',
+          'desktop.media.project.original.restore.chunk',
+          'desktop.media.project.original.restore.finish',
+        ]);
+        expect(readFileSync(nativePath)).toEqual(Buffer.from(bytes));
+        await cache.remove(replacement.replacementId);
+        const newer = db.projectHeads.commit({
           projectId: 'local-project',
-          expectedRevision: newer.resultingRevision,
-          assetId: replacement.replacementId,
-          bytes: bytes.length,
-        }),
-      ).toMatchObject({ ok: false });
-    } finally {
-      db.close();
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
+          requestKey: 'next',
+          expectedRevision: saved.resultingRevision,
+          policyDigest: 'test',
+          operationDigest: 'next',
+          bundle: {
+            timeline: session.timelineProject,
+            visual: { ...session.visualProject, title: 'changed' },
+            lookInstances: { id: 'looks', schemaVersion: 1, instances: {} },
+          },
+        });
+        expect(await host.relink(missing!, new Blob([bytes]))).toEqual({
+          ok: false,
+          reason: 'write-failed',
+        });
+        expect(db.projectHeads.readHead('local-project')?.revision).toBe(newer.resultingRevision);
+        expect(await cache.get(replacement.replacementId)).toBeUndefined();
+        const latestHead = db.projectHeads.readHead('local-project');
+        const rawDb = new DatabaseSync(databasePath);
+        rawDb.exec('DROP TABLE local_assets');
+        rawDb.close();
+        const missingRegistry = createNativeExactRestore(databasePath, () => latestHead);
+        expect(
+          missingRegistry.begin({
+            projectId: 'local-project',
+            expectedRevision: newer.resultingRevision,
+            assetId: replacement.replacementId,
+            bytes: bytes.length,
+          }),
+        ).toMatchObject({ ok: false });
+      } finally {
+        db.close();
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 });

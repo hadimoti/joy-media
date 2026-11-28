@@ -50,8 +50,7 @@ export function createNativeExactRestore(
       p.assetId.length < 1 ||
       p.assetId.length > 128 ||
       !Number.isSafeInteger(p.bytes) ||
-      (p.bytes as number) < 1 ||
-      (p.bytes as number) > 5 * 1024 ** 3
+      (p.bytes as number) < 0
     )
       return undefined;
     return p as Request;
@@ -89,7 +88,8 @@ export function createNativeExactRestore(
       isUnresolvedImportAssetId(asset.id) ||
       !asset.sha256 ||
       !/^[a-f0-9]{64}$/.test(asset.sha256) ||
-      asset.bytes !== r.bytes
+      (asset.bytes !== undefined &&
+        (!Number.isSafeInteger(asset.bytes) || asset.bytes < 1 || asset.bytes !== r.bytes))
     )
       return undefined;
     return asset;
@@ -128,6 +128,9 @@ export function createNativeExactRestore(
           db.close();
         }
         if (localOnly) return { ok: true, data: { kind: 'local-only' } };
+        // A registered native original requires its exact declared size and the
+        // existing native staging bounds, unlike the local-only OPFS path.
+        if (asset.bytes !== r.bytes || r.bytes < 1 || r.bytes > 5 * 1024 ** 3) return failure();
         if (
           !['missing', 'ready'].includes(resolveNativeProjectOriginal(databasePath, asset).status)
         )
