@@ -78,6 +78,7 @@ describe('JOY Media CLI (@joy-media/cli)', () => {
         'caption.cues',
         'motion.keyframes.opacity',
         'motion.keyframes.transform',
+        'appearance.keyframes',
         'transition.list',
         'assets.list.audio',
       ]);

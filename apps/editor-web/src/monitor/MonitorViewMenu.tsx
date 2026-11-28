@@ -1,9 +1,10 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { ProfileSettingsError } from '@joy-media/project-persistence';
 import { usePopup } from '../popup-manager.js';
 import { POPUP_IDS } from '../popup-ids.js';
 import {
   loadEditorUiPreferences,
-  updateEditorUiPreferences,
+  updateMonitorViewPreferences,
   type UiPreferenceStorage,
 } from '../ui-preferences.js';
 import {
@@ -73,16 +74,32 @@ export function useMonitorViewOptions(
     }
   });
   const latest = useRef(options);
+  const baseline = useRef(options);
   const setOptions = useCallback<Dispatch<SetStateAction<MonitorViewOptions>>>(
     (update) => {
-      const next = typeof update === 'function' ? update(latest.current) : update;
+      const previous = latest.current;
+      const requested = typeof update === 'function' ? update(previous) : update;
+      let next = requested;
+      try {
+        const result = updateMonitorViewPreferences(storage, baseline.current, requested);
+        next = result.options;
+        baseline.current = result.baseline;
+      } catch (error) {
+        if (error instanceof ProfileSettingsError && error.code === 'PROFILE_STALE_REVISION') {
+          // A real authority conflict must show the current persisted guides;
+          // an unsuccessful session-only save must not look like that conflict.
+          try {
+            next = loadEditorUiPreferences(storage).monitorView!;
+            baseline.current = next;
+          } catch {
+            next = previous;
+          }
+        } else {
+          next = requested;
+        }
+      }
       latest.current = next;
       setOptionsState(next);
-      try {
-        updateEditorUiPreferences(storage, (current) => ({ ...current, monitorView: next }));
-      } catch {
-        // Storage refused (private window, blocked site data): keep the view for this session.
-      }
     },
     [storage],
   );

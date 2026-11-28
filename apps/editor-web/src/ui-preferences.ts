@@ -1,9 +1,13 @@
+import {
+  DEFAULT_PROFILE_EDITOR_PREFERENCES,
+  ProfileSettingsError,
+} from '@joy-media/project-persistence';
 import { dockLayoutKey, type EditorViewMode } from './dock-layout.js';
 import type { WorkspacePresetId } from './panel-metadata.js';
 import type { PreviewQuality } from './preview-quality.js';
 import {
-  DEFAULT_MONITOR_VIEW_OPTIONS,
   sanitizeMonitorViewOptions,
+  mergeMonitorViewOptions,
   type MonitorViewOptions,
 } from './monitor/monitor-view-options.js';
 
@@ -49,28 +53,8 @@ export interface UiPreferenceStorage {
   removeItem?(key: string): void;
 }
 
-export const DEFAULT_EDITOR_UI_PREFERENCES: EditorUiPreferencesV2 = {
-  version: 2,
-  workspacePreset: 'edit',
-  // Preview-first: the widescreen seed puts the monitor top-centre (T-D12).
-  viewMode: 'widescreen',
-  projectLibrary: { view: 'grid', sort: 'updated-desc' },
-  assetLibrary: {
-    source: 'cloud',
-    category: 'all',
-    view: 'medium',
-    sort: 'name',
-    collectionByCategory: {},
-  },
-  audioStudio: {},
-  processFilter: 'all',
-  jobsFilter: 'all',
-  panelTabs: {},
-  disclosures: {},
-  monitorPreview: { quality: 'auto' },
-  monitorView: DEFAULT_MONITOR_VIEW_OPTIONS,
-  timelineSnapping: true,
-};
+export const DEFAULT_EDITOR_UI_PREFERENCES: EditorUiPreferencesV2 =
+  DEFAULT_PROFILE_EDITOR_PREFERENCES;
 
 export function loadEditorUiPreferences(storage: UiPreferenceStorage): EditorUiPreferencesV2 {
   const raw = storage.getItem(EDITOR_UI_PREFERENCES_KEY);
@@ -79,9 +63,13 @@ export function loadEditorUiPreferences(storage: UiPreferenceStorage): EditorUiP
       const parsed: unknown = JSON.parse(raw);
       if (isEditorUiPreferencesV2(parsed)) {
         const savedQuality = parsed.monitorPreview?.quality;
-        const monitorPreview = {
+        const monitorPreview: Record<string, unknown> & { quality: PreviewQuality } = {
+          ...parsed.monitorPreview,
           quality: savedQuality === undefined || savedQuality === 'quarter' ? 'auto' : savedQuality,
         };
+        // This known retired setting keeps its established migration; opaque
+        // extension fields remain intact when another preference is changed.
+        delete monitorPreview.renderer;
         return {
           ...parsed,
           monitorPreview,
@@ -120,8 +108,17 @@ function inferredViewMode(storage: UiPreferenceStorage): EditorViewMode {
 export function saveEditorUiPreferences(
   storage: UiPreferenceStorage,
   preferences: EditorUiPreferencesV2,
-): void {
-  storage.setItem(EDITOR_UI_PREFERENCES_KEY, JSON.stringify(preferences));
+): boolean {
+  try {
+    storage.setItem(EDITOR_UI_PREFERENCES_KEY, JSON.stringify(preferences));
+    return true;
+  } catch (error) {
+    // Keep the prior Desktop fallback usable without overwriting malformed
+    // imported bytes. This preference change is session-only in that case.
+    // Stale authority, writer revocation and other storage failures still refuse.
+    if (!(error instanceof ProfileSettingsError && error.code === 'PROFILE_INVALID')) throw error;
+    return false;
+  }
 }
 
 export function updateEditorUiPreferences(
@@ -131,6 +128,23 @@ export function updateEditorUiPreferences(
   const next = update(loadEditorUiPreferences(storage));
   saveEditorUiPreferences(storage, next);
   return next;
+}
+
+export function updateMonitorViewPreferences(
+  storage: UiPreferenceStorage,
+  previous: MonitorViewOptions,
+  requested: MonitorViewOptions,
+): {
+  readonly options: MonitorViewOptions;
+  readonly baseline: MonitorViewOptions;
+  readonly persisted: boolean;
+} {
+  const current = loadEditorUiPreferences(storage);
+  const options = mergeMonitorViewOptions(current.monitorView!, previous, requested);
+  const persisted = saveEditorUiPreferences(storage, { ...current, monitorView: options });
+  // A refused save does not advance the baseline. The next Monitor action can
+  // then carry every pending session change into the fresh authority snapshot.
+  return { options, baseline: persisted ? options : current.monitorView!, persisted };
 }
 
 export function resetEditorUiPreferences(storage: UiPreferenceStorage): EditorUiPreferencesV2 {

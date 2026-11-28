@@ -12,6 +12,7 @@ const OPTIONS = new Set([
   '--timeout-ms',
   '--input',
   '--expected-revision',
+  '--expected-profile-revision',
   '--expected-generation',
   '--dry-run',
 ]);
@@ -23,6 +24,11 @@ const INPUT_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  settings: ['show', 'set'],
+  guide: ['show', 'add', 'move', 'remove', 'clear'],
+  workspace: ['list', 'show', 'restore'],
+  plugin: ['list', 'inspect', 'enable', 'disable'],
+  profile: ['apply', 'undo'],
   worker: ['speech'],
   studio: ['speech'],
   project: [
@@ -43,7 +49,7 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   graph: ['inspect'],
   scene: ['inspect'],
   workflow: ['list', 'inspect'],
-  edit: ['effects', 'keyframes', 'transitions', 'prepare', 'apply', 'undo'],
+  edit: ['effects', 'keyframes', 'appearance-keyframes', 'transitions', 'prepare', 'apply', 'undo'],
   operations: [''],
   capabilities: ['list', 'show'],
   catalog: ['list', 'show'],
@@ -57,6 +63,10 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
   verify: ['export'],
 };
 const DEFAULT_ACTION: Readonly<Record<string, string>> = {
+  settings: 'show',
+  guide: 'show',
+  workspace: 'list',
+  plugin: 'list',
   capabilities: 'list',
   catalog: 'list',
   project: 'list',
@@ -322,6 +332,31 @@ const SPECIFIC_FAILURES = new Set([
   'EDIT_REPLACEMENT_CHANGED',
   'EDIT_REPLACEMENT_ORIGINAL_UNAVAILABLE',
   'EDIT_REPLACEMENT_ORIGINAL_CHANGED',
+  'EDIT_ADJUSTMENT_DOCUMENT_INVALID',
+  'EDIT_ADJUSTMENT_ID_COLLISION',
+  'EDIT_ADJUSTMENT_ID_INVALID',
+  'EDIT_ADJUSTMENT_LAYER_UNSUPPORTED',
+  'EDIT_ADJUSTMENT_OPERATION_INVALID',
+  'EDIT_ADJUSTMENT_TARGET_UNSUPPORTED',
+  'EDIT_APPEARANCE_ANIMATION_AMBIGUOUS',
+  'EDIT_APPEARANCE_ANIMATION_INVALID',
+  'EDIT_APPEARANCE_ARGUMENT_INVALID',
+  'EDIT_APPEARANCE_CHANNEL_UNSUPPORTED',
+  'EDIT_APPEARANCE_DOCUMENT_INVALID',
+  'EDIT_APPEARANCE_KEYFRAME_NOT_FOUND',
+  'EDIT_APPEARANCE_KEYFRAME_TIME_INVALID',
+  'EDIT_APPEARANCE_OPERATION_REJECTED',
+  'EDIT_APPEARANCE_PARAMETER_INVALID',
+  'EDIT_APPEARANCE_SCOPE_MISMATCH',
+  'EDIT_APPEARANCE_TARGET_MISSING',
+  'EDIT_APPEARANCE_TARGET_UNSUPPORTED',
+  'EDIT_COLOR_GRADE_ANIMATED',
+  'EDIT_COLOR_GRADE_INVALID',
+  'EDIT_COLOR_LUT_CHANGED',
+  'EDIT_COLOR_LUT_INVALID',
+  'EDIT_COLOR_LUT_UNAVAILABLE',
+  'EDIT_EFFECT_ORDER_INVALID',
+  'EDIT_EFFECT_PARAMETER_INVALID',
   'EDIT_NOT_APPLIED',
   'EDIT_LAYER_AMBIGUOUS',
   'EDIT_LAYER_ORDER_BOUNDARY',
@@ -494,6 +529,38 @@ function errorDetail(value: unknown, code: number): MachineError {
       ? { ...known, currentRevision: revision }
       : known;
   }
+  if (
+    key.startsWith('profile_') &&
+    [
+      'PROFILE_INVALID',
+      'PROFILE_PATH_INVALID',
+      'PROFILE_NOT_INITIALIZED',
+      'PROFILE_STALE_REVISION',
+      'PROFILE_PLUGIN_DENIED',
+      'PROFILE_PLAN_INVALID',
+      'PROFILE_REQUEST_CONFLICT',
+      'PROFILE_REQUEST_RETIRED',
+      'PROFILE_RECEIPT_MISSING',
+      'PROFILE_SCOPE_REQUIRED',
+      'PROFILE_USAGE',
+      'PROFILE_REVIEW_REQUIRED',
+      'PROFILE_APPROVAL_REQUIRED',
+      'PROFILE_FAILED',
+    ].includes(key.toUpperCase())
+  ) {
+    return {
+      code: key.toUpperCase(),
+      message:
+        typeof details?.message === 'string'
+          ? details.message
+          : 'The Desktop profile request was refused.',
+      retryable: key === 'profile_stale_revision',
+      remediation: 'Inspect the explicit Desktop profile and prepare a fresh profile review.',
+      ...(typeof details?.currentRevision === 'string' && REVISION.test(details.currentRevision)
+        ? { currentRevision: details.currentRevision }
+        : {}),
+    };
+  }
   if (SPECIFIC_FAILURES.has(key.toUpperCase())) {
     return {
       code: key.toUpperCase(),
@@ -632,6 +699,25 @@ export async function runMachineCommand(
     ) {
       throw failure('unsupported');
     }
+    const profileRoute =
+      entry !== undefined &&
+      ['settings', 'guide', 'workspace', 'plugin', 'profile'].includes(entry);
+    if (
+      profileRoute &&
+      ['params', 'param', 'param-value', 'adjust', 'wheels', 'curves', 'hsl', 'lut', 'scope'].some(
+        (name) => values[name] !== undefined,
+      )
+    ) {
+      throw failure('usage');
+    }
+    if (
+      (values['desktop-profile'] !== undefined ||
+        values['expected-profile-revision'] !== undefined ||
+        values['frame-extent'] !== undefined) &&
+      !profileRoute
+    ) {
+      throw failure('usage');
+    }
     const editCommit = command === 'edit apply' || command === 'edit undo';
     const commitRoute =
       editCommit ||
@@ -665,7 +751,11 @@ export async function runMachineCommand(
     const assetRevision =
       assetInspect || command === 'assets relink' || command === 'assets import';
     if (
-      (values.composition !== undefined && !timelineRead) ||
+      (values.composition !== undefined &&
+        !timelineRead &&
+        command !== 'edit prepare' &&
+        command !== 'edit effects' &&
+        command !== 'edit appearance-keyframes') ||
       ((values.limit !== undefined || values.cursor !== undefined) && !pagedRead)
     ) {
       throw failure('usage');
@@ -695,7 +785,10 @@ export async function runMachineCommand(
     ) {
       throw failure('usage');
     }
-    if (values['dry-run'] === true && (command !== 'edit apply' || values.apply === true)) {
+    if (
+      values['dry-run'] === true &&
+      ((!profileRoute && command !== 'edit apply') || values.apply === true)
+    ) {
       throw failure('usage');
     }
     if (commitRoute && values.apply !== true && values['dry-run'] !== true) {

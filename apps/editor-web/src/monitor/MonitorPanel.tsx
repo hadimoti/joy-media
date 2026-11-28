@@ -1096,7 +1096,7 @@ function MonitorPanelContent({
     const current = loadEditorUiPreferences(storage);
     saveEditorUiPreferences(storage, {
       ...current,
-      monitorPreview: { quality: previewQuality },
+      monitorPreview: { ...current.monitorPreview, quality: previewQuality },
     });
   }, [previewQuality, storage]);
 

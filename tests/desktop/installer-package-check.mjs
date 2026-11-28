@@ -67,6 +67,13 @@ for (const shadowed of ['joy.cmd', 'joy-media.cmd']) {
     `${shadowed} must not sit next to joy-media.exe in the install root (bin\\ holds the CLI launchers)`,
   );
 }
+for (const launcher of ['install.cmd', 'uninstall.cmd']) {
+  assert.doesNotMatch(
+    readFileSync(resolve(standaloneDir, launcher), 'utf8'),
+    /[-/]ExecutionPolicy\b/i,
+    `${launcher} must honor the existing PowerShell execution policy`,
+  );
+}
 console.log('✔ All required distribution files present.');
 
 // 2. Test Packaged CLI Execution via joy.cmd
@@ -339,8 +346,6 @@ try {
   const installResult = runWindowsPowerShell(
     [
       '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
       '-File',
       join(fixtureSourceDir, 'Setup-JoyMedia.ps1'),
       '-InstallPath',

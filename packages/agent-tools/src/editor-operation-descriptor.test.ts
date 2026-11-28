@@ -195,6 +195,12 @@ describe('JOY editor operation discovery descriptor', () => {
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property <x|y|scaleX|scaleY|rotationDeg> --format json',
       },
       {
+        id: 'appearance.keyframes',
+        availability: 'available',
+        example:
+          'joy-media edit appearance-keyframes --project <catalog-id> --clip <id> --track <id> --property <color-channel> --format json',
+      },
+      {
         id: 'transition.list',
         availability: 'available',
         example: 'joy-media edit transitions --project <catalog-id> --format json',

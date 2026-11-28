@@ -13,6 +13,7 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import type { CliFlags, parseStudioEditArguments } from '../cli.js';
 import { getDefaultSqlitePath } from '../utils/config.js';
+import { handleProfileStudio } from './profile-studio.js';
 import { handleAssetsImport } from './assets-import.js';
 import { handleCaptionCommand } from './caption-cmd.js';
 import { handleEditCommand } from './edit-cmd.js';
@@ -69,6 +70,7 @@ const ACTIONS = [
   'speech synthesize',
   'cues',
   'keyframes',
+  'appearance-keyframes',
   'effects',
   'edit',
   'apply',
@@ -100,6 +102,7 @@ export async function handleStudioCommand(
   parseEditArguments: typeof parseStudioEditArguments,
   io: StudioIo = { input: process.stdin, output: process.stdout },
 ): Promise<number> {
+  if (flags.desktopProfile !== undefined) return handleProfileStudio(args, flags, io);
   if (args[0] === 'speech') return handleSpeechCommand(args.slice(1), flags);
   let projectId = flags.project;
   if (
@@ -251,7 +254,7 @@ export async function handleStudioCommand(
       }
       if (action === 'help') {
         say(
-          'Actions: speech status — report local speech preflight without dispatch; speech transcribe / speech synthesize - run explicitly configured local speech and save a new output; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> — list ordered effect IDs; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
+          'Actions: speech status — report local speech preflight without dispatch; speech transcribe / speech synthesize - run explicitly configured local speech and save a new output; title — prepare a clean title; import — import PCM WAV, static PNG, or H.264 MP4; place — review an imported media placement; package [path] — save a Desktop-editable .joyproject.json package; validate-package [path] — read-only validate a package; unpack-package [path] — review, then import a package as a new project; timeline — inspect saved items; transitions — inspect saved transition IDs and removal eligibility; tracks — inspect native track rows and statuses; graph — inspect saved workflow topology; scene inspect [id] — inspect saved 3D scene state and preview limits; workflow list / workflow inspect <id> — inspect bundled first-party definitions; cues [clip-id] — list caption IDs, text and timing; keyframes <object-id> [opacity|x|y|scaleX|scaleY|rotationDeg] — list saved keys and exact times; effects <clip-id> <track-id> or --object <id> — list ordered effect IDs and parameters; appearance-keyframes <clip-id> <track-id> <color-property> or <clip-id> <track-id> <effect-instance-id> <parameter> — list saved appearance keys; appearance-keyframes output <property> or --object <id> <effect> <param> — inspect output/object keys; edit — list and prepare native edit operations; apply / discard — handle the reviewed plan; undo — undo; frame — save a PNG of the current saved revision; encode — verified MP4; /search <word>; /history; ↑ history; Tab completes; quit.',
         );
         continue;
       }
@@ -522,15 +525,89 @@ export async function handleStudioCommand(
         showPropertyKeyframes(result, say);
         continue;
       }
+      if (action === 'appearance-keyframes') {
+        const tokens = studioEditTokens(value.replace(/^appearance-keyframes\s*/iu, ''));
+        if (
+          tokens === undefined ||
+          !(
+            (tokens[0] === 'output' && tokens.length === 2) ||
+            (tokens[0] === '--object' && tokens.length === 4) ||
+            (tokens[0] !== '--object' && (tokens.length === 3 || tokens.length === 4))
+          )
+        ) {
+          say(
+            'Use appearance-keyframes <clip> <track> <property>, <clip> <track> <effect> <param>, output <property>, or --object <id> <effect> <param>.',
+          );
+          continue;
+        }
+        const queryHead = readSavedProjectHead(database, projectId);
+        if (queryHead === undefined) {
+          say('The saved local project was not found.');
+          continue;
+        }
+        const result = captureConsole(() =>
+          handleEditCommand(['appearance-keyframes'], {
+            ...baseFlags,
+            json: true,
+            ...(tokens[0] === 'output' && tokens.length === 2
+              ? { scope: 'output', property: tokens[1] }
+              : tokens[0] === '--object'
+                ? { object: tokens[1], effectInstance: tokens[2], param: tokens[3] }
+                : {
+                    clip: tokens[0],
+                    track: tokens[1],
+                    ...(tokens.length === 4
+                      ? { effectInstance: tokens[2], param: tokens[3] }
+                      : { property: tokens[2] }),
+                  }),
+            expectedRevision: queryHead.revision,
+          }),
+        );
+        if (result.code !== 0) {
+          say('Could not inspect appearance keyframes: ' + safeMessage(result.output));
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(result.output) as {
+            kind?: string;
+            binding?: { propertyId?: string; timeDomain?: string };
+            keyTimesUs?: number[];
+            value?: unknown;
+          };
+          if (parsed.kind !== 'appearance-keyframe-list' || !Array.isArray(parsed.keyTimesUs))
+            throw new Error('Incomplete appearance keyframe response.');
+          say(
+            'Saved appearance keys · ' +
+              parsed.binding?.propertyId +
+              ' · ' +
+              parsed.binding?.timeDomain +
+              ' time.',
+          );
+          say(
+            parsed.keyTimesUs.length === 0
+              ? 'No keys on this channel.'
+              : parsed.keyTimesUs.map((time) => time / 1_000_000 + 's').join(', '),
+          );
+          say(JSON.stringify(parsed.value));
+        } catch {
+          say('The saved appearance keyframes could not be displayed.');
+        }
+        continue;
+      }
       if (action === 'effects') {
         const tokens = studioEditTokens(value.replace(/^effects\s*/iu, ''));
         if (tokens === undefined || tokens.length > 2) {
           say('Use effects with a clip ID and track ID.');
           continue;
         }
-        const clipId = tokens[0] ?? (await ask('Visual clip ID: '))?.trim();
-        const trackId = tokens[1] ?? (await ask('Visual track ID: '))?.trim();
-        if (!clipId || !trackId) {
+        const objectScope = tokens[0] === '--object';
+        const clipId = objectScope
+          ? undefined
+          : (tokens[0] ?? (await ask('Visual clip ID: '))?.trim());
+        const trackId = objectScope
+          ? undefined
+          : (tokens[1] ?? (await ask('Visual track ID: '))?.trim());
+        if (objectScope ? !tokens[1] : !clipId || !trackId) {
           say('No clip effect stack selected.');
           continue;
         }
@@ -542,8 +619,7 @@ export async function handleStudioCommand(
         const result = captureConsole(() =>
           handleEditCommand(['effects'], {
             ...baseFlags,
-            clip: clipId,
-            track: trackId,
+            ...(objectScope ? { object: tokens[1] } : { clip: clipId, track: trackId }),
             json: true,
             expectedRevision: queryHead.revision,
           }),
@@ -1224,6 +1300,7 @@ function resolveAction(
   if (/^speech\s+transcribe(?:\s|$)/u.test(normalized)) return 'speech transcribe';
   if (/^speech\s+synthesize(?:\s|$)/u.test(normalized)) return 'speech synthesize';
   if (/^edit\s/u.test(normalized)) return 'edit';
+  if (/^appearance-keyframes(?:\s|$)/u.test(normalized)) return 'appearance-keyframes';
   if (/^effects(?:\s|$)/u.test(normalized)) return 'effects';
   if (/^graph\s/u.test(normalized)) return 'graph';
   if (/^scene(?:\s|$)/u.test(normalized)) return 'scene';
@@ -1271,7 +1348,7 @@ function showClipEffects(
   }
   if (
     !isRecord(parsed) ||
-    parsed.kind !== 'clip-effect-list' ||
+    (parsed.kind !== 'clip-effect-list' && parsed.kind !== 'object-effect-list') ||
     typeof parsed.baseRevision !== 'string' ||
     !Array.isArray(parsed.effects)
   ) {
@@ -1280,13 +1357,14 @@ function showClipEffects(
   }
   say(`Saved effect stack · revision ${parsed.baseRevision} · ${parsed.effects.length} entries.`);
   if (parsed.effects.length === 0) {
-    say('No effects are attached to this clip.');
+    say('No effects are attached to this target.');
     return;
   }
   parsed.effects.forEach((value, index) => {
     if (!isRecord(value)) return;
     const amount = typeof value.amount === 'number' ? ` · amount ${value.amount}` : '';
     say(`${index + 1}. ${String(value.id)} · ${String(value.effectId)}${amount}`);
+    if (isRecord(value.params)) say(JSON.stringify(value.params));
   });
 }
 

@@ -67,6 +67,9 @@ export default defineConfig({
       '@joy-media/plugin-sdk/browser': pkg('./packages/plugin-sdk/src/browser.ts'),
       '@joy-media/plugin-sdk': pkg('./packages/plugin-sdk/src/index.ts'),
       '@joy-media/visual-object-renderer': pkg('./packages/visual-object-renderer/src/index.ts'),
+      '@joy-media/visual-effects/blur-contract': pkg(
+        './packages/visual-effects/src/blur-contract.ts',
+      ),
       '@joy-media/visual-effects': pkg('./packages/visual-effects/src/index.ts'),
       '@joy-media/workflow-engine': pkg('./packages/workflow-engine/src/index.ts'),
       '@joy-media/worker/media-qc': pkg('./apps/worker/src/media-qc.ts'),

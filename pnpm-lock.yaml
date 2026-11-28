@@ -122,6 +122,9 @@ importers:
       '@joy-media/provider-sdk':
         specifier: workspace:*
         version: link:../../packages/provider-sdk
+      '@joy-media/renderer-pixi':
+        specifier: workspace:*
+        version: link:../../packages/renderer-pixi
       '@joy-media/visual-effects':
         specifier: workspace:*
         version: link:../../packages/visual-effects
@@ -544,6 +547,9 @@ importers:
 
   packages/project-persistence:
     dependencies:
+      '@joy-media/plugin-sdk':
+        specifier: workspace:*
+        version: link:../plugin-sdk
       '@joy-media/commands':
         specifier: workspace:*
         version: link:../commands
@@ -595,6 +601,9 @@ importers:
       '@joy-media/render-ir':
         specifier: workspace:*
         version: link:../render-ir
+      '@joy-media/visual-effects':
+        specifier: workspace:*
+        version: link:../visual-effects
 
   packages/renderer-pixi:
     dependencies:

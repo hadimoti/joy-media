@@ -64,3 +64,5 @@ export type {
 
 export { resolveNativeProjectOriginal } from './native-project-original.js';
 export type { NativeOriginalResolution } from './native-project-original.js';
+
+export * from './profile-settings-store.js';

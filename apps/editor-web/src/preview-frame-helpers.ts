@@ -7,6 +7,7 @@ import type {
   VideoClip,
 } from '@joy-media/project-schema';
 import { evaluateColorGradeAtTime } from '@joy-media/evaluator';
+import { isColorLutReferenceAvailable } from '@joy-media/project-schema';
 import {
   clipTimesFromTracks,
   isTransitionActive,
@@ -48,6 +49,10 @@ export function renderFrameOptions(
           project.propertyAnimations,
           { scope: 'output' },
           { compositionTimeUs: timeUs, outputTimeUs: timeUs },
+          {
+            isLutReferenceAvailable: (reference) =>
+              isColorLutReferenceAvailable(reference, project.assets),
+          },
         )
       : project.colorGrade;
   const background = compositionBackground(project);
@@ -183,6 +188,10 @@ export function colorGradeForClipAtTime(
       compositionTimeUs: timeUs,
       outputTimeUs: timeUs,
       clip: { startUs: clip.startUs, durationUs: clip.durationUs },
+    },
+    {
+      isLutReferenceAvailable: (reference) =>
+        isColorLutReferenceAvailable(reference, project.assets),
     },
   );
   return normalizeColorGrade(evaluated);

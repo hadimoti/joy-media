@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, type ReactElement } from 'react';
+import { ProfileSettingsError } from '@joy-media/project-persistence';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -137,8 +138,46 @@ describe('Monitor View options are saved per user', () => {
     return (
       <>
         <span data-testid="saved-grid">{String(options.grid)}</span>
+        <span data-testid="view-options">{JSON.stringify(options)}</span>
+        <button
+          data-testid="add-guide"
+          onClick={() =>
+            setOptions((current) => ({
+              ...current,
+              guides: [
+                ...current.guides,
+                { axis: 'x', position: (current.guides.length + 1) * 10 },
+              ],
+            }))
+          }
+        >
+          Add guide
+        </button>
+        <button
+          data-testid="move-guide"
+          onClick={() =>
+            setOptions((current) => ({
+              ...current,
+              guides: current.guides.map((guide, index) =>
+                index === 0 ? { ...guide, position: guide.position + 5 } : guide,
+              ),
+            }))
+          }
+        >
+          Move guide
+        </button>
         <MonitorViewMenu options={options} onChange={setOptions} />
       </>
+    );
+  }
+
+  function viewOptions(): MonitorViewOptions {
+    return JSON.parse(container!.querySelector('[data-testid="view-options"]')!.textContent!);
+  }
+
+  function clickGuide(action: 'add' | 'move') {
+    act(() =>
+      container!.querySelector<HTMLButtonElement>('[data-testid="' + action + '-guide"]')!.click(),
     );
   }
 
@@ -169,6 +208,92 @@ describe('Monitor View options are saved per user', () => {
     act(() => button('Rulers and guides').click());
     expect(container?.querySelector('[data-testid="saved-grid"]')?.textContent).toBe('false');
     expect(button('Rulers and guides').getAttribute('aria-checked')).toBe('true');
+    act(() => button('Grid').click());
+    expect(viewOptions()).toMatchObject({ rulers: true, grid: true });
+  });
+
+  it('keeps successive switches and guide edits cumulative when malformed profile bytes cannot be replaced', () => {
+    const malformed = '{preserved malformed UI';
+    const raw = storage({ [EDITOR_UI_PREFERENCES_KEY]: malformed });
+    const store: UiPreferenceStorage = {
+      getItem: raw.getItem,
+      setItem: () => {
+        throw new ProfileSettingsError(
+          'PROFILE_INVALID',
+          'Malformed profile bytes were preserved.',
+        );
+      },
+    };
+    mount(<Harness store={store} />);
+    openMenu();
+    act(() => button('Rulers and guides').click());
+    act(() => button('Grid').click());
+    clickGuide('add');
+    clickGuide('add');
+    clickGuide('move');
+    expect(viewOptions()).toMatchObject({
+      rulers: true,
+      grid: true,
+      guides: [
+        { axis: 'x', position: 15 },
+        { axis: 'x', position: 20 },
+      ],
+    });
+    expect(raw.values.get(EDITOR_UI_PREFERENCES_KEY)).toBe(malformed);
+  });
+
+  it('can save cumulative session changes when storage starts accepting writes again', () => {
+    const raw = storage();
+    let refuse = true;
+    const store: UiPreferenceStorage = {
+      getItem: raw.getItem,
+      setItem: (key, value) => {
+        if (refuse) throw new Error('quota');
+        raw.setItem(key, value);
+      },
+    };
+    mount(<Harness store={store} />);
+    openMenu();
+    act(() => button('Rulers and guides').click());
+    act(() => button('Grid').click());
+    clickGuide('add');
+    expect(raw.values.has(EDITOR_UI_PREFERENCES_KEY)).toBe(false);
+    refuse = false;
+    act(() => button('Title safe area').click());
+    expect(loadEditorUiPreferences(raw).monitorView).toMatchObject({
+      rulers: true,
+      grid: true,
+      titleSafe: true,
+      guides: [{ axis: 'x', position: 10 }],
+    });
+  });
+
+  it('still refuses a guide edit when persisted guides change during a session-only fallback', () => {
+    const raw = storage();
+    raw.setItem(
+      EDITOR_UI_PREFERENCES_KEY,
+      JSON.stringify({
+        ...loadEditorUiPreferences(raw),
+        monitorView: { ...DEFAULT_MONITOR_VIEW_OPTIONS, guides: [{ axis: 'x', position: 40 }] },
+      }),
+    );
+    const writes = vi.fn(() => {
+      throw new ProfileSettingsError('PROFILE_INVALID', 'Stored data is preserved.');
+    });
+    const store: UiPreferenceStorage = { getItem: raw.getItem, setItem: writes };
+    mount(<Harness store={store} />);
+    openMenu();
+    act(() => button('Rulers and guides').click());
+    const external = JSON.stringify({
+      ...loadEditorUiPreferences(raw),
+      monitorView: { ...DEFAULT_MONITOR_VIEW_OPTIONS, guides: [{ axis: 'x', position: 90 }] },
+    });
+    raw.setItem(EDITOR_UI_PREFERENCES_KEY, external);
+    const beforeWrites = writes.mock.calls.length;
+    clickGuide('move');
+    expect(viewOptions().guides).toEqual([{ axis: 'x', position: 90 }]);
+    expect(writes).toHaveBeenCalledTimes(beforeWrites);
+    expect(raw.values.get(EDITOR_UI_PREFERENCES_KEY)).toBe(external);
   });
 
   it('keeps the preference key stable', () => {

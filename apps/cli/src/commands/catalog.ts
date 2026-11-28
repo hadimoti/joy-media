@@ -1,10 +1,75 @@
 import { JOY_CAPTION_TEMPLATES } from '@joy-media/captions-core';
 import { BUILT_IN_LOOK_PACKS, JOY_MOTION_PRESETS } from '@joy-media/motion-core';
-import { CONTENT_FONT_CATALOG, TEXT_TEMPLATES } from '@joy-media/project-schema';
+import {
+  CONTENT_FONT_CATALOG,
+  TEXT_TEMPLATES,
+  COLOR_PROPERTY_DESCRIPTORS,
+} from '@joy-media/project-schema';
+import { listBuiltinEffects } from '@joy-media/visual-effects';
 import type { CliFlags } from '../cli.js';
 import { CommandFailure, emitJson, reportFailure, usageFailure } from '../utils/project-loader.js';
 
 const catalog = {
+  effects: listBuiltinEffects().map((effect) => ({
+    id: effect.id,
+    name: effect.label,
+    description: effect.description,
+    category: effect.category,
+    params: effect.params,
+    backend: effect.backend,
+    entryPoint: 'Desktop Effects/Filters; CLI and Studio prepared effect edits',
+    routes: [
+      'effect.addClip',
+      'effect.setClipParam',
+      'effect.setClipEnabled',
+      'effect.reorderClip',
+      'effect.removeClip',
+      'effect.addObject',
+      'effect.setObjectParam',
+      'effect.setObjectEnabled',
+      'effect.reorderObject',
+      'effect.removeObject',
+    ],
+    keyframes: {
+      parameters: effect.params
+        .filter((param) => param.animatable && param.type === 'number')
+        .map((param) => param.key),
+      set: 'effect.setClipKeyframe',
+      setObject: 'effect.setObjectKeyframe',
+      removeObject: 'effect.removeObjectKeyframe',
+      remove: 'effect.removeClipKeyframe',
+      read: 'edit appearance-keyframes',
+      timeDomain: 'composition',
+    },
+    targetScopes: ['visual-asset-clip', 'placed-visual-object', 'adjustment-layer-controller'],
+    renderEvidence:
+      'Backend declarations are capability metadata, not a candidate-specific preview/export parity receipt.',
+  })),
+  color: COLOR_PROPERTY_DESCRIPTORS.map((property) => ({
+    id: property.id,
+    name: property.label,
+    valueKind: property.valueKind,
+    scopes: property.scopes,
+    entryPoint: 'Desktop Color; CLI and Studio clip/output grade and keyframe edits',
+    cliScopes: ['clip', 'output'],
+    staticRoutes: ['color.setClipGrade', 'color.setOutputGrade'],
+    keyframes: {
+      set: 'color.setClipKeyframe',
+      remove: 'color.removeClipKeyframe',
+      setOutput: 'color.setOutputKeyframe',
+      removeOutput: 'color.removeOutputKeyframe',
+      read: 'edit appearance-keyframes',
+      timeDomain: { clip: 'clip-local', output: 'output' },
+      ...(property.valueKind === 'string'
+        ? {
+            encoding: 'builtin:<id> or asset:<id>:<sha256>',
+            interpolation: 'hold',
+            availability:
+              'Existing integrity-bound project LUT; prepare and apply verify the native original with the shared .cube parser.',
+          }
+        : {}),
+    },
+  })),
   fonts: CONTENT_FONT_CATALOG.map((font) => ({
     id: font.family,
     name: font.label,

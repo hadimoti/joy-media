@@ -91,6 +91,20 @@ async function invoke(channel, payload) {
 contextBridge.exposeInMainWorld('joyDesktop', {
   channels: IPC_CHANNELS,
   invoke,
+  profileSettings(request) {
+    const result = ipcRenderer.sendSync('joy-desktop-profile-settings', request);
+    if (!result || result.ok !== true) {
+      const code =
+        result && typeof result.code === 'string' && /^PROFILE_[A-Z_]+$/.test(result.code)
+          ? result.code
+          : 'PROFILE_STORAGE_UNAVAILABLE';
+      // Electron does not preserve custom Error properties across contextBridge.
+      throw new Error(
+        code + ': ' + ((result && result.error) || 'Profile settings request failed'),
+      );
+    }
+    return result.data;
+  },
   async importDroppedFiles(files) {
     if (!Array.isArray(files) || files.length > 512) {
       throw new Error('Dropped media list is invalid');

@@ -8,6 +8,9 @@
   "references": [
     {
       "path": "../render-ir"
+    },
+    {
+      "path": "../visual-effects"
     }
   ]
 }

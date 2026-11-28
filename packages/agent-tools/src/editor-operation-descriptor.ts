@@ -60,6 +60,16 @@ export interface JoyEditorOperationDescriptorContract {
     readonly description: string;
     readonly preparedCli: NonNullable<JoyEditorOperationDescriptor['preparedCli']>;
   }[];
+  /** Profile settings never use native project revisions or project edit plans. */
+  readonly profileCli: {
+    readonly scope: 'desktop-profile';
+    readonly families: readonly string[];
+    readonly preview: string;
+    readonly apply: string;
+    readonly undo: string;
+    readonly studio: string;
+    readonly limits: string;
+  };
   readonly deliveryCli: readonly {
     readonly id: string;
     readonly example: string;
@@ -292,14 +302,99 @@ const NATIVE_ONLY_CLI = [
     'Add an enabled visual or audio row to the saved root timeline.',
   ],
   [
+    'effect.addObject',
+    '--object <id> [--composition <id>] --effect <catalog-id> [--params <JSON>]',
+    'Append a catalog effect to one supported placed visual object or adjustment controller, with canonical ownership and all-owner lock checks.',
+  ],
+  [
+    'effect.setObjectParam',
+    '--object <id> [--composition <id>] --effect-instance <id> --param <key> --param-value <JSON>',
+    'Set one static object effect control using the shared domain validator and command; animated channels require keyframe edits.',
+  ],
+  [
+    'effect.setObjectEnabled',
+    '--object <id> [--composition <id>] --effect-instance <id> --enabled true|false',
+    'Enable or disable an exact object effect while retaining its keys and stack position.',
+  ],
+  [
+    'effect.reorderObject',
+    '--object <id> [--composition <id>] --effect-instance <id> --index <position>',
+    'Move one exact object effect within the existing ordered stack.',
+  ],
+  [
+    'effect.removeObject',
+    '--object <id> [--composition <id>] --effect-instance <id>',
+    'Remove a static object effect; remove its saved keys first.',
+  ],
+  [
+    'effect.setObjectKeyframe',
+    '--object <id> [--composition <id>] --effect-instance <id> --param <key> --at <composition-seconds> --param-value <JSON number>',
+    'Set a supported object effect key within the exact saved owner time range.',
+  ],
+  [
+    'effect.removeObjectKeyframe',
+    '--object <id> [--composition <id>] --effect-instance <id> --param <key> --at <composition-seconds>',
+    'Remove one exact object effect key with reviewed CAS and exact Undo.',
+  ],
+  [
+    'color.setOutputGrade',
+    '[--enabled true|false] [--adjust <JSON>] [--wheels <JSON>] [--curves <JSON>] [--hsl <JSON>] [--lut <JSON>]',
+    'Set supported whole-program Color controls; retain untouched controls and convert legacy grades exactly as Desktop does.',
+  ],
+  [
+    'color.setOutputKeyframe',
+    '--property <color-channel> --at <output-seconds> --param-value <JSON>',
+    'Set one supported whole-program Color key, including curves and integrity-bound LUT hold references.',
+  ],
+  [
+    'color.removeOutputKeyframe',
+    '--property <color-channel> --at <output-seconds>',
+    'Remove one exact whole-program Color key and retain other controls.',
+  ],
+  [
+    'adjustment.addLayer',
+    '--clip <target-clip-id> --track <target-track-id> [--composition <id>]',
+    'Create the Desktop neutral adjustment track, controller and layer timed to one eligible root visual target.',
+  ],
+  [
+    'adjustment.setTarget',
+    '--object <layer-object-id> --clip <target-clip-id> --track <target-track-id> [--composition <id>]',
+    'Retarget an existing root treatment layer to one eligible visual parent with target and layer owner locks.',
+  ],
+  [
     'color.setClipGrade',
-    '--clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false]',
-    'Set bounded ColorGradeV2 controls on one saved visual asset clip.',
+    '--clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] [--adjust <JSON>] [--wheels <JSON>] [--curves <JSON>] [--hsl <JSON>] [--lut <JSON>]',
+    'Set bounded ColorGradeV2 adjustments, wheels, curves, named HSL bands and built-in or integrity-bound custom LUT references on one saved visual asset clip; preserve untouched controls and refuse static edits to animated channels.',
   ],
   [
     'effect.addClip',
-    '--clip <clip-id> --track <track-id> --effect sepia --amount <0.01..1>',
-    'Append one supported built-in Sepia effect to a saved visual asset clip.',
+    '--clip <clip-id> --track <track-id> --effect <catalog-id> [--params <JSON object>]',
+    'Append one existing built-in effect using its catalog parameter types and ranges. Backend support is declared separately in catalog show effects.',
+  ],
+  [
+    'effect.setClipParam',
+    '--clip <clip-id> --track <track-id> --effect-instance <id> --param <key> --param-value <JSON value>',
+    'Set one exact static built-in effect parameter through its catalog bounds and the shared domain command.',
+  ],
+  [
+    'effect.setClipKeyframe',
+    '--clip <clip-id> --track <track-id> --effect-instance <id> --param <key> --at <composition-seconds> --param-value <JSON number>',
+    'Set one supported numeric effect key through the shared property-animation command, with unique ownership and exact clip bounds.',
+  ],
+  [
+    'effect.removeClipKeyframe',
+    '--clip <clip-id> --track <track-id> --effect-instance <id> --param <key> --at <composition-seconds>',
+    'Remove one exact saved effect key; retain other keys and support exact Undo, including legacy animation migration.',
+  ],
+  [
+    'color.setClipKeyframe',
+    '--clip <clip-id> --track <track-id> --property <color-channel> --at <clip-local-seconds> --param-value <JSON>',
+    'Set a numeric, wheel-color, curve-snapshot or integrity-bound LUT hold key in clip-local time using the shared property-animation command.',
+  ],
+  [
+    'color.removeClipKeyframe',
+    '--clip <clip-id> --track <track-id> --property <color-channel> --at <clip-local-seconds>',
+    'Remove one exact saved Color key while retaining all other keys and controls.',
   ],
   [
     'effect.setClipAmount',
@@ -339,7 +434,7 @@ const NATIVE_ONLY_CLI = [
   [
     'effect.removeClip',
     '--clip <clip-id> --track <track-id> --effect-instance <ordered-effect-id>',
-    'Remove one exact saved Sepia effect instance while preserving the rest of the ordered stack.',
+    'Remove one exact saved built-in effect instance while preserving the rest of the stack. Remove its keyframes first.',
   ],
   [
     'text.setStyle',
@@ -422,6 +517,18 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
     authority: 'registered-editor-operations',
     operations,
     domains,
+    profileCli: {
+      scope: 'desktop-profile',
+      families: ['settings', 'guide', 'workspace', 'plugin'],
+      preview:
+        'joy-media settings set timelineSnapping false --desktop-profile <initialized-directory> --format json',
+      apply:
+        'joy-media profile apply <reviewed-plan.json> --desktop-profile <initialized-directory> --apply --format json',
+      undo: 'joy-media profile undo <request-key> --desktop-profile <initialized-directory> --expected-profile-revision <profile-revision> --apply --format json',
+      studio: 'joy-media studio --desktop-profile <initialized-directory>',
+      limits:
+        'Allowlisted local preferences and shipped first-party plugins only. Monitor guides are authored-pixel editor overlays. Reload Desktop for external layout/preferences; existing Dockview geometry stays in its original store. Provider settings, secrets, plugin installation and grants are excluded.',
+    },
     readOnlyCli: [
       {
         id: 'project.show',
@@ -465,6 +572,12 @@ export function createJoyEditorOperationDescriptor(): JoyEditorOperationDescript
         availability: 'available',
         example:
           'joy-media edit keyframes --project <catalog-id> --object <root-object-id> --property <x|y|scaleX|scaleY|rotationDeg> --format json',
+      },
+      {
+        id: 'appearance.keyframes',
+        availability: 'available',
+        example:
+          'joy-media edit appearance-keyframes --project <catalog-id> --clip <id> --track <id> --property <color-channel> --format json',
       },
       {
         id: 'transition.list',

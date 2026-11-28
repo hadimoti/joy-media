@@ -1,41 +1,22 @@
-// apps/editor-web/src/plugin-host.ts
-
+// First-party plugin state shares the guarded authoritative Desktop profile storage.
 import {
   FirstPartyPluginHost,
   createPluginSdkHost,
+  DEMO_PANEL_MANIFEST,
+  DEMO_PANEL_PLUGIN_ID,
+  editorPluginPolicy,
   type FirstPartyInstalledPlugin,
-  type PluginExecutionPolicy,
-  type PluginManifestV1,
-  type PluginPermission,
 } from '@joy-media/plugin-sdk/browser';
-import type { BrowserKeyValueStore } from '@joy-media/project-persistence';
-
-export const DEMO_PANEL_PLUGIN_ID = 'joy.first-party.demo-panel';
-
-export const DEMO_PANEL_MANIFEST: PluginManifestV1 = {
-  manifestVersion: 1,
-  id: DEMO_PANEL_PLUGIN_ID,
-  name: 'Demo Panel',
-  version: '1.0.0',
-  publisher: 'JOY',
-  joyApi: '>=1.0.0 <2.0.0',
-  entrypoints: { ui: 'ui/demo-panel.js' },
-  contributes: { panels: ['joy.first-party.demo-panel.view'] },
-  permissions: ['ui.panel', 'project.read.metadata'],
-};
-
-const STORAGE_KEY = 'joy-media.plugin-host.v1';
-
-interface PersistedHostState {
-  readonly safeMode: boolean;
-  readonly enabledIds: readonly string[];
-  readonly projectData: Readonly<Record<string, unknown>>;
-}
-
-function defaultPolicy(safeMode: boolean): PluginExecutionPolicy {
-  const approvedPermissions = new Set<PluginPermission>(['ui.panel', 'project.read.metadata']);
-  return { safeMode, approvedPermissions };
-}
+import {
+  DEFAULT_PROFILE_EDITOR_PREFERENCES,
+  DEFAULT_PROFILE_PLUGINS,
+  PROFILE_PLUGIN_KEY,
+  PROFILE_UI_KEY,
+  profilePluginState,
+  ProfileSettingsError,
+  type BrowserKeyValueStore,
+} from '@joy-media/project-persistence';
+export { DEMO_PANEL_MANIFEST, DEMO_PANEL_PLUGIN_ID } from '@joy-media/plugin-sdk/browser';
 
 export interface EditorPluginHost {
   readonly sdk: ReturnType<typeof createPluginSdkHost>;
@@ -46,104 +27,110 @@ export interface EditorPluginHost {
   enable(pluginId: string): { readonly ok: boolean; readonly issues?: readonly string[] };
   disable(pluginId: string): boolean;
   canMountDemoPanel(): boolean;
-  /** Opaque namespaced project data — survives disable (non-destructive). */
   getProjectData(pluginId: string): unknown;
-  /** Writes are ignored unless the plugin's UI entrypoint is currently allowed. */
   setProjectData(pluginId: string, value: unknown): void;
 }
-
-/**
- * Plugin enablement and namespaced project state must use the root writer
- * gate's storage capability. Requiring it prevents a stale editor tab from
- * retaining an unguarded browser-local persistence path.
- */
 export function createEditorPluginHost(storage: BrowserKeyValueStore): EditorPluginHost {
-  const persisted = (() => {
-    try {
-      const raw = storage.getItem(STORAGE_KEY);
-      if (raw === null) {
-        return {
-          safeMode: true,
-          enabledIds: [] as string[],
-          projectData: {} as Record<string, unknown>,
-        };
-      }
-      const parsed = JSON.parse(raw) as PersistedHostState;
-      return {
-        safeMode: parsed.safeMode === true,
-        enabledIds: Array.isArray(parsed.enabledIds)
-          ? parsed.enabledIds.filter((id): id is string => typeof id === 'string')
-          : [],
-        projectData:
-          typeof parsed.projectData === 'object' && parsed.projectData !== null
-            ? ({ ...parsed.projectData } as Record<string, unknown>)
-            : {},
-      };
-    } catch {
-      return {
-        safeMode: true,
-        enabledIds: [] as string[],
-        projectData: {} as Record<string, unknown>,
-      };
-    }
-  })();
-
-  const host = new FirstPartyPluginHost(defaultPolicy(persisted.safeMode));
-  host.register(DEMO_PANEL_MANIFEST);
-  for (const id of persisted.enabledIds) {
-    host.enable(id, 'ui');
+  const load = () =>
+    profilePluginState({
+      schemaVersion: 1,
+      revision: '',
+      uiDefault: JSON.stringify(DEFAULT_PROFILE_EDITOR_PREFERENCES),
+      values: { [PROFILE_UI_KEY]: null, [PROFILE_PLUGIN_KEY]: storage.getItem(PROFILE_PLUGIN_KEY) },
+    });
+  let persisted: ReturnType<typeof load>;
+  try {
+    persisted = load();
+  } catch {
+    persisted = structuredClone(DEFAULT_PROFILE_PLUGINS);
   }
-
+  const host = new FirstPartyPluginHost(editorPluginPolicy(persisted.safeMode));
+  host.register(DEMO_PANEL_MANIFEST);
   const sdk = createPluginSdkHost(['ui.panel']);
-
+  function applyState(): void {
+    // Retain any tightened in-memory grants; a refresh must never regrant a revoked permission.
+    host.setPolicy({ ...host.getPolicy(), safeMode: persisted.safeMode });
+    for (const plugin of host.list()) {
+      if (persisted.enabledIds.includes(plugin.manifest.id)) host.enable(plugin.manifest.id, 'ui');
+      else host.disable(plugin.manifest.id);
+    }
+  }
+  applyState();
+  function refresh(forWrite = false): boolean {
+    try {
+      persisted = load();
+    } catch (error) {
+      persisted = structuredClone(DEFAULT_PROFILE_PLUGINS);
+      applyState();
+      // An unreadable retained record stays disabled and intact. The editor
+      // remains usable; writes cannot silently replace its private plugin data.
+      if (forWrite && !(error instanceof ProfileSettingsError && error.code === 'PROFILE_INVALID'))
+        throw error;
+      return false;
+    }
+    applyState();
+    return true;
+  }
   function persist(): void {
-    storage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        safeMode: host.getPolicy().safeMode,
-        enabledIds: host
+    const registered = new Set(host.list().map((plugin) => plugin.manifest.id));
+    persisted = {
+      ...persisted,
+      safeMode: host.getPolicy().safeMode,
+      enabledIds: [
+        ...persisted.enabledIds.filter((id) => !registered.has(id)),
+        ...host
           .list()
           .filter((plugin) => plugin.state === 'enabled')
           .map((plugin) => plugin.manifest.id),
-        projectData: persisted.projectData,
-      } satisfies PersistedHostState),
-    );
+      ],
+    };
+    storage.setItem(PROFILE_PLUGIN_KEY, JSON.stringify(persisted));
   }
-
   return {
     sdk,
     host,
-    list: () => host.list(),
-    isSafeMode: () => host.getPolicy().safeMode,
-    setSafeMode(safeMode: boolean) {
-      host.setPolicy(defaultPolicy(safeMode));
+    list() {
+      refresh();
+      return host.list();
+    },
+    isSafeMode() {
+      refresh();
+      return host.getPolicy().safeMode;
+    },
+    setSafeMode(safeMode) {
+      if (!refresh(true)) return;
+      host.setPolicy(editorPluginPolicy(safeMode));
       if (safeMode) {
-        for (const plugin of host.list()) {
-          if (plugin.state === 'enabled') host.disable(plugin.manifest.id);
-        }
+        persisted.enabledIds = [];
+        for (const plugin of host.list()) host.disable(plugin.manifest.id);
       }
       persist();
     },
-    enable(pluginId: string) {
+    enable(pluginId) {
+      if (!refresh(true)) return { ok: false, issues: ['plugin/state-unreadable'] };
       const result = host.enable(pluginId, 'ui');
-      if (result.state === 'updated') {
-        persist();
-        return { ok: true };
-      }
-      return { ok: false, issues: result.issues };
+      if (result.state !== 'updated') return { ok: false, issues: result.issues };
+      persist();
+      return { ok: true };
     },
-    disable(pluginId: string) {
-      const ok = host.disable(pluginId);
-      if (ok) persist();
-      return ok;
+    disable(pluginId) {
+      if (!refresh(true)) return false;
+      const result = host.disable(pluginId);
+      if (result) persist();
+      return result;
     },
-    canMountDemoPanel: () => host.canMount(DEMO_PANEL_PLUGIN_ID, 'ui'),
-    getProjectData(pluginId: string) {
+    canMountDemoPanel() {
+      refresh();
+      return host.canMount(DEMO_PANEL_PLUGIN_ID, 'ui');
+    },
+    getProjectData(pluginId) {
+      refresh();
       return persisted.projectData[pluginId];
     },
-    setProjectData(pluginId: string, value: unknown) {
+    setProjectData(pluginId, value) {
+      if (!refresh(true)) return;
       if (!host.canMount(pluginId, 'ui')) return;
-      persisted.projectData[pluginId] = value;
+      persisted.projectData = { ...persisted.projectData, [pluginId]: value };
       persist();
     },
   };

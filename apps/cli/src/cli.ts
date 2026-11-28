@@ -52,9 +52,13 @@ export { CLI_VERSION } from './version.js';
 
 import { handleRenderEncodeCommand } from './commands/render-encode.js';
 import { handleStudioCommand } from './commands/studio.js';
+import { handleProfileCommand } from './commands/profile-command.js';
 import { handleMonitorFrameCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
+  desktopProfile?: string | undefined;
+  expectedProfileRevision?: string | undefined;
+  frameExtent?: number | undefined;
   machine?: {
     readonly editPlan?: unknown;
     readonly signal: AbortSignal;
@@ -103,6 +107,15 @@ export interface CliFlags {
   effectInstance?: string | undefined;
   index?: number | undefined;
   amount?: number | undefined;
+  params?: string | undefined;
+  param?: string | undefined;
+  paramValue?: string | undefined;
+  adjust?: string | undefined;
+  wheels?: string | undefined;
+  curves?: string | undefined;
+  hsl?: string | undefined;
+  lut?: string | undefined;
+  scope?: string | undefined;
   sqlitePath: string | undefined;
   preset: string | undefined;
   out: string | undefined;
@@ -200,7 +213,19 @@ export const CLI_OPTIONS = {
   'effect-instance': { type: 'string' },
   index: { type: 'string', numeric: true },
   amount: { type: 'string', numeric: true },
+  params: { type: 'string' },
+  param: { type: 'string' },
+  'param-value': { type: 'string' },
+  adjust: { type: 'string' },
+  wheels: { type: 'string' },
+  curves: { type: 'string' },
+  hsl: { type: 'string' },
+  lut: { type: 'string' },
+  scope: { type: 'string' },
   'sqlite-path': { type: 'string' },
+  'desktop-profile': { type: 'string' },
+  'expected-profile-revision': { type: 'string' },
+  'frame-extent': { type: 'string', numeric: true },
   preset: { type: 'string' },
   out: { type: 'string' },
   concurrency: { type: 'string', numeric: true },
@@ -262,10 +287,49 @@ const SPEECH_HELP_OPTIONS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
+  settings: {
+    summary: 'Inspect or review allowlisted Desktop profile preferences',
+    usage:
+      'joy-media settings show [key] | settings set <key> <value> --desktop-profile <directory>',
+    notes: [
+      'Writes preview by default. Apply requires --apply, --expected-profile-revision and --idempotency-key. Provider secrets and project scope are excluded.',
+    ],
+  },
+  guide: {
+    summary: 'Inspect or review real Monitor guides in authored frame pixels',
+    usage:
+      'joy-media guide show|add <x|y> <position>|move <index> <position>|remove <index>|clear --desktop-profile <directory>',
+    notes: [
+      'Add and move require --frame-extent <authored pixels>. Indices are bound to the reviewed profile revision. Guides remain editor overlays.',
+    ],
+  },
+  workspace: {
+    summary: 'List, inspect or restore an existing Desktop workspace preset',
+    usage: 'joy-media workspace list|show [preset]|restore <preset> --desktop-profile <directory>',
+    notes: [
+      'Reload Desktop to restore the selected preset and its existing saved Dockview geometry.',
+    ],
+  },
+  plugin: {
+    summary: 'Inspect or review first-party plugin enablement under the current policy',
+    usage:
+      'joy-media plugin list|inspect <id>|enable <id>|disable <id> --desktop-profile <directory>',
+    notes: [
+      'Safe mode and existing grants still apply. settings set plugin.safeMode controls the existing safe-mode switch. Plugin data is preserved and omitted from output.',
+    ],
+  },
+  profile: {
+    summary: 'Apply a retained Desktop profile review or undo its exact receipt',
+    usage:
+      'joy-media profile apply <plan.json>|undo <request-key> --desktop-profile <directory> --apply',
+    notes: [
+      'Undo requires --expected-profile-revision. Preview output may be saved as the plan. Project IDs and --sqlite-path are rejected.',
+    ],
+  },
   studio: {
     summary: 'Interactive local project editor and explicit local speech',
     usage:
-      'joy-media studio [--project <catalog-id>] | joy-media studio speech <status|transcribe|synthesize> [options]',
+      'joy-media studio [--project <catalog-id>] | joy-media studio --desktop-profile <directory> | joy-media studio speech <status|transcribe|synthesize> [options]',
     subcommands: [
       ['speech status', 'Report local speech capability status; never dispatches a job'],
       ['speech transcribe', 'Transcribe a registered project original to a new JSON file'],
@@ -348,8 +412,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
         'Read-only validate package documents and embedded media; does not import',
       ],
       [
-        'package unpack <file.joyproject.json>',
-        'Review, then copy a portable package to a new native project ID with --apply',
+        'package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key>',
+        'Preview an import to a new native project ID. Commit with --apply --expected-package-digest <sha256>.',
       ],
     ],
     options: [
@@ -467,23 +531,25 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
   },
   render: {
-    summary: 'Headless batch render',
-    usage: 'joy-media render [plan|encode] --project <id|file.json> [options]',
+    summary: 'Render manifest or encode a verified local MP4',
+    usage:
+      'joy-media render [plan] --project <id|file.json> [options] | joy-media render encode --project <catalog-id> --output <file.mp4> [options]',
     subcommands: [
       ['plan', 'Write the existing render manifest and no media (also the default)'],
       ['encode', 'Encode and fully decode a local saved project as H.264/AAC MP4'],
     ],
     options: [
-      ['--output <file.mp4>', 'Destination for render encode'],
-      ['--replace', 'Replace an existing regular output file during render encode'],
-      ['--idempotency-key <key>', 'Reuse the exact earlier verified render result'],
-      ['--project, -p <id|file.json>', 'Project to render (required)'],
-      ['--preset <mp4|webm|prores>', 'Output preset (default mp4)'],
-      ['--out <dir>', 'Output directory (default ./renders)'],
-      ['--concurrency <1-32>', 'Parallel clips (default 2)'],
-      ['--allow-missing', 'Render even when a used clip has no file (it renders black and silent)'],
+      ['--output <file.mp4>', 'Encode destination'],
+      ['--replace', 'Encode only: replace an existing regular output file'],
+      ['--idempotency-key <key>', 'Encode only: reuse the exact earlier verified result'],
+      ['--expected-revision <id>', 'Encode only: require this saved project revision'],
+      ['--project, -p <id|file.json>', 'Plan: ID or JSON file. Encode: saved project ID.'],
+      ['--preset <id>', 'Plan: mp4, webm, prores. Encode: mp4 (custom) or an MP4 preset ID.'],
+      ['--out <dir>', 'Plan only: manifest directory (default ./renders)'],
+      ['--concurrency <1-32>', 'Plan only: parallel clips (default 2)'],
+      ['--allow-missing', 'Plan only: allow missing source files in the manifest'],
       ['--sqlite-path <path>', 'Project database'],
-      ['--json', 'Newline-delimited JSON progress events'],
+      ['--json', 'Legacy JSON: plan streams records, encode returns one document'],
     ],
   },
   monitor: {
@@ -637,11 +703,52 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   edit: {
     summary: 'Prepare and apply a deterministic edit to a saved Desktop project',
-    usage: 'joy-media edit <effects|keyframes|prepare|apply|undo> --project <catalog-id> [options]',
+    usage:
+      'joy-media edit <effects|keyframes|appearance-keyframes|prepare|apply|undo> --project <catalog-id> [options]',
     subcommands: [
       [
-        'effects --clip <id> --track <id>',
-        'List the saved ordered effect IDs on one exact visual clip',
+        'prepare effect.addObject --object <id> --effect <catalog-id> [--params <JSON>]',
+        'Prepare an effect on a supported placed visual object',
+      ],
+      [
+        'prepare color.setOutputGrade [--adjust <JSON>] [--wheels <JSON>] [--curves <JSON>] [--hsl <JSON>] [--lut <JSON>]',
+        'Prepare whole-program Color controls',
+      ],
+      [
+        'prepare adjustment.addLayer --clip <target-id> --track <target-track>',
+        'Prepare the same neutral adjustment layer and timing as Desktop',
+      ],
+      [
+        'appearance-keyframes --scope output --property <channel> | --object <id> --effect-instance <id> --param <key>',
+        'Read output Color or object effect keys',
+      ],
+      [
+        'effects --clip <id> --track <id> | effects --object <id> [--composition <id>]',
+        'List ordered effects on an exact visual clip or supported object',
+      ],
+      [
+        'prepare effect.addClip --clip <id> --track <id> --effect <catalog-id> [--params <JSON>]',
+        'Prepare a built-in effect with catalog parameters',
+      ],
+      [
+        'prepare effect.setClipParam --clip <id> --track <id> --effect-instance <id> --param <key> --param-value <JSON>',
+        'Prepare one static effect parameter',
+      ],
+      [
+        'prepare color.setClipGrade --clip <id> --track <id> [--adjust <JSON>] [--wheels <JSON>] [--curves <JSON>] [--hsl <JSON>] [--lut <JSON>]',
+        'Prepare bounded clip Color controls',
+      ],
+      [
+        'prepare effect.setClipKeyframe|effect.removeClipKeyframe --clip <id> --track <id> --effect-instance <id> --param <key> --at <composition-seconds> [--param-value <JSON>]',
+        'Prepare one supported effect keyframe',
+      ],
+      [
+        'prepare color.setClipKeyframe|color.removeClipKeyframe --clip <id> --track <id> --property <channel> --at <clip-local-seconds> [--param-value <JSON>]',
+        'Prepare one supported Color keyframe',
+      ],
+      [
+        'appearance-keyframes --clip <id> --track <id> [--effect-instance <id> --param <key> | --property <channel>]',
+        'Read exact saved appearance keyframes and their time domain',
       ],
       [
         'prepare effect.setClipAmount --clip <id> --track <id> --effect-instance <id> --amount <0.01..1>',
@@ -649,7 +756,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         'prepare effect.removeClip --clip <id> --track <id> --effect-instance <id>',
-        'Prepare removal of one exact Sepia entry',
+        'Prepare removal of one exact built-in effect entry',
       ],
       [
         'prepare media.replaceAsset <old-asset-id> <imported-replacement-id>',
@@ -842,7 +949,7 @@ export function printHelp(): void {
     `    ${c('joy-media agent run "split intro clip" --apply', 'dim')}# Run one-shot agent command`,
   );
   console.log(
-    `    ${c('joy-media project list', 'dim')}                        # List all desktop projects`,
+    `    ${c('joy-media project list --native', 'dim')}               # List saved Desktop projects`,
   );
   console.log(
     `    ${c('joy-media assets list --kind image --json', 'dim')}     # Find image assets`,
@@ -943,7 +1050,19 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     effectInstance: str('effect-instance'),
     index: parseIntFlag('index', v.index, { min: 0, max: 1000000 }),
     amount: parseFloatFlag('amount', v.amount),
+    params: str('params'),
+    param: str('param'),
+    paramValue: str('param-value'),
+    adjust: str('adjust'),
+    wheels: str('wheels'),
+    curves: str('curves'),
+    hsl: str('hsl'),
+    lut: str('lut'),
+    scope: str('scope'),
     sqlitePath: str('sqlite-path'),
+    desktopProfile: str('desktop-profile'),
+    expectedProfileRevision: str('expected-profile-revision'),
+    frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),
     preset: str('preset'),
     out: str('out'),
     concurrency: parseIntFlag('concurrency', v.concurrency, {
@@ -1168,6 +1287,19 @@ async function dispatchParsed(
     throw err;
   }
 
+  if (
+    (flags.desktopProfile !== undefined ||
+      flags.expectedProfileRevision !== undefined ||
+      flags.frameExtent !== undefined) &&
+    !['settings', 'guide', 'workspace', 'plugin', 'profile', 'studio'].includes(command)
+  ) {
+    reportUsageError(
+      command,
+      'Desktop profile options require a profile command or profile Studio',
+      flags.json,
+    );
+    return 2;
+  }
   try {
     switch (command) {
       case 'agent':
@@ -1191,6 +1323,12 @@ async function dispatchParsed(
         return handleMachineSchemaCommand(subArgs, flags);
       case 'edit':
         return handleEditCommand(subArgs, flags);
+      case 'settings':
+      case 'guide':
+      case 'workspace':
+      case 'plugin':
+      case 'profile':
+        return handleProfileCommand(command, subArgs, flags);
       case 'studio':
         return await handleStudioCommand(subArgs, flags, parseStudioEditArguments);
       case 'project':

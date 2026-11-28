@@ -4,6 +4,7 @@
 
 import {
   BlurFilter,
+  BlurFilterPass,
   BufferImageSource,
   ColorMatrixFilter,
   Filter,
@@ -24,6 +25,11 @@ import {
   normalizeBrightnessContrastParams,
 } from '@joy-media/visual-effects';
 import { createCreativeEffectFilter } from './creative-effects.js';
+import {
+  GAUSSIAN_BLUR_KERNEL_SIZE,
+  GAUSSIAN_BLUR_QUALITY,
+  gaussianBlurPlan,
+} from '@joy-media/visual-effects/blur-contract';
 
 export { colorGradeSignature, effectsSignature, isIdentityColorGrade } from './effects-cpu.js';
 
@@ -734,8 +740,27 @@ function filterForEffect(effect: EffectInstanceIR): Filter[] | undefined {
   switch (effect.kind) {
     case 'blur':
     case 'gaussian-blur': {
-      const amount = effect.params.amount ?? 4;
-      return [new BlurFilter({ strength: amount, quality: 3 })];
+      const plan = gaussianBlurPlan(effect.params.amount);
+      if (plan.amount === 0) {
+        return [new BlurFilter({ strength: 0, quality: GAUSSIAN_BLUR_QUALITY })];
+      }
+      // A public single-pass stack makes FilterSystem clear every intermediate
+      // target. The optimized multi-pass BlurFilter reuses uncleared textures
+      // outside their active frame, which can leak earlier frames into edges.
+      return plan.passes.map((pass, index) => {
+        const filter = new BlurFilterPass({
+          horizontal: pass.axis === 'x',
+          strength: pass.spacing,
+          quality: 1,
+          kernelSize: GAUSSIAN_BLUR_KERNEL_SIZE,
+          legacy: false,
+          clipToViewport: true,
+        });
+        // FilterSystem intersects the viewport before adding this finite support.
+        // Keep contributing off-screen pixels without allocating the full zoomed layer.
+        filter.padding = index === 0 ? plan.padding : 0;
+        return filter;
+      });
     }
     case 'glow': {
       const amount = effect.params.amount ?? 0.4;

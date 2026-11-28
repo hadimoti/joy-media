@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./blur-contract": {
+      "types": "./dist/blur-contract.d.ts",
+      "default": "./dist/blur-contract.js"
     }
   },
   "scripts": {

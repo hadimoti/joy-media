@@ -6374,7 +6374,8 @@ describe('native edit command', () => {
         '--effect-instance',
         'other-kind',
       ]),
-    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_UNSUPPORTED' } });
+      // Pixelate is now supported; this retained fixture has an unknown amount parameter.
+    ).toMatchObject({ code: 2, value: { code: 'EDIT_EFFECT_PARAMETER_INVALID' } });
     expect(
       await invoke([
         'prepare',

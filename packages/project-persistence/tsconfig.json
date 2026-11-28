@@ -3,6 +3,7 @@
   "compilerOptions": { "rootDir": "src", "outDir": "dist" },
   "include": ["src"],
   "references": [
+    { "path": "../plugin-sdk" },
     { "path": "../project-schema" },
     { "path": "../commands" },
     { "path": "../test-fixtures" }

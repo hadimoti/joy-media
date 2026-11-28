@@ -29,6 +29,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@joy-media/plugin-sdk": "workspace:*",
     "@joy-media/commands": "workspace:*",
     "@joy-media/project-schema": "workspace:*"
   },

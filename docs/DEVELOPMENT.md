@@ -64,7 +64,7 @@ joy-media/
 │   └── ui-kit/              # Shared UI component primitives and styling
 ├── deploy/                  # Deployment scripts and server configs
 ├── docs/                    # User handbook, architectural specifications, and RFCs
-│   ├── USER-GUIDE-v1.1.2.md # User and designer guide for this release
+│   ├── USER-GUIDE-v1.1.3.md # Windows and terminal guide for this release
 │   └── DEVELOPMENT.md       # Developer build guide (this document)
 ├── scripts/                 # Monorepo build and automation utilities
 └── tests/                   # End-to-end integration and Playwright test suites
@@ -148,7 +148,7 @@ pnpm test:e2e
 
 ## Packaging Desktop Releases
 
-The desktop application packages into an unpacked directory, an NSIS setup installer, or a standalone portable ZIP archive.
+The desktop application packages into an unpacked directory, a native Windows setup EXE, or a portable ZIP archive.
 
 ### 1. Build Unpacked Application
 
@@ -159,18 +159,21 @@ pnpm --filter @joy-media/desktop package:unpacked
 
 Output is placed in `apps/desktop/dist/win-unpacked/`.
 
-### 2. Build Installers and Portable Distribution
+### 2. Build the Portable ZIP and Native Installer
 
-```bash
-# Package NSIS setup executable and standalone ZIP
+From the repository root in PowerShell, package the portable ZIP first. The
+Windows setup script then compiles the C# installer and embeds that ZIP.
+
+```powershell
 pnpm --filter @joy-media/desktop package:installer
+.\apps\desktop\installer\build-installer.ps1 -Version 1.1.3
 ```
 
-Output artifacts are placed in `apps/desktop/dist/releases/`:
+Find these artifacts in `apps/desktop/dist/releases/`.
 
-- `joy-media-setup.exe`: Windows Setup Installer (NSIS)
-- `joy-media-windows-x64-v1.1.2.zip`: Standalone Portable Release
-- `SHA256SUMS.txt`: Cryptographic SHA-256 verification hashes
+- `joy-media-setup.exe` is the native Windows x64 installer.
+- `joy-media-windows-x64-v1.1.3.zip` is the portable archive.
+- `SHA256SUMS.txt` records the release file checksums.
 
 ---
 
@@ -193,5 +196,5 @@ Output artifacts are placed in `apps/desktop/dist/releases/`:
 
 ## Documentation Links
 
-- [v1.1.2 User & Designer Guide](USER-GUIDE-v1.1.2.md)
-- [Release Notes v1.1.2](../RELEASE_NOTES_v1.1.2.md)
+- [v1.1.3 Windows and terminal guide](USER-GUIDE-v1.1.3.md)
+- [v1.1.3 release notes](../RELEASE_NOTES_v1.1.3.md)

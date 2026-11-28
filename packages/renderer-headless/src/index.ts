@@ -21,7 +21,9 @@ import {
   textPlateBounds,
   validateRenderFrameIR,
 } from '@joy-media/render-ir';
-import { applyCreativeEffect } from './creative-effects.js';
+import { applyCreativeEffect, type PixelOrigin } from './creative-effects.js';
+import { applyGaussianBlur } from './blur-pixels.js';
+import { gaussianBlurPlan } from '@joy-media/visual-effects/blur-contract';
 
 export const PACKAGE_NAME = '@joy-media/renderer-headless' as const;
 
@@ -47,15 +49,94 @@ export function renderHeadlessFrame(frame: RenderFrameIR): HeadlessFrame {
     .sort((left, right) => left.node.zIndex - right.node.zIndex || left.position - right.position);
 
   for (const { node } of orderedNodes) {
-    const nodePixels = new Uint8Array(width * height * 4);
-    if (node.kind === 'text') drawTextRaw(nodePixels, width, height, node);
-    else drawSurfaceRaw(nodePixels, width, height, node);
-    if ('effects' in node && node.effects && node.effects.length > 0) {
-      applyHeadlessEffects(nodePixels, width, height, node.effects);
-    }
+    const effects = 'effects' in node ? node.effects : undefined;
+    const padding = (effects ?? []).reduce(
+      (total, effect) =>
+        total +
+        (effect.enabled && (effect.kind === 'blur' || effect.kind === 'gaussian-blur')
+          ? gaussianBlurPlan(effect.params.amount).padding
+          : 0),
+      0,
+    );
+    const layerWidth = width + padding * 2;
+    const layerHeight = height + padding * 2;
+    const layerPixels = new Uint8Array(layerWidth * layerHeight * 4);
+    const layerNode =
+      padding === 0
+        ? node
+        : {
+            ...node,
+            transform: {
+              ...node.transform,
+              translateX: node.transform.translateX + padding,
+              translateY: node.transform.translateY + padding,
+            },
+          };
+    // The browser filters the layer before applying its crop mask. Preserve
+    // off-frame source pixels until the blur is complete, then crop to output.
+    if (layerNode.kind === 'text')
+      drawTextRaw(layerPixels, layerWidth, layerHeight, layerNode, padding > 0);
+    else drawSurfaceRaw(layerPixels, layerWidth, layerHeight, layerNode, padding > 0);
+    applyHeadlessEffects(layerPixels, layerWidth, layerHeight, effects, {
+      x: -padding,
+      y: -padding,
+      frameWidth: width,
+      frameHeight: height,
+    });
+    const nodePixels =
+      padding === 0 ? layerPixels : cropFilteredLayer(layerPixels, width, height, padding, node);
     compositeNode(pixels, nodePixels, width, height, node.opacity);
   }
   return { width, height, pixels };
+}
+
+function cropFilteredLayer(
+  layer: Uint8Array,
+  width: number,
+  height: number,
+  padding: number,
+  node: VisualRenderNode,
+): Uint8Array {
+  const result = new Uint8Array(width * height * 4);
+  const layerWidth = width + padding * 2;
+  let fullBox: NodeRect;
+  if (node.kind === 'text') {
+    const direction =
+      resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr';
+    fullBox = textPlateBounds(
+      node.text.length * 4,
+      5,
+      node.align,
+      node.background === undefined ? 0 : 1,
+      direction,
+    );
+  } else {
+    fullBox = { x: 0, y: 0, width: node.width, height: node.height };
+  }
+  const crop = cropNodeBox(fullBox, node.transform.crop);
+  const hasCrop =
+    crop.x !== fullBox.x ||
+    crop.y !== fullBox.y ||
+    crop.width !== fullBox.width ||
+    crop.height !== fullBox.height;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (hasCrop) {
+        const local = frameToLocalPoint(node.transform, crop, { x: x + 0.5, y: y + 0.5 });
+        if (
+          local.x < crop.x ||
+          local.x >= crop.x + crop.width ||
+          local.y < crop.y ||
+          local.y >= crop.y + crop.height
+        )
+          continue;
+      }
+      const source = ((y + padding) * layerWidth + x + padding) * 4;
+      const target = (y * width + x) * 4;
+      result.set(layer.subarray(source, source + 4), target);
+    }
+  }
+  return result;
 }
 
 function compositeNode(
@@ -98,22 +179,29 @@ function drawSurfaceRaw(
   width: number,
   height: number,
   node: Exclude<VisualRenderNode, { kind: 'text' }>,
+  beforeCrop = false,
 ): void {
-  const box = cropNodeBox(
-    { x: 0, y: 0, width: node.width, height: node.height },
-    node.transform.crop,
-  );
-  rasterizeRaw(pixels, width, height, node, box, (u, v) =>
-    u >= box.x &&
-    u < box.x + box.width &&
-    u >= 0 &&
-    u < node.width &&
-    v >= box.y &&
-    v < box.y + box.height &&
-    v >= 0 &&
-    v < node.height
-      ? node.color
-      : undefined,
+  const fullBox = { x: 0, y: 0, width: node.width, height: node.height };
+  const croppedBox = cropNodeBox(fullBox, node.transform.crop);
+  const box = beforeCrop ? fullBox : croppedBox;
+  rasterizeRaw(
+    pixels,
+    width,
+    height,
+    node,
+    box,
+    (u, v) =>
+      u >= box.x &&
+      u < box.x + box.width &&
+      u >= 0 &&
+      u < node.width &&
+      v >= box.y &&
+      v < box.y + box.height &&
+      v >= 0 &&
+      v < node.height
+        ? node.color
+        : undefined,
+    croppedBox,
   );
 }
 
@@ -122,35 +210,43 @@ function drawTextRaw(
   width: number,
   height: number,
   node: Extract<VisualRenderNode, { kind: 'text' }>,
+  beforeCrop = false,
 ): void {
   const textWidth = node.text.length * 4;
   const direction = resolveParagraphTextDirections(node.text, node.direction ?? 'auto')[0] ?? 'ltr';
   const textBounds = textPlateBounds(textWidth, 5, node.align, 0, direction);
   const plateBounds = textPlateBounds(textWidth, 5, node.align, 1, direction);
   // The drawn box (rotation origin): the plate when there is one, else the run.
-  const box = cropNodeBox(
-    node.background === undefined ? textBounds : plateBounds,
-    node.transform.crop,
-  );
-  rasterizeRaw(pixels, width, height, node, box, (u, v) => {
-    if (u < box.x || u >= box.x + box.width || v < box.y || v >= box.y + box.height)
+  const fullBox = node.background === undefined ? textBounds : plateBounds;
+  const croppedBox = cropNodeBox(fullBox, node.transform.crop);
+  const box = beforeCrop ? fullBox : croppedBox;
+  rasterizeRaw(
+    pixels,
+    width,
+    height,
+    node,
+    box,
+    (u, v) => {
+      if (u < box.x || u >= box.x + box.width || v < box.y || v >= box.y + box.height)
+        return undefined;
+      const textX = Math.floor(u - textBounds.x);
+      const glyphColumn = textX % 4;
+      const characterIndex = Math.floor(textX / 4);
+      if (bitmap(node.text[characterIndex] ?? ' ', glyphColumn, Math.floor(v)))
+        return spanColor(node, characterIndex);
+      if (
+        node.background !== undefined &&
+        u >= plateBounds.x &&
+        u < plateBounds.x + plateBounds.width &&
+        v >= plateBounds.y &&
+        v < plateBounds.y + plateBounds.height
+      ) {
+        return node.background;
+      }
       return undefined;
-    const textX = Math.floor(u - textBounds.x);
-    const glyphColumn = textX % 4;
-    const characterIndex = Math.floor(textX / 4);
-    if (bitmap(node.text[characterIndex] ?? ' ', glyphColumn, Math.floor(v)))
-      return spanColor(node, characterIndex);
-    if (
-      node.background !== undefined &&
-      u >= plateBounds.x &&
-      u < plateBounds.x + plateBounds.width &&
-      v >= plateBounds.y &&
-      v < plateBounds.y + plateBounds.height
-    ) {
-      return node.background;
-    }
-    return undefined;
-  });
+    },
+    croppedBox,
+  );
 }
 
 function spanColor(
@@ -173,13 +269,17 @@ function rasterizeRaw(
   node: VisualRenderNode,
   box: NodeRect,
   lookup: (u: number, v: number) => Rgba | undefined,
+  rotationBox: NodeRect = box,
 ): void {
   if (isRotated(node.transform)) {
     // Rotated about the node's origin (T-M15). Unrotated nodes keep the exact
     // arithmetic below, so frames without rotation stay bit-identical.
     for (let row = 0; row < height; row++) {
       for (let column = 0; column < width; column++) {
-        const local = frameToLocalPoint(node.transform, box, { x: column + 0.5, y: row + 0.5 });
+        const local = frameToLocalPoint(node.transform, rotationBox, {
+          x: column + 0.5,
+          y: row + 0.5,
+        });
         const color = lookup(local.x, local.y);
         if (color !== undefined) composite(pixels, (row * width + column) * 4, color, 1);
       }
@@ -225,6 +325,7 @@ export function applyHeadlessEffects(
   width: number,
   height: number,
   effects: readonly EffectInstanceIR[] | undefined,
+  origin: PixelOrigin = { x: 0, y: 0 },
 ): EffectDiagnostic[] {
   if (!effects || effects.length === 0) return [];
   const diagnostics: EffectDiagnostic[] = [];
@@ -259,8 +360,7 @@ export function applyHeadlessEffects(
       }
       case 'gaussian-blur':
       case 'blur': {
-        const amount = effect.params.amount ?? 4;
-        if (amount !== 0) boxBlur(pixels, width, height, Math.max(1, Math.round(amount)));
+        applyGaussianBlur(pixels, width, height, effect.params.amount);
         diagnostics.push({ instanceId: effect.id, effectId: effect.kind, status: 'applied' });
         break;
       }
@@ -316,7 +416,7 @@ export function applyHeadlessEffects(
         diagnostics.push({
           instanceId: effect.id,
           effectId: effect.kind,
-          status: applyCreativeEffect(pixels, width, height, effect.kind, effect.params)
+          status: applyCreativeEffect(pixels, width, height, effect.kind, effect.params, origin)
             ? 'applied'
             : 'unsupported',
         });
@@ -334,37 +434,6 @@ function pixelOp(
     pixels[i] = r;
     pixels[i + 1] = g;
     pixels[i + 2] = b;
-  }
-}
-
-function boxBlur(pixels: Uint8Array, width: number, height: number, radius: number): void {
-  const copy = new Uint8Array(pixels);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const base = (y * width + x) * 4;
-      let sumR = 0,
-        sumG = 0,
-        sumB = 0,
-        count = 0;
-      for (let dy = -radius; dy <= radius; dy++) {
-        for (let dx = -radius; dx <= radius; dx++) {
-          const ny = y + dy,
-            nx = x + dx;
-          if (ny >= 0 && ny < height && nx >= 0 && nx < width) {
-            const pos = (ny * width + nx) * 4;
-            sumR += copy[pos]!;
-            sumG += copy[pos + 1]!;
-            sumB += copy[pos + 2]!;
-            count++;
-          }
-        }
-      }
-      if (count > 0) {
-        pixels[base] = Math.round(sumR / count);
-        pixels[base + 1] = Math.round(sumG / count);
-        pixels[base + 2] = Math.round(sumB / count);
-      }
-    }
   }
 }
 

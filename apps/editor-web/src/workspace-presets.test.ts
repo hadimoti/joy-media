@@ -437,7 +437,7 @@ describe('workspace preset layout persistence', () => {
     );
   });
 
-  it('resets every saved workspace layout and legacy preference key', () => {
+  it('persists real preference defaults and resets every saved workspace layout and legacy view key', () => {
     const modes = ['vertical', 'widescreen'] as const;
     const presets = ['edit', 'enhance', 'audio-captions', 'automate', 'custom'] as const;
     const initial: Record<string, string> = {
@@ -458,6 +458,9 @@ describe('workspace preset layout persistence', () => {
       mode: DEFAULT_EDITOR_UI_PREFERENCES.viewMode,
       preset: DEFAULT_EDITOR_UI_PREFERENCES.workspacePreset,
     });
-    expect(storage.entries()).toEqual([['joy-media.unrelated.v1', 'preserve me']]);
+    expect(storage.entries()).toEqual([
+      [EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES)],
+      ['joy-media.unrelated.v1', 'preserve me'],
+    ]);
   });
 });

@@ -1,4 +1,35 @@
 import {
+  appearanceColorBinding,
+  appearanceEffectDescriptor,
+  appearanceKeyTimes,
+  assertAppearanceDocument,
+  assertStaticColorProperties,
+  colorPatchProperties,
+  compileAppearanceKeyframe,
+  isEffectValue,
+  mergeColorGradePatch,
+  readAppearanceAnimation,
+  readAppearanceJson,
+  readColorGradePatch,
+  readEffectParameters,
+  validateEffectParameter,
+  type AppearanceKeyframeOperation,
+  type ClipEffectParamOperation,
+  type ColorGradePatch,
+  type EffectParameters,
+} from './appearance-edit.js';
+import { assertColorLutReference, verifyAppearanceLutOperation } from './appearance-lut.js';
+import {
+  compileScopedAppearance,
+  isScopedAppearanceKind,
+  isScopedAppearanceOperation,
+  parseScopedAppearanceOperation,
+  readObjectEffectStack,
+  readScopedAppearanceOperation,
+  resolveScopedAppearanceChannel,
+  type ScopedAppearanceOperation,
+} from './appearance-scoped-edit.js';
+import {
   compileMediaReplacement,
   prepareMediaReplacement,
   readMediaReplacementOperation,
@@ -212,7 +243,7 @@ interface TextContentOperation {
   readonly content: string;
 }
 
-interface ClipGradeOperation {
+interface ClipGradeOperation extends ColorGradePatch {
   readonly kind: 'color.setClipGrade';
   readonly clipId: string;
   readonly trackId: string;
@@ -368,8 +399,9 @@ interface ClipEffectOperation {
   readonly kind: 'effect.addClip';
   readonly clipId: string;
   readonly trackId: string;
-  readonly effectId: 'sepia';
-  readonly amount: number;
+  readonly effectId: string;
+  readonly amount?: number;
+  readonly params?: EffectParameters;
 }
 
 interface ClipEffectAmountOperation {
@@ -461,7 +493,10 @@ interface TransitionRemoveOperation {
 }
 
 type EditOperation =
+  | ScopedAppearanceOperation
   | MediaReplaceAssetOperation
+  | ClipEffectParamOperation
+  | AppearanceKeyframeOperation
   | ClipEffectOperation
   | StaticPositionOperation
   | MediaCropOperation
@@ -522,10 +557,18 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
     }
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
     if (args[0] === 'effects') {
+      const objectScope = flags.object !== undefined;
       if (
         args.length !== 1 ||
-        !isSafeIdentifier(flags.clip) ||
-        !isSafeIdentifier(flags.track) ||
+        (objectScope
+          ? !isSafeIdentifier(flags.object) ||
+            flags.clip !== undefined ||
+            flags.track !== undefined ||
+            (flags.composition !== undefined && !isSafeIdentifier(flags.composition))
+          : !isSafeIdentifier(flags.clip) ||
+            !isSafeIdentifier(flags.track) ||
+            flags.composition !== undefined) ||
+        flags.scope !== undefined ||
         flags.apply
       )
         throw usageFailure(
@@ -533,18 +576,32 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         );
       const head = readHead(database, projectId);
       requireRevision(head, flags.expectedRevision);
-      const effects = readClipEffectStack(head, flags.clip, flags.track);
+      const effects = objectScope
+        ? readObjectEffectStack(head, {
+            objectId: flags.object!,
+            ...(flags.composition === undefined ? {} : { compositionId: flags.composition }),
+          })
+        : readClipEffectStack(head, flags.clip!, flags.track!);
       const result = {
         version: 1,
-        kind: 'clip-effect-list',
+        kind: objectScope ? 'object-effect-list' : 'clip-effect-list',
         projectId,
-        clipId: flags.clip,
-        trackId: flags.track,
+        ...(objectScope
+          ? { objectId: flags.object }
+          : { clipId: flags.clip, trackId: flags.track }),
         baseRevision: head.revision,
         effects: effects.map((effect) => ({
           id: effect.id,
           effectId: effect.effectId,
           enabled: effect.enabled,
+          params: effect.params,
+          backend:
+            listBuiltinEffects().find((entry) => entry.id === effect.effectId)?.backend ?? null,
+          animatableParameters:
+            listBuiltinEffects()
+              .find((entry) => entry.id === effect.effectId)
+              ?.params.filter((param) => param.animatable)
+              .map((param) => param.key) ?? [],
           amount: typeof effect.params.amount === 'number' ? effect.params.amount : null,
         })),
       };
@@ -552,9 +609,89 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       else {
         logStep('Saved revision', head.revision);
         for (const effect of result.effects)
-          logStep(`${effect.id} · ${effect.effectId}`, `amount ${effect.amount ?? 'n/a'}`);
+          logStep(`${effect.id} · ${effect.effectId}`, JSON.stringify(effect.params));
         if (effects.length === 0) logStep('Effect stack', 'empty');
       }
+      return 0;
+    }
+    if (args[0] === 'appearance-keyframes') {
+      const outputScope = flags.scope === 'output';
+      const objectScope = flags.object !== undefined;
+      const effectScope = flags.effectInstance !== undefined;
+      const targetValid = outputScope
+        ? !objectScope &&
+          flags.clip === undefined &&
+          flags.track === undefined &&
+          flags.composition === undefined &&
+          !effectScope
+        : objectScope
+          ? isSafeIdentifier(flags.object) &&
+            flags.clip === undefined &&
+            flags.track === undefined &&
+            effectScope &&
+            (flags.composition === undefined || isSafeIdentifier(flags.composition))
+          : isSafeIdentifier(flags.clip) &&
+            isSafeIdentifier(flags.track) &&
+            flags.composition === undefined;
+      if (
+        args.length !== 1 ||
+        flags.apply ||
+        !targetValid ||
+        (flags.scope !== undefined && !outputScope) ||
+        (effectScope
+          ? !isSafeIdentifier(flags.effectInstance) ||
+            !isSafeIdentifier(flags.param) ||
+            flags.property !== undefined
+          : !isSafeIdentifier(flags.property) || flags.param !== undefined)
+      )
+        throw usageFailure(
+          'Use a clip/track, an effect object, or --scope output with the exact Color property or effect instance/parameter.',
+        );
+      const head = readHead(database, projectId);
+      requireRevision(head, flags.expectedRevision);
+      const channel = outputScope
+        ? resolveScopedAppearanceChannel(
+            head,
+            { kind: 'color.removeOutputKeyframe', propertyId: flags.property!, timeUs: 0 },
+            true,
+          )
+        : objectScope
+          ? resolveScopedAppearanceChannel(
+              head,
+              {
+                kind: 'effect.removeObjectKeyframe',
+                objectId: flags.object!,
+                ...(flags.composition === undefined ? {} : { compositionId: flags.composition }),
+                effectInstanceId: flags.effectInstance!,
+                propertyId: flags.param!,
+                timeUs: 0,
+              },
+              true,
+            )
+          : resolveAppearanceChannel(
+              head,
+              {
+                kind: effectScope ? 'effect.removeClipKeyframe' : 'color.removeClipKeyframe',
+                clipId: flags.clip!,
+                trackId: flags.track!,
+                propertyId: effectScope ? flags.param! : flags.property!,
+                ...(effectScope ? { effectInstanceId: flags.effectInstance! } : {}),
+                timeUs: 0,
+              },
+              true,
+            );
+      const value = readAppearanceAnimation(head.bundle.visual, channel.binding);
+      const result = {
+        version: 1,
+        kind: 'appearance-keyframe-list',
+        projectId,
+        baseRevision: head.revision,
+        binding: channel.binding,
+        value: value ?? null,
+        keyTimesUs: appearanceKeyTimes(value),
+      };
+      if (flags.json) emitJson(result);
+      else console.log(JSON.stringify(result, null, 2));
       return 0;
     }
     if (args[0] === 'keyframes') {
@@ -766,7 +903,8 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
       const policyDigest = policyForOperation(operation);
       if (operation.kind === 'media.replaceAsset')
         verifyMediaReplacementOriginal(database, head, operation);
-      compileEdit(head, operation, requestKey, policyDigest);
+      const preview = compileEdit(head, operation, requestKey, policyDigest);
+      verifyAppearanceLutOperation(database, preview.visual, operation);
       const intent: EditIntent = {
         version: 1,
         kind: 'prepared-edit',
@@ -796,7 +934,8 @@ export function handleEditCommand(args: string[], flags: CliFlags): number {
         if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
         if (plan.operation.kind === 'media.replaceAsset')
           verifyMediaReplacementOriginal(database, head, plan.operation);
-        compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+        const preview = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+        verifyAppearanceLutOperation(database, preview.visual, plan.operation);
         emitJson({
           kind: 'edit-validation',
           projectId,
@@ -1150,6 +1289,8 @@ function compileEdit(
   planId: string,
   policyDigest: EditPolicy = POLICY,
 ) {
+  if (isScopedAppearanceOperation(operation))
+    return compileScopedAppearance(head, operation, planId);
   if (operation.kind === 'media.replaceAsset') return compileMediaReplacement(head, operation);
   if (operation.kind === 'caption.setBurnIn') {
     return {
@@ -1260,8 +1401,30 @@ function compileEdit(
   if (operation.kind === 'effect.addClip') return compileClipEffect(head, operation, planId);
   if (operation.kind === 'effect.reorderClip') return compileClipEffectReorder(head, operation);
   if (operation.kind === 'effect.setClipEnabled') return compileClipEffectEnabled(head, operation);
-  if (operation.kind === 'effect.setClipAmount' || operation.kind === 'effect.removeClip')
+  if (
+    operation.kind === 'effect.setClipAmount' ||
+    operation.kind === 'effect.setClipParam' ||
+    operation.kind === 'effect.removeClip'
+  )
     return compileClipEffectMutation(head, operation);
+  if (
+    operation.kind === 'effect.setClipKeyframe' ||
+    operation.kind === 'effect.removeClipKeyframe' ||
+    operation.kind === 'color.setClipKeyframe' ||
+    operation.kind === 'color.removeClipKeyframe'
+  ) {
+    const keyOperation = operation as AppearanceKeyframeOperation;
+    const channel = resolveAppearanceChannel(head, keyOperation);
+    return {
+      ...head.bundle,
+      visual: compileAppearanceKeyframe(
+        head.bundle.visual,
+        channel.binding,
+        keyOperation,
+        channel.effectId,
+      ),
+    };
+  }
 
   if (operation.kind === 'graph.edge.connect') {
     const graph = head.bundle.graph;
@@ -3411,7 +3574,7 @@ function transitionEligibilityLabel(value: TransitionPrepareEligibility): string
   return value.state === 'eligible' ? 'ready to prepare' : `blocked · ${value.reason}`;
 }
 
-function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
+function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation, readOnly = false) {
   const compositionMatches = Object.entries(head.bundle.timeline.compositions).flatMap(
     ([compositionId, composition]) =>
       composition.tracks.flatMap((track) =>
@@ -3465,7 +3628,10 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
   const deckRow = visual.timelineTrackDeck?.rows.find(
     (row) => row.compositionId === match.compositionId && row.trackId === operation.trackId,
   );
-  if (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+  if (
+    !readOnly &&
+    (timelineTrack.locked === true || visualTrack?.locked === true || deckRow?.locked === true)
+  )
     throw new CommandFailure(
       'EDIT_TRACK_LOCKED',
       `Unlock track "${operation.trackId}" before editing it.`,
@@ -3538,9 +3704,14 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
     binding.startUs !== match.clip.startUs ||
     binding.durationUs !== match.clip.durationUs ||
     (binding.elementKind !== asset.kind && !legacyDesktopStill) ||
-    binding.source.kind !== 'asset' ||
-    binding.source.id !== match.clip.assetId ||
-    binding.sourceInUs !== match.clip.sourceInUs
+    !(
+      (binding.source.kind === 'asset' &&
+        binding.source.id === match.clip.assetId &&
+        binding.sourceInUs === match.clip.sourceInUs) ||
+      (asset.kind === 'image' &&
+        isDesktopStillObjectSource(visual, operation.clipId, asset.id, binding) &&
+        (binding.sourceInUs === undefined || binding.sourceInUs === match.clip.sourceInUs))
+    )
   )
     throw new CommandFailure(
       'EDIT_COLOR_GRADE_SCOPE_MISMATCH',
@@ -3590,13 +3761,31 @@ function compileClipGrade(head: ProjectHead, operation: ClipGradeOperation) {
       ? {}
       : { adjust: { ...adjust, saturation: operation.saturation } }),
   };
-  return {
-    ...head.bundle,
-    visual: {
-      ...visual,
-      clipColorGrades: { ...(visual.clipColorGrades ?? {}), [operation.clipId]: grade },
+  const patch = readColorGradePatch({
+    ...(operation.adjust === undefined ? {} : { adjust: operation.adjust }),
+    ...(operation.wheels === undefined ? {} : { wheels: operation.wheels }),
+    ...(operation.curves === undefined ? {} : { curves: operation.curves }),
+    ...(operation.hsl === undefined ? {} : { hsl: operation.hsl }),
+    ...(operation.lut === undefined ? {} : { lut: operation.lut }),
+  });
+  assertStaticColorProperties(visual, operation.clipId, [
+    ...colorPatchProperties(patch),
+    ...(operation.lift === undefined ? [] : ['wheels.lift.master']),
+    ...(operation.gamma === undefined ? [] : ['wheels.gamma.master']),
+    ...(operation.gain === undefined ? [] : ['wheels.gain.master']),
+    ...(operation.saturation === undefined ? [] : ['adjust.saturation']),
+  ]);
+  const mergedGrade = mergeColorGradePatch(grade, patch);
+  if (patch.lut !== undefined) assertColorLutReference(visual, mergedGrade.lut!);
+  const next = applyVisualObjectProjectCommand(visual, {
+    type: 'color.setGrade',
+    payload: {
+      target: { scope: 'clip', clipId: operation.clipId },
+      grade: mergedGrade,
     },
-  };
+  }).project;
+  assertAppearanceDocument(next);
+  return { ...head.bundle, visual: next };
 }
 
 const THREE_D_SCENES_KEY = 'joy.3d.v1';
@@ -3850,7 +4039,7 @@ function compileClipEffectReorder(head: ProjectHead, operation: ClipEffectReorde
 
 function compileClipEffectMutation(
   head: ProjectHead,
-  operation: ClipEffectAmountOperation | ClipEffectRemoveOperation,
+  operation: ClipEffectAmountOperation | ClipEffectParamOperation | ClipEffectRemoveOperation,
 ) {
   const effects = readClipEffectStack(head, operation.clipId, operation.trackId, true, false);
   const index = effects.findIndex((effect) => effect.id === operation.effectInstanceId);
@@ -3861,22 +4050,20 @@ function compileClipEffectMutation(
       2,
     );
   const selected = effects[index]!;
-  if (selected.effectId !== 'sepia')
+  appearanceEffectDescriptor(selected.effectId);
+  readEffectParameters(selected.effectId, selected.params);
+  if (operation.kind === 'effect.setClipAmount' && selected.effectId !== 'sepia')
     throw new CommandFailure(
       'EDIT_EFFECT_UNSUPPORTED',
-      'Only supported Sepia effect instances can be changed or removed.',
+      'Use effect.setClipParam for non-Sepia effects.',
       2,
     );
-  if (
-    typeof selected.params.amount !== 'number' ||
-    !Number.isFinite(selected.params.amount) ||
-    selected.params.amount < 0 ||
-    selected.params.amount > 1
-  )
-    throw new CommandFailure(
-      'EDIT_EFFECT_STACK_INVALID',
-      'The selected Sepia effect has an invalid amount.',
-      2,
+  const propertyId = operation.kind === 'effect.setClipParam' ? operation.paramKey : 'amount';
+  if (operation.kind !== 'effect.removeClip')
+    validateEffectParameter(
+      selected.effectId,
+      propertyId,
+      operation.kind === 'effect.setClipParam' ? operation.value : operation.amount,
     );
   const visual = head.bundle.visual;
   const effectOwners = Object.values(visual.visualObjects).flatMap((candidate) =>
@@ -3897,17 +4084,17 @@ function compileClipEffectMutation(
     );
   const removesEffect = operation.kind === 'effect.removeClip';
   const legacyAnimated = Object.keys(selected.animations ?? {}).some(
-    (propertyId) => removesEffect || propertyId === 'amount',
+    (animatedProperty) => removesEffect || animatedProperty === propertyId,
   );
   const canonicalAnimated = canonicalAnimations.some(
-    (animation) => removesEffect || animation.binding.propertyId === 'amount',
+    (animation) => removesEffect || animation.binding.propertyId === propertyId,
   );
   if (legacyAnimated || canonicalAnimated)
     throw new CommandFailure(
       'EDIT_EFFECT_ANIMATED',
       removesEffect
-        ? 'An animated Sepia effect cannot be removed while its animation remains attached.'
-        : 'An animated Sepia amount cannot be changed as a static value.',
+        ? 'Remove the effect keyframes before removing their effect instance.'
+        : 'Use the effect keyframe route for an animated parameter.',
       2,
     );
   const bindings = stringRecord(projectMetadataRecord(visual.pluginData['joy.clipObjects']));
@@ -3919,24 +4106,48 @@ function compileClipEffectMutation(
       'The selected effect has no exact saved controller.',
       2,
     );
-  const nextEffects =
+  const next = applyVisualObjectProjectCommand(
+    visual,
     operation.kind === 'effect.removeClip'
-      ? effects.filter((effect) => effect.id !== operation.effectInstanceId)
-      : effects.map((effect) =>
-          effect.id === operation.effectInstanceId
-            ? { ...effect, params: { ...effect.params, amount: operation.amount } }
-            : effect,
-        );
-  return {
-    ...head.bundle,
-    visual: {
-      ...visual,
-      visualObjects: {
-        ...visual.visualObjects,
-        [objectId]: { ...object, effects: nextEffects },
-      },
-    },
-  };
+      ? { type: 'effect.remove', payload: { objectId, effectInstanceId: selected.id } }
+      : {
+          type: 'effect.setParam',
+          payload: {
+            objectId,
+            effectInstanceId: selected.id,
+            paramKey: propertyId,
+            value: operation.kind === 'effect.setClipParam' ? operation.value : operation.amount,
+          },
+        },
+  ).project;
+  assertAppearanceDocument(next);
+  return { ...head.bundle, visual: next };
+}
+
+/** Desktop stills render their exact mapped image object, including non-controller IDs. */
+function isDesktopStillObjectSource(
+  visual: ProjectHead['bundle']['visual'],
+  clipId: string,
+  assetId: string,
+  item:
+    | {
+        readonly elementKind: string;
+        readonly source: { readonly kind: string; readonly id: string };
+      }
+    | undefined,
+): boolean {
+  const bindings = projectMetadataRecord(visual.pluginData['joy.clipObjects']);
+  const objectId = bindings?.[clipId];
+  const object = typeof objectId === 'string' ? visual.visualObjects[objectId] : undefined;
+  return (
+    item?.elementKind === 'image' &&
+    item.source.kind === 'object' &&
+    item.source.id === objectId &&
+    object?.id === objectId &&
+    object?.kind === 'image' &&
+    object.assetId === assetId &&
+    Object.entries(bindings ?? {}).filter(([, id]) => id === objectId).length === 1
+  );
 }
 
 function compileClipEffect(
@@ -4023,15 +4234,19 @@ function compileClipEffect(
       2,
     );
   const mediaKind = mediaKinds?.[operation.clipId];
+  const desktopStillObjectSource =
+    asset.kind === 'image' && isDesktopStillObjectSource(visual, operation.clipId, asset.id, item);
   const canonicalItemSource =
-    item?.source.kind === 'asset' && item.source.id === target.clip.assetId;
+    (item?.source.kind === 'asset' && item.source.id === target.clip.assetId) ||
+    desktopStillObjectSource;
   const exactCanonicalBinding =
     item?.compositionId === target.compositionId &&
     item.trackId === operation.trackId &&
     canonicalItemSource &&
     item.startUs === target.clip.startUs &&
     item.durationUs === target.clip.durationUs &&
-    item.sourceInUs === target.clip.sourceInUs;
+    ((desktopStillObjectSource && item.sourceInUs === undefined) ||
+      item.sourceInUs === target.clip.sourceInUs);
   const canonicalVideoBinding =
     asset.kind === 'video' &&
     item?.elementKind === 'video' &&
@@ -4104,7 +4319,9 @@ function compileClipEffect(
   const existingObject = visual.visualObjects[objectId];
   if (
     requireExistingController &&
-    (mappedObjectId !== expectedObjectId || existingObject === undefined)
+    (typeof mappedObjectId !== 'string' ||
+      (!desktopStillObjectSource && mappedObjectId !== expectedObjectId) ||
+      existingObject === undefined)
   )
     throw new CommandFailure(
       'EDIT_EFFECT_SCOPE_MISMATCH',
@@ -4133,7 +4350,8 @@ function compileClipEffect(
       (candidate.source.kind === 'object' || candidate.source.kind === 'controller') &&
       candidate.source.id === objectId &&
       !(
-        candidate.id === `${operation.clipId}:object:${objectId}` &&
+        (candidate.id === `${operation.clipId}:object:${objectId}` ||
+          (desktopStillObjectSource && candidate.id === operation.clipId)) &&
         candidate.compositionId === target.compositionId &&
         candidate.trackId === operation.trackId &&
         candidate.startUs === target.clip.startUs &&
@@ -4199,7 +4417,7 @@ function compileClipEffect(
     );
   if (
     mappedObjectId !== undefined &&
-    (objectId !== expectedObjectId ||
+    ((!desktopStillObjectSource && objectId !== expectedObjectId) ||
       existingObject?.id !== objectId ||
       existingObject.kind !== expectedObjectKind ||
       existingObject.assetId !== target.clip.assetId)
@@ -4295,18 +4513,23 @@ function compileClipEffect(
       'The media controller does not exactly match the selected asset.',
       2,
     );
-  const descriptor = listBuiltinEffects().find((entry) => entry.id === operation.effectId);
-  if (
-    descriptor === undefined ||
-    !descriptor.backend.deterministic ||
-    !descriptor.backend.headless ||
-    !descriptor.backend.ffmpeg
-  )
-    throw new CommandFailure(
-      'EDIT_EFFECT_UNSUPPORTED',
-      'This built-in effect is not supported by deterministic preview and export.',
-      2,
-    );
+  if (!allowLocked && existingObject !== undefined) {
+    try {
+      assertVisualObjectOwnerLocks(head.bundle, objectId);
+    } catch (error) {
+      if (error instanceof VisualObjectOwnerLockError)
+        throw new CommandFailure(
+          error.code === 'locked' ? 'EDIT_TRACK_LOCKED' : 'EDIT_EFFECT_SCOPE_MISMATCH',
+          'Unlock the exact saved media controller before editing its effects.',
+          2,
+        );
+      throw error;
+    }
+  }
+  const params = readEffectParameters(
+    operation.effectId,
+    operation.params ?? { amount: operation.amount },
+  );
   const instanceId = `${planId}-effect`;
   if ((object.effects ?? []).some((entry) => entry.id === instanceId))
     throw new CommandFailure(
@@ -4314,12 +4537,6 @@ function compileClipEffect(
       'The effect instance ID already exists.',
       2,
     );
-  const effect = {
-    id: instanceId,
-    effectId: operation.effectId,
-    enabled: true,
-    params: { amount: operation.amount },
-  };
   const pluginData =
     mappedObjectId === undefined
       ? {
@@ -4331,17 +4548,119 @@ function compileClipEffect(
           },
         }
       : visual.pluginData;
-  return {
-    ...head.bundle,
-    visual: {
+  const next = applyVisualObjectProjectCommand(
+    {
       ...visual,
       pluginData,
-      visualObjects: {
-        ...visual.visualObjects,
-        [objectId]: { ...object, effects: [...(object.effects ?? []), effect] },
+      visualObjects: { ...visual.visualObjects, [objectId]: object },
+    },
+    {
+      type: 'effect.add',
+      payload: {
+        objectId,
+        effectInstanceId: instanceId,
+        effectId: operation.effectId,
+        params,
       },
     },
-  };
+  ).project;
+  assertAppearanceDocument(next);
+  return { ...head.bundle, visual: next };
+}
+
+function isAppearanceKeyframeKind(kind: unknown): kind is AppearanceKeyframeOperation['kind'] {
+  return (
+    typeof kind === 'string' &&
+    [
+      'effect.setClipKeyframe',
+      'effect.removeClipKeyframe',
+      'color.setClipKeyframe',
+      'color.removeClipKeyframe',
+    ].includes(kind)
+  );
+}
+
+function resolveAppearanceChannel(
+  head: ProjectHead,
+  operation: AppearanceKeyframeOperation,
+  readOnly = false,
+): {
+  readonly binding: PropertyBindingV2;
+  readonly effectId?: string;
+} {
+  const isEffect = operation.kind.startsWith('effect.');
+  let binding: PropertyBindingV2;
+  let effectId: string | undefined;
+  if (isEffect) {
+    const effects = readClipEffectStack(head, operation.clipId, operation.trackId, true, readOnly);
+    const selected = effects.find((effect) => effect.id === operation.effectInstanceId);
+    if (selected === undefined)
+      throw new CommandFailure(
+        'EDIT_EFFECT_NOT_FOUND',
+        'No effect has that exact instance ID on this clip.',
+        2,
+      );
+    const owners = Object.values(head.bundle.visual.visualObjects).flatMap((object) =>
+      (object.effects ?? []).filter((effect) => effect.id === selected.id),
+    );
+    if (owners.length !== 1)
+      throw new CommandFailure(
+        'EDIT_EFFECT_ANIMATION_AMBIGUOUS',
+        'Effect keyframes require a unique instance owner.',
+        2,
+      );
+    const parameter = appearanceEffectDescriptor(selected.effectId).params.find(
+      (param) => param.key === operation.propertyId,
+    );
+    if (parameter?.animatable !== true || parameter.type !== 'number')
+      throw new CommandFailure(
+        'EDIT_APPEARANCE_CHANNEL_UNSUPPORTED',
+        'This effect parameter is not an animatable numeric Desktop control.',
+        2,
+      );
+    binding = {
+      ownerKind: 'object-effect',
+      ownerId: selected.id,
+      propertyId: operation.propertyId,
+      timeDomain: 'composition',
+    };
+    effectId = selected.effectId;
+  } else {
+    // Reuse the grade route's exact timeline binding and lock checks, without writing its result.
+    compileClipGrade(
+      head,
+      {
+        kind: 'color.setClipGrade',
+        clipId: operation.clipId,
+        trackId: operation.trackId,
+      },
+      readOnly,
+    );
+    binding = appearanceColorBinding(operation.clipId, operation.propertyId);
+  }
+  const composition = head.bundle.timeline.compositions[head.bundle.timeline.rootCompositionId]!;
+  const clip = composition.tracks
+    .find((track) => track.id === operation.trackId)!
+    .clips.find((item) => item.id === operation.clipId)!;
+  const minUs = isEffect ? clip.startUs : 0;
+  const maxUs = isEffect ? clip.startUs + clip.durationUs : clip.durationUs;
+  const removing =
+    operation.kind === 'effect.removeClipKeyframe' || operation.kind === 'color.removeClipKeyframe';
+  if (
+    !readOnly &&
+    (!Number.isSafeInteger(operation.timeUs) ||
+      operation.timeUs < 0 ||
+      operation.timeUs > 86_400_000_000 ||
+      (!removing && (operation.timeUs < minUs || operation.timeUs > maxUs)))
+  )
+    throw new CommandFailure(
+      'EDIT_APPEARANCE_KEYFRAME_TIME_INVALID',
+      isEffect
+        ? 'Effect keys use composition seconds within this clip.'
+        : 'Color keys use clip-local seconds within this clip.',
+      2,
+    );
+  return { binding, ...(effectId === undefined ? {} : { effectId }) };
 }
 
 function applyEditTransaction(head: ProjectHead, label: string, commands: readonly SpikeCommand[]) {
@@ -6622,6 +6941,7 @@ function commitEdit(
     if (plan.operation.kind === 'media.replaceAsset')
       verifyMediaReplacementOriginal(database, head, plan.operation);
     const bundle = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+    verifyAppearanceLutOperation(database, bundle.visual, plan.operation);
     store = new SqliteProjectHeadStore(database);
     // The store still checks the revision and request identity inside its commit transaction.
     return store.commitWithUndo({ ...identity, bundle });
@@ -6753,6 +7073,62 @@ function readStaticCrop(value: unknown): MediaCropOperation['crop'] | undefined 
   return { left, top, right, bottom };
 }
 
+const CLIP_APPEARANCE_FLAGS: Readonly<Record<string, readonly (keyof CliFlags)[]>> = {
+  'effect.addClip': ['clip', 'track', 'effect', 'params', 'amount'],
+  'effect.removeClip': ['clip', 'track', 'effectInstance'],
+  'effect.reorderClip': ['clip', 'track', 'effectInstance', 'index'],
+  'effect.setClipEnabled': ['clip', 'track', 'effectInstance', 'enabled'],
+  'effect.setClipAmount': ['clip', 'track', 'effectInstance', 'amount'],
+  'effect.setClipParam': ['clip', 'track', 'effectInstance', 'param', 'paramValue'],
+  'effect.setClipKeyframe': ['clip', 'track', 'effectInstance', 'param', 'at', 'paramValue'],
+  'effect.removeClipKeyframe': ['clip', 'track', 'effectInstance', 'param', 'at'],
+  'color.setClipGrade': [
+    'clip',
+    'track',
+    'lift',
+    'gamma',
+    'gain',
+    'saturation',
+    'enabled',
+    'adjust',
+    'wheels',
+    'curves',
+    'hsl',
+    'lut',
+  ],
+  'color.setClipKeyframe': ['clip', 'track', 'property', 'at', 'paramValue'],
+  'color.removeClipKeyframe': ['clip', 'track', 'property', 'at'],
+};
+
+function assertClipAppearanceArguments(kind: string | undefined, flags: CliFlags): void {
+  if (kind === undefined || !Object.hasOwn(CLIP_APPEARANCE_FLAGS, kind)) return;
+  const allowed = CLIP_APPEARANCE_FLAGS[kind]!;
+  // Only transport/profile/CAS fields are common to these prepared native edits.
+  // parseFlags includes absent boolean switches as false; those are not supplied controls.
+  const common: readonly (keyof CliFlags)[] = [
+    'project',
+    'sqlitePath',
+    'expectedRevision',
+    'json',
+    'machine',
+    'apply',
+  ];
+  if (
+    Object.entries(flags).some(
+      ([key, value]) =>
+        value !== undefined &&
+        value !== false &&
+        !common.includes(key as keyof CliFlags) &&
+        !allowed.includes(key as keyof CliFlags),
+    )
+  )
+    throw new CommandFailure(
+      'EDIT_APPEARANCE_ARGUMENT_INVALID',
+      'This clip appearance operation does not accept one of the supplied target or control flags.',
+      2,
+    );
+}
+
 function parseOperation(
   args: readonly string[],
   flags: CliFlags,
@@ -6760,6 +7136,9 @@ function parseOperation(
   requestKey: string,
 ): EditOperation {
   const kind = args[1];
+  assertClipAppearanceArguments(kind, flags);
+  const scopedAppearance = parseScopedAppearanceOperation(args, flags);
+  if (scopedAppearance !== undefined) return scopedAppearance;
   if (kind === 'media.replaceAsset') {
     if (args.length !== 4 || !isSafeIdentifier(args[2]) || !isSafeIdentifier(args[3]))
       throw usageFailure(
@@ -6819,6 +7198,58 @@ function parseOperation(
       return { kind, objectId: flags.object, clipId: flags.clip, trackId: flags.track, crop };
     throw usageFailure(
       'Use edit prepare transform.setCrop <left> <top> <right> <bottom> --object <id> --clip <id> --track <id>. Each inset must be within 0..0.49.',
+    );
+  }
+  if (kind === 'effect.setClipParam') {
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(flags.effectInstance) &&
+      isSafeIdentifier(flags.param) &&
+      flags.paramValue !== undefined
+    ) {
+      const value = readAppearanceJson(flags.paramValue, 'Effect parameter value');
+      if (!isEffectValue(value))
+        throw usageFailure('The effect parameter must be a supported JSON value.');
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        effectInstanceId: flags.effectInstance,
+        paramKey: flags.param,
+        value,
+      };
+    }
+    throw usageFailure(
+      'Use edit prepare effect.setClipParam --clip <id> --track <id> --effect-instance <id> --param <key> --param-value <JSON value>.',
+    );
+  }
+  if (isAppearanceKeyframeKind(kind)) {
+    const isEffect = kind.startsWith('effect.');
+    const isSet = kind === 'effect.setClipKeyframe' || kind === 'color.setClipKeyframe';
+    const propertyId = isEffect ? flags.param : flags.property;
+    const timeUs = secondsToMicroseconds(flags.at);
+    if (
+      args.length === 2 &&
+      isSafeIdentifier(flags.clip) &&
+      isSafeIdentifier(flags.track) &&
+      isSafeIdentifier(propertyId) &&
+      timeUs !== undefined &&
+      (isEffect ? isSafeIdentifier(flags.effectInstance) : flags.effectInstance === undefined) &&
+      (isSet ? flags.paramValue !== undefined : flags.paramValue === undefined)
+    )
+      return {
+        kind,
+        clipId: flags.clip,
+        trackId: flags.track,
+        propertyId,
+        timeUs,
+        ...(isEffect ? { effectInstanceId: flags.effectInstance! } : {}),
+        ...(isSet ? { value: readAppearanceJson(flags.paramValue!, 'Keyframe value') } : {}),
+      };
+    throw usageFailure(
+      'Use a clip and track, --at <seconds>, and --param/--effect-instance for effects or --property for color. Set requires --param-value <JSON>. Effect time is composition time; Color time is clip-local.',
     );
   }
   if (kind === 'effect.setClipAmount') {
@@ -6904,20 +7335,34 @@ function parseOperation(
       args.length === 2 &&
       isSafeIdentifier(flags.clip) &&
       isSafeIdentifier(flags.track) &&
-      flags.effect === 'sepia' &&
-      flags.amount !== undefined &&
-      flags.amount >= 0.01 &&
-      flags.amount <= 1
-    )
-      return {
-        kind,
-        clipId: flags.clip,
-        trackId: flags.track,
-        effectId: 'sepia',
-        amount: flags.amount,
-      };
+      typeof flags.effect === 'string'
+    ) {
+      if (flags.amount !== undefined) {
+        if (
+          flags.effect !== 'sepia' ||
+          flags.params !== undefined ||
+          flags.amount < 0.01 ||
+          flags.amount > 1
+        )
+          throw usageFailure(
+            'The legacy --amount option supports Sepia only; use --params JSON for the catalog parameters.',
+          );
+        return {
+          kind,
+          clipId: flags.clip,
+          trackId: flags.track,
+          effectId: flags.effect,
+          amount: flags.amount,
+        };
+      }
+      const params = readEffectParameters(
+        flags.effect,
+        flags.params === undefined ? {} : readAppearanceJson(flags.params, 'Effect parameters'),
+      );
+      return { kind, clipId: flags.clip, trackId: flags.track, effectId: flags.effect, params };
+    }
     throw usageFailure(
-      'Usage: joy-media edit prepare effect.addClip --clip <clip-id> --track <track-id> --effect sepia --amount <0.01..1> --project <catalog-id>.',
+      'Use edit prepare effect.addClip --clip <id> --track <id> --effect <catalog-id> [--params <JSON object>].',
     );
   }
   if (kind === 'graph.edge.connect') {
@@ -7125,7 +7570,30 @@ function parseOperation(
         'Clip color grade gain must be between 0.1 and 4.',
         2,
       );
-    const values = [flags.lift, flags.gamma, flags.gain, flags.saturation, flags.enabled];
+    const patch = readColorGradePatch(
+      Object.fromEntries(
+        (['adjust', 'wheels', 'curves', 'hsl', 'lut'] as const)
+          .filter((section) => flags[section] !== undefined)
+          .map((section) => [section, readAppearanceJson(flags[section]!, 'Color ' + section)]),
+      ),
+    );
+    if (
+      (patch.adjust?.saturation !== undefined && flags.saturation !== undefined) ||
+      (patch.wheels?.lift?.master !== undefined && flags.lift !== undefined) ||
+      (patch.wheels?.gamma?.master !== undefined && flags.gamma !== undefined) ||
+      (patch.wheels?.gain?.master !== undefined && flags.gain !== undefined)
+    )
+      throw usageFailure(
+        'Specify each Color control once; do not combine scalar aliases with the same JSON control.',
+      );
+    const values = [
+      flags.lift,
+      flags.gamma,
+      flags.gain,
+      flags.saturation,
+      flags.enabled,
+      ...Object.values(patch),
+    ];
     if (
       args.length === 2 &&
       isSafeIdentifier(clipId) &&
@@ -7137,6 +7605,7 @@ function parseOperation(
         kind,
         clipId,
         trackId,
+        ...patch,
         ...(flags.lift === undefined ? {} : { lift: flags.lift }),
         ...(flags.gamma === undefined ? {} : { gamma: flags.gamma }),
         ...(flags.gain === undefined ? {} : { gain: flags.gain }),
@@ -7144,7 +7613,7 @@ function parseOperation(
         ...(flags.enabled === undefined ? {} : { enabled: flags.enabled === 'true' }),
       };
     throw usageFailure(
-      'Usage: joy-media edit prepare color.setClipGrade --clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] --project <catalog-id>.',
+      'Usage: joy-media edit prepare color.setClipGrade --clip <clip-id> --track <track-id> [--lift <-1..1>] [--gamma <0.1..4>] [--gain <0.1..4>] [--saturation <0..2>] [--enabled true|false] [--adjust <JSON>] [--wheels <JSON>] [--curves <JSON>] [--hsl <JSON>] [--lut <JSON>] --project <catalog-id>.',
     );
   }
   if (kind === 'transform.setProperty') {
@@ -7528,7 +7997,7 @@ function parseOperation(
     );
   }
   throw usageFailure(
-    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
+    'Use edit prepare media.replaceAsset, scene.setCamera, graph.edge.connect, transform.setProperty, transform.setCrop, motion.setKeyframe, motion.removeKeyframe, effect.addClip, effect.setClipAmount, effect.setClipParam, effect.setClipKeyframe, effect.removeClipKeyframe, color.setClipKeyframe, color.removeClipKeyframe, effect.removeClip, effect.reorderClip, effect.setClipEnabled, caption.setBurnIn, caption.splitCue, caption.joinCue, audio.mixClip, color.setClipGrade, text.setContent, text.setStyle, text.insertTemplate, transition.addAtJunction, transition.remove, timeline.splitClip, timeline.removeClip, timeline.setClipRate, timeline.toggleClipReverse, timeline.freezeFrame, timeline.duplicateClip, timeline.trimClip, timeline.moveClip, timeline.insertExistingAsset, timeline.addTrack, timeline.setTrackLocked, timeline.setTrackMuted, timeline.setTrackSolo, property.setTrackEnabled, or timeline.reorderTracks.',
   );
 }
 
@@ -7536,6 +8005,7 @@ function operationFromPlan(
   value: Record<string, unknown>,
   requestKey: string,
 ): EditOperation | undefined {
+  if (isScopedAppearanceKind(value.kind)) return readScopedAppearanceOperation(value);
   if (value.kind === 'media.replaceAsset') return readMediaReplacementOperation(value);
   if (
     Object.keys(value).length === 2 &&
@@ -7561,23 +8031,87 @@ function operationFromPlan(
     };
 
   if (
-    Object.keys(value).length === 5 &&
     value.kind === 'effect.addClip' &&
+    Object.keys(value).length === 5 &&
     isSafeIdentifier(value.clipId) &&
     isSafeIdentifier(value.trackId) &&
-    value.effectId === 'sepia' &&
-    typeof value.amount === 'number' &&
-    Number.isFinite(value.amount) &&
-    value.amount >= 0.01 &&
-    value.amount <= 1
+    typeof value.effectId === 'string'
+  ) {
+    if (value.params !== undefined && value.amount === undefined) {
+      try {
+        return {
+          kind: value.kind,
+          clipId: value.clipId,
+          trackId: value.trackId,
+          effectId: value.effectId,
+          params: readEffectParameters(value.effectId, value.params),
+        };
+      } catch {
+        return undefined;
+      }
+    }
+    if (
+      value.effectId === 'sepia' &&
+      value.params === undefined &&
+      typeof value.amount === 'number' &&
+      Number.isFinite(value.amount) &&
+      value.amount >= 0.01 &&
+      value.amount <= 1
+    )
+      return {
+        kind: value.kind,
+        clipId: value.clipId,
+        trackId: value.trackId,
+        effectId: value.effectId,
+        amount: value.amount,
+      };
+    return undefined;
+  }
+
+  if (
+    value.kind === 'effect.setClipParam' &&
+    Object.keys(value).length === 6 &&
+    isSafeIdentifier(value.clipId) &&
+    isSafeIdentifier(value.trackId) &&
+    isSafeIdentifier(value.effectInstanceId) &&
+    isSafeIdentifier(value.paramKey) &&
+    isEffectValue(value.value)
   )
     return {
       kind: value.kind,
       clipId: value.clipId,
       trackId: value.trackId,
-      effectId: 'sepia',
-      amount: value.amount,
+      effectInstanceId: value.effectInstanceId,
+      paramKey: value.paramKey,
+      value: value.value,
     };
+
+  if (typeof value.kind === 'string' && isAppearanceKeyframeKind(value.kind)) {
+    const isEffect = value.kind.startsWith('effect.');
+    const isSet = value.kind === 'effect.setClipKeyframe' || value.kind === 'color.setClipKeyframe';
+    if (
+      isSafeIdentifier(value.clipId) &&
+      isSafeIdentifier(value.trackId) &&
+      isSafeIdentifier(value.propertyId) &&
+      isNonNegativeInteger(value.timeUs) &&
+      value.timeUs <= 86_400_000_000 &&
+      Object.keys(value).length === 5 + Number(isEffect) + Number(isSet) &&
+      (isEffect
+        ? isSafeIdentifier(value.effectInstanceId)
+        : value.effectInstanceId === undefined) &&
+      (isSet ? Object.hasOwn(value, 'value') : !Object.hasOwn(value, 'value'))
+    )
+      return {
+        kind: value.kind,
+        clipId: value.clipId,
+        trackId: value.trackId,
+        propertyId: value.propertyId,
+        timeUs: value.timeUs,
+        ...(isEffect ? { effectInstanceId: value.effectInstanceId as string } : {}),
+        ...(isSet ? { value: value.value } : {}),
+      };
+    return undefined;
+  }
 
   if (
     Object.keys(value).length === 5 &&
@@ -7799,7 +8333,21 @@ function operationFromPlan(
     isSafeIdentifier(value.clipId) &&
     isSafeIdentifier(value.trackId) &&
     Object.keys(value).every((key) =>
-      ['kind', 'clipId', 'trackId', 'lift', 'gamma', 'gain', 'saturation', 'enabled'].includes(key),
+      [
+        'kind',
+        'clipId',
+        'trackId',
+        'lift',
+        'gamma',
+        'gain',
+        'saturation',
+        'enabled',
+        'adjust',
+        'wheels',
+        'curves',
+        'hsl',
+        'lut',
+      ].includes(key),
     ) &&
     (value.lift === undefined ||
       (typeof value.lift === 'number' &&
@@ -7818,20 +8366,50 @@ function operationFromPlan(
         value.saturation >= 0 &&
         value.saturation <= 2)) &&
     (value.enabled === undefined || typeof value.enabled === 'boolean') &&
-    [value.lift, value.gamma, value.gain, value.saturation, value.enabled].some(
-      (entry) => entry !== undefined,
+    [
+      value.lift,
+      value.gamma,
+      value.gain,
+      value.saturation,
+      value.enabled,
+      value.adjust,
+      value.wheels,
+      value.curves,
+      value.hsl,
+      value.lut,
+    ].some((entry) => entry !== undefined)
+  ) {
+    let patch: ColorGradePatch;
+    try {
+      patch = readColorGradePatch(
+        Object.fromEntries(
+          ['adjust', 'wheels', 'curves', 'hsl', 'lut']
+            .filter((section) => value[section] !== undefined)
+            .map((section) => [section, value[section]]),
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+    if (
+      (patch.adjust?.saturation !== undefined && value.saturation !== undefined) ||
+      (patch.wheels?.lift?.master !== undefined && value.lift !== undefined) ||
+      (patch.wheels?.gamma?.master !== undefined && value.gamma !== undefined) ||
+      (patch.wheels?.gain?.master !== undefined && value.gain !== undefined)
     )
-  )
+      return undefined;
     return {
       kind: value.kind,
       clipId: value.clipId,
       trackId: value.trackId,
+      ...patch,
       ...(value.lift === undefined ? {} : { lift: value.lift as number }),
       ...(value.gamma === undefined ? {} : { gamma: value.gamma as number }),
       ...(value.gain === undefined ? {} : { gain: value.gain as number }),
       ...(value.saturation === undefined ? {} : { saturation: value.saturation as number }),
       ...(value.enabled === undefined ? {} : { enabled: value.enabled as boolean }),
     };
+  }
 
   if (
     Object.keys(value).length === 5 &&

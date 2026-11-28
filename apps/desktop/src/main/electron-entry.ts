@@ -34,6 +34,11 @@ import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
 import { localMediaResponse } from './local-media-response.js';
 import { createIpcHandlers, dispatchIpcRequest } from './ipc-handlers.js';
 import { createStorageFlushController } from './storage-flush.js';
+import {
+  dispatchProfileSettingsBridge,
+  isProfileSettingsMainFrame,
+  profileSettingsBridgeFailure,
+} from './profile-settings-bridge.js';
 import { AgentRequestRegistry, cancelWhenPageGoes } from './agent-requests.js';
 import { registerJoyProtocol } from './protocol-registration.js';
 import type { IpcRequest } from '../ipc.js';
@@ -423,6 +428,23 @@ if (renderArgument !== undefined) {
           return isWindowMaximizedOrFullscreen(win);
       }
     },
+  });
+
+  // The profile bridge is synchronous to preserve the guarded Storage contract.
+  // The actual main frame, not a renderer-supplied origin, owns this capability.
+  ipcMain.on('joy-desktop-profile-settings', (event, request: unknown) => {
+    if (shuttingDown || !isProfileSettingsMainFrame(event, mainWindow)) {
+      event.returnValue = { ok: false, error: 'Blocked profile settings request' };
+      return;
+    }
+    try {
+      event.returnValue = {
+        ok: true,
+        data: dispatchProfileSettingsBridge(app.getPath('userData'), request),
+      };
+    } catch (error) {
+      event.returnValue = profileSettingsBridgeFailure(error);
+    }
   });
 
   ipcMain.handle(DROP_FILES_ENDPOINT, async (event, files: unknown) => {

@@ -4,6 +4,10 @@ import {
   type RegistryProviderId,
 } from '@joy-media/provider-sdk';
 import { ProviderCallError, type ProviderCallRequest } from './joy-agent/provider-call.js';
+import type {
+  ProfileSettingsBridgeRequest,
+  ProfileSettingsSnapshot,
+} from '@joy-media/project-persistence';
 /**
  * Typed helpers for the desktop host bridge (`window.joyDesktop`), injected by
  * `apps/desktop/src/preload/preload.cjs` via `contextBridge.exposeInMainWorld` when
@@ -22,6 +26,7 @@ import { ProviderCallError, type ProviderCallRequest } from './joy-agent/provide
 
 /** The shape `preload.cjs` actually installs on `window.joyDesktop`. */
 export interface DesktopJoyBridge {
+  profileSettings?(request: ProfileSettingsBridgeRequest): ProfileSettingsSnapshot;
   readonly channels: readonly string[];
   invoke(channel: string, payload?: unknown): Promise<unknown>;
   importDroppedFiles?(files: readonly File[]): Promise<DesktopDroppedFileBatch>;

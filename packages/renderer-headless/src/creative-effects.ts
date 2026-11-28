@@ -1,5 +1,16 @@
 type NumericParams = Readonly<Record<string, number>>;
 
+/** Frame-space position of backing-buffer pixel (0, 0). */
+export interface PixelOrigin {
+  readonly x: number;
+  readonly y: number;
+  /** Original visible frame, independent of backing-buffer blur support. */
+  readonly frameWidth?: number;
+  readonly frameHeight?: number;
+}
+
+const FRAME_ORIGIN: PixelOrigin = { x: 0, y: 0 };
+
 const BAYER_4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5] as const;
 
 export function applyCreativeEffect(
@@ -8,37 +19,38 @@ export function applyCreativeEffect(
   height: number,
   kind: string,
   params: NumericParams,
+  origin: PixelOrigin = FRAME_ORIGIN,
 ): boolean {
   switch (kind) {
     case 'pixelate':
-      pixelate(pixels, width, height, params.blockSize ?? 8);
+      pixelate(pixels, width, height, params.blockSize ?? 8, origin);
       return true;
     case 'mosaic':
-      pixelate(pixels, width, height, params.blockSize ?? 16);
+      pixelate(pixels, width, height, params.blockSize ?? 16, origin);
       return true;
     case 'monochrome':
       monochrome(pixels, params);
       return true;
     case 'bayer-dither':
-      bayerDither(pixels, width, params);
+      bayerDither(pixels, width, params, origin);
       return true;
     case 'halftone':
-      halftone(pixels, width, height, params);
+      halftone(pixels, width, height, params, origin);
       return true;
     case 'contour-map':
-      contourMap(pixels, width, height, params);
+      contourMap(pixels, width, height, params, origin);
       return true;
     case 'glyph-matrix':
-      glyphMatrix(pixels, width, height, params);
+      glyphMatrix(pixels, width, height, params, origin);
       return true;
     case 'scatter-mosaic':
-      scatterMosaic(pixels, width, height, params);
+      scatterMosaic(pixels, width, height, params, origin);
       return true;
     case 'tone-geometry':
-      toneGeometry(pixels, width, height, params);
+      toneGeometry(pixels, width, height, params, origin);
       return true;
     case 'pixel-sort':
-      pixelSort(pixels, width, height, params);
+      pixelSort(pixels, width, height, params, origin);
       return true;
     default:
       return false;
@@ -61,7 +73,12 @@ function monochrome(pixels: Uint8Array, params: NumericParams): void {
   }
 }
 
-function bayerDither(pixels: Uint8Array, width: number, params: NumericParams): void {
+function bayerDither(
+  pixels: Uint8Array,
+  width: number,
+  params: NumericParams,
+  origin: PixelOrigin,
+): void {
   const cellSize = Math.max(1, Math.round(params.cellSize ?? 2));
   const levels = Math.max(2, Math.round(params.levels ?? 2));
   const strength = clamp01(params.strength ?? 1);
@@ -69,10 +86,10 @@ function bayerDither(pixels: Uint8Array, width: number, params: NumericParams): 
   const invert = (params.invert ?? 0) >= 0.5;
   for (let index = 0; index < pixels.length; index += 4) {
     const pixelIndex = index / 4;
-    const x = pixelIndex % width;
-    const y = Math.floor(pixelIndex / width);
-    const bx = Math.floor(x / cellSize) % 4;
-    const by = Math.floor(y / cellSize) % 4;
+    const x = (pixelIndex % width) + origin.x;
+    const y = Math.floor(pixelIndex / width) + origin.y;
+    const bx = positiveModulo(Math.floor(x / cellSize), 4);
+    const by = positiveModulo(Math.floor(y / cellSize), 4);
     const ordered = ((BAYER_4[by * 4 + bx] ?? 0) + 0.5) / 16;
     const threshold = 0.5 + (ordered - 0.5) * strength;
     const tone = luminanceAt(pixels, index);
@@ -87,7 +104,13 @@ function bayerDither(pixels: Uint8Array, width: number, params: NumericParams): 
   }
 }
 
-function halftone(pixels: Uint8Array, width: number, height: number, params: NumericParams): void {
+function halftone(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  params: NumericParams,
+  origin: PixelOrigin,
+): void {
   const source = new Uint8Array(pixels);
   const cellSize = Math.max(2, params.cellSize ?? 10);
   const radians = ((params.angle ?? 22.5) * Math.PI) / 180;
@@ -110,7 +133,7 @@ function halftone(pixels: Uint8Array, width: number, height: number, params: Num
       const cellY = (Math.floor(rotatedY / cellSize) + 0.5) * cellSize;
       const sourceX = cos * cellX + sin * cellY + centerX;
       const sourceY = -sin * cellX + cos * cellY + centerY;
-      const sourceIndex = sampleIndex(width, height, sourceX, sourceY);
+      const sourceIndex = sampleIndex(width, height, sourceX, sourceY, origin, x, y);
       let tone = luminanceAt(source, sourceIndex);
       if (invert) tone = 1 - tone;
       const localX = (rotatedX - cellX) / cellSize;
@@ -144,6 +167,7 @@ function contourMap(
   width: number,
   height: number,
   params: NumericParams,
+  origin: PixelOrigin,
 ): void {
   const source = new Uint8Array(pixels);
   const tones = new Float32Array(width * height);
@@ -157,15 +181,15 @@ function contourMap(
   const invert = (params.invert ?? 0) >= 0.5;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const tone = toneAt(tones, width, height, x, y);
-      const tl = toneAt(tones, width, height, x - detail, y - detail);
-      const tc = toneAt(tones, width, height, x, y - detail);
-      const tr = toneAt(tones, width, height, x + detail, y - detail);
-      const ml = toneAt(tones, width, height, x - detail, y);
-      const mr = toneAt(tones, width, height, x + detail, y);
-      const bl = toneAt(tones, width, height, x - detail, y + detail);
-      const bc = toneAt(tones, width, height, x, y + detail);
-      const br = toneAt(tones, width, height, x + detail, y + detail);
+      const tone = toneAt(tones, width, height, x, y, origin, x, y);
+      const tl = toneAt(tones, width, height, x - detail, y - detail, origin, x, y);
+      const tc = toneAt(tones, width, height, x, y - detail, origin, x, y);
+      const tr = toneAt(tones, width, height, x + detail, y - detail, origin, x, y);
+      const ml = toneAt(tones, width, height, x - detail, y, origin, x, y);
+      const mr = toneAt(tones, width, height, x + detail, y, origin, x, y);
+      const bl = toneAt(tones, width, height, x - detail, y + detail, origin, x, y);
+      const bc = toneAt(tones, width, height, x, y + detail, origin, x, y);
+      const br = toneAt(tones, width, height, x + detail, y + detail, origin, x, y);
       const gx = -tl - 2 * ml - bl + tr + 2 * mr + br;
       const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
       const edge = smoothstep(0.04, 0.35, Math.hypot(gx, gy) * edgeBoost);
@@ -189,6 +213,7 @@ function glyphMatrix(
   width: number,
   height: number,
   params: NumericParams,
+  origin: PixelOrigin,
 ): void {
   const source = new Uint8Array(pixels);
   const cellWidth = Math.max(3, params.cellWidth ?? 10);
@@ -207,23 +232,28 @@ function glyphMatrix(
 
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const sourceCellX = Math.floor(x / cellWidth);
-      const sourceCellY = Math.floor(y / cellHeight);
+      const frameX = x + origin.x;
+      const frameY = y + origin.y;
+      const sourceCellX = Math.floor(frameX / cellWidth);
+      const sourceCellY = Math.floor(frameY / cellHeight);
       const sourceIndex = sampleIndex(
         width,
         height,
-        (sourceCellX + 0.5) * cellWidth,
-        (sourceCellY + 0.5) * cellHeight,
+        (sourceCellX + 0.5) * cellWidth - origin.x,
+        (sourceCellY + 0.5) * cellHeight - origin.y,
+        origin,
+        x,
+        y,
       );
       let tone = (luminanceAt(source, sourceIndex) - 0.5) * (1 + contrast) + 0.5;
       if (invert) tone = 1 - tone;
       tone = clamp01(tone);
 
       const flowOffset = Math.floor(hash2(sourceCellX, 9.31) * 8) * cellHeight * flow;
-      const flowingY = y + flowOffset;
-      const glyphX = Math.floor(x / cellWidth);
+      const flowingY = frameY + flowOffset;
+      const glyphX = Math.floor(frameX / cellWidth);
       const glyphY = Math.floor(flowingY / cellHeight);
-      const localX = positiveModulo(x / cellWidth, 1);
+      const localX = positiveModulo(frameX / cellWidth, 1);
       const localY = positiveModulo(flowingY / cellHeight, 1);
       const subX = Math.floor(localX * 3);
       const subY = Math.floor(localY * 5);
@@ -257,6 +287,7 @@ function scatterMosaic(
   width: number,
   height: number,
   params: NumericParams,
+  origin: PixelOrigin,
 ): void {
   const source = new Uint8Array(pixels);
   const cellSize = Math.max(2, params.cellSize ?? 12);
@@ -266,15 +297,20 @@ function scatterMosaic(
   const seed = params.seed ?? 3;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const cellX = Math.floor(x / cellSize);
-      const cellY = Math.floor(y / cellSize);
+      const frameX = x + origin.x;
+      const frameY = y + origin.y;
+      const cellX = Math.floor(frameX / cellSize);
+      const cellY = Math.floor(frameY / cellSize);
       const offsetX = (hash2(cellX + seed, cellY) - 0.5) * cellSize * scatter;
       const offsetY = (hash2(cellY + 19.19 + seed, cellX) - 0.5) * cellSize * scatter;
       const sourceIndex = sampleIndex(
         width,
         height,
-        (cellX + 0.5) * cellSize + offsetX,
-        (cellY + 0.5) * cellSize + offsetY,
+        (cellX + 0.5) * cellSize + offsetX - origin.x,
+        (cellY + 0.5) * cellSize + offsetY - origin.y,
+        origin,
+        x,
+        y,
       );
       const tone = luminanceAt(source, sourceIndex);
       const targetIndex = (y * width + x) * 4;
@@ -294,6 +330,7 @@ function toneGeometry(
   width: number,
   height: number,
   params: NumericParams,
+  origin: PixelOrigin,
 ): void {
   const source = new Uint8Array(pixels);
   const cellSize = Math.max(3, params.cellSize ?? 14);
@@ -306,15 +343,25 @@ function toneGeometry(
   const invert = (params.invert ?? 0) >= 0.5;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const cellX = Math.floor(x / cellSize);
-      const cellY = Math.floor(y / cellSize);
+      const frameX = x + origin.x;
+      const frameY = y + origin.y;
+      const cellX = Math.floor(frameX / cellSize);
+      const cellY = Math.floor(frameY / cellSize);
       const centerX = (cellX + 0.5) * cellSize;
       const centerY = (cellY + 0.5) * cellSize;
-      const sourceIndex = sampleIndex(width, height, centerX, centerY);
+      const sourceIndex = sampleIndex(
+        width,
+        height,
+        centerX - origin.x,
+        centerY - origin.y,
+        origin,
+        x,
+        y,
+      );
       let tone = luminanceAt(source, sourceIndex);
       if (invert) tone = 1 - tone;
-      const rawX = (x + 0.5 - centerX) / cellSize;
-      const rawY = (y + 0.5 - centerY) / cellSize;
+      const rawX = (frameX + 0.5 - centerX) / cellSize;
+      const rawY = (frameY + 0.5 - centerY) / cellSize;
       const localX = cos * rawX - sin * rawY;
       const localY = sin * rawX + cos * rawY;
       const radius = 0.7 * Math.sqrt(Math.max(0, 1 - tone)) * scale;
@@ -346,7 +393,13 @@ function toneGeometry(
   }
 }
 
-function pixelSort(pixels: Uint8Array, width: number, height: number, params: NumericParams): void {
+function pixelSort(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  params: NumericParams,
+  origin: PixelOrigin,
+): void {
   const source = new Uint8Array(pixels);
   const vertical = (params.direction ?? 1) >= 0.5;
   const low = params.lowThreshold ?? 0.18;
@@ -356,18 +409,23 @@ function pixelSort(pixels: Uint8Array, width: number, height: number, params: Nu
   const sourceColor = (params.colorMode ?? 1) >= 0.5;
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
+      const frameX = x + origin.x;
+      const frameY = y + origin.y;
       const targetIndex = (y * width + x) * 4;
       const tone = luminanceAt(source, targetIndex);
       if (tone < low || tone > high) continue;
-      const lane = vertical ? Math.floor(x / 3) : Math.floor(y / 3);
+      const lane = vertical ? Math.floor(frameX / 3) : Math.floor(frameY / 3);
       const laneJitter = hash1(lane) - 0.5;
       const positionInGate = clamp01((tone - low) / (high - low));
       const offset = ((positionInGate - 0.5) * 2 + laneJitter * 0.35) * length * intensity;
       const sourceIndex = sampleIndex(
         width,
         height,
-        vertical ? x : x - offset,
-        vertical ? y - offset : y,
+        (vertical ? frameX : frameX - offset) - origin.x,
+        (vertical ? frameY - offset : frameY) - origin.y,
+        origin,
+        x,
+        y,
       );
       if (sourceColor) {
         pixels[targetIndex] = source[sourceIndex]!;
@@ -384,14 +442,22 @@ function pixelSort(pixels: Uint8Array, width: number, height: number, params: Nu
   }
 }
 
-function pixelate(pixels: Uint8Array, width: number, height: number, rawSize: number): void {
+function pixelate(
+  pixels: Uint8Array,
+  width: number,
+  height: number,
+  rawSize: number,
+  origin: PixelOrigin,
+): void {
   const source = new Uint8Array(pixels);
   const blockSize = Math.max(1, Math.round(rawSize));
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const sampleX = (Math.floor(x / blockSize) + 0.5) * blockSize;
-      const sampleY = (Math.floor(y / blockSize) + 0.5) * blockSize;
-      const sourceIndex = sampleIndex(width, height, sampleX, sampleY);
+      const frameX = x + origin.x;
+      const frameY = y + origin.y;
+      const sampleX = (Math.floor(frameX / blockSize) + 0.5) * blockSize - origin.x;
+      const sampleY = (Math.floor(frameY / blockSize) + 0.5) * blockSize - origin.y;
+      const sourceIndex = sampleIndex(width, height, sampleX, sampleY, origin, x, y);
       const targetIndex = (y * width + x) * 4;
       pixels[targetIndex] = source[sourceIndex]!;
       pixels[targetIndex + 1] = source[sourceIndex + 1]!;
@@ -401,16 +467,50 @@ function pixelate(pixels: Uint8Array, width: number, height: number, rawSize: nu
   }
 }
 
-function sampleIndex(width: number, height: number, x: number, y: number): number {
-  const sampleX = Math.max(0, Math.min(width - 1, Math.floor(x)));
-  const sampleY = Math.max(0, Math.min(height - 1, Math.floor(y)));
+function sampleIndex(
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  origin: PixelOrigin = FRAME_ORIGIN,
+  targetX = x,
+  targetY = y,
+): number {
+  let left = 0,
+    top = 0,
+    right = width - 1,
+    bottom = height - 1;
+  // Visible targets retain the original frame's edge-clamped sampling.
+  // Halo targets may still use off-frame source pixels needed by later blurs.
+  if (
+    origin.frameWidth !== undefined &&
+    origin.frameHeight !== undefined &&
+    targetX + origin.x >= 0 &&
+    targetX + origin.x < origin.frameWidth &&
+    targetY + origin.y >= 0 &&
+    targetY + origin.y < origin.frameHeight
+  ) {
+    left = Math.max(left, -origin.x);
+    top = Math.max(top, -origin.y);
+    right = Math.min(right, origin.frameWidth - origin.x - 1);
+    bottom = Math.min(bottom, origin.frameHeight - origin.y - 1);
+  }
+  const sampleX = Math.max(left, Math.min(right, Math.floor(x)));
+  const sampleY = Math.max(top, Math.min(bottom, Math.floor(y)));
   return (sampleY * width + sampleX) * 4;
 }
 
-function toneAt(tones: Float32Array, width: number, height: number, x: number, y: number): number {
-  const sampleX = Math.max(0, Math.min(width - 1, x));
-  const sampleY = Math.max(0, Math.min(height - 1, y));
-  return tones[sampleY * width + sampleX] ?? 0;
+function toneAt(
+  tones: Float32Array,
+  width: number,
+  height: number,
+  x: number,
+  y: number,
+  origin: PixelOrigin,
+  targetX: number,
+  targetY: number,
+): number {
+  return tones[sampleIndex(width, height, x, y, origin, targetX, targetY) / 4] ?? 0;
 }
 
 function luminanceAt(pixels: Uint8Array, index: number): number {

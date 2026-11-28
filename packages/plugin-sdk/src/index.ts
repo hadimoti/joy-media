@@ -107,3 +107,10 @@ export {
   runPluginFixture,
   simulatePluginPermissions,
 } from './dev-kit.js';
+
+export {
+  DEMO_PANEL_PLUGIN_ID,
+  DEMO_PANEL_MANIFEST,
+  editorPluginPolicy,
+  editorPluginEnablement,
+} from './editor-first-party.js';

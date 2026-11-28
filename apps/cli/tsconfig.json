@@ -16,6 +16,7 @@
     { "path": "../../packages/evaluator" },
     { "path": "../../packages/motion-core" },
     { "path": "../../packages/property-system" },
+    { "path": "../../packages/renderer-pixi" },
     { "path": "../../packages/provider-sdk" },
     { "path": "../../packages/provider-oauth" },
     { "path": "../../packages/visual-effects" },

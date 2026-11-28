@@ -1,3 +1,4 @@
+import { DEFAULT_PROFILE_MONITOR_VIEW, ProfileSettingsError } from '@joy-media/project-persistence';
 import type { MonitorSize } from './monitor-view-state.js';
 
 /**
@@ -36,12 +37,14 @@ export type MonitorViewSwitch = (typeof MONITOR_VIEW_SWITCHES)[number];
 
 /** A user guide. `x` is a vertical line at canvas x; `y` a horizontal line at canvas y. */
 export interface MonitorUserGuide {
+  readonly [key: string]: unknown;
   readonly axis: 'x' | 'y';
   /** Authored frame pixels. */
   readonly position: number;
 }
 
 export interface MonitorViewOptions {
+  readonly [key: string]: unknown;
   readonly titleSafe: boolean;
   readonly actionSafe: boolean;
   readonly grid: boolean;
@@ -58,19 +61,7 @@ export interface MonitorViewOptions {
   readonly guides: readonly MonitorUserGuide[];
 }
 
-export const DEFAULT_MONITOR_VIEW_OPTIONS: MonitorViewOptions = {
-  titleSafe: false,
-  actionSafe: false,
-  grid: false,
-  centreMarks: false,
-  rulers: false,
-  canvasBorder: false,
-  pixelGrid: true,
-  showPerformanceStats: false,
-  background: 'checkerboard',
-  previewAspect: 'none',
-  guides: [],
-};
+export const DEFAULT_MONITOR_VIEW_OPTIONS: MonitorViewOptions = DEFAULT_PROFILE_MONITOR_VIEW;
 
 /** The pixel grid appears from 800 per cent zoom. */
 export const PIXEL_GRID_MIN_ZOOM = 8;
@@ -232,7 +223,7 @@ export function commitUserGuideDrag(
   }
   if (index < 0 || index >= guides.length) return guides;
   if (!inside) return guides.filter((_, current) => current !== index);
-  return guides.map((guide, current) => (current === index ? { axis, position } : guide));
+  return guides.map((guide, current) => (current === index ? { ...guide, axis, position } : guide));
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -265,6 +256,7 @@ export function sanitizeMonitorViewOptions(value: unknown): MonitorViewOptions {
     ? value.guides.filter(isUserGuide).slice(0, MAX_USER_GUIDES)
     : defaults.guides;
   return {
+    ...value,
     titleSafe: flag('titleSafe'),
     actionSafe: flag('actionSafe'),
     grid: flag('grid'),
@@ -275,6 +267,27 @@ export function sanitizeMonitorViewOptions(value: unknown): MonitorViewOptions {
     showPerformanceStats: flag('showPerformanceStats'),
     background: background ?? defaults.background,
     previewAspect: previewAspect ?? defaults.previewAspect,
-    guides: guides.map((guide) => ({ axis: guide.axis, position: guide.position })),
+    guides: guides.map((guide) => ({ ...guide })),
   };
+}
+
+/** Apply only the user's changed fields to fresh authority; never replace a newer guide list. */
+export function mergeMonitorViewOptions(
+  current: MonitorViewOptions,
+  previous: MonitorViewOptions,
+  requested: MonitorViewOptions,
+): MonitorViewOptions {
+  const next = { ...current };
+  for (const key of [...MONITOR_VIEW_SWITCHES, 'background', 'previewAspect'] as const) {
+    if (requested[key] !== previous[key]) Object.assign(next, { [key]: requested[key] });
+  }
+  if (JSON.stringify(requested.guides) !== JSON.stringify(previous.guides)) {
+    if (JSON.stringify(current.guides) !== JSON.stringify(previous.guides))
+      throw new ProfileSettingsError(
+        'PROFILE_STALE_REVISION',
+        'The guide list changed since this Monitor action; review the current guides.',
+      );
+    next.guides = requested.guides;
+  }
+  return next;
 }

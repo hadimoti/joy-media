@@ -54,3 +54,5 @@ export {
   remapPortableProjectDocuments,
   serializeProjectPackage,
 } from './project-package.js';
+
+export * from './profile-settings-contract.js';

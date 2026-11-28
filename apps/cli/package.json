@@ -26,6 +26,7 @@
     "@joy-media/expression-core": "workspace:*",
     "@joy-media/motion-core": "workspace:*",
     "@joy-media/property-system": "workspace:*",
+    "@joy-media/renderer-pixi": "workspace:*",
     "@joy-media/visual-effects": "workspace:*",
     "@joy-media/provider-oauth": "workspace:*",
     "@joy-media/provider-sdk": "workspace:*",

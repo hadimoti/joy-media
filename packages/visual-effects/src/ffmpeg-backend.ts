@@ -6,6 +6,7 @@
  */
 
 import type { EffectInstanceV1 } from './types.js';
+import { GAUSSIAN_BLUR_WEIGHTS, gaussianBlurPlan } from './blur-contract.js';
 
 /**
  * Params are a union (number | string | boolean | tuples), so every numeric
@@ -56,10 +57,7 @@ export function effectToFfmpegFilter(
 
     case 'gaussian-blur':
     case 'blur': {
-      const amount = numParam(effect.params, 'amount', 4);
-      if (amount === 0) return `[${inputLabel}]null[${outputLabel}]`;
-      const radius = Math.max(1, Math.round(amount));
-      return `[${inputLabel}]gblur=sigma=${radius.toFixed(1)}[${outputLabel}]`;
+      return gaussianBlurFiltergraph(effect.params.amount, inputLabel, outputLabel);
     }
 
     case 'hue-saturation': {
@@ -90,10 +88,30 @@ export function effectStackToFfmpegFiltergraph(
 
   let currentInput = inputLabel;
   const chains: string[] = [];
+  const padding = enabledEffects.reduce(
+    (total, effect) =>
+      total +
+      (effect.effectId === 'blur' || effect.effectId === 'gaussian-blur'
+        ? gaussianBlurPlan(effect.params.amount).padding
+        : 0),
+    0,
+  );
+  // Keep a shared halo through the complete stack. Cropping each blur would
+  // discard samples that a later blur can bring back into the visible frame.
+  if (padding > 0) {
+    currentInput = 'stack_padded';
+    chains.push(
+      `[${inputLabel}]format=gbrap,pad=iw+${padding * 2}:ih+${padding * 2}:${padding}:${padding}:color=black@0[${currentInput}]`,
+    );
+  }
 
   for (let i = 0; i < enabledEffects.length; i++) {
     const outputLabel = `e${i}`;
-    const chain = effectToFfmpegFilter(enabledEffects[i]!, currentInput, outputLabel);
+    const effect = enabledEffects[i]!;
+    const chain =
+      padding > 0 && (effect.effectId === 'blur' || effect.effectId === 'gaussian-blur')
+        ? gaussianBlurFiltergraph(effect.params.amount, currentInput, outputLabel, 0)
+        : effectToFfmpegFilter(effect, currentInput, outputLabel);
     if (chain) {
       chains.push(chain);
       currentInput = outputLabel;
@@ -102,5 +120,51 @@ export function effectStackToFfmpegFiltergraph(
 
   if (chains.length === 0) return undefined;
 
-  return chains.join(';\n') + `;[${currentInput}]null[v]`;
+  const finish =
+    padding > 0
+      ? `crop=iw-${padding * 2}:ih-${padding * 2}:${padding}:${padding},format=rgba`
+      : 'null';
+  return chains.join(';\n') + `;[${currentInput}]${finish}[v]`;
+}
+
+/** Native RGB/alpha equations retain the same samples and rounding as the preview kernel. */
+function gaussianBlurFiltergraph(
+  amount: unknown,
+  inputLabel: string,
+  outputLabel: string,
+  backingPadding?: number,
+): string {
+  const plan = gaussianBlurPlan(amount);
+  if (plan.amount === 0) return `[${inputLabel}]null[${outputLabel}]`;
+  const padding = backingPadding ?? plan.padding;
+  const equation = (rgb: (channel: string) => string, alpha: string): string =>
+    `geq=r='${rgb('r')}':g='${rgb('g')}':b='${rgb('b')}':a='${alpha}':interpolation=bilinear`;
+  const filters = [
+    'format=gbrap',
+    ...(padding > 0
+      ? [`pad=iw+${padding * 2}:ih+${padding * 2}:${padding}:${padding}:color=black@0`]
+      : []),
+    equation((channel) => `floor(${channel}(X,Y)*alpha(X,Y)/255+0.5)`, 'alpha(X,Y)'),
+  ];
+  for (const pass of plan.passes) {
+    const sample = (channel: string): string => {
+      const terms = GAUSSIAN_BLUR_WEIGHTS.map((weight, tap) => {
+        const offset = ((tap - 2) * pass.spacing).toFixed(12);
+        const x = pass.axis === 'x' ? `X+(${offset})` : 'X';
+        const y = pass.axis === 'y' ? `Y+(${offset})` : 'Y';
+        return `${channel}(${x},${y})*${weight}`;
+      });
+      return `floor(${terms.join('+')}+0.5)`;
+    };
+    filters.push(equation(sample, sample('alpha')));
+  }
+  filters.push(
+    equation(
+      (channel) => `if(gt(alpha(X,Y),0),clip(floor(${channel}(X,Y)*255/alpha(X,Y)+0.5),0,255),0)`,
+      'alpha(X,Y)',
+    ),
+    ...(padding > 0 ? [`crop=iw-${padding * 2}:ih-${padding * 2}:${padding}:${padding}`] : []),
+    'format=rgba',
+  );
+  return `[${inputLabel}]${filters.join(',')}[${outputLabel}]`;
 }

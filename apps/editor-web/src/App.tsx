@@ -537,6 +537,7 @@ import { PluginsPanel } from './PluginsPanel.js';
 import { LibraryPanel } from './LibraryPanel.js';
 import { buildContentTemplateTransaction } from './content-template-transaction.js';
 import { createEditorPluginHost } from './plugin-host.js';
+import { createDesktopProfileStorage } from './desktop-profile-storage.js';
 import { createAgentCommandBus } from './agent-command-bus.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
 import {
@@ -950,7 +951,10 @@ function guardBrowserStorage(
   writer: ProjectWriterHandle,
   flush: { readonly current: StorageFlushNotifier | undefined },
 ): GuardedBrowserStorage {
-  const guarded = writer.guardStorage(window.localStorage);
+  writer.assertActive();
+  const guarded = writer.guardStorage(
+    createDesktopProfileStorage(window.localStorage, window.joyDesktop),
+  );
   if (guarded.removeItem === undefined)
     throw new Error('The browser writer storage boundary does not support removal.');
   return {

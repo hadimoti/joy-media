@@ -1,0 +1,253 @@
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { resolveNativeProjectOriginal } from '@joy-media/project-persistence/desktop';
+import {
+  canonicalBindingKey,
+  colorPropertyBinding,
+  decodeColorLutReference,
+  isColorLutReferenceAvailable,
+  type ColorLutReference,
+  type JoyProjectV1,
+} from '@joy-media/project-schema';
+import { MAX_CUBE_LUT_BYTES, parseCubeLut } from '@joy-media/renderer-pixi';
+import { CommandFailure } from '../utils/project-loader.js';
+
+export interface ColorLutPatch {
+  readonly builtIn?: NonNullable<ColorLutReference['builtIn']>;
+  readonly assetId?: string;
+  readonly sha256?: string;
+  readonly intensity?: number;
+}
+const BUILT_INS = [
+  'none',
+  'clean-contrast',
+  'soft-film',
+  'warm-cinema',
+  'cool-fade',
+  'monochrome',
+] as const;
+function fail(code: string, message: string): never {
+  throw new CommandFailure(code, message, 2);
+}
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The same six Desktop built-ins or an integrity-bound existing project LUT. */
+export function readColorLutPatch(value: unknown): ColorLutPatch {
+  if (
+    !record(value) ||
+    Object.keys(value).length === 0 ||
+    Object.keys(value).some((key) => !['builtIn', 'assetId', 'sha256', 'intensity'].includes(key))
+  )
+    fail(
+      'EDIT_COLOR_LUT_INVALID',
+      'LUT parameters require a built-in or an existing project asset/hash, and optional intensity.',
+    );
+  if (
+    value.intensity !== undefined &&
+    (typeof value.intensity !== 'number' ||
+      !Number.isFinite(value.intensity) ||
+      value.intensity < 0 ||
+      value.intensity > 1)
+  )
+    fail('EDIT_COLOR_LUT_INVALID', 'LUT intensity must be in [0, 1].');
+  if (value.builtIn !== undefined) {
+    if (
+      typeof value.builtIn !== 'string' ||
+      !(BUILT_INS as readonly string[]).includes(value.builtIn) ||
+      value.assetId !== undefined ||
+      value.sha256 !== undefined
+    )
+      fail('EDIT_COLOR_LUT_INVALID', 'Choose exactly one known built-in LUT identity.');
+  } else if (value.assetId !== undefined || value.sha256 !== undefined) {
+    if (
+      typeof value.assetId !== 'string' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(value.assetId) ||
+      typeof value.sha256 !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(value.sha256)
+    )
+      fail(
+        'EDIT_COLOR_LUT_INVALID',
+        'Custom LUT references require an exact asset ID and lowercase SHA-256.',
+      );
+  } else if (value.intensity === undefined)
+    fail('EDIT_COLOR_LUT_INVALID', 'No LUT control was supplied.');
+  return value as ColorLutPatch;
+}
+
+export function mergeColorLut(
+  base: ColorLutReference | undefined,
+  input: ColorLutPatch,
+): ColorLutReference {
+  const patch = readColorLutPatch(input);
+  const intensity = patch.intensity ?? base?.intensity ?? 1;
+  if (patch.builtIn !== undefined) return { builtIn: patch.builtIn, intensity };
+  if (patch.assetId !== undefined)
+    return { assetId: patch.assetId, sha256: patch.sha256!, intensity };
+  return { ...(base ?? { builtIn: 'none' }), intensity };
+}
+
+export function readColorLutKey(
+  value: unknown,
+  project?: JoyProjectV1,
+): Omit<ColorLutReference, 'intensity'> {
+  const reference = typeof value === 'string' ? decodeColorLutReference(value) : undefined;
+  if (reference === undefined)
+    fail('EDIT_COLOR_LUT_INVALID', 'LUT reference keys use builtin:<id> or asset:<id>:<sha256>.');
+  if (project !== undefined && !isColorLutReferenceAvailable(reference, project.assets))
+    fail(
+      'EDIT_COLOR_LUT_UNAVAILABLE',
+      'The keyed LUT is not attached to this project with that integrity hash.',
+    );
+  return reference;
+}
+
+export function assertColorLutReference(
+  project: JoyProjectV1,
+  reference: Omit<ColorLutReference, 'intensity'>,
+): void {
+  // Saved schema accepts overlapping identities; authoring must never silently select one.
+  readColorLutPatch(reference);
+  if (!isColorLutReferenceAvailable(reference, project.assets))
+    fail(
+      'EDIT_COLOR_LUT_UNAVAILABLE',
+      'Attach this LUT to the project with the exact integrity hash first.',
+    );
+}
+
+/** Recheck on prepare and before a new commit; already committed receipt replay is read-only. */
+export function verifyColorLutOriginal(
+  database: string,
+  project: JoyProjectV1,
+  reference: Omit<ColorLutReference, 'intensity'>,
+): void {
+  assertColorLutReference(project, reference);
+  if (reference.builtIn !== undefined) return;
+  const asset = project.assets[reference.assetId!];
+  if (asset === undefined || asset.kind !== 'lut' || asset.sha256 !== reference.sha256)
+    fail(
+      'EDIT_COLOR_LUT_UNAVAILABLE',
+      'The custom LUT is missing or changed in the saved project.',
+    );
+  const original = resolveNativeProjectOriginal(database, asset);
+  if (original.status !== 'ready')
+    fail(
+      original.status === 'changed' ? 'EDIT_COLOR_LUT_CHANGED' : 'EDIT_COLOR_LUT_UNAVAILABLE',
+      'The exact project LUT original is unavailable or changed; restore it before applying this grade.',
+    );
+  if (original.bytes > MAX_CUBE_LUT_BYTES)
+    fail('EDIT_COLOR_LUT_INVALID', 'The custom LUT exceeds the shared 32 MiB limit.');
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(original.path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const before = fstatSync(descriptor);
+    if (!before.isFile() || before.size !== original.bytes)
+      fail('EDIT_COLOR_LUT_CHANGED', 'The LUT original changed before it could be verified.');
+    const bytes = Buffer.alloc(original.bytes + 1);
+    let count = 0;
+    while (count < bytes.length) {
+      const read = readSync(descriptor, bytes, count, bytes.length - count, null);
+      if (read === 0) break;
+      count += read;
+    }
+    const after = fstatSync(descriptor);
+    if (
+      count !== original.bytes ||
+      before.dev !== after.dev ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs ||
+      createHash('sha256').update(bytes.subarray(0, count)).digest('hex') !== reference.sha256
+    )
+      fail('EDIT_COLOR_LUT_CHANGED', 'The LUT original changed; inspect it and prepare again.');
+    parseCubeLut(bytes.subarray(0, count));
+  } catch (error) {
+    if (error instanceof CommandFailure) throw error;
+    fail(
+      'EDIT_COLOR_LUT_INVALID',
+      'The custom LUT could not be read or parsed. Restore an accessible, valid 3D .cube original and prepare again.',
+    );
+  } finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {
+        fail(
+          'EDIT_COLOR_LUT_INVALID',
+          'The custom LUT could not be closed safely. Check the original and prepare again.',
+        );
+      }
+    }
+  }
+}
+
+/** Only references introduced or adjusted by this operation require native original checks. */
+export function verifyAppearanceLutOperation(
+  database: string,
+  project: JoyProjectV1,
+  operation: {
+    readonly kind: string;
+    readonly clipId?: string;
+    readonly propertyId?: string;
+    readonly lut?: unknown;
+    readonly value?: unknown;
+  },
+): void {
+  if (
+    (operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
+    operation.propertyId === 'lut.reference'
+  ) {
+    verifyColorLutOriginal(database, project, readColorLutKey(operation.value, project));
+    return;
+  }
+  if (
+    ((operation.kind === 'color.setClipGrade' || operation.kind === 'color.setOutputGrade') &&
+      operation.lut !== undefined) ||
+    ((operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
+      operation.propertyId === 'lut.intensity')
+  ) {
+    const grade =
+      operation.kind === 'color.setClipGrade' || operation.kind === 'color.setClipKeyframe'
+        ? project.clipColorGrades?.[operation.clipId!]
+        : project.colorGrade;
+    if (
+      grade === undefined ||
+      !('version' in grade) ||
+      grade.version !== 2 ||
+      grade.lut === undefined
+    )
+      fail('EDIT_COLOR_LUT_INVALID', 'The prepared Color grade has no exact LUT reference.');
+    verifyColorLutOriginal(database, project, grade.lut);
+    // Intensity affects held references too, even when the durable base is a builtin.
+    if (
+      operation.propertyId === 'lut.intensity' ||
+      (record(operation.lut) && operation.lut.intensity !== undefined)
+    ) {
+      const clipScope =
+        operation.kind === 'color.setClipGrade' || operation.kind === 'color.setClipKeyframe';
+      const binding = colorPropertyBinding(
+        clipScope ? 'clip' : 'output',
+        'lut.reference',
+        clipScope ? operation.clipId : undefined,
+      );
+      const held = project.propertyAnimations?.[canonicalBindingKey(binding)]?.value;
+      if (held !== undefined) {
+        if (held.kind !== 'string')
+          fail('EDIT_COLOR_LUT_INVALID', 'The saved LUT reference channel must contain hold keys.');
+        const checked = new Set<string>();
+        for (const key of held.keys) {
+          if (typeof key.value !== 'string')
+            fail(
+              'EDIT_COLOR_LUT_INVALID',
+              'The saved LUT reference key must be a string identity.',
+            );
+          if (checked.has(key.value)) continue;
+          checked.add(key.value);
+          verifyColorLutOriginal(database, project, readColorLutKey(key.value, project));
+        }
+      }
+    }
+  }
+}

@@ -25,3 +25,10 @@ export type {
   FirstPartyUpdateResult,
 } from './first-party-host.js';
 export { FirstPartyPluginHost } from './first-party-host.js';
+
+export {
+  DEMO_PANEL_PLUGIN_ID,
+  DEMO_PANEL_MANIFEST,
+  editorPluginPolicy,
+  editorPluginEnablement,
+} from './editor-first-party.js';

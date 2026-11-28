@@ -68,13 +68,17 @@ describe('ffmpeg-backend', () => {
     expect(result).toBe('[0:v]null[out]');
   });
 
-  it('gaussian-blur produces gblur filter', () => {
+  it('gaussian-blur keeps RGB and alpha in the shared sampled kernel', () => {
     const result = effectToFfmpegFilter(
       { id: 'e1', effectId: 'gaussian-blur', enabled: true, params: { amount: 4 } },
       '0:v',
       'blurred',
     );
-    expect(result).toBe('[0:v]gblur=sigma=4.0[blurred]');
+    expect(result).toContain('[0:v]format=gbrap,pad=');
+    expect(result).toContain('alpha(X,Y)');
+    expect(result).toContain('interpolation=bilinear');
+    expect(result).toContain('format=rgba[blurred]');
+    expect(result).not.toContain('gblur=');
   });
 
   it.each([{ hue: 0, saturation: 0 }, {}] as Record<string, number>[])(
@@ -141,7 +145,19 @@ describe('ffmpeg-backend', () => {
     ]);
     expect(result).toBeDefined();
     expect(result).toContain('lutrgb');
-    expect(result).toContain('gblur');
+    expect(result).toContain('geq=');
+  });
+
+  it('retains one shared halo through consecutive blurs before the final crop', () => {
+    const result = effectStackToFfmpegFiltergraph([
+      { id: 'first', effectId: 'gaussian-blur', enabled: true, params: { amount: 4 } },
+      { id: 'second', effectId: 'blur', enabled: true, params: { amount: 4 } },
+    ]);
+    expect(result).toBeDefined();
+    expect(result!.match(/pad=iw/g)).toHaveLength(1);
+    expect(result!.match(/crop=iw/g)).toHaveLength(1);
+    expect(result).toContain('pad=iw+52:ih+52:26:26');
+    expect(result).toMatch(/\[e1\]crop=iw-52:ih-52:26:26,format=rgba\[v\]$/);
   });
 
   it('effectStackToFfmpegFiltergraph handles empty input', () => {

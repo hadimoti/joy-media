@@ -16,3 +16,5 @@ export {
 } from './persistence.js';
 export type { BrowserKeyValueStore } from './browser-store.js';
 export { BrowserProjectStore } from './browser-store.js';
+
+export * from './profile-settings-contract.js';

@@ -1,3 +1,4 @@
+import { WORKSPACE_PROFILE_PRESETS } from '@joy-media/project-persistence';
 import { VIEW_MODE_KEY, type EditorViewMode, type ViewModeStorage } from './dock-layout.js';
 import {
   collapseJoyCodeGroup,
@@ -15,17 +16,7 @@ export interface WorkspacePresetSpec {
   readonly description: string;
 }
 
-export const WORKSPACE_PRESETS: readonly WorkspacePresetSpec[] = [
-  { id: 'edit', label: 'Edit', description: 'Assets, Monitor, Inspector, and Timeline' },
-  { id: 'enhance', label: 'Enhance', description: 'Animate, Effects, Transitions, and Color' },
-  {
-    id: 'audio-captions',
-    label: 'Audio & Captions',
-    description: 'Audio, Captions, Monitor, and Timeline',
-  },
-  { id: 'automate', label: 'Automate', description: 'Joy Code, Workflows, and Jobs' },
-  { id: 'custom', label: 'Custom', description: 'Your manually docked layout' },
-];
+export const WORKSPACE_PRESETS: readonly WorkspacePresetSpec[] = WORKSPACE_PROFILE_PRESETS;
 
 export function workspacePresetLabel(id: WorkspacePresetId): string {
   return WORKSPACE_PRESETS.find((preset) => preset.id === id)?.label ?? 'Edit';
@@ -56,17 +47,20 @@ export function resetWorkspaceTarget(): {
   };
 }
 
-/** Clears every saved workspace layout and UI preference before Reset Workspace applies its defaults. */
+/** Commit actual defaults before clearing geometry; an authority refusal leaves all layouts intact. */
 export function resetWorkspaceStorage(storage: ViewModeStorage): {
   readonly mode: EditorViewMode;
   readonly preset: WorkspacePresetId;
 } {
+  // Do not remove the authority record: its imported legacy default may differ
+  // from Reset Workspace's deliberate widescreen/Edit target. This direct write
+  // must succeed before any geometry is removed, including on a malformed profile.
+  storage.setItem(EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES));
   for (const mode of ['vertical', 'widescreen'] as const) {
     for (const preset of WORKSPACE_PRESETS) {
       storage.removeItem(workspacePresetLayoutKey(mode, preset.id));
     }
   }
-  storage.removeItem(EDITOR_UI_PREFERENCES_KEY);
   storage.removeItem(VIEW_MODE_KEY);
   return resetWorkspaceTarget();
 }

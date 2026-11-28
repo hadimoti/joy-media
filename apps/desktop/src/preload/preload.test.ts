@@ -12,6 +12,10 @@ function loadPreloadForTest() {
   const exposed: Record<string, unknown> = {};
   const ipcRenderer = {
     invoke: vi.fn(async () => ({ ok: true, data: { tickets: [] } })),
+    sendSync: vi.fn((): { ok: boolean; data?: unknown; error?: string; code?: string } => ({
+      ok: true,
+      data: { schemaVersion: 1 },
+    })),
     on: vi.fn(),
     removeListener: vi.fn(),
   };
@@ -42,6 +46,7 @@ function loadPreloadForTest() {
   return {
     api: exposed['joyDesktop'] as {
       importDroppedFiles(files: readonly unknown[]): Promise<unknown>;
+      profileSettings(request: unknown): unknown;
     },
     dropListener: listeners.get('drop'),
     ipcRenderer,
@@ -49,6 +54,27 @@ function loadPreloadForTest() {
 }
 
 describe('preload channel allow-list', () => {
+  it('uses the dedicated synchronous profile endpoint and propagates refusal without exposing raw IPC', () => {
+    const { api, ipcRenderer } = loadPreloadForTest();
+    expect(api.profileSettings({ action: 'read' })).toEqual({ schemaVersion: 1 });
+    expect(ipcRenderer.sendSync).toHaveBeenCalledWith('joy-desktop-profile-settings', {
+      action: 'read',
+    });
+    expect(IPC_CHANNELS).not.toContain('joy-desktop-profile-settings');
+    ipcRenderer.sendSync.mockReturnValueOnce({ ok: false, error: 'Profile request refused' });
+    expect(() => api.profileSettings({ action: 'read' })).toThrow(
+      'PROFILE_STORAGE_UNAVAILABLE: Profile request refused',
+    );
+    ipcRenderer.sendSync.mockReturnValueOnce({
+      ok: false,
+      code: 'PROFILE_INVALID',
+      error: 'Retained data is unreadable',
+    });
+    expect(() => api.profileSettings({ action: 'read' })).toThrow(
+      'PROFILE_INVALID: Retained data is unreadable',
+    );
+  });
+
   it('allows the renderer to request a DOM storage flush', () => {
     expect(IPC_CHANNELS).toContain('desktop.storage.flush');
   });

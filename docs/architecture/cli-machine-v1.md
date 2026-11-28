@@ -42,8 +42,8 @@ command. Requested successful results can contain local paths and text.
 Create a saved Desktop project with
 `joy-media project create "Demo" --native --format json` and take
 `result.projectId` and `result.revision` from the response. Supply the exact
-ID to every saved-project edit. Use `JOY_MEDIA_HOME` to select an isolated
-profile, or use `--sqlite-path` to select only the project database.
+ID to every saved-project edit. Use `JOY_MEDIA_HOME` to isolate CLI data,
+or use `--sqlite-path` to select only the project database.
 
 ```text
 joy-media edit prepare text.insertTemplate clean-title "Opening" --start 0.2 --duration 1 --project PROJECT --expected-revision REVISION --format json
@@ -101,14 +101,15 @@ and reports `verified`, `missing`, `changed`, `unregistered`, `unavailable`
 or `not-file-backed`. This check reads the same native original location as
 the packaged renderer and leaves the project unchanged.
 
-Use `assets import <file.wav|file.png> --project <catalog-id> --format json`. PNG
-import accepts static, non-interlaced, 8-bit RGB and RGBA within the documented
-32 MiB file and 64 MiB decoded scanline limits.
+Use `assets import <file.wav|file.png|file.mp4> --project <catalog-id> --format json`
+for PCM WAV, supported static PNG or bounded H.264 MP4. PNG accepts non-interlaced
+8-bit RGB and RGBA within the 32 MiB file and 64 MiB decoded scanline limits.
+MP4 validation fully decodes the video using the bundled Windows decoder.
 
-Use `assets relink <content-id> <file.wav|file.png> --project <catalog-id> --format json`
-to restore a previously imported PCM WAV or PNG with matching bytes. Relink preserves
-the saved asset ID, display name and project revision. A different source
-digest is refused before it can replace the original.
+Use `assets relink <content-id> <file.wav|file.png|file.mp4> --project <catalog-id> --format json`
+to restore a missing original from matching bytes. Relink preserves the saved
+asset ID, display name and project revision. A different source digest is
+refused.
 
 Use `project list --native --format json` to discover saved Desktop projects
 and their current revisions. Its cursor is scoped to the same catalog. The
@@ -130,3 +131,32 @@ Cancellation before publication can move the job to `cancelling` or
 `cancelled`. Once the verified bytes reach the publication claim, cancellation
 returns `publishing` or the settled result. Permanent project deletion can
 retry after an active publication settles.
+
+## Desktop profile commands
+
+Open a project in Desktop once to initialize its editor preferences. Pass the
+absolute user-data directory with `--desktop-profile` on every profile command.
+The default Windows directory is `%APPDATA%\@joy-media\desktop`. Profile commands
+use their own revision and reject project, database and provider overrides.
+
+```text
+joy-media settings show --desktop-profile DIRECTORY --format json
+joy-media guide show --desktop-profile DIRECTORY --format json
+joy-media workspace list --desktop-profile DIRECTORY --format json
+joy-media plugin list --desktop-profile DIRECTORY --format json
+joy-media settings set timelineSnapping true --desktop-profile DIRECTORY --format json
+joy-media profile apply "profile-plan.json" --desktop-profile DIRECTORY --apply --format json
+joy-media profile undo REQUEST_KEY --desktop-profile DIRECTORY --expected-profile-revision APPLIED_REVISION --apply --format json
+```
+
+`settings set` previews an allowlisted preference change. Save its JSON response
+or `result` as UTF-8 without a BOM for `profile apply`. For Undo, use the applied
+receipt's `requestKey` and `resultingRevision`. Direct apply repeats the reviewed
+intent with `--apply`, `--expected-profile-revision` and `--idempotency-key`,
+using `baseRevision` and `requestKey` from the preview.
+
+`guide add` and `guide move` take authored frame pixels and require `--frame-extent`.
+`workspace restore` selects an existing preset for the next Desktop reload.
+`plugin enable` and `plugin disable` cover the shipped first-party Demo Panel
+under the existing policy and grants. `joy-media studio --desktop-profile DIRECTORY`
+opens profile Studio in an interactive terminal.
