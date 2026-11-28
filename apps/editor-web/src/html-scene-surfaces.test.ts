@@ -169,13 +169,12 @@ describe('Monitor scene capture density', () => {
 });
 
 it('does not let an older low-resolution capture replace a newer zoom capture', async () => {
-  let release!: (value: { width: number; height: number; data: Uint8ClampedArray }) => void;
-  const first = new Promise<{ width: number; height: number; data: Uint8ClampedArray }>(
-    (resolve) => {
-      release = resolve;
-    },
-  );
   const instance = host();
+  type CaptureFrame = Awaited<ReturnType<typeof instance.capture>>;
+  let release!: (value: CaptureFrame) => void;
+  const first = new Promise<CaptureFrame>((resolve) => {
+    release = resolve;
+  });
   instance.capture.mockImplementationOnce(() => first);
   mocks.create.mockReset();
   mocks.create.mockReturnValue(instance);
