@@ -244,9 +244,9 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
   },
   asset_video_probe_unavailable: {
     code: 'ASSET_VIDEO_PROBE_UNAVAILABLE',
-    message: 'The bundled Windows MP4 decoder is unavailable.',
+    message: 'The bundled MP4 decoder is unavailable.',
     retryable: false,
-    remediation: 'Run the CLI from the JOY Media Windows package to import H.264 MP4.',
+    remediation: 'Run the CLI from a supported JOY Media package to import H.264 MP4.',
   },
   asset_video_probe_failed: {
     code: 'ASSET_VIDEO_PROBE_FAILED',

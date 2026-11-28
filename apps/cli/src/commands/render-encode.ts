@@ -454,7 +454,7 @@ export function resolveHeadlessRenderRuntime(): WindowsRenderRuntime {
   if (runtime === undefined)
     throw new RenderEncodeError(
       'encoder_unavailable',
-      'Run this command from the JOY Media Windows package.',
+      'The renderer is unavailable. Run this command from a supported JOY Media package.',
     );
   return runtime;
 }

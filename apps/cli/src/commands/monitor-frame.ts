@@ -143,7 +143,7 @@ async function sampleFrame(
   if (runtime === undefined)
     throw new MonitorFrameError(
       'encoder_unavailable',
-      'Run this command from the JOY Media Windows package.',
+      'The renderer is unavailable. Run this command from a supported JOY Media package.',
     );
   const work = await mkdtemp(join(outputDirectory, '.joy-frame-'));
   try {

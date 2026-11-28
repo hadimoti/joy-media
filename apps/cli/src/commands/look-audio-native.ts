@@ -237,7 +237,7 @@ export async function prepareNativeLookAudio(
   if (runtime === undefined)
     fail(
       'EDIT_LOOK_AUDIO_DECODER_UNAVAILABLE',
-      'Run audio-baked Looks from a JOY Media package with its Desktop codec companion.',
+      'The codec is unavailable. Run audio-baked Looks from a supported JOY Media package.',
     );
   const base = await realpath(tmpdir());
   const work = await mkdtemp(join(base, 'joy-look-audio-'));

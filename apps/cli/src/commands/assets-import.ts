@@ -356,7 +356,7 @@ async function probeH264Video(
   if (runtime === undefined)
     throw failure(
       'ASSET_VIDEO_PROBE_UNAVAILABLE',
-      'Importing MP4 video requires the bundled JOY Media Windows decoder.',
+      'The bundled JOY Media MP4 decoder is unavailable.',
     );
   const requestPath = join(dirname(inputPath), 'request.json');
   try {
@@ -421,7 +421,7 @@ async function probeH264Video(
     if (isErrno(error, 'ENOENT'))
       throw failure(
         'ASSET_VIDEO_PROBE_UNAVAILABLE',
-        'The bundled JOY Media Windows decoder could not be started.',
+        'The bundled JOY Media MP4 decoder could not be started.',
       );
     throw failure('ASSET_VIDEO_PROBE_FAILED', 'The selected MP4 could not be checked safely.');
   }

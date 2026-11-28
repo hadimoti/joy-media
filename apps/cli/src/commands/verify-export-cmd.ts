@@ -327,7 +327,7 @@ function resolveRuntime(): WindowsRenderRuntime {
   if (runtime === undefined)
     throw new VerifyExportError(
       'renderer_unavailable',
-      'Run export verification from the JOY Media Windows package.',
+      'The renderer is unavailable. Run export verification from a supported JOY Media package.',
     );
   return runtime;
 }
