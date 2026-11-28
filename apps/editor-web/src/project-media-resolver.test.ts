@@ -4,6 +4,7 @@ import type { JoyProjectV1 } from '@joy-media/project-schema';
 import type { BrowserAsset } from './control-plane-client.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { clearMediaSource } from './media-object-url.js';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 
 /**
  * A Blob that refuses the whole-file read. Only sliced reads are possible, so a
@@ -424,5 +425,94 @@ describe('ProjectMediaResolver', () => {
       source: 'desktop',
     });
     resolver.clear();
+  });
+});
+
+describe('export resolver lifetime', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  it('keeps the export OPFS source usable after the live preview resolver clears', async () => {
+    const blob = new Blob(['snapshot'], { type: 'video/mp4' });
+    const create = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValueOnce('blob:preview')
+      .mockReturnValueOnce('blob:export');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const preview = new ProjectMediaResolver({
+      projectId: 'project-1',
+      project: projectNaming('snapshot'),
+      controlPlaneReady: false,
+      client: { assets: vi.fn(async () => []) },
+      originalCache: { get: vi.fn(async () => blob) },
+    });
+    const exportResolver = preview.forkForProject(projectNaming('snapshot'));
+    await preview.resolve('media-1');
+    const exportSource = await exportResolver.resolve('media-1');
+    preview.clear();
+    expect(revoke).not.toHaveBeenCalledWith(exportSource.url);
+    expect(await exportResolver.resolve('media-1')).toEqual(exportSource);
+    exportResolver.clear();
+    expect(revoke).toHaveBeenCalledWith(exportSource.url);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps an export lookup pending when the preview resolver is cleared', async () => {
+    const local = deferred<Blob | undefined>();
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:export-pending');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const preview = new ProjectMediaResolver({
+      projectId: 'project-1',
+      project: projectNaming('snapshot'),
+      controlPlaneReady: false,
+      client: { assets: vi.fn(async () => []) },
+      originalCache: { get: () => local.promise },
+    });
+    const exportResolver = preview.forkForProject(projectNaming('snapshot'));
+    const pending = exportResolver.resolve('media-1');
+    preview.clear();
+    local.resolve(new Blob(['snapshot'], { type: 'video/mp4' }));
+    expect((await pending).url).toBe('blob:export-pending');
+    expect(revoke).not.toHaveBeenCalled();
+    exportResolver.clear();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledWith('blob:export-pending');
+  });
+
+  it('checks a retained export fallback against the frozen project integrity claim', async () => {
+    const preview = new ProjectMediaResolver({
+      projectId: 'project-1',
+      project: projectNaming('original'),
+      controlPlaneReady: false,
+      client: { assets: vi.fn(async () => []) },
+      originalCache: { get: async () => undefined },
+    });
+    const create = vi.spyOn(URL, 'createObjectURL');
+    const exportResolver = preview.forkForProject(projectNaming('original'), {
+      get: async () => new Blob(['different']),
+    });
+    await expect(exportResolver.resolve('media-1')).rejects.toThrow();
+    expect(create).not.toHaveBeenCalled();
+    exportResolver.clear();
+  });
+
+  it('keeps the shipped reference usable independently of preview resolver cleanup', async () => {
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+    const preview = new ProjectMediaResolver({
+      projectId: 'project-1',
+      project: INITIAL_EDITOR_PROJECT,
+      controlPlaneReady: false,
+      client: { assets: vi.fn(async () => []) },
+      originalCache: { get: async () => undefined },
+    });
+    const exportResolver = preview.forkForProject(structuredClone(INITIAL_EDITOR_PROJECT));
+    const source = await exportResolver.resolve('asset-intro');
+    expect(source.source).toBe('reference');
+    await preview.resolve('asset-intro');
+    preview.clear();
+    expect(await exportResolver.resolve('asset-intro')).toEqual(source);
+    expect(revoke).not.toHaveBeenCalled();
+    exportResolver.clear();
   });
 });

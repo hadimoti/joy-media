@@ -196,9 +196,8 @@
   outline-offset: -2px;
 }
 
-/* Dockview's built-in overflow menu must remain available when tabs stop fitting. */
+/* Panel header colors; the duplicate tab-list chevron stays hidden by app.css. */
 #root .workspace .dv-tabs-overflow-dropdown-default {
-  display: grid !important;
   border-inline-start: 1px solid var(--joy-border);
   color: var(--joy-text-secondary);
 }

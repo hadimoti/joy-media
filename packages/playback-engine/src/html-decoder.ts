@@ -53,13 +53,14 @@ export function createHtmlMediaDecoder(
   canvas?: HtmlCanvasElementLike | HTMLCanvasElement,
 ): HtmlMediaDecoder {
   let currentSourceToken = '';
+  const useIntrinsicSize = canvas !== undefined && (canvas.width === 0 || canvas.height === 0);
   return {
     async decode(sourceToken, sourceTimeUs, requestToken): Promise<DecodedFrame> {
       setHtmlMediaSource(video, sourceToken);
       currentSourceToken = sourceToken;
       video.currentTime = sourceTimeUs / 1_000_000;
       if (video.readyState < 2) await waitForSeek(video);
-      const bitmap = captureBitmap(video, canvas);
+      const bitmap = captureBitmap(video, canvas, useIntrinsicSize);
       return {
         assetId: sourceToken,
         sourceTimeUs,
@@ -68,7 +69,7 @@ export function createHtmlMediaDecoder(
       };
     },
     captureCurrentFrame(requestToken): DecodedFrame {
-      const bitmap = captureBitmap(video, canvas);
+      const bitmap = captureBitmap(video, canvas, useIntrinsicSize);
       return {
         assetId: currentSourceToken || video.src,
         sourceTimeUs: Math.floor(video.currentTime * 1_000_000),
@@ -82,6 +83,7 @@ export function createHtmlMediaDecoder(
 function captureBitmap(
   video: HtmlVideoElementLike,
   canvas: HtmlCanvasElementLike | HTMLCanvasElement | undefined,
+  useIntrinsicSize: boolean,
 ): ImageDataLike | undefined {
   if (canvas === undefined) return undefined;
   if (video.videoWidth === 0 || video.videoHeight === 0) return undefined;
@@ -92,9 +94,9 @@ function captureBitmap(
   // A caller can provide a zero-sized canvas to opt into the source's
   // intrinsic size. This is useful for editor preview because a newly-created
   // DOM canvas otherwise defaults to 300×150 before media metadata is known.
-  if (canvas.width === 0 || canvas.height === 0) {
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+  if (useIntrinsicSize || canvas.width === 0 || canvas.height === 0) {
+    if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth;
+    if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
   }
   const width = Math.min(canvas.width, video.videoWidth);
   const height = Math.min(canvas.height, video.videoHeight);

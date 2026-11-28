@@ -36,11 +36,11 @@ class FakeContext implements HtmlCanvas2DContextLike {
   drawImage(_image: HtmlVideoElementLike, _dx: number, _dy: number, dw: number, dh: number): void {
     this.drawCalls.push({ dw, dh });
   }
-  getImageData(_dx: number, _dy: number, _sw: number, _sh: number) {
+  getImageData(_dx: number, _dy: number, sw: number, sh: number) {
     return {
-      width: this.canvas.width,
-      height: this.canvas.height,
-      data: new Uint8ClampedArray(this.canvas.width * this.canvas.height * 4),
+      width: sw,
+      height: sh,
+      data: new Uint8ClampedArray(sw * sh * 4),
     };
   }
 }
@@ -92,6 +92,57 @@ describe('HTML media decoder tier', () => {
     expect(canvas.height).toBe(360);
     expect(decoded.bitmap?.width).toBe(640);
     expect(decoded.bitmap?.height).toBe(360);
+  });
+
+  it('tracks intrinsic dimensions across source changes on an initially zero-sized canvas', async () => {
+    const video = new FakeVideo();
+    const canvas = new FakeCanvas(0, 0);
+    const decoder = createHtmlMediaDecoder(video, canvas);
+
+    video.videoWidth = 320;
+    video.videoHeight = 180;
+    const first = await decoder.decode('small.mp4', 0, 1);
+    expect(first.bitmap).toMatchObject({ width: 320, height: 180 });
+
+    video.videoWidth = 640;
+    video.videoHeight = 360;
+    const larger = await decoder.decode('large.mp4', 0, 2);
+    expect(larger.bitmap).toMatchObject({ width: 640, height: 360 });
+    expect(larger.bitmap?.data.length).toBe(640 * 360 * 4);
+
+    video.videoWidth = 240;
+    video.videoHeight = 400;
+    const portrait = decoder.captureCurrentFrame(3);
+    expect(portrait.bitmap).toMatchObject({ width: 240, height: 400 });
+    expect(portrait.bitmap?.data.length).toBe(240 * 400 * 4);
+    expect([canvas.width, canvas.height]).toEqual([240, 400]);
+    expect(canvas.context.drawCalls).toEqual([
+      { dw: 320, dh: 180 },
+      { dw: 640, dh: 360 },
+      { dw: 240, dh: 400 },
+    ]);
+
+    video.videoWidth = 0;
+    video.videoHeight = 0;
+    expect(decoder.captureCurrentFrame(4).bitmap).toBeUndefined();
+    expect([canvas.width, canvas.height]).toEqual([240, 400]);
+    expect(canvas.context.drawCalls).toHaveLength(3);
+  });
+
+  it('keeps an explicitly sized canvas as a cap across source changes', async () => {
+    const video = new FakeVideo();
+    const canvas = new FakeCanvas(320, 180);
+    const decoder = createHtmlMediaDecoder(video, canvas);
+    video.videoWidth = 640;
+    video.videoHeight = 360;
+    expect((await decoder.decode('large.mp4', 0, 1)).bitmap).toMatchObject({
+      width: 320,
+      height: 180,
+    });
+    video.videoWidth = 160;
+    video.videoHeight = 90;
+    expect(decoder.captureCurrentFrame(2).bitmap).toMatchObject({ width: 160, height: 90 });
+    expect([canvas.width, canvas.height]).toEqual([320, 180]);
   });
 
   it('captures the already-presented media frame without seeking it again', () => {

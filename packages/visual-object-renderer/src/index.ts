@@ -637,13 +637,23 @@ export function isBoundObjectActive(
     readonly knownClipIds: ReadonlySet<string>;
     readonly visibleClipIds: ReadonlySet<string>;
   },
+  effectiveBindings?: {
+    readonly byClip: Readonly<Record<string, readonly string[]>>;
+    readonly reservedObjectIds: ReadonlySet<string>;
+  },
 ): boolean {
   const raw = project.pluginData?.['joy.clipObjects'];
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return true;
-  const boundClipIds = Object.entries(raw as Record<string, unknown>)
-    .filter(([, candidate]) => candidate === objectId)
-    .map(([clipId]) => clipId);
-  if (boundClipIds.length === 0) return true;
+  const boundClipIds =
+    effectiveBindings === undefined
+      ? raw === null || typeof raw !== 'object' || Array.isArray(raw)
+        ? []
+        : Object.entries(raw as Record<string, unknown>)
+            .filter(([, candidate]) => candidate === objectId)
+            .map(([clipId]) => clipId)
+      : Object.entries(effectiveBindings.byClip)
+          .filter(([, candidates]) => candidates.includes(objectId))
+          .map(([clipId]) => clipId);
+  if (boundClipIds.length === 0) return !effectiveBindings?.reservedObjectIds.has(objectId);
   let fallbackBoundClipIds = boundClipIds;
   if (timelineOccurrences !== undefined) {
     const rootBoundClipIds = boundClipIds.filter((id) => timelineOccurrences.knownClipIds.has(id));

@@ -33,7 +33,11 @@ import { HtmlSceneSurfaceCache } from '../html-scene-surfaces.js';
 import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { canvasFormatPresetId } from '../canvas-format.js';
 import { setMonitorPixelReader, setMonitorUngradedPixelReader } from '../monitor-readback.js';
-import { readImageMatteMap, resolveObjectIdForSelection } from '../sticker-bindings.js';
+import {
+  readImageMatteMap,
+  resolveObjectIdForSelection,
+  seedVisibilityBindings,
+} from '../sticker-bindings.js';
 import { isSingleVideoClipSelected } from '../effects-apply-state.js';
 import {
   loadEditorUiPreferences,
@@ -900,6 +904,7 @@ function MonitorPanelContent({
           hidden,
           timelineProject,
           occurrences,
+          seedVisibilityBindings(drawnProject),
         ),
       )
       .map((object) => ({

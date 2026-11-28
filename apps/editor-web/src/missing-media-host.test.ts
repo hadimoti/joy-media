@@ -9,6 +9,7 @@ import {
   withClips,
 } from '@joy-media/test-fixtures';
 import { createMissingMediaHost, type MissingMediaSession } from './missing-media-host.js';
+import { missingExportClips } from './export-missing-media.js';
 import type { RelinkCache } from './media-relink.js';
 import type { OriginalAssetDescriptor } from './opfs-original-asset-cache.js';
 
@@ -153,6 +154,39 @@ function fakeSession(
 }
 
 describe('missing media host', () => {
+  it('keeps the export missing-media list on the frozen project while a catalog read waits', async () => {
+    const asset = await recordFor('frozen-missing', encode('not cached'));
+    const timeline = withClips(emptySpikeProject({ trackCount: 1 }), 'track-0', [
+      makeVideoClip('frozen-clip', 0, SECOND_US, { assetId: 'frozen-missing' }),
+    ]);
+    const session = fakeSession(timeline, { 'frozen-missing': asset });
+    const frozenVisual = structuredClone(session.visualProject);
+    const frozenTimeline = structuredClone(session.timelineProject);
+    let releaseCatalog!: () => void;
+    const catalog = new Promise<void>((resolve) => {
+      releaseCatalog = resolve;
+    });
+    const host = createMissingMediaHost(session, async () => memoryCache([]), undefined, {
+      snapshot: { visualProject: frozenVisual, timelineProject: frozenTimeline },
+      catalogSnapshot: async () => {
+        await catalog;
+        return undefined;
+      },
+    });
+    const pending = host.list();
+    session.state.timeline = emptySpikeProject({ trackCount: 1 });
+    session.state.visual = { ...session.state.visual, assets: {} };
+    releaseCatalog();
+    const entries = await pending;
+    expect(entries.map((entry) => entry.assetId)).toEqual(['frozen-missing']);
+    expect(
+      missingExportClips(frozenTimeline, entries, {}, frozenVisual).map((clip) => clip.clipId),
+    ).toEqual(['frozen-clip']);
+    const live = createMissingMediaHost(session, async () => memoryCache([]));
+    expect(await live.list()).toEqual([]);
+    expect(session.state.dispatches).toEqual([]);
+  });
+
   it('lists only assets a clip still references and that have no cached original', async () => {
     const used = await recordFor('asset-used', encode('used'));
     const unused = await recordFor('asset-unused', encode('unused'));

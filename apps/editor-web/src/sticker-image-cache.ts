@@ -49,6 +49,11 @@ export class StickerImageCache {
     this.assetBlobs.set(assetId, blob);
   }
 
+  /** The same cached original the live cache would prefer when preparing an image. */
+  rememberedBlob(assetId: string): Blob | undefined {
+    return this.assetBlobs.get(assetId);
+  }
+
   hasBlob(assetId: string): boolean {
     return this.assetBlobs.has(assetId);
   }
@@ -76,7 +81,7 @@ export class StickerImageCache {
   }
 
   clear(): void {
-    for (const objectId of this.byObjectId.keys()) this.bumpGeneration(objectId);
+    for (const objectId of this.generations.keys()) this.bumpGeneration(objectId);
     for (const entry of this.byObjectId.values()) entry.animated?.dispose();
     this.byObjectId.clear();
     this.assetBlobs.clear();
@@ -89,85 +94,94 @@ export class StickerImageCache {
     readonly crop: CropInsets;
     readonly animation?: ImageAnimationDescriptor;
     readonly mimeType?: string;
-    readonly loadBlob: (assetId: string) => Promise<Blob | undefined>;
+    readonly signal?: AbortSignal;
+    readonly loadBlob: (assetId: string, signal?: AbortSignal) => Promise<Blob | undefined>;
   }): Promise<StickerBitmap | undefined> {
+    options.signal?.throwIfAborted();
     const cropKey = cropSignature(options.crop);
     const existing = this.byObjectId.get(options.objectId);
     if (
       existing !== undefined &&
       existing.assetId === options.assetId &&
       existing.matteAssetId === options.matteAssetId
-    ) {
+    )
       return existing.bitmap;
-    }
     const generation = this.bumpGeneration(options.objectId);
-
-    let blob = this.assetBlobs.get(options.assetId);
-    if (blob === undefined) {
-      blob = await options.loadBlob(options.assetId);
-      if (blob === undefined) return undefined;
-      if (!this.isCurrent(options.objectId, generation)) return undefined;
-      this.assetBlobs.set(options.assetId, blob);
-    }
-
-    let animation = options.animation;
-    if (
-      animation === undefined &&
-      (options.mimeType === 'image/gif' || options.mimeType === 'image/webp')
-    ) {
-      try {
-        animation = inspectImageAnimation(await blob.arrayBuffer());
-      } catch {
-        animation = undefined;
-      }
-    }
+    const current = () => {
+      options.signal?.throwIfAborted();
+      return this.isCurrent(options.objectId, generation);
+    };
     let animated: AnimatedImageFrameSource | undefined;
-    if (animation !== undefined) {
-      try {
-        animated = await createAnimatedImageFrameSource(blob, animation);
-      } catch {
-        // A browser may understand the native animated image but lack the
-        // deterministic decoder. Keep the poster usable and let the caller
-        // surface the parity limitation rather than crashing the workspace.
+    try {
+      let blob = this.assetBlobs.get(options.assetId);
+      if (blob === undefined) {
+        blob = await options.loadBlob(options.assetId, options.signal);
+        if (!current() || blob === undefined) return undefined;
+        this.assetBlobs.set(options.assetId, blob);
       }
-    }
-    let rgba = animated?.frameAt(0).bitmap ?? (await decodeBlobToRgba(blob));
-    let matte: StickerBitmap | undefined;
-    if (options.matteAssetId !== undefined) {
-      let matteBlob = this.assetBlobs.get(options.matteAssetId);
-      if (matteBlob === undefined) {
-        matteBlob = await options.loadBlob(options.matteAssetId);
-        if (matteBlob !== undefined) this.assetBlobs.set(options.matteAssetId, matteBlob);
+      let animation = options.animation;
+      if (
+        animation === undefined &&
+        (options.mimeType === 'image/gif' || options.mimeType === 'image/webp')
+      ) {
+        try {
+          animation = inspectImageAnimation(await blob.arrayBuffer());
+          if (!current()) return undefined;
+        } catch {
+          options.signal?.throwIfAborted();
+          animation = undefined;
+        }
       }
-      if (matteBlob !== undefined) {
-        matte = await decodeBlobToRgba(matteBlob);
-        rgba = applyMatteAlpha(rgba, matte);
+      if (animation !== undefined) {
+        try {
+          animated = await createAnimatedImageFrameSource(blob, animation, options.signal);
+          if (!current()) return undefined;
+        } catch {
+          options.signal?.throwIfAborted();
+          if (!current()) return undefined;
+          // Keep the poster usable when deterministic animation decoding is unavailable.
+        }
       }
-    }
-    if (!this.isCurrent(options.objectId, generation)) {
+      let rgba = animated?.frameAt(0).bitmap ?? (await decodeBlobToRgba(blob, options.signal));
+      if (!current()) return undefined;
+      let matte: StickerBitmap | undefined;
+      if (options.matteAssetId !== undefined) {
+        let matteBlob = this.assetBlobs.get(options.matteAssetId);
+        if (matteBlob === undefined) {
+          matteBlob = await options.loadBlob(options.matteAssetId, options.signal);
+          if (!current()) return undefined;
+          if (matteBlob !== undefined) this.assetBlobs.set(options.matteAssetId, matteBlob);
+        }
+        if (matteBlob !== undefined) {
+          matte = await decodeBlobToRgba(matteBlob, options.signal);
+          if (!current()) return undefined;
+          rgba = applyMatteAlpha(rgba, matte);
+        }
+      }
+      if (!current()) return undefined;
+      // The renderer applies crop once to the drawn box, not to the cached pixels.
+      this.byObjectId.get(options.objectId)?.animated?.dispose();
+      this.byObjectId.set(options.objectId, {
+        assetId: options.assetId,
+        ...(options.matteAssetId !== undefined ? { matteAssetId: options.matteAssetId } : {}),
+        cropKey,
+        bitmap: rgba,
+        crop: options.crop,
+        ...(matte !== undefined ? { matte } : {}),
+        ...(animated !== undefined ? { animated } : {}),
+        estimatedBytes:
+          animated === undefined
+            ? 0
+            : animated.frames.reduce((sum, frame) => sum + frame.bitmap.data.byteLength, 0),
+        lastUsed: ++this.useSequence,
+      });
+      animated = undefined; // Ownership transferred to the cache, including eviction cleanup.
+      this.pruneAnimatedBudget();
+      this.pruneUnusedAssetBlobs();
+      return rgba;
+    } finally {
       animated?.dispose();
-      return undefined;
     }
-    // Crop is not applied to the pixels: the renderer cuts the drawn box from the object's crop (T-M16, the same
-    // way in the Monitor and the export). Cutting the bitmap here too took the crop twice and stretched the picture.
-    this.byObjectId.get(options.objectId)?.animated?.dispose();
-    this.byObjectId.set(options.objectId, {
-      assetId: options.assetId,
-      ...(options.matteAssetId !== undefined ? { matteAssetId: options.matteAssetId } : {}),
-      cropKey,
-      bitmap: rgba,
-      crop: options.crop,
-      ...(matte !== undefined ? { matte } : {}),
-      ...(animated !== undefined ? { animated } : {}),
-      estimatedBytes:
-        animated === undefined
-          ? 0
-          : animated.frames.reduce((sum, frame) => sum + frame.bitmap.data.byteLength, 0),
-      lastUsed: ++this.useSequence,
-    });
-    this.pruneAnimatedBudget();
-    this.pruneUnusedAssetBlobs();
-    return rgba;
   }
 
   clearObject(objectId: string): void {
@@ -224,13 +238,52 @@ export class StickerImageCache {
   }
 }
 
+/** Prepare an independent export lifetime, releasing partial work on failure or cancellation. */
+export async function prepareExportStickerImageCache(
+  prepare: (cache: StickerImageCache, signal: AbortSignal) => Promise<ReadonlySet<string>>,
+  signal?: AbortSignal,
+): Promise<{ readonly cache: StickerImageCache; readonly drawableIds: ReadonlySet<string> }> {
+  const cache = new StickerImageCache();
+  const preparation = new AbortController();
+  let onAbort: (() => void) | undefined;
+  try {
+    signal?.throwIfAborted();
+    const aborted =
+      signal === undefined
+        ? undefined
+        : new Promise<never>((_resolve, reject) => {
+            onAbort = () => {
+              preparation.abort(signal.reason);
+              reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+            if (signal.aborted) onAbort();
+          });
+    // A synchronous preparation failure may happen before the race installs its handler.
+    if (aborted !== undefined) void aborted.catch(() => undefined);
+    const preparing = prepare(cache, preparation.signal);
+    const drawableIds =
+      aborted === undefined ? await preparing : await Promise.race([preparing, aborted]);
+    signal?.throwIfAborted();
+    return { cache, drawableIds };
+  } catch (error) {
+    preparation.abort(error);
+    cache.clear();
+    throw error;
+  } finally {
+    if (signal !== undefined && onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function cropSignature(crop: CropInsets): string {
   return `${crop.left},${crop.top},${crop.right},${crop.bottom}`;
 }
 
-async function decodeBlobToRgba(blob: Blob): Promise<StickerBitmap> {
+async function decodeBlobToRgba(blob: Blob, signal?: AbortSignal): Promise<StickerBitmap> {
+  signal?.throwIfAborted();
   const bitmap = await createImageBitmap(blob);
   try {
+    signal?.throwIfAborted();
     const canvas = document.createElement('canvas');
     canvas.width = bitmap.width;
     canvas.height = bitmap.height;

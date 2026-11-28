@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { APP_MENU_GROUPS, panelIdFromMenuAction } from './app-menu.js';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const css = readFileSync(join(dir, 'library-panels.css'), 'utf8');
@@ -54,6 +56,46 @@ describe('library card layout', () => {
     expect(appCss).toMatch(
       /#root \.workspace \.dv-tabs-overflow-dropdown-default \{\s*display: none;/,
     );
+  });
+
+  it('keeps both chevrons hidden when the editor styles are combined', () => {
+    const selector = '#root .workspace .dv-tabs-overflow-dropdown-default';
+    document.body.innerHTML = `<div id="root"><div class="workspace">
+      <div data-group="inspector"><button class="dv-tabs-overflow-dropdown-default"></button></div>
+      <div data-group="timeline"><button class="dv-tabs-overflow-dropdown-default"></button></div>
+    </div></div>`;
+    const styles: HTMLStyleElement[] = [];
+    for (const file of ['app.css', 'designer-ui-polish.css']) {
+      const stylesheet = readFileSync(join(dir, file), 'utf8');
+      const rules = stylesheet.matchAll(
+        /#root\s+\.workspace\s+\.dv-tabs-overflow-dropdown-default\s*\{([^}]*)\}/g,
+      );
+      for (const rule of rules) {
+        for (const display of rule[1]!.matchAll(/\bdisplay\s*:\s*([^;]+);/g)) {
+          const style = document.createElement('style');
+          style.textContent = `${selector} { display: ${display[1]}; }`;
+          document.head.append(style);
+          styles.push(style);
+        }
+      }
+    }
+    try {
+      const buttons = document.querySelectorAll(selector);
+      expect(buttons).toHaveLength(2);
+      for (const button of buttons) expect(getComputedStyle(button).display).toBe('none');
+    } finally {
+      for (const style of styles) style.remove();
+      document.body.replaceChildren();
+    }
+  });
+
+  it('keeps Jobs and Flow available from the View menu', () => {
+    const view = APP_MENU_GROUPS.find((group) => group.id === 'view');
+    for (const panel of ['jobs', 'flow']) {
+      const id = `view.panel.${panel}`;
+      expect(view?.items.some((item) => item.id === id)).toBe(true);
+      expect(panelIdFromMenuAction(id)).toBe(panel);
+    }
   });
 
   it('keeps the plus a small fixed square', () => {

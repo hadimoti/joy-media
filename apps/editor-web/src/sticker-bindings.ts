@@ -50,6 +50,15 @@ export function readClipObjectIdsMap(project: JoyProjectV1): ClipObjectIdsMap {
   return out;
 }
 
+/** Seed-only effective bindings, including displaced seed objects after explicit overrides. */
+export function seedVisibilityBindings(project: JoyProjectV1) {
+  if (project.id !== 'local-editor-project') return undefined;
+  return {
+    byClip: readClipObjectIdsMap(project),
+    reservedObjectIds: new Set(Object.values(TIMELINE_OBJECT_IDS).flat()),
+  };
+}
+
 export function writeClipObjectMap(project: JoyProjectV1, map: ClipObjectMap): JoyProjectV1 {
   const withoutSeed: Record<string, string> = {};
   const seed = seedClipObjectFlat();

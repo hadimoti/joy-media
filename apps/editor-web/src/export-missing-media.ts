@@ -1,7 +1,17 @@
-import type { JoyProjectV1, SpikeProject, TransitionV1 } from '@joy-media/project-schema';
+import type {
+  JoyProjectV1,
+  SpikeProject,
+  TransitionV1,
+  VisualObjectV1,
+} from '@joy-media/project-schema';
 import type { MissingMediaEntry } from './missing-media.js';
 import { formatMonitorTimecode } from './monitor/monitor-timecode.js';
-import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
+import {
+  flattenRootTimelineVideoClips,
+  timelineClipOccurrencesAt,
+} from './timeline-nested-playback.js';
+import { isBoundObjectActive } from '@joy-media/visual-object-renderer';
+import { seedVisibilityBindings } from './sticker-bindings.js';
 import { intrinsicTextPresentations } from './asset-uses.js';
 
 /**
@@ -97,6 +107,53 @@ export function exportLacksVisualSource(
   missingClipCount: number,
 ): boolean {
   return sourcedVisualClipCount === 0 && !hasHtmlScenes && missingClipCount === 0;
+}
+
+/** The exact objects the export frame and scene capture may draw at this time. */
+export function exportVisibleObjectsAt(
+  project: JoyProjectV1,
+  timeline: SpikeProject,
+  timeUs: number,
+  hiddenClipIds: ReadonlySet<string>,
+): readonly VisualObjectV1[] {
+  const occurrences = timelineClipOccurrencesAt(timeline, timeUs, project);
+  const bindings = seedVisibilityBindings(project);
+  return Object.values(project.visualObjects).filter((object) =>
+    isBoundObjectActive(project, object.id, timeUs, hiddenClipIds, timeline, occurrences, bindings),
+  );
+}
+
+/** Check actual integer frame samples only when no other export visual source is available. */
+export function exportHasVisibleOverlays(input: {
+  readonly project: JoyProjectV1;
+  readonly timeline: SpikeProject;
+  readonly hiddenClipIds: ReadonlySet<string>;
+  readonly drawableImageIds?: ReadonlySet<string>;
+  readonly imageBitmaps?: ReadonlyMap<string, { readonly width: number; readonly height: number }>;
+  readonly durationUs: number;
+  readonly frameRate: number;
+  readonly frameCount: number;
+}): boolean {
+  for (let index = 0; index < input.frameCount; index += 1) {
+    const timeUs = Math.min(
+      input.durationUs - 1,
+      Math.floor((index * 1_000_000) / input.frameRate),
+    );
+    if (
+      exportVisibleObjectsAt(input.project, input.timeline, timeUs, input.hiddenClipIds).some(
+        (object) =>
+          object.kind === 'text' ||
+          object.kind === 'shape' ||
+          object.kind === 'html-scene' ||
+          (object.kind === 'image' &&
+            input.drawableImageIds?.has(object.id) === true &&
+            (input.imageBitmaps?.get(object.id)?.width ?? 0) > 0 &&
+            (input.imageBitmaps?.get(object.id)?.height ?? 0) > 0),
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 interface ClipListLike {

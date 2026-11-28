@@ -51,7 +51,11 @@ import { withCaptionBurnInNodes } from '../caption-burn-in.js';
 import { hasClipOwnedStillController } from './clip-owned-still-controller.js';
 import { waitForContentFonts } from '../font-readiness.js';
 import { effectInstancesForTimelineClip } from '../adjustment-render.js';
-import { readClipObjectIdsMap, resolveObjectIdForSelection } from '../sticker-bindings.js';
+import {
+  readClipObjectIdsMap,
+  resolveObjectIdForSelection,
+  seedVisibilityBindings,
+} from '../sticker-bindings.js';
 import { readImageMatteMap } from '../sticker-bindings.js';
 import { sourceTimeForTransitionSample } from '../transition-source-time.js';
 import {
@@ -273,7 +277,15 @@ export function createIsolatedCompositionCapture(
     const occurrences = timelineClipOccurrencesAt(timelineProject, timeUs, visualProject);
     const resolved: ResolvedObject[] = Object.values(objectsById)
       .filter((object) =>
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
+        isBoundObjectActive(
+          visualProject,
+          object.id,
+          timeUs,
+          hidden,
+          timelineProject,
+          occurrences,
+          seedVisibilityBindings(visualProject),
+        ),
       )
       .map((object) => ({
         object,
@@ -307,7 +319,15 @@ export function createIsolatedCompositionCapture(
     const images = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'image' &&
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
+        isBoundObjectActive(
+          visualProject,
+          object.id,
+          timeUs,
+          hidden,
+          timelineProject,
+          occurrences,
+          seedVisibilityBindings(visualProject),
+        ),
     );
     for (const object of images) {
       signal.throwIfAborted();
@@ -355,6 +375,7 @@ export function createIsolatedCompositionCapture(
             hidden,
             timelineProject,
             occurrences,
+            seedVisibilityBindings(visualProject),
           ),
         )
         .map((object) => object.id),
@@ -365,7 +386,15 @@ export function createIsolatedCompositionCapture(
     const scenes = Object.values(visualProject.visualObjects).filter(
       (object) =>
         object.kind === 'html-scene' &&
-        isBoundObjectActive(visualProject, object.id, timeUs, hidden, timelineProject, occurrences),
+        isBoundObjectActive(
+          visualProject,
+          object.id,
+          timeUs,
+          hidden,
+          timelineProject,
+          occurrences,
+          seedVisibilityBindings(visualProject),
+        ),
     );
     if (scenes.length > 0) {
       const activeScenes = Object.fromEntries(scenes.map((object) => [object.id, object]));

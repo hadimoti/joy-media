@@ -53,8 +53,7 @@ function blankProjectDocuments(
 /**
  * The Local editor project's timeline: the reference edit without the video clips whose media the app
  * does not ship (b-roll-a and b-roll-b have no file anywhere, so the export could never read them). The
- * clips with shipped media stay, and the titles, captions and product still are project objects that
- * show for the whole sample.
+ * clips with shipped media stay. Seed visual objects follow their associated clip timings.
  */
 function localEditorSampleTimeline(): SpikeProject {
   const reference = buildReferenceSpikeProject();

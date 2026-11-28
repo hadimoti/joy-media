@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
+import { buildReferenceSpikeProject } from '@joy-media/test-fixtures';
+import { buildRenderFrameIR, isBoundObjectActive } from '@joy-media/visual-object-renderer';
+import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import {
   bindClipToObject,
   readClipMediaKindMap,
   readClipObjectIdsMap,
   readClipObjectMap,
+  seedVisibilityBindings,
   resolveObjectIdForSelection,
   writeClipMediaKind,
 } from './sticker-bindings.js';
@@ -91,5 +95,116 @@ describe('one clip, several objects', () => {
     expect(ids['clip-sticker-1']).toEqual(['sticker-1']);
     expect(ids.intro).toEqual(['sticker-1']);
     expect(ids.product).toEqual(['product-image', 'scene-lower-third']);
+  });
+});
+
+const timeline = buildReferenceSpikeProject();
+
+describe('local seed visual visibility', () => {
+  it('renders each seed pair only within the matching clip and leaves a free object alone', () => {
+    const project = {
+      ...INITIAL_EDITOR_PROJECT,
+      visualObjects: {
+        ...INITIAL_EDITOR_PROJECT.visualObjects,
+        'legacy-free': {
+          ...INITIAL_EDITOR_PROJECT.visualObjects['intro-title']!,
+          id: 'legacy-free',
+        },
+      },
+    };
+    const wanted = [
+      [3_800_000, ['intro-title', 'scene-title']],
+      [15_000_000, ['product-image', 'scene-lower-third']],
+      [25_000_000, ['outro-shape']],
+    ] as const;
+    for (const [time, expected] of wanted) {
+      const active = Object.values(project.visualObjects).filter((object) =>
+        isBoundObjectActive(
+          project,
+          object.id,
+          time,
+          new Set(),
+          timeline,
+          undefined,
+          seedVisibilityBindings(project),
+        ),
+      );
+      const frame = buildRenderFrameIR(
+        'root',
+        time,
+        1080,
+        1920,
+        active.map((object) => ({ object, transform: object.transform })),
+      );
+      const ids = frame.nodes.map((node) => node.id);
+      for (const id of Object.keys(INITIAL_EDITOR_PROJECT.visualObjects)) {
+        expect(ids.includes(id)).toBe((expected as readonly string[]).includes(id));
+      }
+      expect(ids).toContain('legacy-free');
+    }
+  });
+
+  it('honors an explicit clip override without reviving displaced seed objects', () => {
+    const project = {
+      ...INITIAL_EDITOR_PROJECT,
+      pluginData: { 'joy.clipObjects': { product: 'custom-object' } },
+    };
+    const binding = seedVisibilityBindings(project);
+    expect(
+      isBoundObjectActive(
+        project,
+        'custom-object',
+        15_000_000,
+        new Set(),
+        timeline,
+        undefined,
+        binding,
+      ),
+    ).toBe(true);
+    expect(
+      isBoundObjectActive(
+        project,
+        'custom-object',
+        3_800_000,
+        new Set(),
+        timeline,
+        undefined,
+        binding,
+      ),
+    ).toBe(false);
+    expect(
+      isBoundObjectActive(
+        project,
+        'product-image',
+        15_000_000,
+        new Set(),
+        timeline,
+        undefined,
+        binding,
+      ),
+    ).toBe(false);
+    expect(
+      isBoundObjectActive(
+        project,
+        'scene-lower-third',
+        15_000_000,
+        new Set(),
+        timeline,
+        undefined,
+        binding,
+      ),
+    ).toBe(false);
+    expect(
+      isBoundObjectActive(
+        project,
+        'free-object',
+        3_800_000,
+        new Set(),
+        timeline,
+        undefined,
+        binding,
+      ),
+    ).toBe(true);
+    expect(seedVisibilityBindings({ ...project, id: 'another-project' })).toBeUndefined();
   });
 });

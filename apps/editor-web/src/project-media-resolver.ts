@@ -68,6 +68,14 @@ export class ProjectMediaResolver {
     this.#options = options;
   }
 
+  /** A separate lifetime with the same resolver policy and a caller-owned project snapshot. */
+  forkForProject(
+    project: JoyProjectV1,
+    originalCache: ProjectMediaResolverOptions['originalCache'] = this.#options.originalCache,
+  ): ProjectMediaResolver {
+    return new ProjectMediaResolver({ ...this.#options, project, originalCache });
+  }
+
   async resolve(assetId: string): Promise<ProjectMediaSource> {
     this.#assertResolvedIdentity(assetId);
     const existing = this.#sources.get(assetId);

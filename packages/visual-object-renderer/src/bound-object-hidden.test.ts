@@ -139,3 +139,58 @@ describe('isBoundObjectActive with a clip only the timeline lists', () => {
     ).toBe(false);
   });
 });
+
+it('honors one-to-many seed clip bindings over the local timeline while keeping free objects', () => {
+  const seed = { ...project, pluginData: {} } as JoyProjectV1;
+  const timeline = {
+    compositions: {
+      root: {
+        tracks: [
+          {
+            clips: [
+              { id: 'intro', startUs: 0, durationUs: 10_000_000 },
+              { id: 'product', startUs: 10_000_000, durationUs: 10_000_000 },
+              { id: 'outro', startUs: 20_000_000, durationUs: 10_000_000 },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const bindings = {
+    intro: ['intro-title', 'scene-title'],
+    product: ['product-image', 'scene-lower-third'],
+    outro: ['outro-shape'],
+  };
+  for (const [time, visible] of [
+    [3_800_000, ['intro-title', 'scene-title']],
+    [15_000_000, ['product-image', 'scene-lower-third']],
+    [25_000_000, ['outro-shape']],
+  ] as const) {
+    for (const object of Object.values(bindings).flat()) {
+      expect(
+        isBoundObjectActive(seed, object, time, new Set(), timeline, undefined, {
+          byClip: bindings,
+          reservedObjectIds: new Set(Object.values(bindings).flat()),
+        }),
+      ).toBe((visible as readonly string[]).includes(object));
+    }
+    expect(
+      isBoundObjectActive(seed, 'legacy-free-object', time, new Set(), timeline, undefined, {
+        byClip: bindings,
+        reservedObjectIds: new Set(Object.values(bindings).flat()),
+      }),
+    ).toBe(true);
+  }
+  expect(
+    isBoundObjectActive(
+      seed,
+      'product-image',
+      15_000_000,
+      new Set(['product']),
+      timeline,
+      undefined,
+      { byClip: bindings, reservedObjectIds: new Set(Object.values(bindings).flat()) },
+    ),
+  ).toBe(false);
+});

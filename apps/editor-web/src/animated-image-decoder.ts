@@ -26,22 +26,29 @@ export interface AnimatedImageFrameSource {
 export async function createAnimatedImageFrameSource(
   blob: Blob,
   descriptor: ImageAnimationDescriptor,
+  signal?: AbortSignal,
 ): Promise<AnimatedImageFrameSource> {
+  signal?.throwIfAborted();
   validateImageAnimationBudget(descriptor);
   const bytes = await blob.arrayBuffer();
+  signal?.throwIfAborted();
   if (blob.type.toLowerCase() === 'image/gif' || isGif(bytes))
-    return decodeGifFrameSource(bytes, descriptor);
+    return decodeGifFrameSource(bytes, descriptor, signal);
   if (blob.type.toLowerCase() === 'image/webp' || isWebp(bytes))
-    return decodeWebpFrameSource(bytes, descriptor);
+    return decodeWebpFrameSource(bytes, descriptor, signal);
   throw new Error('animated image format is unsupported');
 }
 
 function decodeGifFrameSource(
   bytes: ArrayBuffer,
   descriptor: ImageAnimationDescriptor,
+  signal?: AbortSignal,
 ): AnimatedImageFrameSource {
+  signal?.throwIfAborted();
   const parsed = parseGIF(bytes);
+  signal?.throwIfAborted();
   const decoded = decompressFrames(parsed, true);
+  signal?.throwIfAborted();
   const width = parsed.lsd.width;
   const height = parsed.lsd.height;
   validateImageAnimationBudget(descriptor, width, height);
@@ -54,9 +61,11 @@ function decodeGifFrameSource(
   let startUs = 0;
   let previous: PreviousFrame | undefined;
   for (const frame of decoded) {
+    signal?.throwIfAborted();
     applyDisposal(canvas, width, height, previous);
     const before = frame.disposalType === 3 ? canvas.slice() : undefined;
     drawPatch(canvas, width, frame.dims, frame.patch);
+    signal?.throwIfAborted();
     const durationUs = Math.max(10_000, frame.delay * 1_000);
     frames.push({
       startUs,
@@ -71,6 +80,7 @@ function decodeGifFrameSource(
     startUs += durationUs;
   }
 
+  signal?.throwIfAborted();
   if (frames.length === 0 || startUs <= 0) throw new Error('animated GIF has no playable frames');
   return new GifFrameSource(width, height, frames, startUs);
 }
@@ -78,15 +88,35 @@ function decodeGifFrameSource(
 async function decodeWebpFrameSource(
   bytes: ArrayBuffer,
   descriptor: ImageAnimationDescriptor,
+  signal?: AbortSignal,
 ): Promise<AnimatedImageFrameSource> {
+  signal?.throwIfAborted();
   const Decoder = (globalThis as unknown as { ImageDecoder?: ImageDecoderConstructor })
     .ImageDecoder;
   if (Decoder === undefined)
     throw new Error('animated WebP decoding is not available in this browser build');
   const decoder = new Decoder({ data: bytes, type: 'image/webp' });
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    decoder.close();
+  };
+  const onAbort = () => {
+    try {
+      close();
+    } catch {
+      /* The finally block still releases the listener. */
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
   try {
+    signal?.throwIfAborted();
     await decoder.completed;
+    signal?.throwIfAborted();
     if (decoder.tracks.ready !== undefined) await decoder.tracks.ready;
+    signal?.throwIfAborted();
     const track = decoder.tracks.selectedTrack;
     if (track === undefined || track.frameCount !== descriptor.frameCount) {
       throw new Error('animated WebP metadata does not match decoded frames');
@@ -98,11 +128,14 @@ async function decodeWebpFrameSource(
     const frameDurationUs = descriptor.cycleDurationUs / track.frameCount;
     const frames: AnimatedImageFrame[] = [];
     for (let index = 0; index < track.frameCount; index += 1) {
+      signal?.throwIfAborted();
       const result = await decoder.decode({ frameIndex: index });
       const image = result.image;
       try {
+        signal?.throwIfAborted();
         const pixels = new Uint8Array(width * height * 4);
         await image.copyTo(pixels, { format: 'RGBA' });
+        signal?.throwIfAborted();
         const startUs = Math.round(index * frameDurationUs);
         const endUs =
           index === track.frameCount - 1
@@ -117,10 +150,15 @@ async function decodeWebpFrameSource(
         image.close();
       }
     }
+    signal?.throwIfAborted();
     if (frames.length === 0) throw new Error('animated WebP has no playable frames');
     return new ArrayFrameSource(width, height, frames, descriptor.cycleDurationUs);
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw error;
   } finally {
-    decoder.close();
+    signal?.removeEventListener('abort', onAbort);
+    close();
   }
 }
 

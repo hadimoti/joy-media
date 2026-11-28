@@ -227,6 +227,11 @@ export function createMissingMediaHost(
    */
   sampleMediaCopy?: Promise<unknown>,
   options: {
+    /** Frozen documents for an export-only list; regular panel lists stay live. */
+    readonly snapshot?: Pick<
+      MissingMediaSession,
+      'visualProject' | 'timelineProject' | 'artifacts' | 'workflowGraph'
+    >;
     readonly sampleCopyWaitMs?: number;
     readonly fetchShippedSample?: (url: string) => Promise<Blob>;
     /**
@@ -397,10 +402,12 @@ export function createMissingMediaHost(
     audioClipSources: ExportAudioClipSources | undefined,
     copying: boolean,
   ): Promise<{ readonly entries: readonly MissingMediaEntry[]; readonly consistent: boolean }> => {
-    const visual = session.visualProject;
-    const timeline = session.timelineProject;
-    const artifacts = session.artifacts;
-    const workflowGraph = session.workflowGraph;
+    const visual = options.snapshot?.visualProject ?? session.visualProject;
+    const timeline = options.snapshot?.timelineProject ?? session.timelineProject;
+    const artifacts =
+      options.snapshot === undefined ? session.artifacts : options.snapshot.artifacts;
+    const workflowGraph =
+      options.snapshot === undefined ? session.workflowGraph : options.snapshot.workflowGraph;
     const uses = collectAssetUses(timeline, audioClipSources ?? visual.audio?.clips, visual);
     const assets = Object.fromEntries(
       Object.entries(visual.assets).filter(
@@ -449,7 +456,9 @@ export function createMissingMediaHost(
     const entries = await withoutLibraryServedEntries(described);
     return {
       entries,
-      consistent: session.visualProject === visual && session.timelineProject === timeline,
+      consistent:
+        options.snapshot !== undefined ||
+        (session.visualProject === visual && session.timelineProject === timeline),
     };
   };
 

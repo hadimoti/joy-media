@@ -91,7 +91,6 @@ import {
 import {
   buildRenderFrameIR,
   evaluateEffectInstances,
-  isBoundObjectActive,
   transformToRenderTransform,
   type ResolvedObject,
 } from '@joy-media/visual-object-renderer';
@@ -667,7 +666,6 @@ import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-r
 import {
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
-  timelineClipOccurrencesAt,
   type RootTimelineVideoClip,
   withFlattenedRootTimeline,
 } from './timeline-nested-playback.js';
@@ -716,7 +714,6 @@ import {
   applyClipGradesToTransitionBitmaps,
   colorGradeForClipAtTime,
   findVideoClipById,
-  imageSizesFromCache,
   renderFrameOptions,
   transitionClipTimes,
 } from './preview-frame-helpers.js';
@@ -725,12 +722,14 @@ import {
   mediaControlPlaneClient,
   stickerImageCache,
 } from './editor-runtime-singletons.js';
+import { prepareExportStickerImageCache, type StickerImageCache } from './sticker-image-cache.js';
 import { MonitorPanel } from './monitor/index.js';
 import { useMonitorTransportControls } from './monitor/useMonitorTransportControls.js';
 import { monitorFps } from './monitor/monitor-timecode.js';
 import { MONITOR_FULLSCREEN_EVENT } from './monitor/monitor-transport-model.js';
 import {
-  exportHasDrawnTextOrShape,
+  exportHasVisibleOverlays,
+  exportVisibleObjectsAt,
   exportLacksVisualSource,
   missingExportAudioClipIds,
   missingExportVisualClipIds,
@@ -4161,19 +4160,25 @@ function EditorWorkspace({
   );
 
   const syncStickerBitmaps = useCallback(
-    async (project = session.visualProject) => {
+    async (
+      project = session.visualProject,
+      targetCache = stickerImageCache,
+      loadBlob = loadProjectAssetBlob,
+      signal?: AbortSignal,
+    ) => {
+      signal?.throwIfAborted();
       const mattes = readImageMatteMap(project);
       const activeStickerIds = new Set(
         Object.values(project.visualObjects)
           .filter((object) => object.kind === 'image' && object.assetId !== undefined)
           .map((object) => object.id),
       );
-      stickerImageCache.clearMissing(activeStickerIds);
-      await Promise.all(
+      targetCache.clearMissing(activeStickerIds);
+      const prepared = await Promise.all(
         Object.values(project.visualObjects).map(async (object) => {
           if (object.kind !== 'image' || object.assetId === undefined) return;
           const assetRecord = project.assets[object.assetId];
-          await stickerImageCache.syncObject({
+          const bitmap = await targetCache.syncObject({
             objectId: object.id,
             assetId: object.assetId,
             ...(mattes[object.id] !== undefined ? { matteAssetId: mattes[object.id] } : {}),
@@ -4184,11 +4189,17 @@ function EditorWorkspace({
             ...(assetRecord?.descriptor?.mimeType !== undefined
               ? { mimeType: assetRecord.descriptor.mimeType }
               : {}),
-            loadBlob: loadProjectAssetBlob,
+            loadBlob,
+            ...(signal === undefined ? {} : { signal }),
           });
+          return bitmap !== undefined && bitmap.width > 0 && bitmap.height > 0
+            ? object.id
+            : undefined;
         }),
       );
-      setStickerTick((tick) => tick + 1);
+      signal?.throwIfAborted();
+      if (targetCache === stickerImageCache) setStickerTick((tick) => tick + 1);
+      return new Set(prepared.filter((id): id is string => id !== undefined));
     },
     [loadProjectAssetBlob, session],
   );
@@ -5535,6 +5546,8 @@ function EditorWorkspace({
       // A let: the missing-clip check below may replace the transitions on this private copy.
       let exportVisualProject = structuredClone(session.visualProject);
       const exportAudioState = structuredClone(audioState);
+      const exportArtifacts = structuredClone(session.artifacts);
+      const exportWorkflowGraph = structuredClone(session.workflowGraph);
       const compositionV1 = exportVisualProject.compositions[exportVisualProject.rootCompositionId];
       const exportSettings = resolveExportSettings(activeExportPreset, {
         width: compositionV1?.width ?? 1080,
@@ -5558,9 +5571,48 @@ function EditorWorkspace({
           `Some custom LUTs are unavailable (${missingLuts.join(', ')}). Export will continue with the remaining color-grade controls.`,
         );
       }
+      // Hold live-cache original Blob references before any await, but resolve and verify them
+      // through the private resolver against the frozen export project just like OPFS originals.
+      const retainedExportBlobs = new Map<string, Blob>();
+      const exportMattes = readImageMatteMap(exportVisualProject);
+      for (const assetId of [
+        ...Object.values(exportVisualProject.visualObjects).flatMap((object) =>
+          object.assetId === undefined ? [] : [object.assetId],
+        ),
+        ...Object.values(exportMattes),
+      ]) {
+        const blob = stickerImageCache.rememberedBlob(assetId);
+        if (blob !== undefined) retainedExportBlobs.set(assetId, blob);
+      }
+      const exportMediaResolver = mediaResolver.forkForProject(exportVisualProject, {
+        get: async (assetId) => {
+          try {
+            return (
+              (await (await originalAssetCachePromise).get(assetId)) ??
+              retainedExportBlobs.get(assetId)
+            );
+          } catch {
+            return retainedExportBlobs.get(assetId);
+          }
+        },
+      });
+      const loadExportAssetBlob = async (
+        assetId: string,
+        signal?: AbortSignal,
+      ): Promise<Blob | undefined> => {
+        try {
+          signal?.throwIfAborted();
+          const source = await exportMediaResolver.resolve(assetId);
+          signal?.throwIfAborted();
+          const response = await fetch(source.url, signal === undefined ? undefined : { signal });
+          return response.ok ? response.blob() : undefined;
+        } catch {
+          return undefined;
+        }
+      };
       const exportColorLutResolver = createProjectColorLutResolver({
         project: exportVisualProject,
-        loadProjectAssetBlob,
+        loadProjectAssetBlob: loadExportAssetBlob,
         onWarning: (message) => showToast(message),
       });
       const sourceProjectRevisionId = session.projectRevisionId;
@@ -5586,7 +5638,20 @@ function EditorWorkspace({
       try {
         missingClips = missingExportClips(
           exportTimelineProject,
-          await missingMediaHostFor(session).list(exportAudioState.clips),
+          await createMissingMediaHost(
+            session,
+            () => originalAssetCachePromise,
+            sampleMediaCopies.get(session),
+            {
+              snapshot: {
+                visualProject: exportVisualProject,
+                timelineProject: exportTimelineProject,
+                artifacts: exportArtifacts,
+                workflowGraph: exportWorkflowGraph,
+              },
+              catalogSnapshot: () => exportMediaResolver.catalogClaims(),
+            },
+          ).list(exportAudioState.clips),
           exportAudioState.clips,
           exportVisualProject,
         );
@@ -5650,6 +5715,7 @@ function EditorWorkspace({
       let activeRenderer: BrowserPixiRenderer | undefined;
       let activeRecorderCanvas: HTMLCanvasElement | undefined;
       let exportSceneCache: HtmlSceneSurfaceCache | undefined;
+      let exportImageCache: StickerImageCache | undefined;
       let stagedExportAssetId: string | undefined = retryEntry?.stagedAssetId;
       const exportMediaCleanup: Array<{
         readonly video?: HTMLVideoElement;
@@ -5689,7 +5755,22 @@ function EditorWorkspace({
         ) {
           throw new Error('Browser storage is almost full. Free space before exporting.');
         }
-        await syncStickerBitmaps(exportVisualProject);
+        const preparedImages = await prepareExportStickerImageCache(
+          (cache, preparationSignal) =>
+            syncStickerBitmaps(exportVisualProject, cache, loadExportAssetBlob, preparationSignal),
+          abortController.signal,
+        );
+        const ownedImageCache = preparedImages.cache;
+        exportImageCache = ownedImageCache;
+        abortController.signal.throwIfAborted();
+        const drawableImageIds = preparedImages.drawableIds;
+        const exportImageBitmaps = ownedImageCache.bitmaps(0);
+        const exportImageSizes = Object.fromEntries(
+          [...exportImageBitmaps].map(([id, bitmap]) => [
+            id,
+            { width: bitmap.width, height: bitmap.height },
+          ]),
+        );
         const compositionTimeline =
           exportTimelineProject.compositions[exportTimelineProject.rootCompositionId];
         const allTimelineClips = flattenRootTimelineVideoClips(
@@ -5748,35 +5829,19 @@ function EditorWorkspace({
         const objectsById = exportVisualProject.visualObjects as Readonly<
           Record<string, VisualObjectV1>
         >;
-        const exportHiddenClipIds = hiddenClipIds(session.timelineProject, exportVisualProject);
-        const buildFrame = (timeUs: number) => {
-          const occurrences = timelineClipOccurrencesAt(
-            exportTimelineProject,
-            timeUs,
-            exportVisualProject,
-          );
-          const resolved: ResolvedObject[] = Object.values(exportVisualProject.visualObjects)
-            .filter((object) =>
-              isBoundObjectActive(
-                exportVisualProject,
-                object.id,
-                timeUs,
-                exportHiddenClipIds,
-                session.timelineProject,
-                occurrences,
-              ),
-            )
-            .map((object) => ({
-              object,
-              transform: evaluateCameraExpressionTransform(
-                object.id,
-                cameraId,
-                objectsById,
-                timeUs,
-                height,
-                exportVisualProject.propertyAnimations,
-              ).transform,
-            }));
+        const exportHiddenClipIds = hiddenClipIds(exportTimelineProject, exportVisualProject);
+        const buildFrame = (timeUs: number, visibleObjects: readonly VisualObjectV1[]) => {
+          const resolved: ResolvedObject[] = visibleObjects.map((object) => ({
+            object,
+            transform: evaluateCameraExpressionTransform(
+              object.id,
+              cameraId,
+              objectsById,
+              timeUs,
+              height,
+              exportVisualProject.propertyAnimations,
+            ).transform,
+          }));
           return withCaptionBurnInNodes(
             buildRenderFrameIR(
               compositionV1?.id ?? 'root',
@@ -5788,7 +5853,7 @@ function EditorWorkspace({
                 exportVisualProject,
                 exportTimelineProject,
                 timeUs,
-                imageSizesFromCache(),
+                exportImageSizes,
                 exportHiddenClipIds,
               ),
             ),
@@ -5814,24 +5879,21 @@ function EditorWorkspace({
         const hasHtmlScenes = Object.values(exportVisualProject.visualObjects).some(
           (object) => object.kind === 'html-scene',
         );
-        // A drawn title or shape is a visual source too: a title-only project exports over the background (defect 211).
-        const hasDrawnTextOrShape = exportHasDrawnTextOrShape({
-          visualObjects: exportVisualProject.visualObjects,
-          clipObjects: exportVisualProject.pluginData?.['joy.clipObjects'],
-          compositionSets: [exportVisualProject.compositions, session.timelineProject.compositions],
-          hiddenClipIds: exportHiddenClipIds,
-          durationUs,
-          frameRate,
-          frameCount: totalFrames,
-        });
-        // All used visuals missing and accepted is valid: the export is a background-only video.
-        if (
-          exportLacksVisualSource(
-            exportClips.length,
-            hasHtmlScenes || hasDrawnTextOrShape,
-            missingVisualIds.size,
-          )
-        )
+        // Only scan frame samples when no playable or accepted-missing visual already satisfies the gate.
+        const hasVisibleOverlays =
+          exportClips.length === 0 && missingVisualIds.size === 0
+            ? exportHasVisibleOverlays({
+                project: exportVisualProject,
+                timeline: exportTimelineProject,
+                hiddenClipIds: exportHiddenClipIds,
+                drawableImageIds,
+                imageBitmaps: exportImageBitmaps,
+                durationUs,
+                frameRate,
+                frameCount: totalFrames,
+              })
+            : false;
+        if (exportLacksVisualSource(exportClips.length, hasVisibleOverlays, missingVisualIds.size))
           throw new Error('No playable visual clips are available for export');
         // Audio lanes use video leaves in the timeline model, but have no visual
         // boundary. Keep their mix inputs independent of visual preparation.
@@ -5886,7 +5948,7 @@ function EditorWorkspace({
         setExportStatus('Preflighting export media sources…');
         setExportProgress(0.04);
         const preflightSources = await preflightExportClipSources(exportClipPreflight, (assetId) =>
-          preloadStage('resolving source', () => mediaResolver.resolve(assetId)),
+          preloadStage('resolving source', () => exportMediaResolver.resolve(assetId)),
         );
         recordExportEntry({
           id: entryId,
@@ -6002,7 +6064,6 @@ function EditorWorkspace({
                   exportMediaCleanup.push({ frameSource });
                 } else {
                   video = document.createElement('video');
-                  activeMediaConsumersRef.current.add(video);
                   exportMediaCleanup.push({ video });
                   setExportStatus('Loading detached video…');
                   await loadDetachedVideo(video, source.url, abortController.signal);
@@ -6120,7 +6181,6 @@ function EditorWorkspace({
             throw new Error(`Export media for ${media.clip.id} was not prepared`);
           media.frameSource?.close();
           const video = document.createElement('video');
-          activeMediaConsumersRef.current.add(video);
           exportMediaCleanup.push({ video });
           await loadDetachedVideo(video, media.sourceUrl, abortController.signal);
           const captureCanvas = document.createElement('canvas');
@@ -6437,10 +6497,21 @@ function EditorWorkspace({
                 }
               }
             }
+            const visibleObjects = exportVisibleObjectsAt(
+              exportVisualProject,
+              exportTimelineProject,
+              timeUs,
+              exportHiddenClipIds,
+            );
+            const activeScenes = Object.fromEntries(
+              visibleObjects
+                .filter((object) => object.kind === 'html-scene')
+                .map((object) => [object.id, object]),
+            );
             const scenes =
-              exportSceneCache === undefined
+              exportSceneCache === undefined || Object.keys(activeScenes).length === 0
                 ? undefined
-                : await exportSceneCache.captureFull(exportVisualProject.visualObjects, timeUs, {
+                : await exportSceneCache.captureFull(activeScenes, timeUs, {
                     width,
                     height,
                     signal: abortController.signal,
@@ -6448,7 +6519,7 @@ function EditorWorkspace({
             if (scenes !== undefined) {
               for (const [id, bitmap] of scenes) bitmaps.set(id, bitmap);
             }
-            for (const [id, bitmap] of stickerImageCache.bitmaps(timeUs)) bitmaps.set(id, bitmap);
+            for (const [id, bitmap] of ownedImageCache.bitmaps(timeUs)) bitmaps.set(id, bitmap);
             applyClipGradesToTransitionBitmaps(
               exportVisualProject,
               transition,
@@ -6456,7 +6527,7 @@ function EditorWorkspace({
               bitmaps,
               exportColorLutResolver.resolveColorLut,
             );
-            const frame = buildFrame(timeUs);
+            const frame = buildFrame(timeUs, visibleObjects);
             renderer.render(withVideoFrameNodes(frame, nodes), bitmaps);
             // CanvasCaptureMediaStreamTrack can sample a WebGL surface before
             // its GPU work is committed on cold/software renderers. Copying
@@ -6824,6 +6895,7 @@ function EditorWorkspace({
           setExportStatus(undefined);
         }, 8_000);
       } finally {
+        exportImageCache?.clear();
         exportSceneCache?.destroy();
         for (const timer of startTimers) window.clearTimeout(timer);
         if (mixedAudioStarted)
@@ -6833,7 +6905,6 @@ function EditorWorkspace({
             // The owning AudioContext is closed below even if the source already ended.
           }
         for (const media of exportMediaCleanup) {
-          if (media.video !== undefined) activeMediaConsumersRef.current.delete(media.video);
           try {
             media.video?.pause();
             media.video?.removeAttribute('src');
@@ -6844,6 +6915,13 @@ function EditorWorkspace({
             // Continue releasing renderer and audio resources.
           }
         }
+        // Revoke private OPFS URLs only after export decoders and detached videos are closed.
+        try {
+          exportMediaResolver.clear();
+        } catch {
+          // Continue releasing renderer, audio and staged output even if URL cleanup fails.
+        }
+        retainedExportBlobs.clear();
         try {
           activeRenderer?.destroy();
         } catch {
@@ -6887,7 +6965,6 @@ function EditorWorkspace({
       audioState,
       controlPlaneProject.controlPlaneProjectId,
       exportPreset,
-      loadProjectAssetBlob,
       mediaResolver,
       operationLedger,
       projectId,
