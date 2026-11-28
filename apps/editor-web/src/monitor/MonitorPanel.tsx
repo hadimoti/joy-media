@@ -1,3 +1,4 @@
+import { seedSceneVariables } from '../seed-scene-text.js';
 import {
   useCallback,
   useContext,
@@ -1155,8 +1156,11 @@ function MonitorPanelContent({
       renderer?.resolution ?? monitorPixelScale(activePreviewQuality, devicePixelRatio);
     const captureOptions =
       !state.playing && activePreviewQuality === 'full'
-        ? { pixelScale: density * monitorView.view.zoom }
-        : undefined;
+        ? {
+            pixelScale: density * monitorView.view.zoom,
+            variables: seedSceneVariables(previewVisualProject),
+          }
+        : { variables: seedSceneVariables(previewVisualProject) };
     void sceneCacheRef.current
       .sync(previewVisualProject.visualObjects, state.playheadUs, captureOptions)
       .then(() => {

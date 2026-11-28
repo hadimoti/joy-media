@@ -34,6 +34,7 @@ interface SectionProps {
   readonly projectId?: string;
   readonly revision?: string;
   readonly reviewRequested?: boolean;
+  readonly reviewTargetAssetId?: string;
   readonly onReviewRequestHandled?: () => void;
 }
 
@@ -44,6 +45,7 @@ function section(host: MissingMediaHost, props: SectionProps) {
       projectId={props.projectId ?? 'project-a'}
       revision={props.revision ?? 'r1'}
       reviewRequested={props.reviewRequested}
+      reviewTargetAssetId={props.reviewTargetAssetId}
       onReviewRequestHandled={props.onReviewRequestHandled}
     />
   );
@@ -365,4 +367,66 @@ describe('MissingMediaSection review dialog', () => {
     expect(document.querySelector('[role="dialog"][aria-label="Missing media"]')).not.toBeNull();
     expect(document.querySelectorAll('[data-missing-asset-id]')).toHaveLength(2);
   });
+});
+
+it('focuses the requested missing asset when the timeline asks to relink it', async () => {
+  const host = hostWith(entriesOf(2));
+  const requested = { reviewTargetAssetId: 'asset-1' };
+  const mounted = document.createElement('div');
+  document.body.appendChild(mounted);
+  container = mounted;
+  root = createRoot(mounted);
+  await act(async () => {
+    root?.render(
+      <MissingMediaSection
+        host={host}
+        projectId="project-a"
+        revision="r1"
+        reviewRequested
+        {...requested}
+      />,
+    );
+  });
+  await act(async () => undefined);
+  const target = document.querySelector<HTMLInputElement>('input[aria-label="Relink clip-1.mp4"]');
+  expect(target).not.toBeNull();
+  expect(document.activeElement).toBe(target);
+});
+
+it('does not show an old project result after switching projects while its media scan is pending', async () => {
+  let finishOld!: (entries: readonly MissingMediaEntry[]) => void;
+  const oldHost = {
+    list: () =>
+      new Promise<readonly MissingMediaEntry[]>((resolve) => {
+        finishOld = resolve;
+      }),
+  } as unknown as MissingMediaHost;
+  const newEntries = entriesOf(1).map((entry) => ({
+    ...entry,
+    assetId: 'new-asset',
+    record: { ...entry.record, displayName: 'new.mp4' },
+  }));
+  const newHost = hostWith(newEntries);
+  await mount(oldHost);
+  await rerender(newHost, { projectId: 'project-b' });
+  await act(async () => buttonNamed(document, 'Review')?.click());
+  await act(async () => {
+    finishOld(entriesOf(2));
+  });
+  const dialog = document.querySelector('[role="dialog"][aria-label="Missing media"]');
+  expect(dialog?.textContent).toContain('new.mp4');
+  expect(dialog?.textContent).not.toContain('clip-1.mp4');
+});
+
+it('retargets a later request and leaves generic Review untargeted', async () => {
+  const host = hostWith(entriesOf(2));
+  await mount(host, { reviewRequested: true, reviewTargetAssetId: 'asset-0' });
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Relink clip-0.mp4');
+  await rerender(host, { reviewRequested: false });
+  await rerender(host, { reviewRequested: true, reviewTargetAssetId: 'asset-1' });
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Relink clip-1.mp4');
+  await rerender(host, { reviewRequested: false });
+  await act(async () => buttonNamed(document, 'Close missing media')?.click());
+  await act(async () => buttonNamed(document, 'Review')?.click());
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Missing media');
 });

@@ -63,10 +63,12 @@ describe('the Local editor sample through the export preflight', () => {
     expect([...prepared.keys()]).toEqual(input.map((clip) => clip.clipId));
     const shipped = new Set(SAMPLE_MEDIA.map((media) => media.assetId));
     for (const clip of input) expect(shipped.has(clip.visualAssetId)).toBe(true);
+    expect([...prepared.values()].map((source) => source.visualSource.url)).toEqual([
+      '/media/reference/asset-intro-sharp.mp4',
+      '/media/reference/asset-product-sharp.mp4',
+      '/media/reference/asset-outro.mp4',
+    ]);
     for (const source of prepared.values()) {
-      expect(source.visualSource.url).toMatch(
-        /^\/media\/reference\/asset-(intro|product|outro)\.mp4$/u,
-      );
       expect(source.audioSource).toBe(source.visualSource);
     }
   });

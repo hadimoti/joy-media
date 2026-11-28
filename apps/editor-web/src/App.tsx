@@ -1,3 +1,4 @@
+import { seedSceneVariables } from './seed-scene-text.js';
 import { planSeedSceneClip } from './seed-scene-clip.js';
 import {
   lazy,
@@ -1937,6 +1938,9 @@ function EditorWorkspace({
   >(undefined);
   // Raised by the export dialog's Relink; the Assets panel opens its Review dialog and clears it.
   const [missingReviewRequested, setMissingReviewRequested] = useState(false);
+  const [missingReviewTargetAssetId, setMissingReviewTargetAssetId] = useState<
+    string | undefined
+  >();
   const [isMaximized, setIsMaximized] = useState(false);
   useEffect(() => {
     if (!isDesktopHost()) return;
@@ -6532,6 +6536,7 @@ function EditorWorkspace({
                     width,
                     height,
                     signal: abortController.signal,
+                    variables: seedSceneVariables(exportVisualProject),
                   });
             if (scenes !== undefined) {
               for (const [id, bitmap] of scenes) bitmaps.set(id, bitmap);
@@ -7841,6 +7846,7 @@ function EditorWorkspace({
             context.missingAssetIds.has(selectedTimelineVideo.clip.assetId)
           }
           onRelinkSelectedSource={() => {
+            setMissingReviewTargetAssetId(selectedTimelineVideo?.clip.assetId);
             setMissingReviewRequested(true);
             context.activatePanel('media');
           }}
@@ -8618,8 +8624,9 @@ function EditorWorkspace({
           onOpenAssetLibrary={() => context.activatePanel('media')}
           missingAssetIds={context.missingAssetIds}
           confirmedMissingAssetIds={context.confirmedMissingAssetIds}
-          onRelinkMissing={() => {
-            // The same path as the export's Relink: the Assets panel's Review dialog opens (T-R03).
+          onRelinkMissing={(assetId) => {
+            setMissingReviewTargetAssetId(assetId);
+            // Open recovery for the clicked clip.
             setMissingReviewRequested(true);
             context.activatePanel('media');
           }}
@@ -8833,6 +8840,7 @@ function EditorWorkspace({
               context.missingReviewRequested,
               missingReviewRequested,
             ),
+            reviewTargetAssetId: context.missingReviewTargetAssetId,
             onReviewRequestHandled: context.onMissingReviewRequestHandled,
           }}
         />,
@@ -8948,6 +8956,7 @@ function EditorWorkspace({
           formatMenu={formatMenu}
           missingAssetIds={missingAssetIds}
           onRelinkMissing={() => {
+            setMissingReviewTargetAssetId(undefined);
             setMissingReviewRequested(true);
             context.activatePanel('media');
           }}
@@ -9555,6 +9564,7 @@ function EditorWorkspace({
               missingAssetIds,
               confirmedMissingAssetIds,
               missingReviewRequested,
+              missingReviewTargetAssetId,
               onMissingReviewRequestHandled: () => setMissingReviewRequested(false),
               previewVideoFrame,
               clipFrameCache: clipFrameCacheRef.current,
@@ -9783,6 +9793,7 @@ function EditorWorkspace({
               onRelink={() => {
                 setMissingExportPrompt(undefined);
                 // Opens the Review dialog directly, and shows the banner even if it was hidden.
+                setMissingReviewTargetAssetId(undefined);
                 setMissingReviewRequested(true);
                 activatePanel('media');
               }}

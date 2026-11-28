@@ -86,6 +86,7 @@ export interface EditorPanelContextValue {
   readonly confirmedMissingAssetIds?: ReadonlySet<string>;
   /** Opens the Missing media review from dock-panel relink actions. */
   readonly missingReviewRequested: boolean;
+  readonly missingReviewTargetAssetId: string | undefined;
   readonly onMissingReviewRequestHandled: () => void;
   readonly previewVideoFrame: DecodedPreviewFrame | undefined;
   readonly clipFrameCache: ReadonlyMap<string, ImageDataLike>;

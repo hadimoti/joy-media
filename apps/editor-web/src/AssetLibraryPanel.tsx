@@ -189,6 +189,7 @@ export function AssetLibraryPanel({
     readonly onChanged?: (() => void) | undefined;
     /** Raised by the export dialog's Relink; the section opens its Review dialog. */
     readonly reviewRequested?: boolean | undefined;
+    readonly reviewTargetAssetId?: string | undefined;
     readonly onReviewRequestHandled?: (() => void) | undefined;
   };
 }) {
@@ -987,6 +988,7 @@ export function AssetLibraryPanel({
               revision={missingMedia.revision}
               onChanged={missingMedia.onChanged}
               reviewRequested={missingMedia.reviewRequested}
+              reviewTargetAssetId={missingMedia.reviewTargetAssetId}
               onReviewRequestHandled={missingMedia.onReviewRequestHandled}
             />
           )}

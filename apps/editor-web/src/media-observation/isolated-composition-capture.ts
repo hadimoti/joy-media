@@ -1,3 +1,4 @@
+import { seedSceneVariables } from '../seed-scene-text.js';
 import type { ColorGradeIR, EffectInstanceIR, RenderFrameIR } from '@joy-media/render-ir';
 import { evaluateCameraExpressionTransform } from '@joy-media/evaluator';
 import {
@@ -405,6 +406,7 @@ export function createIsolatedCompositionCapture(
         width,
         height,
         signal,
+        variables: seedSceneVariables(visualProject),
       });
       assertOpen(signal);
       if (captured.size !== scenes.length) throw new Error('HTML scene capture is incomplete');

@@ -202,3 +202,25 @@ it('accounts for an authored scene transform and limits extreme zoom', async () 
   ).toMatchObject({ width: 1620, height: 2880 });
   cache.destroy();
 });
+
+it('sends instance-specific words to both preview and full capture without leaking to another scene', async () => {
+  mocks.create.mockReset();
+  mocks.create.mockImplementation(() => host());
+  const cache = new HtmlSceneSurfaceCache();
+  const variables = { a: { title: 'Edited intro' }, b: { title: 'Other title' } };
+  await cache.sync({ a: scene('a'), b: scene('b') }, 5, { pixelScale: 1, variables });
+  expect(mocks.create.mock.results[0]!.value.update).toHaveBeenLastCalledWith(5, {
+    title: 'Edited intro',
+  });
+  expect(mocks.create.mock.results[1]!.value.update).toHaveBeenLastCalledWith(5, {
+    title: 'Other title',
+  });
+  await cache.captureFull({ a: scene('a'), b: scene('b') }, 6, { ...size, variables });
+  expect(mocks.create.mock.results[0]!.value.update).toHaveBeenLastCalledWith(6, {
+    title: 'Edited intro',
+  });
+  expect(mocks.create.mock.results[1]!.value.update).toHaveBeenLastCalledWith(6, {
+    title: 'Other title',
+  });
+  cache.destroy();
+});

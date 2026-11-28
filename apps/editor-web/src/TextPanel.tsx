@@ -1,3 +1,4 @@
+import { editableSeedScene, seedSceneText, updateSeedSceneText } from './seed-scene-text.js';
 import { useEffect, useMemo, useState } from 'react';
 import type {
   JoyProjectV1,
@@ -53,13 +54,17 @@ export function TextPanel({
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<TextCategory>('All');
   const [activeTab, setActiveTab] = useState<TextTab>('templates');
-  const objectId = resolveTextObjectId(project, selectedIds);
+  const boundId = resolveObjectIdForSelection(project, selectedIds);
+  const boundObject = boundId === undefined ? undefined : project.visualObjects[boundId];
+  const sceneId = editableSeedScene(project, boundObject);
+  const objectId = sceneId === undefined ? resolveTextObjectId(project, selectedIds) : sceneId;
   const selectedObject = objectId === undefined ? undefined : project.visualObjects[objectId];
   const selectedText = selectedObject?.kind === 'text' ? selectedObject : undefined;
 
   useEffect(() => {
-    if (selectedText === undefined && activeTab === 'edit') setActiveTab('templates');
-  }, [activeTab, selectedText]);
+    if (selectedText === undefined && sceneId === undefined && activeTab === 'edit')
+      setActiveTab('templates');
+  }, [activeTab, selectedText, sceneId]);
 
   const filteredTemplates = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -88,7 +93,11 @@ export function TextPanel({
       search={{ value: query, onChange: setQuery, placeholder: 'Search text templates…' }}
       tabs={[
         { id: 'templates', label: 'Templates' },
-        { id: 'edit', label: 'Edit', disabled: selectedText === undefined },
+        {
+          id: 'edit',
+          label: 'Edit',
+          disabled: selectedText === undefined && sceneId === undefined,
+        },
       ]}
       activeTab={activeTab}
       onTabChange={(id) => setActiveTab(id as TextTab)}
@@ -127,6 +136,23 @@ export function TextPanel({
           {filteredTemplates.length === 0 && (
             <p className="text-empty-hint">No text templates match this search.</p>
           )}
+        </section>
+      ) : sceneId !== undefined ? (
+        <section aria-label="Sample title text">
+          {Object.entries(seedSceneText(project, sceneId)).map(([field, value]) => (
+            <label key={field}>
+              {field}
+              <input
+                aria-label={field}
+                value={value}
+                onChange={(event) =>
+                  onProjectChange(
+                    updateSeedSceneText(project, sceneId, field, event.currentTarget.value),
+                  )
+                }
+              />
+            </label>
+          ))}
         </section>
       ) : selectedText === undefined ? (
         <section className="text-empty-state">

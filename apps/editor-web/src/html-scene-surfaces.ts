@@ -11,6 +11,8 @@ import {
 } from '@joy-media/html-scene-runtime/browser';
 import type { VisualObjectV1 } from '@joy-media/project-schema';
 
+type SceneVariables = Readonly<Record<string, Readonly<Record<string, string | number | boolean>>>>;
+
 export type HtmlSceneBitmapMap = ReadonlyMap<string, SceneSurfaceBitmap>;
 
 export interface HtmlSceneExportCaptureOptions {
@@ -20,6 +22,7 @@ export interface HtmlSceneExportCaptureOptions {
   readonly timeoutMs?: number;
   /** Current-frame RGBA budget, independent of project duration. */
   readonly maxFrameBytes?: number;
+  readonly variables?: SceneVariables;
 }
 
 function waitForCapture<T>(
@@ -88,7 +91,7 @@ export class HtmlSceneSurfaceCache {
   async sync(
     objects: Readonly<Record<string, VisualObjectV1>>,
     timeUs: number,
-    options?: { readonly pixelScale: number },
+    options?: { readonly pixelScale?: number; readonly variables?: SceneVariables },
   ): Promise<HtmlSceneBitmapMap> {
     const generation = ++this.#generation;
     const htmlScenes = Object.values(objects).filter((object) => object.kind === 'html-scene');
@@ -119,7 +122,10 @@ export class HtmlSceneSurfaceCache {
           }
         }
         if (generation !== this.#generation) return;
-        const variables = defaultVariablesForScene(packageId);
+        const variables = {
+          ...defaultVariablesForScene(packageId),
+          ...options?.variables?.[object.id],
+        };
         host.update(timeUs, variables);
         const viewport = viewportForScene(packageId);
         // Preserve the existing quarter-resolution path for playback and explicit reduced quality.
@@ -211,7 +217,12 @@ export class HtmlSceneSurfaceCache {
         }
         await waitForCapture(host.ready, controller.signal, timeoutMs);
         controller.signal.throwIfAborted();
-        if (!host.update(timeUs, defaultVariablesForScene(packageId)))
+        if (
+          !host.update(timeUs, {
+            ...defaultVariablesForScene(packageId),
+            ...options.variables?.[object.id],
+          })
+        )
           throw new Error(`HTML scene ${object.id} is suspended`);
         const bitmap = await waitForCapture(
           host.capture(width, height, timeoutMs),

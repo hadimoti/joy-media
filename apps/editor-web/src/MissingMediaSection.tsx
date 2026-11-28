@@ -49,6 +49,7 @@ export function MissingMediaSection({
   revision,
   onChanged,
   reviewRequested = false,
+  reviewTargetAssetId,
   onReviewRequestHandled,
 }: {
   readonly host: MissingMediaHost;
@@ -60,6 +61,7 @@ export function MissingMediaSection({
   readonly onChanged?: (() => void) | undefined;
   /** Set by the export dialog's Relink: shows the banner and opens the Review dialog. */
   readonly reviewRequested?: boolean | undefined;
+  readonly reviewTargetAssetId?: string | undefined;
   /** Called once a request is taken, so the editor can raise the next one. */
   readonly onReviewRequestHandled?: (() => void) | undefined;
 }) {
@@ -68,11 +70,23 @@ export function MissingMediaSection({
   const [warnings, setWarnings] = useState<Readonly<Record<string, string>>>({});
   const [message, setMessage] = useState<string | undefined>(undefined);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [targetAssetId, setTargetAssetId] = useState<string | undefined>();
+  const projectRef = useRef({ projectId, host });
+  const scopeRef = useRef({ projectId, host });
+  scopeRef.current = { projectId, host };
+  const reloadSequenceRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const reviewButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const reload = useCallback(async () => {
+    const sequence = ++reloadSequenceRef.current;
     const next = await host.list();
+    if (
+      scopeRef.current.projectId !== projectId ||
+      scopeRef.current.host !== host ||
+      sequence !== reloadSequenceRef.current
+    )
+      return;
     // A hidden banner returns when the missing set changes, and when another project is open.
     const stored = hiddenForMissingSet.get(host);
     if (stored !== undefined && stored !== missingSetKey(projectId, next)) {
@@ -91,9 +105,10 @@ export function MissingMediaSection({
     // The export's Relink must reach the rows even when this banner was hidden.
     hiddenForMissingSet.delete(host);
     setHiddenKey(undefined);
+    setTargetAssetId(reviewTargetAssetId);
     setReviewOpen(true);
     onReviewRequestHandled?.();
-  }, [host, reviewRequested, onReviewRequestHandled]);
+  }, [host, reviewRequested, reviewTargetAssetId, onReviewRequestHandled]);
 
   useEffect(() => {
     if (!reviewOpen) return;
@@ -113,6 +128,20 @@ export function MissingMediaSection({
       if (returnFocusTo?.isConnected) returnFocusTo.focus();
     };
   }, [reviewOpen]);
+
+  useEffect(() => {
+    if (!reviewOpen || targetAssetId === undefined) return;
+    const rows = dialogRef.current?.querySelectorAll<HTMLElement>('[data-missing-asset-id]') ?? [];
+    const row = Array.from(rows).find((item) => item.dataset.missingAssetId === targetAssetId);
+    row?.querySelector<HTMLInputElement>('input[type="file"]')?.focus();
+  }, [reviewOpen, targetAssetId, entries]);
+
+  useEffect(() => {
+    if (projectRef.current.projectId === projectId && projectRef.current.host === host) return;
+    projectRef.current = { projectId, host };
+    setTargetAssetId(undefined);
+    setReviewOpen(false);
+  }, [projectId, host]);
 
   const relinkOne = async (entry: MissingMediaEntry, file: File | undefined) => {
     if (file === undefined) return; // Cancelling the picker has no side effects.
@@ -214,7 +243,10 @@ export function MissingMediaSection({
               ref={reviewButtonRef}
               type="button"
               className="missing-media-relink"
-              onClick={() => setReviewOpen(true)}
+              onClick={() => {
+                setTargetAssetId(undefined);
+                setReviewOpen(true);
+              }}
             >
               Review
             </button>
