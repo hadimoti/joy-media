@@ -53,7 +53,16 @@ describe('make an attached sample title editable', () => {
       c.tracks.flatMap((t) => t.clips),
     );
     const sceneClip = clips.find((clip) => clip.id === plan!.clipId)!;
-    expect(sceneClip).toMatchObject({ startUs: 0, durationUs: 10_000_000 });
+    expect(sceneClip).toMatchObject({
+      kind: 'video',
+      assetId: 'html-scene:joy.firstparty.title',
+      startUs: 0,
+      durationUs: 10_000_000,
+    });
+    expect(session.visualProject.assets['html-scene:joy.firstparty.title']).toMatchObject({
+      kind: 'other',
+      displayName: 'Intro title',
+    });
     expect(
       exportVisibleObjectsAt(
         session.visualProject,

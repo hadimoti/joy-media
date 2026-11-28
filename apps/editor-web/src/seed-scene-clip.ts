@@ -17,12 +17,14 @@ const SCENES = {
     objectId: 'scene-title',
     primaryId: 'intro-title',
     packageId: 'joy.firstparty.title',
+    clipName: 'Intro title',
     label: 'Make intro title editable',
   },
   product: {
     objectId: 'scene-lower-third',
     primaryId: 'product-image',
     packageId: 'joy.firstparty.lower-third',
+    clipName: 'Product lower third',
     label: 'Make product title editable',
   },
 } as const;
@@ -100,10 +102,20 @@ export function planSeedSceneClip(
   const trackId = nextProfessionalTrackId(root.tracks, 'visual');
   const order = root.tracks.reduce((max, candidate) => Math.max(max, candidate.order), -1) + 1;
   const label = info.label;
+  const sceneAssetId = `html-scene:${info.packageId}`;
+  const sceneAsset = project.assets[sceneAssetId];
+  if (sceneAsset !== undefined && sceneAsset.kind !== 'other') return undefined;
   const next = bindClipToObject(project, clipId, info.objectId);
   const document = upsertUniversalTimelineBinding(
     {
       ...next,
+      assets:
+        sceneAsset === undefined
+          ? {
+              ...next.assets,
+              [sceneAssetId]: { id: sceneAssetId, kind: 'other', displayName: info.clipName },
+            }
+          : next.assets,
       pluginData: {
         ...next.pluginData,
         [MATERIALIZED_SEED_SCENES_KEY]: {
@@ -142,7 +154,7 @@ export function planSeedSceneClip(
           clip: {
             id: clipId,
             kind: 'video',
-            assetId: `html-scene:${info.packageId}`,
+            assetId: sceneAssetId,
             startUs: clip.startUs,
             durationUs: clip.durationUs,
             sourceInUs: 0,
