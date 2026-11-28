@@ -16,6 +16,8 @@ describe('leased export job', () => {
     expect(args.slice(args.indexOf('-b:a'), args.indexOf('-r'))).toEqual([
       '-b:a',
       EXPORT_FINAL_ENCODE.audioBitrate,
+      '-threads:v',
+      '4',
     ]);
   });
 
