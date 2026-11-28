@@ -50,6 +50,25 @@ describe('deterministic export contract', () => {
     ]);
   });
 
+  it.each([undefined, 30])(
+    'bounds decoder, simple-filter and encoder threads with frameCount %s',
+    (frameCount) => {
+      const args = browserRemuxArgs('staged.mp4', 'output.mp4', 30, frameCount, true);
+      const input = args.indexOf('-i');
+      expect(args.slice(0, input)).toEqual(['-y', '-filter_threads', '1', '-threads:v', '4']);
+      expect(args[input + 1]).toBe('staged.mp4');
+      const output = args.slice(input + 2, -1);
+      expect(output.slice(output.indexOf('-threads:v'), output.indexOf('-threads:v') + 2)).toEqual([
+        '-threads:v',
+        '4',
+      ]);
+      expect(output.indexOf('-threads:v')).toBeGreaterThan(output.indexOf('-c:v'));
+      expect(args.filter((arg) => arg === '-threads:v')).toHaveLength(2);
+      expect(args.filter((arg) => arg === '-filter_threads')).toHaveLength(1);
+      expect(args.at(-1)).toBe('output.mp4');
+    },
+  );
+
   it('adds BT.709 limited-range tags only for tagged staged inputs', () => {
     const untaggedArgs = browserRemuxArgs('staged.mp4', 'output.mp4', 30, undefined, false);
     const taggedArgs = browserRemuxArgs('staged.mp4', 'output.mp4', 30, undefined, true);
@@ -194,6 +213,176 @@ describe('deterministic export contract', () => {
     remuxBrowserMp4(taggedPath, outputPath);
     expect(probeBrowserVideoColor(outputPath)).toBe(true);
   });
+  it.each(['sync', 'async'] as const)(
+    'preserves exact frames, timestamps and audible AAC through the %s bounded remux',
+    async (route) => {
+      const directory = mkdtempSync(join(tmpdir(), 'joy-media-bounded-remux-'));
+      const input = join(directory, 'four-fps-staged.mp4');
+      const output = join(directory, 'normalized.mp4');
+      const commands: unknown[] = [];
+      const capture = (program: string, args: string[], label: string) => {
+        const result = spawnSync(program, args, { shell: false, maxBuffer: 2 * 1024 * 1024 });
+        writeFileSync(join(directory, label + '.stdout'), result.stdout);
+        writeFileSync(join(directory, label + '.stderr'), result.stderr);
+        commands.push({ program, args, status: result.status, error: result.error?.message });
+        writeFileSync(join(directory, 'commands.json'), JSON.stringify(commands, null, 2) + '\n');
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stderr.toString()).toBe(0);
+        return result.stdout;
+      };
+      capture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-y',
+          '-f',
+          'lavfi',
+          '-i',
+          'testsrc2=size=64x36:rate=4:duration=1',
+          '-f',
+          'lavfi',
+          '-i',
+          'sine=frequency=997:sample_rate=48000:duration=1',
+          '-c:v',
+          'libx264',
+          '-crf',
+          '16',
+          '-preset',
+          'slow',
+          '-threads:v',
+          '2',
+          '-pix_fmt',
+          'yuv420p',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '256k',
+          '-ac',
+          '2',
+          input,
+        ],
+        'fixture',
+      );
+      const probe =
+        route === 'sync'
+          ? remuxBrowserMp4(input, output, 30, 30)
+          : await remuxBrowserMp4Async(input, output, 30, 30);
+      expect(probe).toMatchObject({
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+        width: 64,
+        height: 36,
+        frameRate: 30,
+        videoStreamCount: 1,
+        audioStreamCount: 1,
+      });
+      expect(verifyExportAgainstManifest(output, { ...manifest, durationUs: 1_000_000 })).toEqual(
+        probe,
+      );
+      const counted = JSON.parse(
+        capture(
+          'ffprobe',
+          [
+            '-v',
+            'error',
+            '-count_frames',
+            '-show_entries',
+            'stream=codec_type,nb_read_frames,sample_rate,channels:format=start_time,duration',
+            '-of',
+            'json',
+            output,
+          ],
+          'frame-count',
+        ).toString(),
+      ) as {
+        streams: {
+          codec_type: string;
+          nb_read_frames?: string;
+          sample_rate?: string;
+          channels?: number;
+        }[];
+        format: { start_time: string; duration: string };
+      };
+      expect(
+        Number(counted.streams.find((stream) => stream.codec_type === 'video')?.nb_read_frames),
+      ).toBe(30);
+      expect(counted.streams.find((stream) => stream.codec_type === 'audio')).toMatchObject({
+        sample_rate: '48000',
+        channels: 2,
+      });
+      expect(Number(counted.format.start_time)).toBe(0);
+      capture(
+        'ffmpeg',
+        [
+          '-v',
+          'error',
+          '-xerror',
+          '-threads:v',
+          '2',
+          '-i',
+          output,
+          '-map',
+          '0:v:0',
+          '-map',
+          '0:a:0',
+          '-f',
+          'null',
+          '-',
+        ],
+        'full-av-decode',
+      );
+      const decodeAudio = (file: string, label: string) =>
+        capture(
+          'ffmpeg',
+          [
+            '-v',
+            'error',
+            '-i',
+            file,
+            '-map',
+            '0:a:0',
+            '-ac',
+            '2',
+            '-ar',
+            '48000',
+            '-c:a',
+            'pcm_f32le',
+            '-f',
+            'f32le',
+            'pipe:1',
+          ],
+          label,
+        );
+      const sourceAudio = decodeAudio(input, 'source-audio');
+      const outputAudio = decodeAudio(output, 'output-audio');
+      // Ignore AAC boundary padding; compare the same interior tone in both real files.
+      const rms = (pcm: Buffer, channel: number) => {
+        const first = 4800,
+          last = 38400;
+        expect(pcm.length).toBeGreaterThanOrEqual(last * 2 * 4);
+        let energy = 0;
+        for (let frame = first; frame < last; frame++) {
+          const sample = pcm.readFloatLE((frame * 2 + channel) * 4);
+          energy += sample * sample;
+        }
+        return Math.sqrt(energy / (last - first));
+      };
+      const audio = [0, 1].map((channel) => ({
+        sourceRms: rms(sourceAudio, channel),
+        outputRms: rms(outputAudio, channel),
+      }));
+      writeFileSync(join(directory, 'audio-rms.json'), JSON.stringify(audio, null, 2) + '\n');
+      for (const channel of audio) {
+        expect(channel.sourceRms).toBeGreaterThan(0.03);
+        expect(channel.outputRms / channel.sourceRms).toBeGreaterThanOrEqual(0.9);
+        expect(channel.outputRms / channel.sourceRms).toBeLessThanOrEqual(1.1);
+      }
+      expect(readdirSync(directory).some((name) => name.includes('.partial.'))).toBe(false);
+    },
+    20_000,
+  );
+
   it('runs async remux with a fake ffmpeg, reports failures, and aborts cleanly', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-async-remux-'));
     const fixturePath = join(directory, 'browser.mp4');

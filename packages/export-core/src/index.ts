@@ -51,10 +51,17 @@ export function browserRemuxArgs(
         ];
   return [
     '-y',
+    // Bound the staged software re-encode while the editor still owns export resources.
+    '-filter_threads',
+    '1',
+    '-threads:v',
+    '4',
     '-i',
     inputPath,
     ...normalizeTimeline,
     ...finalEncodeArgs(),
+    '-threads:v',
+    '4',
     ...(hasBt709LimitedRange
       ? [
           '-color_primaries',

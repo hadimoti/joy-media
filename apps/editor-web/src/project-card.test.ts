@@ -55,7 +55,13 @@ describe('relativeTime', () => {
   });
 
   it('shows a date after 30 days', () => {
-    expect(relativeTime(ago(40 * 86_400_000), NOW)).toMatch(/^on .*2026/);
+    const timestamp = ago(40 * 86_400_000);
+    const expectedDate = new Intl.DateTimeFormat(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    }).format(new Date(timestamp));
+    expect(relativeTime(timestamp, NOW)).toBe(`on ${expectedDate}`);
   });
 
   it('treats a time in the future as just now and a broken time as unknown', () => {
