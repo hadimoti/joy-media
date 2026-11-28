@@ -331,6 +331,7 @@ import { createMissingMediaHost, type MissingMediaHost } from './missing-media-h
 import { usePublishedValue } from './published-resolver.js';
 import { missingAssetIdSet, type MissingMediaEntry } from './missing-media.js';
 import type { ReplacementVerdict } from './media-relink.js';
+import { restoreDesktopOriginal } from './desktop-exact-relink.js';
 import type { ProjectWriterHandle } from './project-writer.js';
 import { runReleaseObserverTimelineProbe } from './release-observer-timeline.js';
 import { prepareTimelinePresentation } from './timeline-presentation.js';
@@ -2501,30 +2502,9 @@ function EditorWorkspace({
         assetId: entry.assetId,
         bytes: file.size,
       };
-      let begun = false;
-      try {
-        writer.assertActive();
-        if (!stillWanted()) return { ok: false, reason: 'stale' };
-        await bridge.invoke(prefix + 'begin', request);
-        begun = true;
-        for (let offset = 0; offset < file.size; offset += 4 * 1024 * 1024) {
-          writer.assertActive();
-          if (!stillWanted()) return { ok: false, reason: 'stale' };
-          const chunk = new Uint8Array(
-            await file.slice(offset, offset + 4 * 1024 * 1024).arrayBuffer(),
-          );
-          await bridge.invoke(prefix + 'chunk', { ...request, offset, chunk });
-        }
-        writer.assertActive();
-        if (!stillWanted()) return { ok: false, reason: 'stale' };
-        await bridge.invoke(prefix + 'finish', request);
-        begun = false;
-        return { ok: true };
-      } catch {
-        return { ok: false, reason: 'write-failed' };
-      } finally {
-        if (begun) await bridge.invoke(prefix + 'abort', request).catch(() => undefined);
-      }
+      return restoreDesktopOriginal(bridge, request, file, stillWanted, () =>
+        writer.assertActive(),
+      );
     },
     [nativeSave, projectId, session, storage, writer],
   );

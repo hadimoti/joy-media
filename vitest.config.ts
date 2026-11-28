@@ -89,6 +89,7 @@ export default defineConfig({
     include: [
       '{apps,packages,tooling}/**/src/**/*.test.{ts,tsx}',
       'tests/e2e/helpers/browser-console-audit.unit.ts',
+      'tests/native-exact-relink.test.ts',
     ],
     environment: 'node',
   },

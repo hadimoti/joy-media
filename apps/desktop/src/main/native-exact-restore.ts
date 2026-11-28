@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { resolveNativeProjectOriginal } from '@joy-media/project-persistence/desktop';
 import type { ProjectHead } from '@joy-media/project-persistence/desktop';
+import { isUnresolvedImportAssetId } from '@joy-media/project-schema';
 
 type Result = { readonly ok: boolean; readonly data?: unknown; readonly error?: string };
 type Request = { projectId: string; expectedRevision: string; assetId: string; bytes: number };
@@ -84,6 +85,8 @@ export function createNativeExactRestore(
     if (
       !asset ||
       asset.id !== r.assetId ||
+      asset.originalIdentity?.state === 'unresolved-import' ||
+      isUnresolvedImportAssetId(asset.id) ||
       !asset.sha256 ||
       !/^[a-f0-9]{64}$/.test(asset.sha256) ||
       asset.bytes !== r.bytes
@@ -97,8 +100,35 @@ export function createNativeExactRestore(
       if (!r || uploads.size >= 8 || uploads.has(key(r))) return failure();
       try {
         const asset = savedAsset(r);
+        if (!asset) return failure();
+        // A missing registry is an error, not evidence of a local-only record. Hold a
+        // write lock while checking the exact head and whether this asset has any row.
+        const db = new DatabaseSync(databasePath);
+        let localOnly = false;
+        try {
+          db.exec('PRAGMA busy_timeout = 5000');
+          db.exec('BEGIN IMMEDIATE');
+          const head = db
+            .prepare('SELECT revision FROM project_heads WHERE project_id = ?')
+            .get(r.projectId) as { revision: string } | undefined;
+          if (head?.revision !== r.expectedRevision) throw new Error('stale');
+          const registration = db
+            .prepare('SELECT asset_id FROM local_assets WHERE asset_id = ?')
+            .get(r.assetId);
+          localOnly = registration === undefined;
+          db.exec('COMMIT');
+        } catch (error) {
+          try {
+            db.exec('ROLLBACK');
+          } catch {
+            /* no active transaction */
+          }
+          throw error;
+        } finally {
+          db.close();
+        }
+        if (localOnly) return { ok: true, data: { kind: 'local-only' } };
         if (
-          !asset ||
           !['missing', 'ready'].includes(resolveNativeProjectOriginal(databasePath, asset).status)
         )
           return failure();
@@ -115,7 +145,7 @@ export function createNativeExactRestore(
           directoryDevice: directoryInfo.dev,
           directoryInode: directoryInfo.ino,
         });
-        return { ok: true };
+        return { ok: true, data: { kind: 'native' } };
       } catch {
         return failure();
       }
