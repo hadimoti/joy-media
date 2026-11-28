@@ -124,7 +124,20 @@ function isUntouchedLocalSample(
   const bindings = project.pluginData[CLIP_OBJECTS_PLUGIN_KEY];
   if (bindings !== undefined && bindings !== null) {
     if (typeof bindings !== 'object' || Array.isArray(bindings)) return false;
-    if (Object.hasOwn(bindings, 'product') || Object.values(bindings).includes('product-image'))
+    // Older text insertion writes the complete default map alongside a new title.
+    // A standalone product binding remains explicit; only the full default triplet
+    // is treated as the legacy materialized seed mapping.
+    const bindingMap = bindings as Readonly<Record<string, JsonValue>>;
+    const materializedDefaults =
+      bindingMap.intro === 'intro-title' &&
+      bindingMap.product === 'product-image' &&
+      bindingMap.outro === 'outro-shape';
+    if (Object.hasOwn(bindings, 'product') && !materializedDefaults) return false;
+    if (
+      Object.entries(bindings).some(
+        ([id, objectId]) => id !== 'product' && objectId === 'product-image',
+      )
+    )
       return false;
   }
   if (

@@ -1,3 +1,6 @@
+import { EditorSession } from './editor-session.js';
+import { TEXT_TEMPLATES } from './text-template-catalog.js';
+import { insertTextTemplate } from './text-template-transaction.js';
 import { describe, expect, it } from 'vitest';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { buildReferenceSpikeProject, REFERENCE_PROJECT } from '@joy-media/test-fixtures';
@@ -410,6 +413,61 @@ describe('untouched Local editor sample overlay', () => {
       );
       expect(visible).not.toContain('product-image');
       expect(videoClipSpecAt(visual, edited, clip, 15_000_000, 1920).transform.translateX).toBe(0);
+    }
+  });
+  it('keeps the placeholder hidden after actual Clean Title insertion materializes seed bindings', () => {
+    const { timeline, visual } = seed();
+    const values = new Map<string, string>();
+    const session = new EditorSession(
+      {
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => {
+          values.set(key, value);
+        },
+      },
+      timeline,
+      visual,
+    );
+    const inserted = insertTextTemplate(session, TEXT_TEMPLATES[0]!, 2_200_000);
+    expect(inserted).toBeDefined();
+    expect(session.visualProject.pluginData['joy.clipObjects']).toMatchObject({
+      intro: 'intro-title',
+      product: 'product-image',
+      outro: 'outro-shape',
+      [inserted!.clipId]: inserted!.objectId,
+    });
+    const visible = exportVisibleObjectsAt(
+      session.visualProject,
+      session.timelineProject,
+      15_000_000,
+      new Set(),
+    ).map((object) => object.id);
+    expect(visible).not.toContain('product-image');
+    const clip = Object.values(session.timelineProject.compositions)
+      .flatMap((c) => c.tracks.flatMap((t) => t.clips))
+      .find((c) => c.id === 'product') as VideoClip;
+    expect(
+      videoClipSpecAt(session.visualProject, session.timelineProject, clip, 15_000_000, 1920)
+        .transform.translateX,
+    ).toBe(0);
+  });
+  it('keeps a partial default map and shared product image explicit', () => {
+    const { timeline, visual } = seed();
+    for (const bindings of [
+      { intro: 'intro-title', product: 'product-image' },
+      {
+        intro: 'intro-title',
+        product: 'product-image',
+        outro: 'outro-shape',
+        other: 'product-image',
+      },
+      { intro: 'intro-title', product: 'custom', outro: 'outro-shape' },
+    ]) {
+      const project = {
+        ...visual,
+        pluginData: { ...visual.pluginData, 'joy.clipObjects': bindings },
+      };
+      expect(seedVisibilityBindings(project, timeline)!.byClip.product).toContain(bindings.product);
     }
   });
   it('keeps explicitly reused seed image and edited seed still visible', () => {
