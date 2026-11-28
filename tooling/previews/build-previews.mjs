@@ -409,6 +409,10 @@ async function main() {
         ),
         '@joy-media/renderer-pixi': resolve(REPO_ROOT, 'packages/renderer-pixi/src/index.ts'),
         '@joy-media/render-ir': resolve(REPO_ROOT, 'packages/render-ir/src/index.ts'),
+        '@joy-media/visual-effects/blur-contract': resolve(
+          REPO_ROOT,
+          'packages/visual-effects/src/blur-contract.ts',
+        ),
         '@joy-media/visual-effects': resolve(REPO_ROOT, 'packages/visual-effects/src/index.ts'),
         '@joy-media/transition-shaders': resolve(
           REPO_ROOT,

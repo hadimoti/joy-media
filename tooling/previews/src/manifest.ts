@@ -310,6 +310,7 @@ export function inspectEffectStillsMetrics(
 
 interface EffectShaderFiles {
   readonly effectsPixi: string;
+  readonly blurContract: string;
   readonly creativeEffects: string;
   readonly brightnessContrastFilter: string;
   readonly browserRenderer: string;
@@ -319,6 +320,9 @@ export function readEffectShaderFiles(repoRoot: string): EffectShaderFiles {
   return {
     effectsPixi: normalizeLineEndings(
       readFileSync(resolve(repoRoot, 'packages/renderer-pixi/src/effects-pixi.ts'), 'utf8'),
+    ),
+    blurContract: normalizeLineEndings(
+      readFileSync(resolve(repoRoot, 'packages/visual-effects/src/blur-contract.ts'), 'utf8'),
     ),
     creativeEffects: normalizeLineEndings(
       readFileSync(resolve(repoRoot, 'packages/renderer-pixi/src/creative-effects.ts'), 'utf8'),
@@ -347,6 +351,8 @@ export function effectShaderImplementationDigest(files: EffectShaderFiles): stri
     [
       'effects-pixi.ts:',
       files.effectsPixi,
+      'blur-contract.ts:',
+      files.blurContract,
       'creative-effects.ts:',
       files.creativeEffects,
       'BrightnessContrastFilter.ts:',

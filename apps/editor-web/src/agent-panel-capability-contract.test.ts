@@ -167,15 +167,23 @@ describe('Joy Code capability panel contract', () => {
     // Recipe: declared once, then used by the blocked, stale-authority and catch paths.
     const recipeBlock = block('  async function runRecipe(', '  function detachLook(');
     expect(uses(recipeBlock, 'failedRecipe')).toBe(4);
-    // Look: declared once, then used by the blocked, stale-authority and catch paths.
+    // Look and audio bake share five failure paths with their own exact retry target.
     const lookBlock = block('  async function runLook(', '  /**\n   * Decode the active');
-    expect(uses(lookBlock, 'failedLook')).toBe(4);
-    // Audio bake: declared once, then used by the audio-load and no-operations failures.
+    expect(uses(lookBlock, 'failedLook')).toBe(6);
+    expect(lookBlock).toContain("? { kind: 'bake', request }");
+    expect(lookBlock).toContain(": { kind: 'look', request }");
+    expect(lookBlock).toContain(
+      "appendFailure(threadId, 'audio-not-prepared', 'AUDIO_PREPARE_FAILED', failedLook)",
+    );
+    expect(lookBlock).toContain(
+      "appendFailure(threadId, 'look-no-operations', 'NO_AUDIO_BINDING', failedLook)",
+    );
+    // Audio bake delegates to the same abortable run and retains its bake retry target.
     const bakeBlock = block(
       '  async function bakeLookFromCompositionAudio(',
       '  /**\n   * Ask the JOY agent',
     );
-    expect(uses(bakeBlock, 'failedBake')).toBe(3);
+    expect(bakeBlock).toContain('await runLook(request, true);');
     // Agent Look: declared once, then used by the failed-result, stale-authority and catch paths.
     const agentLookBlock = block('  async function runAgentLook(', '  function rejectModelDraft(');
     expect(uses(agentLookBlock, 'failedAgentLook')).toBe(4);

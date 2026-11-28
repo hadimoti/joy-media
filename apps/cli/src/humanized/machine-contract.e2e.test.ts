@@ -3948,13 +3948,62 @@ describe('versioned machine interface at the normal process entry point', () => 
           },
           visual: {
             ...before.bundle.visual,
+            compositions: {
+              ...before.bundle.visual.compositions,
+              [compositionId]: {
+                ...before.bundle.visual.compositions[compositionId]!,
+                tracks: [
+                  ...before.bundle.visual.compositions[compositionId]!.tracks.filter(
+                    (candidate) => candidate.id !== track.id,
+                  ),
+                  {
+                    id: track.id,
+                    kind: 'video',
+                    family: 'visual',
+                    name: track.name ?? 'Video',
+                    order: track.order,
+                    enabled: track.enabled,
+                    locked: track.locked ?? false,
+                    clips,
+                  },
+                ],
+              },
+            },
+            assets: {
+              ...before.bundle.visual.assets,
+              ...Object.fromEntries(
+                clips.map((clip) => [
+                  clip.assetId,
+                  {
+                    id: clip.assetId,
+                    kind: 'video' as const,
+                    displayName: clip.assetId,
+                    descriptor: { mimeType: 'video/mp4', durationUs: 4_000_000 },
+                  },
+                ]),
+              ),
+            },
+            universalTimeline: {
+              schemaVersion: 1,
+              items: clips.map((clip, index) => ({
+                id: clip.id,
+                compositionId,
+                trackId: track.id,
+                elementKind: 'video' as const,
+                startUs: clip.startUs,
+                durationUs: clip.durationUs,
+                sourceInUs: clip.sourceInUs,
+                source: { kind: 'asset' as const, id: clip.assetId },
+                withinTrackOrder: index,
+              })),
+            },
             transitions: [
               {
                 id: 'saved-machine-transition',
                 trackId: track.id,
                 leftClipId: clips[0]!.id,
                 rightClipId: clips[1]!.id,
-                type: 'joy:dipToBlack',
+                type: 'unknown',
                 durationUs: 400_000,
               },
             ],
@@ -4455,6 +4504,9 @@ describe('versioned machine interface at the normal process entry point', () => 
       result: {
         kind: 'catalog-families',
         families: [
+          { id: 'transitions' },
+          { id: 'effects' },
+          { id: 'color' },
           { id: 'fonts' },
           { id: 'titles' },
           { id: 'captions' },
@@ -4910,7 +4962,17 @@ describe('versioned machine interface at the normal process entry point', () => 
         machine: {
           schemaVersion: 1,
           routes: {
-            edit: ['effects', 'keyframes', 'transitions', 'prepare', 'apply', 'undo'],
+            edit: [
+              'looks',
+              'effects',
+              'keyframes',
+              'appearance-keyframes',
+              'transitions',
+              'transition-keyframes',
+              'prepare',
+              'apply',
+              'undo',
+            ],
             scene: ['inspect'],
             workflow: ['list', 'inspect'],
           },

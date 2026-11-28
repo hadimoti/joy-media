@@ -402,7 +402,7 @@ describe('keyable color control coverage', () => {
     for (const descriptor of hslDescriptors) {
       const property = descriptor.id.split('.').at(-1);
       expect(descriptor.valueKind).toBe(
-        property === 'hue' || property === 'hueShift' || property === 'hueWidth' ? 'hue' : 'scalar',
+        property === 'hue' || property === 'hueWidth' ? 'hue' : 'scalar',
       );
     }
     expect(descriptorById.get('lut.reference')?.valueKind).toBe('string');

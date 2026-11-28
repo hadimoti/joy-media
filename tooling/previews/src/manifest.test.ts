@@ -15,7 +15,9 @@ import {
   SECOND_SOURCE_PHOTO,
   checkEffectStillMetrics,
   computeExpectedPreviewHashes,
+  effectShaderImplementationDigest,
   measureStillVsBefore,
+  readEffectShaderFiles,
   safeTransitionFileId,
   transitionStripProgresses,
   verifyPreviewManifest,
@@ -95,6 +97,30 @@ describe('preview manifest and generated WebP assets', () => {
       verifyPixels: false,
     });
     expect(shaderErrors.length).toBeGreaterThanOrEqual(effects.length);
+  });
+
+  it('invalidates every effect preview when the shared blur contract changes', () => {
+    const files = readEffectShaderFiles(REPO_ROOT);
+    const original = effectShaderImplementationDigest(files);
+    const changed = effectShaderImplementationDigest({
+      ...files,
+      blurContract: files.blurContract + '\n// changed shared blur contract',
+    });
+    expect(changed).not.toBe(original);
+    const expected = computeExpectedPreviewHashes({
+      repoRoot: REPO_ROOT,
+      effects,
+      transitions,
+      effectShaderDigestOverride: changed,
+    });
+    const errors = verifyPreviewManifest(manifest, expected, REPO_ROOT, {
+      verifyPixels: false,
+    });
+    expect(errors).toHaveLength(effects.length);
+    for (const effect of effects)
+      expect(errors).toContain(
+        'effect "' + effect.id + '": stale inputHash (shader, defaults, or source changed)',
+      );
   });
 
   it('fails verification when a transition GLSL shader or default parameter changes without rebuilding', () => {

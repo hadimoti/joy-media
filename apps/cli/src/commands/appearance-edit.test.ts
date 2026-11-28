@@ -533,7 +533,7 @@ describe('advertised appearance routes through saved plans', () => {
     ['adjust.hue', 90, 'hue'],
     ['wheels.lift.master', -0.2, 'scalar'],
     ['wheels.lift.color', { r: 0.2, g: -0.1, b: 0.05 }, 'color'],
-    ['hsl.red.hueShift', 45, 'hue'],
+    ['hsl.red.hueShift', 45, 'scalar'],
     ['curves.rgb', curvePoints, 'curve-snapshot'],
     ['lut.intensity', 0.5, 'scalar'],
   ] as const)(
