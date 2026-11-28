@@ -986,7 +986,10 @@ export function AssetLibraryPanel({
               host={missingMedia.host}
               projectId={projectId}
               revision={missingMedia.revision}
-              onChanged={missingMedia.onChanged}
+              onChanged={() => {
+                setMediaRetryKey((current) => current + 1);
+                missingMedia.onChanged?.();
+              }}
               reviewRequested={missingMedia.reviewRequested}
               reviewTargetAssetId={missingMedia.reviewTargetAssetId}
               onReviewRequestHandled={missingMedia.onReviewRequestHandled}
