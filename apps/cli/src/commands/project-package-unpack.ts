@@ -68,6 +68,7 @@ export interface ProjectPackageUnpackResult {
   readonly approvalRequired?: true;
   readonly baseRevision?: null;
   readonly resultingRevision?: string;
+  readonly cleanupWarning?: true;
 }
 
 export class ProjectPackageUnpackError extends Error {
@@ -86,6 +87,7 @@ export class ProjectPackageUnpackError extends Error {
       | 'PROJECT_PACKAGE_IMPORT_ASSET_CONFLICT'
       | 'PROJECT_HEAD_REQUEST_CONFLICT',
     message: string,
+    readonly cleanupWarning?: true,
   ) {
     super(message);
     this.name = 'ProjectPackageUnpackError';
@@ -302,9 +304,10 @@ export async function unpackFolderProjectPackageFile(
         created.reservationConflict === true
           ? 'The requested project identity conflicts with an existing creation request.'
           : 'The folder import did not complete. Keep retained data intact and retry the same request or inspect recovery.',
+        created.cleanupWarning,
       );
     return { ...base, kind: 'project-package-unpacked', baseRevision: null,
-      resultingRevision: created.value.revision };
+      resultingRevision: created.value.revision, ...(created.cleanupWarning === true ? { cleanupWarning: true } : {}) };
   } catch (error) {
     if (error instanceof ProjectPackageUnpackError) throw error;
     throw new ProjectPackageUnpackError(

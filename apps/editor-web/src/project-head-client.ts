@@ -208,8 +208,8 @@ export async function inspectDesktopProjectHead(
 }
 
 export type DesktopFolderCreateOutcome =
-  | { readonly kind: 'created'; readonly projectId: string; readonly revision: string; readonly replayed: boolean }
-  | { readonly kind: 'error'; readonly code: string; readonly recovery?: {
+  | { readonly kind: 'created'; readonly projectId: string; readonly revision: string; readonly replayed: boolean; readonly cleanupWarning?: true }
+  | { readonly kind: 'error'; readonly code: string; readonly cleanupWarning?: true; readonly recovery?: {
       readonly path: string; readonly projectId: string; readonly operationId: string; readonly action: string;
     } }
   | { readonly kind: 'pending'; readonly projectId: string };
@@ -228,7 +228,8 @@ export async function createDesktopFolderProject(
     if (!isRecord(value) || value.version !== 1) return pending;
     if (value.kind === 'created' && value.projectId === request.projectId &&
         isOpaqueString(value.revision, 256) && typeof value.replayed === 'boolean')
-      return { kind: 'created', projectId: request.projectId, revision: value.revision, replayed: value.replayed };
+      return { kind: 'created', projectId: request.projectId, revision: value.revision, replayed: value.replayed,
+        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}) };
     if (value.kind === 'error' && typeof value.code === 'string' &&
         ['invalid-input','exists','missing','wrong-project','damaged','busy','changed','unsafe-path','read-only','closed','unsupported','recovery','io'].includes(value.code)) {
       const info = value.recovery;
@@ -236,7 +237,8 @@ export async function createDesktopFolderProject(
         info.projectId === request.projectId && typeof info.operationId === 'string' &&
         /^[a-f0-9]{64}$/u.test(info.operationId) && typeof info.action === 'string' && info.action.length <= 512
         ? { path: info.path, projectId: request.projectId, operationId: info.operationId, action: info.action } : undefined;
-      return { kind: 'error', code: value.code, ...(recovery === undefined ? {} : { recovery }) };
+      return { kind: 'error', code: value.code, ...(recovery === undefined ? {} : { recovery }),
+        ...(value.cleanupWarning === true ? { cleanupWarning: true } : {}) };
     }
   } catch { /* preserve unresolved request for exact replay */ }
   return pending;

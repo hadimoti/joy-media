@@ -1,20 +1,21 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   createFolderProject, materializeProjectFolderAsset, openProjectFolder, projectFolderName,
   readSavedProjectLifecycleFromDatabase, readSavedProjectOperationReceiptFromDatabase,
   sameProjectFolderBinding, SqliteProjectFolderCatalog, StaleProjectHeadError,
-  validateFolderProjectInitialOriginals, withProjectFolderOperation,
+  MAX_FOLDER_ORIGINAL_BYTES, validateFolderProjectInitialOriginals, withProjectFolderOperation,
   ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
-  type ProjectFolderHandle, type ProjectHeadCommitRequest,
+  type ProjectFolderHandle, type ProjectHeadCommitRequest, type MaterializedFolderAsset,
 } from '@joy-media/project-persistence/desktop';
 import { CommandFailure, usageFailure } from '../utils/project-loader.js';
 import { openSelectedFolder } from '../utils/project-folder-route.js';
+import { FOLDER_DUPLICATE_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
+export { FOLDER_DUPLICATE_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 
-const MAX_DUPLICATE_BYTES = 128 * 1024 * 1024;
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 
 interface DuplicateOptions {
@@ -29,7 +30,26 @@ interface DuplicateOptions {
   readonly native?: boolean | undefined;
   readonly signal?: AbortSignal | undefined;
 }
-type DuplicateResult = { resultingRevision: string; replayed: boolean };
+type DuplicateResult = { resultingRevision: string; replayed: boolean; cleanupWarning?: true };
+
+export class FolderDuplicateCleanupFailure extends Error {
+  constructor(readonly primary: unknown) { super(FOLDER_DUPLICATE_CLEANUP_WARNING); }
+}
+
+/** Never let a cleanup error erase a known publication receipt or primary failure. */
+export async function withFolderDuplicateCleanup(
+  work: () => Promise<DuplicateResult>,
+  cleanup: () => Promise<void>,
+): Promise<DuplicateResult> {
+  let outcome: { ok: true; result: DuplicateResult } | { ok: false; primary: unknown };
+  try { outcome = { ok: true, result: await work() }; }
+  catch (primary) { outcome = { ok: false, primary }; }
+  let cleanupFailed = false;
+  try { await cleanup(); } catch { cleanupFailed = true; }
+  if (!outcome.ok) throw cleanupFailed && !(outcome.primary instanceof FolderDuplicateCleanupFailure)
+    ? new FolderDuplicateCleanupFailure(outcome.primary) : outcome.primary;
+  return cleanupFailed ? { ...outcome.result, cleanupWarning: true } : outcome.result;
+}
 
 function invalidSource(message: string): never {
   throw new CommandFailure('PROJECT_DUPLICATE_INVALID_SOURCE', message);
@@ -68,9 +88,12 @@ async function activeHead(folder: ProjectFolderHandle) {
 export async function tryDuplicateFolderProject(options: DuplicateOptions): Promise<DuplicateResult | undefined> {
   try { return await duplicateFolderProject(options); }
   catch (error) {
-    if (options.signal?.aborted) throw options.signal.reason;
-    if (error instanceof CommandFailure || error instanceof StaleProjectHeadError) throw error;
-    throw new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Folder duplication could not be confirmed. Retain the source and any destination and retry the original request.');
+    const cleanupFailed = error instanceof FolderDuplicateCleanupFailure;
+    const original = cleanupFailed ? error.primary : error;
+    const primary = options.signal?.aborted ? options.signal.reason :
+      original instanceof CommandFailure || original instanceof StaleProjectHeadError ? original :
+      new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Folder duplication could not be confirmed. Retain the source and any destination and retry the original request.');
+    throw cleanupFailed ? new FolderDuplicateCleanupFailure(primary) : primary;
   }
 }
 async function duplicateFolderProject(options: DuplicateOptions): Promise<DuplicateResult | undefined> {
@@ -119,18 +142,20 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
     const target = await openProjectFolder(intent.root, projectId, 'read-only',
       { token: intent.token, operationDigest: intent.operationDigest }, intent.binding);
     if (!target.ok) recovery();
-    try {
-      const read = await withProjectFolderOperation(target.value, projectId, false, db =>
-        readSavedProjectOperationReceiptFromDatabase(db, identity));
-      if (!read.ok || read.value === undefined || read.value.resultingRevision !== intent.revision) recovery();
-      return { resultingRevision: read.value.resultingRevision, replayed: true };
-    } catch (error) {
-      if (error instanceof ProjectHeadRequestConflictError) conflict();
-      if (error instanceof ProjectHeadRequestRetiredError)
-        throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That duplication request was retired.');
-      if (error instanceof CommandFailure) throw error;
-      recovery();
-    } finally { await target.value.close(); }
+    return withFolderDuplicateCleanup(async () => {
+      try {
+        const read = await withProjectFolderOperation(target.value, projectId, false, db =>
+          readSavedProjectOperationReceiptFromDatabase(db, identity));
+        if (!read.ok || read.value === undefined || read.value.resultingRevision !== intent.revision) recovery();
+        return { resultingRevision: read.value.resultingRevision, replayed: true };
+      } catch (error) {
+        if (error instanceof ProjectHeadRequestConflictError) conflict();
+        if (error instanceof ProjectHeadRequestRetiredError)
+          throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That duplication request was retired.');
+        if (error instanceof CommandFailure) throw error;
+        recovery();
+      }
+    }, () => target.value.close());
   }
   if (targetDisposition.kind === 'pending' && intent === undefined) recovery();
   if (explicitFolder === undefined && sourceDisposition.kind === 'pending') recovery();
@@ -139,10 +164,9 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
   if (source === undefined) throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved source folder was not found.');
   let commit: ProjectHeadCommitRequest;
   let projectsRoot: string;
-  const originals: { assetId: string; bytes: Uint8Array }[] = [];
+  const originals: MaterializedFolderAsset[] = [];
   let scratch: string | undefined;
-  let sourceFailed = false;
-  try {
+  return withFolderDuplicateCleanup(async () => {
     const sourceRoot = await realpath(source.root);
     try {
       projectsRoot = explicitRoot === undefined ? dirname(sourceRoot) : await realpath(explicitRoot);
@@ -177,7 +201,6 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
       visual: { ...head.bundle.visual, id: projectId, title, createdAt: updatedAt, updatedAt },
       lookInstances: { ...head.bundle.lookInstances, id: projectId },
     }};
-    let total = 0;
     for (const asset of Object.values(head.bundle.visual.assets)) {
       signal?.throwIfAborted();
       if (asset.originalIdentity?.state === 'unresolved-import' || asset.id.startsWith('unresolved-import-')) continue;
@@ -189,8 +212,8 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
       if (typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(asset.sha256) ||
           typeof asset.bytes !== 'number' || !Number.isSafeInteger(asset.bytes) || asset.bytes < 1)
         invalidSource('A source original lacks verified identity; relink it before duplicating.');
-      total += asset.bytes;
-      if (total > MAX_DUPLICATE_BYTES) invalidSource('This duplicate exceeds the 128 MiB verified media limit.');
+      if (asset.bytes > MAX_FOLDER_ORIGINAL_BYTES)
+        throw new CommandFailure('PROJECT_DUPLICATE_MEDIA_LIMIT', 'A source original exceeds the 5 GiB per-original duplication limit.');
       if (scratch === undefined) {
         const scratchRoot = await realpath(tmpdir());
         outside(sourceRoot, scratchRoot);
@@ -200,38 +223,38 @@ async function duplicateFolderProject(options: DuplicateOptions): Promise<Duplic
         sha256: asset.sha256, bytes: asset.bytes }, scratch);
       if (!owned.ok)
         throw new CommandFailure('PROJECT_FOLDER_' + owned.code.toUpperCase().replaceAll('-', '_'), 'A verified source original is unavailable; no duplicate was published.');
-      try {
-        const verified = owned.value;
-        if (verified.asset.bytes !== asset.bytes || verified.asset.sha256 !== asset.sha256 ||
-            (await stat(verified.path)).size !== asset.bytes)
-          invalidSource('A copied original does not match its saved identity.');
-        const bytes = await readFile(verified.path);
-        if (bytes.length !== asset.bytes || hash(bytes) !== asset.sha256)
-          invalidSource('A copied original does not match its saved identity.');
-        originals.push({ assetId: asset.id, bytes });
-      } finally { await owned.value.dispose(); }
+      // Retain the verified copy until the destination importer completes.
+      // No original is loaded into a single buffer or retained in process memory.
+      const verified = owned.value;
+      originals.push(verified);
+      if (verified.asset.bytes !== asset.bytes || verified.asset.sha256 !== asset.sha256 ||
+          (await stat(verified.path)).size !== asset.bytes)
+        invalidSource('A copied original does not match its saved identity.');
     }
     const finalHead = await activeHead(source);
     if (finalHead.revision !== head.revision) throw new StaleProjectHeadError(finalHead.revision);
-    const validated = validateFolderProjectInitialOriginals(commit, originals);
+    const validated = validateFolderProjectInitialOriginals(commit, { materializedOriginals: originals });
     if (!validated.ok) invalidSource('The saved revision cannot be duplicated with its original media.');
-  } catch (error) {
-    sourceFailed = true;
-    throw error;
-  } finally {
+    signal?.throwIfAborted();
+    await mkdir(dirname(catalogPath), { recursive: true });
+    const result = await createFolderProject({ catalogPath, projectsRoot, title, commit, materializedOriginals: originals });
+    if (!result.ok) {
+      const failure = result.reservationConflict
+        ? new CommandFailure('PROJECT_HEAD_REQUEST_CONFLICT', 'That idempotency key names a different folder duplication request.')
+        : new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          'The folder duplicate did not complete; retain the destination and retry the original request.');
+      throw result.cleanupWarning === true ? new FolderDuplicateCleanupFailure(failure) : failure;
+    }
+    return { resultingRevision: result.value.revision, replayed: result.value.replayed,
+      ...(result.cleanupWarning === true ? { cleanupWarning: true as const } : {}) };
+  }, async () => {
     let cleanupFailed = false;
+    for (const original of originals) {
+      try { await original.dispose(); } catch { cleanupFailed = true; }
+    }
     try { if (scratch !== undefined) await rm(scratch, { recursive: true, force: true }); }
     catch { cleanupFailed = true; }
     try { await source.close(); } catch { cleanupFailed = true; }
-    if (!sourceFailed && cleanupFailed) recovery();
-  }
-  signal?.throwIfAborted();
-  await mkdir(dirname(catalogPath), { recursive: true });
-  const result = await createFolderProject({ catalogPath, projectsRoot, title, commit, originals });
-  if (!result.ok) {
-    if (result.reservationConflict) conflict();
-    throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
-      'The folder duplicate did not complete; retain the destination and retry the original request.');
-  }
-  return { resultingRevision: result.value.revision, replayed: result.value.replayed };
+    if (cleanupFailed) throw new Error(FOLDER_DUPLICATE_CLEANUP_WARNING);
+  });
 }

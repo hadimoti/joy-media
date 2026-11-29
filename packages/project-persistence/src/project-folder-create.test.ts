@@ -3,9 +3,9 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writ
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { createLegacyAnimationFixture, emptySpikeProject } from '@joy-media/test-fixtures';
-import { createFolderProject, type CreateFolderProjectOptions } from './project-folder-create.js';
+import { createFolderProject, finishFolderCreation, type CreateFolderProjectOptions, type CreateFolderProjectResult } from './project-folder-create.js';
 import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 import { createProjectFolder, openProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
 import { SqliteProjectHeadStore } from './project-head-store.js';
@@ -29,6 +29,26 @@ function fixture(): CreateFolderProjectOptions {
     },
   };
 }
+
+it('preserves an application creation receipt and attempts both cleanup callbacks', async () => {
+  const receipt: CreateFolderProjectResult = { ok: true, value: { projectId: 'p1', revision: 'r1', replayed: false } };
+  const closeFolder = vi.fn(async () => { throw new Error('private close detail'); });
+  const closeCatalog = vi.fn(() => { throw new Error('another private detail'); });
+  expect(await finishFolderCreation(receipt, closeFolder, closeCatalog)).toEqual({ ...receipt, cleanupWarning: true });
+  expect(closeFolder).toHaveBeenCalledOnce();
+  expect(closeCatalog).toHaveBeenCalledOnce();
+  expect(await finishFolderCreation(receipt, async () => {}, () => {})).toEqual(receipt);
+  expect(await finishFolderCreation(receipt, async () => {}, closeCatalog)).toEqual({ ...receipt, cleanupWarning: true });
+});
+
+it('preserves an application creation refusal alongside an unconfirmed cleanup', async () => {
+  const refusal: CreateFolderProjectResult = { ok: false, code: 'changed', message: 'Original conflict', reservationConflict: true };
+  const closeCatalog = vi.fn();
+  const closeFolder = vi.fn(async () => { throw new Error('private detail'); });
+  expect(await finishFolderCreation(refusal, closeFolder, closeCatalog)).toEqual({ ...refusal, cleanupWarning: true });
+  expect(closeFolder).toHaveBeenCalledOnce();
+  expect(closeCatalog).toHaveBeenCalledOnce();
+});
 
 it('creates once, replays the same receipt, and refuses changed request content', async () => {
   const options = fixture();

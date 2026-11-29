@@ -11,6 +11,7 @@ import {
 } from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
 import * as persistenceDesktop from '@joy-media/project-persistence/desktop';
+import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 
 const roots: string[] = [];
 const sha = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
@@ -102,6 +103,25 @@ function catalogFolder(f: ReturnType<typeof fixture>) {
 }
 
 describe('folder-target editable package import', () => {
+  it('reports a confirmed package import or original refusal with the fixed creation cleanup warning', async () => {
+    const f = fixture();
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const create = vi.spyOn(persistenceDesktop, 'createFolderProject');
+    create.mockResolvedValueOnce({ ok: true, value: { projectId: f.target, revision: 'revision-package', replayed: false }, cleanupWarning: true });
+    const apply = [...args(f), '--apply', '--expected-package-digest', f.digest, '--format', 'json'];
+    expect(await runCli(apply)).toBe(0);
+    expect(JSON.parse(String(stdout.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: true, result: { kind: 'project-package-unpacked', resultingRevision: 'revision-package', cleanupWarning: true },
+      warnings: [FOLDER_CREATION_CLEANUP_WARNING],
+    });
+    create.mockResolvedValueOnce({ ok: false, code: 'changed', message: 'Original conflict', reservationConflict: true, cleanupWarning: true });
+    expect(await runCli(apply)).toBe(1);
+    expect(JSON.parse(String(stdout.mock.calls.at(-1)?.[0]))).toMatchObject({
+      ok: false, error: { code: 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT' }, warnings: [FOLDER_CREATION_CLEANUP_WARNING],
+    });
+  });
+
   it('prepares read-only, imports the owned original, and replays the exact folder receipt after a later edit', async () => {
     const f = fixture();
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);

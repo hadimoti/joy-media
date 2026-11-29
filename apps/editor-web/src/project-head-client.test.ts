@@ -783,5 +783,9 @@ it('retains the exact folder-create request on pending and validates the reply i
   expect(await createDesktopFolderProject(bridge, 'New', request)).toEqual({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: true });
   expect(calls[0]).toEqual(calls[1]);
   expect((calls[0] as { channel: string }).channel).toBe('desktop.media.project.folder.create');
+  expect(await createDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true }) }, 'New', request))
+    .toEqual({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true });
+  expect(await createDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'error', code: 'changed', cleanupWarning: true }) }, 'New', request))
+    .toEqual({ kind: 'error', code: 'changed', cleanupWarning: true });
   expect(await closeDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'closed', projectId: 'p1' }) }, 'p1')).toBe('closed');
 });

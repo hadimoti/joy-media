@@ -297,8 +297,9 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       const result = await createFolderProject({
         catalogPath: config.catalogPath, projectsRoot: config.projectsRoot, title: value.title, commit,
       });
-      if (!result.ok) return { kind: 'error', code: result.code, message: result.message, ...(result.recovery === undefined ? {} : { recovery: result.recovery }) };
-      return { kind: 'created', ...result.value };
+      const cleanup = result.cleanupWarning === true ? { cleanupWarning: true } : {};
+      if (!result.ok) return { kind: 'error', code: result.code, message: result.message, ...(result.recovery === undefined ? {} : { recovery: result.recovery }), ...cleanup };
+      return { kind: 'created', ...result.value, ...cleanup };
     },  });
   return { dispatch };
 }

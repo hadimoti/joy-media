@@ -408,7 +408,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         'duplicate <source-catalog-id> <title...>',
-        'Duplicate a saved project with revision and approval; folder originals limited to 128 MiB',
+        'Duplicate a saved project with revision and approval; streams folder originals up to 5 GiB each',
       ],
       ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
       ['restore <catalog-id>', 'Restore a trashed native project'],

@@ -3,6 +3,7 @@ import type { CliFlags } from './cli.js';
 import { MAX_PLAN_BYTES, readBoundedEditPlanFile } from './commands/edit-cmd.js';
 import type { ParsedCommandLine } from './utils/flags.js';
 import { withStructuredCliOutput } from './utils/logger.js';
+import { FOLDER_DUPLICATE_CLEANUP_WARNING, FOLDER_CREATION_CLEANUP_WARNING } from './utils/folder-cleanup-warning.js';
 
 const OPTIONS = new Set([
   '--format',
@@ -222,6 +223,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     message: 'The rename may have completed, but the project folder did not close cleanly.',
     retryable: false,
     remediation: 'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.',
+  },
+  project_duplicate_media_limit: {
+    code: 'PROJECT_DUPLICATE_MEDIA_LIMIT',
+    message: 'A source original exceeds the 5 GiB per-original duplication limit.',
+    retryable: false,
+    remediation: 'Use a project whose individual originals are within the supported limit.',
   },
   project_head_stale: {
     code: 'STALE_REVISION',
@@ -725,11 +732,16 @@ export async function runMachineCommand(
       process.stdout.write(JSON.stringify({ ...frame, ...payload }) + '\n');
     }
   };
-  const fail = ({ detail, exitCode }: MachineFailure): number => {
+  const cleanupWarnings = (value: Record<string, unknown> | undefined): string[] =>
+    value?.cleanupWarning !== true ? [] :
+    command === 'project duplicate' ? [FOLDER_DUPLICATE_CLEANUP_WARNING] :
+    command === 'project create' || (command === 'project package' && positionals[2] === 'unpack')
+      ? [FOLDER_CREATION_CLEANUP_WARNING] : [];
+  const fail = ({ detail, exitCode }: MachineFailure, warnings: readonly string[] = []): number => {
     if (streaming && detail.code === 'APPROVAL_REQUIRED') {
       stream('approval_required', { review: detail.review });
     }
-    writeTerminal({ ok: false, exitCode, projectId, error: detail, warnings: [] });
+    writeTerminal({ ok: false, exitCode, projectId, error: detail, warnings });
     if (values.diagnostics === true) process.stderr.write(`JOY ${requestId}: ${detail.code}\n`);
     return exitCode;
   };
@@ -924,17 +936,22 @@ export async function runMachineCommand(
     );
     if (exitCode !== 0) {
       const failed = record(result);
+      const warnings = cleanupWarnings(failed);
       if (
         controller.signal.aborted &&
         !(failed?.kind === 'error' && failed.code === 'renderer_cleanup_unconfirmed')
-      )
+      ) {
+        if (warnings.length > 0 && controller.signal.reason instanceof MachineFailure)
+          return fail(controller.signal.reason, warnings);
         throw controller.signal.reason;
+      }
       const detail = errorDetail(result, exitCode);
       return fail(
         new MachineFailure(
           detail,
           detail.code === 'USAGE' || detail.code === 'UNKNOWN_COMMAND' ? 2 : exitCode,
         ),
+        warnings,
       );
     }
     if (result === undefined) {
@@ -956,7 +973,7 @@ export async function runMachineCommand(
           ? resultInfo.jobId
           : targetJobId,
       result,
-      warnings: [],
+      warnings: cleanupWarnings(resultInfo),
     };
     if (Buffer.byteLength(JSON.stringify(payload)) > MAX_OUTPUT_BYTES)
       throw failure('output_limit', 1);

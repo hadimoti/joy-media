@@ -1858,7 +1858,7 @@ describe('desktop.media channels', () => {
   });
 
   it('validates folder create bindings and never accepts renderer paths', async () => {
-    const create = vi.fn(async () => ({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: false }));
+    const create = vi.fn(async (): Promise<unknown> => ({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: false }));
     const close = vi.fn(async () => ({ kind: 'closed' }));
     const { handlers, db } = setup(undefined, undefined, { folderProjects: { create, close } });
     const request = {
@@ -1877,6 +1877,12 @@ describe('desktop.media channels', () => {
         request: { ...request, bundle: { ...request.bundle, visual: { ...request.bundle.visual, id: 'foreign' } } } }))
         .toMatchObject({ ok: false });
       expect(create).toHaveBeenCalledOnce();
+      create.mockResolvedValueOnce({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true });
+      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
+        .toEqual({ ok: true, data: { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: true, cleanupWarning: true } });
+      create.mockResolvedValueOnce({ kind: 'error', code: 'changed', cleanupWarning: true });
+      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
+        .toEqual({ ok: true, data: { version: 1, kind: 'error', code: 'changed', cleanupWarning: true } });
       expect(await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'p1' }))
         .toEqual({ ok: true, data: { version: 1, kind: 'closed', projectId: 'p1' } });
     } finally { db.close(); }

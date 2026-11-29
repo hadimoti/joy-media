@@ -1607,7 +1607,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (value['kind'] === 'created' && value['projectId'] === request.projectId &&
           asProjectHeadOpaque(value['revision'], 256) !== undefined && typeof value['replayed'] === 'boolean')
         return { ok: true, data: { version: 1, kind: 'created', projectId: request.projectId,
-          revision: value['revision'], replayed: value['replayed'] } };
+          revision: value['revision'], replayed: value['replayed'],
+          ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}) } };
       if (value['kind'] === 'error' && typeof value['code'] === 'string' &&
           ['invalid-input','exists','missing','wrong-project','damaged','busy','changed','unsafe-path','read-only','closed','unsupported','recovery','io'].includes(value['code'])) {
         const info = value['recovery'];
@@ -1615,7 +1616,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
           info['projectId'] === request.projectId && typeof info['operationId'] === 'string' &&
           /^[a-f0-9]{64}$/u.test(info['operationId']) && typeof info['action'] === 'string' && info['action'].length <= 512
           ? { path: info['path'], projectId: info['projectId'], operationId: info['operationId'], action: info['action'] } : undefined;
-        return { ok: true, data: { version: 1, kind: 'error', code: value['code'], ...(recovery === undefined ? {} : { recovery }) } };
+        return { ok: true, data: { version: 1, kind: 'error', code: value['code'], ...(recovery === undefined ? {} : { recovery }),
+          ...(value['cleanupWarning'] === true ? { cleanupWarning: true } : {}) } };
       }
     } catch { /* a lost reply is indeterminate; caller retains its immutable request */ }
     return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId } };

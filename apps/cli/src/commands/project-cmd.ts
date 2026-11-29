@@ -65,7 +65,8 @@ import {
   withExclusiveLock,
   writeFileAtomic,
 } from '../utils/project-loader.js';
-import { tryDuplicateFolderProject } from './project-folder-duplicate.js';
+import { tryDuplicateFolderProject, FolderDuplicateCleanupFailure, FOLDER_DUPLICATE_CLEANUP_WARNING } from './project-folder-duplicate.js';
+import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 import { packFolderProjectPackage, packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
 import {
   inspectProjectPackageFile,
@@ -160,6 +161,25 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         );
     }
   } catch (err) {
+    if (err instanceof FolderDuplicateCleanupFailure) {
+      const primary = err.primary;
+      logWarn(FOLDER_DUPLICATE_CLEANUP_WARNING);
+      if (flags.machine?.signal.aborted === true) {
+        // The machine envelope preserves its own cancellation reason and this warning.
+        emitJson({ type: 'error', code: 'PROJECT_FOLDER_RECOVERY', cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+        return 1;
+      }
+      if (primary instanceof StaleProjectHeadError) {
+        if (json) emitJson({ type: 'error', code: primary.code, currentRevision: primary.currentRevision, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+        else logError(primary.message);
+        return 1;
+      }
+      const failure = primary instanceof CommandFailure ? primary :
+        new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Folder duplication could not be confirmed. Retain the source and any destination and retry the original request.');
+      logError(failure.message);
+      if (json) emitJson({ type: 'error', code: failure.code, message: failure.message, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] });
+      return failure.exitCode;
+    }
     if (flags.machine?.signal.aborted === true) throw flags.machine.signal.reason;
     if (err instanceof StaleProjectHeadError && json) {
       emitJson({ type: 'error', code: err.code, currentRevision: err.currentRevision });
@@ -272,7 +292,7 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
     const result = flags.projectsRoot !== undefined
       ? await unpackFolderProjectPackageFile({ ...options, projectsRoot: flags.projectsRoot })
       : unpackProjectPackageFile(options);
-    if (json) emitJson(result);
+    if (json) emitJson(result.cleanupWarning === true ? { ...result, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : result);
     else if (result.kind === 'project-package-unpack-prepared') {
       logStep(
         'Package import',
@@ -284,6 +304,7 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
       logStep('Reviewed package digest', result.contentDigest);
     } else {
       logSuccess(`Imported editable package into a new saved project (${result.projectId}).`);
+      if (result.cleanupWarning === true) logWarn(FOLDER_CREATION_CLEANUP_WARNING);
       logStep(
         'Package contents',
         `${result.documents.compositions} compositions, ${result.documents.assets} assets, ${result.media.embedded} embedded and ${result.media.missing} missing media.`,
@@ -291,8 +312,16 @@ async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean):
     }
     return 0;
   } catch (error) {
-    if (error instanceof ProjectPackageUnpackError)
+    if (error instanceof ProjectPackageUnpackError) {
+      if (error.cleanupWarning === true) {
+        logWarn(FOLDER_CREATION_CLEANUP_WARNING);
+        logError(error.message);
+        if (json) emitJson({ type: 'error', code: error.code, message: error.message,
+          cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] });
+        return 1;
+      }
       throw new CommandFailure(error.code, error.message);
+    }
     if (error instanceof ProjectPackageInspectionError)
       throw new CommandFailure(error.code, error.message);
     throw error;
@@ -560,8 +589,11 @@ async function runDuplicateNative(args: string[], flags: CliFlags, json: boolean
   if (folderResult !== undefined) {
     const response = duplicateResponse(sourceProjectId, expectedSourceRevision, duplicatedProjectId,
       title, folderResult.resultingRevision, folderResult.replayed);
-    if (json) emitJson(response);
-    else logSuccess(`Duplicated saved folder project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+    if (json) emitJson(folderResult.cleanupWarning === true ? { ...response, cleanupWarning: true, warnings: [FOLDER_DUPLICATE_CLEANUP_WARNING] } : response);
+    else {
+      logSuccess(`Duplicated saved folder project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+      if (folderResult.cleanupWarning === true) logWarn(FOLDER_DUPLICATE_CLEANUP_WARNING);
+    }
     return 0;
   }
   if (!existsSync(databasePath))
@@ -1169,6 +1201,7 @@ async function runCreateFolder(title: string, flags: CliFlags, json: boolean): P
   const width = flags.width ?? 1920, height = flags.height ?? 1080, fps = flags.fps ?? 30;
   const durationUs = flags.duration === undefined ? null : Math.round(flags.duration * 1_000_000);
   const requestKeyDigest = createHash('sha256').update(requestKey).digest('hex');
+  let cleanupWarning = false;
   try {
     mkdirSync(dirname(catalogPath), { recursive: true });
     const catalog = new SqliteProjectFolderCatalog(catalogPath);
@@ -1203,16 +1236,19 @@ async function runCreateFolder(title: string, flags: CliFlags, json: boolean): P
       projectId, requestKey, expectedRevision:null, policyDigest:'cli-folder-create-v1', operationDigest:inputDigest,
       bundle:{ timeline, visual, lookInstances:emptyLookInstancesDocument(projectId) },
     }});
+    cleanupWarning = result.cleanupWarning === true;
     if (!result.ok) throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
     const tracks = timeline.compositions[timeline.rootCompositionId]?.tracks.map(({ id, name, family }) => ({ id, name, family }));
-    if (json) emitJson({version:1, kind:'project-created', projectId, title, revision:result.value.revision, width, height, fps, tracks, requestKey, replayed:result.value.replayed});
-    else { logSuccess(`Created saved project ${title} (${projectId}).`); logStep('Recovery key', requestKey); }
+    if (json) emitJson({version:1, kind:'project-created', projectId, title, revision:result.value.revision, width, height, fps, tracks, requestKey, replayed:result.value.replayed,
+      ...(cleanupWarning ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {})});
+    else { logSuccess(`Created saved project ${title} (${projectId}).`); logStep('Recovery key', requestKey); if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING); }
     return 0;
   } catch (error) {
     const code = error instanceof CommandFailure ? error.code : 'PROJECT_CREATE_OUTCOME_UNKNOWN';
     const message = error instanceof CommandFailure ? error.message : 'Creation did not complete. Retry with the same recovery key to reconcile it.';
-    if (json) emitJson({type:'error', code, message, projectId, requestKey});
-    else { logError(message); logStep('Project ID', projectId); logStep('Recovery key', requestKey); }
+    if (json) emitJson({type:'error', code, message, projectId, requestKey,
+      ...(cleanupWarning ? { cleanupWarning: true, warnings: [FOLDER_CREATION_CLEANUP_WARNING] } : {})});
+    else { logError(message); logStep('Project ID', projectId); logStep('Recovery key', requestKey); if (cleanupWarning) logWarn(FOLDER_CREATION_CLEANUP_WARNING); }
     return 1;
   }
 }

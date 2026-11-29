@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { runCli } from '../cli.js';
+import * as persistence from '@joy-media/project-persistence/desktop';
+import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 
 const fixtures: string[] = [];
 afterEach(() => {
@@ -32,6 +34,29 @@ it('creates a folder, replays an identical request and refuses changed inputs', 
   expect(await runCli(changed)).toBe(1);
   expect(JSON.parse(String(output.mock.calls[0]?.[0]))).toMatchObject({ code: 'PROJECT_CREATE_CONFLICT' });
   expect(readdirSync(root).filter(name => name.endsWith('.joyproj'))).toHaveLength(1);
+});
+
+it('retains a confirmed creation revision or original refusal with the fixed cleanup warning', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'joy-cli-create-cleanup-'));
+  fixtures.push(root);
+  const output = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const create = vi.spyOn(persistence, 'createFolderProject');
+  create.mockImplementationOnce(async options => ({
+    ok: true, value: { projectId: options.commit.projectId, revision: 'revision-created', replayed: false }, cleanupWarning: true,
+  }));
+  const args = ['project', 'create', 'New', '--projects-root', root, '--sqlite-path', join(root,'profile.sqlite'),
+    '--idempotency-key', 'cleanup-create', '--format', 'json'];
+  expect(await runCli(args)).toBe(0);
+  expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+    ok: true, result: { kind: 'project-created', revision: 'revision-created', cleanupWarning: true },
+    warnings: [FOLDER_CREATION_CLEANUP_WARNING],
+  });
+  create.mockResolvedValueOnce({ ok: false, code: 'changed', message: 'Original refusal', cleanupWarning: true });
+  expect(await runCli(args)).toBe(1);
+  expect(JSON.parse(String(output.mock.calls.at(-1)?.[0]))).toMatchObject({
+    ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' }, warnings: [FOLDER_CREATION_CLEANUP_WARNING],
+  });
 });
 
 it('retains explicit native creation and rejects a conflicting folder root', async () => {

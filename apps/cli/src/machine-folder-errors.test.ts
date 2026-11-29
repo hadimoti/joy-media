@@ -52,6 +52,58 @@ describe('folder failures in machine envelopes', () => {
     });
   });
 
+  it('reports the exact per-original duplication size limit', async () => {
+    const response = await machineFailure('PROJECT_DUPLICATE_MEDIA_LIMIT');
+    expect(response.error).toMatchObject({
+      code: 'PROJECT_DUPLICATE_MEDIA_LIMIT',
+      message: 'A source original exceeds the 5 GiB per-original duplication limit.',
+      retryable: false,
+    });
+  });
+
+  it.each([true, false])('preserves the confirmed result or primary error and reports a fixed cleanup warning (success=%s)', async success => {
+    const output: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(chunk => {
+      output.push(String(chunk)); return true;
+    });
+    try {
+      const parsed = {
+        values: { format: 'json', 'request-id': 'duplicate-cleanup', apply: true,
+          'expected-revision': 'revision-1', 'idempotency-key': 'duplicate-key' },
+        positionals: ['project', 'duplicate', 'source', 'Copy'], help: false, version: false, error: undefined,
+      } satisfies ParsedCommandLine;
+      const exitCode = await runMachineCommand(parsed, ['project'], async () => {
+        emitStructuredCliValue(success
+          ? { kind: 'project-duplicated', projectId: 'copy', resultingRevision: 'revision-2', cleanupWarning: true }
+          : { type: 'error', code: 'PROJECT_FOLDER_MISSING', cleanupWarning: true });
+        return success ? 0 : 1;
+      });
+      const result = JSON.parse(output.join(''));
+      expect(exitCode).toBe(success ? 0 : 1);
+      expect(result.warnings).toEqual(['Project duplication cleanup was not confirmed. Temporary media or open folder resources may remain.']);
+      if (success) expect(result.result).toMatchObject({ resultingRevision: 'revision-2' });
+      else expect(result.error.code).toBe('PROJECT_FOLDER_MISSING');
+    } finally { write.mockRestore(); }
+  });
+
+  it.each([['create', 'New'], ['package', 'unpack', 'fixture.json']])('reports fixed creation cleanup warnings in the machine envelope', async (...positionals) => {
+    const output: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(chunk => { output.push(String(chunk)); return true; });
+    try {
+      const parsed = {
+        values: { format: 'json', 'request-id': 'creation-cleanup' },
+        positionals: ['project', ...positionals], help: false, version: false, error: undefined,
+      } satisfies ParsedCommandLine;
+      const exitCode = await runMachineCommand(parsed, ['project'], async () => {
+        emitStructuredCliValue({ type: 'error', code: 'PROJECT_FOLDER_CHANGED', cleanupWarning: true });
+        return 1;
+      });
+      expect(exitCode).toBe(1);
+      expect(JSON.parse(output.join(''))).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_CHANGED' },
+        warnings: ['Project folder creation cleanup was not confirmed. Temporary media or open folder resources may remain.'] });
+    } finally { write.mockRestore(); }
+  });
+
   it('does not accept an unknown folder-prefixed code', async () => {
     const response = await machineFailure('PROJECT_FOLDER_UNRECOGNIZED');
     expect(response.error).toEqual({ code: 'COMMAND_FAILED', message: 'The command could not finish.',
