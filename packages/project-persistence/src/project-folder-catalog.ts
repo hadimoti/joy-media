@@ -1,8 +1,9 @@
 import { isAbsolute, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { sameProjectFolderBinding, type ProjectFolderBinding } from './project-folder-store.js';
 
 /** Machine-local locator, never proof of the folder's contents or identity. */
-export interface ProjectFolderCatalogRecord { readonly projectId: string; readonly root: string }
+export interface ProjectFolderCatalogRecord { readonly projectId: string; readonly root: string; readonly binding?: ProjectFolderBinding }
 export type ProjectFolderCatalogRegistration = { readonly kind: 'registered' | 'existing' } | { readonly kind: 'conflict' };
 export interface ProjectFolderCreateIntent {
   readonly projectId: string;
@@ -11,8 +12,27 @@ export interface ProjectFolderCreateIntent {
   readonly token: string;
   readonly root: string;
   readonly revision?: string;
+  readonly binding?: ProjectFolderBinding;
 }
 
+function parseBinding(value: unknown): ProjectFolderBinding | undefined {
+  if (typeof value !== 'string') return undefined;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined;
+    const record = parsed as Record<string, unknown>;
+    if (record.version !== 1 || (record.scheme !== 'win32-ntfs-dev-ino' && record.scheme !== 'linux-ext4-dev-ino')) return undefined;
+    for (const key of ['root', 'assets', 'database', 'anchor']) {
+      const id = record[key];
+      if (typeof id !== 'object' || id === null || Array.isArray(id)) return undefined;
+      const pair = id as Record<string, unknown>;
+      if (typeof pair.dev !== 'string' || !/^[1-9][0-9]*$/u.test(pair.dev) ||
+          typeof pair.ino !== 'string' || !/^[1-9][0-9]*$/u.test(pair.ino) ||
+          typeof pair.birthtimeNs !== 'string' || !/^[1-9][0-9]*$/u.test(pair.birthtimeNs)) return undefined;
+    }
+    return parsed as ProjectFolderBinding;
+  } catch { return undefined; }
+}
 export class SqliteProjectFolderCatalog {
   private readonly db: DatabaseSync;
   private readonly readOnly: boolean;
@@ -24,6 +44,11 @@ export class SqliteProjectFolderCatalog {
       this.db.exec('CREATE TABLE IF NOT EXISTS project_folder_create_intents (project_id TEXT PRIMARY KEY NOT NULL, request_digest TEXT NOT NULL, operation_digest TEXT NOT NULL, token TEXT NOT NULL, folder_root TEXT UNIQUE NOT NULL, revision TEXT)');
       this.db.exec('CREATE TABLE IF NOT EXISTS project_folder_create_seeds (project_id TEXT PRIMARY KEY NOT NULL, request_digest TEXT NOT NULL, input_digest TEXT NOT NULL, created_at TEXT NOT NULL)');
       this.db.exec('CREATE TABLE IF NOT EXISTS project_folder_settings (setting_key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)');
+      for (const table of ['project_folder_catalog', 'project_folder_create_intents']) {
+        const columns = this.db.prepare('PRAGMA table_info(' + table + ')').all();
+        if (!columns.some(column => column['name'] === 'binding_json'))
+          this.db.exec('ALTER TABLE ' + table + ' ADD COLUMN binding_json TEXT');
+      }
     }
   }
   getProjectsRoot(): string | undefined {
@@ -39,6 +64,7 @@ export class SqliteProjectFolderCatalog {
   }
   register(record: ProjectFolderCatalogRecord): ProjectFolderCatalogRegistration {
     if (this.readOnly) throw new Error('Folder catalog is read-only');
+    if (record.binding === undefined || parseBinding(JSON.stringify(record.binding)) === undefined) return { kind: 'conflict' };
     if (!record.projectId || record.projectId.length > 256 || /[\u0000-\u001f]/u.test(record.projectId) ||
         !isAbsolute(record.root) || normalize(record.root) !== record.root) throw new Error('Invalid folder catalog record');
     this.db.exec('BEGIN IMMEDIATE');
@@ -48,12 +74,13 @@ export class SqliteProjectFolderCatalog {
       const seedOnly = this.db.prepare('SELECT 1 FROM project_folder_create_seeds s WHERE s.project_id = ? AND NOT EXISTS (SELECT 1 FROM project_folder_catalog c WHERE c.project_id = s.project_id)')
         .get(record.projectId);
       if (pending !== undefined || seedOnly !== undefined) { this.db.exec('COMMIT'); return { kind: 'conflict' }; }
-      const rows = this.db.prepare('SELECT project_id, folder_root FROM project_folder_catalog WHERE project_id = ? OR folder_root = ?')
-        .all(record.projectId, record.root) as { project_id: string; folder_root: string }[];
+      const rows = this.db.prepare('SELECT project_id, folder_root, binding_json FROM project_folder_catalog WHERE project_id = ? OR folder_root = ?')
+        .all(record.projectId, record.root) as { project_id: string; folder_root: string; binding_json: string | null }[];
       const result: ProjectFolderCatalogRegistration = rows.length === 0 ? { kind: 'registered' } :
-        rows.length === 1 && rows[0]?.project_id === record.projectId && rows[0]?.folder_root === record.root ?
+        rows.length === 1 && rows[0]?.project_id === record.projectId && rows[0]?.folder_root === record.root &&
+        parseBinding(rows[0]?.binding_json) !== undefined && sameProjectFolderBinding(parseBinding(rows[0]?.binding_json)!, record.binding) ?
           { kind: 'existing' } : { kind: 'conflict' };
-      if (result.kind === 'registered') this.db.prepare('INSERT INTO project_folder_catalog VALUES (?, ?)').run(record.projectId, record.root);
+      if (result.kind === 'registered') this.db.prepare('INSERT INTO project_folder_catalog (project_id, folder_root, binding_json) VALUES (?, ?, ?)').run(record.projectId, record.root, JSON.stringify(record.binding));
       this.db.exec('COMMIT');
       return result;
     } catch (error) { try { this.db.exec('ROLLBACK'); } catch {} throw error; }
@@ -112,37 +139,62 @@ export class SqliteProjectFolderCatalog {
     } catch (error) { try { this.db.exec('ROLLBACK'); } catch {} throw error; }
   }
   readCreateIntent(projectId: string): ProjectFolderCreateIntent | undefined {
-    const row = this.db.prepare('SELECT project_id, request_digest, operation_digest, token, folder_root, revision FROM project_folder_create_intents WHERE project_id = ?')
-      .get(projectId) as { project_id: string; request_digest: string; operation_digest: string; token: string; folder_root: string; revision: string | null } | undefined;
+    const row = this.db.prepare('SELECT project_id, request_digest, operation_digest, token, folder_root, revision, binding_json FROM project_folder_create_intents WHERE project_id = ?')
+      .get(projectId) as { project_id: string; request_digest: string; operation_digest: string; token: string; folder_root: string; revision: string | null; binding_json: string | null } | undefined;
     return row === undefined ? undefined : { projectId: row.project_id, requestKeyDigest: row.request_digest,
       operationDigest: row.operation_digest, token: row.token, root: row.folder_root,
-      ...(row.revision === null ? {} : { revision: row.revision }) };
+      ...(row.revision === null ? {} : { revision: row.revision }),
+      ...(parseBinding(row.binding_json) === undefined ? {} : { binding: parseBinding(row.binding_json)! }) };
   }
-  completeCreate(intent: ProjectFolderCreateIntent, revision: string): boolean {
+  /** Bind the operation-owned pinned skeleton before publishing folder metadata. */
+  bindCreateIntent(intent: ProjectFolderCreateIntent, binding: ProjectFolderBinding): boolean {
+    if (this.readOnly) throw new Error('Folder catalog is read-only');
+    if (parseBinding(JSON.stringify(binding)) === undefined) return false;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const prior = this.readCreateIntent(intent.projectId);
+      if (prior === undefined || prior.token !== intent.token || prior.operationDigest !== intent.operationDigest ||
+          prior.requestKeyDigest !== intent.requestKeyDigest || prior.root !== intent.root ||
+          (prior.binding !== undefined && !sameProjectFolderBinding(prior.binding, binding))) {
+        this.db.exec('ROLLBACK'); return false;
+      }
+      if (prior.binding === undefined)
+        this.db.prepare('UPDATE project_folder_create_intents SET binding_json = ? WHERE project_id = ?')
+          .run(JSON.stringify(binding), intent.projectId);
+      this.db.exec('COMMIT'); return true;
+    } catch (error) { try { this.db.exec('ROLLBACK'); } catch {} throw error; }
+  }
+  completeCreate(intent: ProjectFolderCreateIntent, revision: string, binding: ProjectFolderBinding): boolean {
+    if (parseBinding(JSON.stringify(binding)) === undefined) return false;
     if (this.readOnly) throw new Error('Folder catalog is read-only');
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const prior = this.readCreateIntent(intent.projectId);
       if (prior === undefined || prior.token !== intent.token || prior.operationDigest !== intent.operationDigest ||
           prior.requestKeyDigest !== intent.requestKeyDigest || prior.root !== intent.root ||
+          prior.binding === undefined || !sameProjectFolderBinding(prior.binding, binding) ||
           (prior.revision !== undefined && prior.revision !== revision)) { this.db.exec('ROLLBACK'); return false; }
-      const rows = this.db.prepare('SELECT project_id, folder_root FROM project_folder_catalog WHERE project_id = ? OR folder_root = ?')
-        .all(intent.projectId, intent.root) as { project_id: string; folder_root: string }[];
-      if (rows.length > 0 && !(rows.length === 1 && rows[0]?.project_id === intent.projectId && rows[0]?.folder_root === intent.root)) {
+      const rows = this.db.prepare('SELECT project_id, folder_root, binding_json FROM project_folder_catalog WHERE project_id = ? OR folder_root = ?')
+        .all(intent.projectId, intent.root) as { project_id: string; folder_root: string; binding_json: string | null }[];
+      if (rows.length > 0 && !(rows.length === 1 && rows[0]?.project_id === intent.projectId && rows[0]?.folder_root === intent.root && parseBinding(rows[0]?.binding_json) !== undefined && sameProjectFolderBinding(parseBinding(rows[0]?.binding_json)!, binding))) {
         this.db.exec('ROLLBACK'); return false;
       }
-      if (rows.length === 0) this.db.prepare('INSERT INTO project_folder_catalog VALUES (?, ?)').run(intent.projectId, intent.root);
-      this.db.prepare('UPDATE project_folder_create_intents SET revision = ? WHERE project_id = ?').run(revision, intent.projectId);
+      if (rows.length === 0) this.db.prepare('INSERT INTO project_folder_catalog (project_id, folder_root, binding_json) VALUES (?, ?, ?)').run(intent.projectId, intent.root, JSON.stringify(binding));
+      this.db.prepare('UPDATE project_folder_create_intents SET revision = ?, binding_json = ? WHERE project_id = ?').run(revision, JSON.stringify(binding), intent.projectId);
       this.db.exec('COMMIT'); return true;
     } catch (error) { try { this.db.exec('ROLLBACK'); } catch {} throw error; }
   }
   get(projectId: string): ProjectFolderCatalogRecord | undefined {
-    const row = this.db.prepare('SELECT project_id, folder_root FROM project_folder_catalog WHERE project_id = ?').get(projectId) as { project_id: string; folder_root: string } | undefined;
-    return row === undefined ? undefined : { projectId: row.project_id, root: row.folder_root };
+    const hasBinding = this.db.prepare('PRAGMA table_info(project_folder_catalog)').all()
+      .some(column => column['name'] === 'binding_json');
+    const row = this.db.prepare('SELECT project_id, folder_root' + (hasBinding ? ', binding_json' : '') +
+      ' FROM project_folder_catalog WHERE project_id = ?').get(projectId) as { project_id: string; folder_root: string; binding_json?: string } | undefined;
+    if (row === undefined) return undefined;
+    const binding = parseBinding(row.binding_json);
+    return { projectId: row.project_id, root: row.folder_root, ...(binding === undefined ? {} : { binding }) };
   }
   list(): ProjectFolderCatalogRecord[] {
-    const rows = this.db.prepare('SELECT project_id, folder_root FROM project_folder_catalog ORDER BY project_id').all() as { project_id: string; folder_root: string }[];
-    return rows.map(row => ({ projectId: row.project_id, root: row.folder_root }));
-  }
-  close(): void { this.db.close(); }
+    const rows = this.db.prepare('SELECT project_id FROM project_folder_catalog ORDER BY project_id').all();
+    return rows.map(row => this.get(row['project_id'] as string)!);
+  }  close(): void { this.db.close(); }
 }

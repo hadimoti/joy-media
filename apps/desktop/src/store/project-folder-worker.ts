@@ -1,11 +1,17 @@
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { ensureProjectDocumentSchema, SqliteProjectDocumentStore, type ProjectDocumentWrite } from './project-documents.js';
 import {
   createFolderProject,
   openProjectFolder,
   SqliteProjectFolderCatalog,
   SqliteProjectHeadStore,
+  readSavedProjectHeadFromDatabase,
+  readSavedProjectLifecycleFromDatabase,
+  readProjectHeadRequestFromDatabase,
+  assertValidProjectHeadCommitRequest,
   StaleProjectHeadError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
@@ -14,11 +20,14 @@ import {
   ProjectLifecycleConflictError,
   InvalidProjectHeadInputError,
   withProjectFolderOperation,
+  captureProjectFolderBinding,
+  sameProjectFolderBinding,
   type ProjectFolderHandle,
   type ProjectHeadCommitRequest,
 } from '@joy-media/project-persistence/desktop';
 import {
   isProjectFolderWorkerRequest,
+  ProjectFolderServiceError,
   type ProjectFolderOperation,
   type ProjectFolderWorkerRequest,
   type ProjectFolderWorkerResponse,
@@ -51,7 +60,8 @@ export function createProjectFolderWorkerDispatcher(handlers: Handlers) {
         // Return only known domain classifications, never filesystem exception text or paths.
         if (error instanceof StaleProjectHeadError)
           return { version: 1, requestId: value.requestId, ok: false, code: 'stale', currentRevision: error.currentRevision };
-        const code = error instanceof ProjectHeadRequestConflictError ? 'request-conflict' :
+        const code = error instanceof ProjectFolderServiceError ? error.code :
+          error instanceof ProjectHeadRequestConflictError ? 'request-conflict' :
           error instanceof ProjectHeadRequestRetiredError ? 'request-retired' :
           error instanceof ProjectHeadTrashedError ? 'trashed' :
           error instanceof ProjectHeadPublicationInProgressError ? 'publication-in-progress' :
@@ -71,7 +81,7 @@ export function createProjectFolderWorkerDispatcher(handlers: Handlers) {
 
 interface FolderSession {
   readonly handle: ProjectFolderHandle;
-  readonly heads: SqliteProjectHeadStore;
+  readonly heads?: SqliteProjectHeadStore;
 }
 interface WorkerConfiguration {
   readonly catalogPath: string;
@@ -83,21 +93,32 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   const catalog = new SqliteProjectFolderCatalog(config.catalogPath);
   const sessions = new Map<string, FolderSession>();
 
-  const getSession = async (projectId: string): Promise<FolderSession | undefined> => {
+  const getSession = async (projectId: string, write: boolean): Promise<FolderSession | undefined> => {
     const existing = sessions.get(projectId);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined && (!write || existing.handle.mode === 'write')) return existing;
+    if (existing !== undefined) { await existing.handle.close(); sessions.delete(projectId); }
     const locator = catalog.get(projectId);
     if (locator === undefined) return undefined;
-    const opened = await openProjectFolder(locator.root, projectId, 'write');
-    if (!opened.ok) throw new Error(opened.code);
+    if (locator.binding === undefined) throw new ProjectFolderServiceError('changed');
+    const opened = await openProjectFolder(locator.root, projectId, write ? 'write' : 'read-only');
+    if (!opened.ok) throw new ProjectFolderServiceError(opened.code);
     try {
+      const captured = captureProjectFolderBinding(opened.value);
+      if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
+      if (!sameProjectFolderBinding(locator.binding, captured.value))
+        throw new ProjectFolderServiceError('changed');
+      if (!write) {
+        const session = { handle: opened.value };
+        sessions.set(projectId, session);
+        return session;
+      }
       const attached = await withProjectFolderOperation(
         opened.value, projectId, true, database => {
           ensureProjectDocumentSchema(database);
           return new SqliteProjectHeadStore({ database });
         },
       );
-      if (!attached.ok) throw new Error(attached.code);
+      if (!attached.ok) throw new ProjectFolderServiceError(attached.code);
       const session = { handle: opened.value, heads: attached.value };
       sessions.set(projectId, session);
       return session;
@@ -112,12 +133,12 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
     write: boolean,
     action: (session: FolderSession, database: DatabaseSync) => unknown,
   ): Promise<unknown> => {
-    const session = await getSession(request.projectId);
+    const session = await getSession(request.projectId, write);
     if (session === undefined) return { kind: 'unbound' };
     const result = await withProjectFolderOperation(
       session.handle, request.projectId, write, database => action(session, database),
     );
-    if (!result.ok) throw new Error(result.code);
+    if (!result.ok) throw new ProjectFolderServiceError(result.code);
     return { kind: 'bound', value: result.value };
   };
 
@@ -125,18 +146,23 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
     const value = request.payload;
     if (typeof value !== 'object' || value === null || Array.isArray(value) ||
         (value as Record<string, unknown>).projectId !== request.projectId) {
-      throw new Error('Invalid project identity');
+      throw new InvalidProjectHeadInputError('Invalid project identity');
     }
-    return value as ProjectHeadCommitRequest;
+    const validated = value as ProjectHeadCommitRequest;
+    assertValidProjectHeadCommitRequest(validated);
+    return validated;
   };
 
   const dispatch = createProjectFolderWorkerDispatcher({
-    'head.read': request => inSession(request, false, session => session.heads.readHead(request.projectId)),
-    'head.inspect': request => inSession(request, false, session => session.heads.inspectHead(request.projectId)),
-    'head.commit': request => inSession(request, true, session => session.heads.commit(commitRequest(request))),
-    'head.commit-with-undo': request => inSession(request, true, session => session.heads.commitWithUndo(commitRequest(request))),
-    'head.receipt': request => inSession(request, false, session => session.heads.readReceiptForRequest(commitRequest(request))),
-    'head.retire': request => inSession(request, true, session => session.heads.retireApproved(commitRequest(request))),
+    'head.read': request => inSession(request, false, (_session, database) => readSavedProjectHeadFromDatabase(database, request.projectId)),
+    'head.inspect': request => inSession(request, false, (_session, database) => {
+      const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+      return state.kind === 'found' ? { kind: 'found', revision: state.head.revision } : { kind: state.kind };
+    }),
+    'head.commit': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.commit(commit)); },
+    'head.commit-with-undo': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.commitWithUndo(commit)); },
+    'head.receipt': request => { const commit = commitRequest(request); return inSession(request, false, (_session, database) => readProjectHeadRequestFromDatabase(database, commit)); },
+    'head.retire': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.retireApproved(commit)); },
     'head.purge': request => inSession(request, true, session => {
       const value = request.payload;
       if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid purge');
@@ -145,16 +171,21 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
           (data.expectedLifecycleGeneration !== undefined &&
            (!Number.isSafeInteger(data.expectedLifecycleGeneration) || (data.expectedLifecycleGeneration as number) < 0)))
         throw new Error('Invalid purge');
-      session.heads.purgeHead(request.projectId, data.expectedRevision as string | null,
+      session.heads!.purgeHead(request.projectId, data.expectedRevision as string | null,
         data.expectedLifecycleGeneration as number | undefined);
       return null;
     }),
-    'lifecycle.read': request => inSession(request, false, session => session.heads.projectLifecycle(request.projectId)),
+    'lifecycle.read': request => inSession(request, false, (_session, database) => {
+      const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+      if (state.kind !== 'found') return state;
+      const { head, ...rest } = state;
+      return { ...rest, headRevision: head.revision };
+    }),
     'lifecycle.transition': request => inSession(request, true, session => {
       const value = request.payload;
       if (typeof value !== 'object' || value === null || Array.isArray(value) ||
           (value as Record<string, unknown>).projectId !== request.projectId) throw new Error('Invalid identity');
-      return session.heads.transitionProjectLifecycle(
+      return session.heads!.transitionProjectLifecycle(
         value as Parameters<SqliteProjectHeadStore['transitionProjectLifecycle']>[0],
       );
     }),
@@ -163,7 +194,8 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid document request');
       const revisionId = (value as Record<string, unknown>).revisionId;
       if (revisionId !== undefined && typeof revisionId !== 'string') throw new Error('Invalid revision');
-      return new SqliteProjectDocumentStore(database, () => new Date().toISOString())
+      const table = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_documents'").get();
+      return table === undefined ? undefined : new SqliteProjectDocumentStore(database, () => new Date().toISOString())
         .get(request.projectId, revisionId);
     }),
     'document.write': request => inSession(request, true, (_session, database) => {
@@ -176,10 +208,19 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       return new SqliteProjectDocumentStore(database, () => new Date().toISOString())
         .put(value as ProjectDocumentWrite);
     }),
+    'shutdown': async () => {
+      for (const [projectId, session] of sessions) {
+        session.heads?.close();
+        await session.handle.close();
+        sessions.delete(projectId);
+      }
+      catalog.close();
+      return { kind: 'closed' };
+    },
     'close': async request => {
       const session = sessions.get(request.projectId);
       if (session === undefined) return { kind: 'closed' };
-      session.heads.close();
+      session.heads?.close();
       await session.handle.close();
       sessions.delete(request.projectId);
       return { kind: 'closed' };
@@ -189,14 +230,29 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       if (typeof payload !== 'object' || payload === null || Array.isArray(payload))
         throw new Error('Invalid create request');
       const value = payload as Record<string, unknown>;
-      if (typeof value.title !== 'string' || typeof value.commit !== 'object' || value.commit === null ||
+      if (Object.keys(value).length !== 2 || !Object.hasOwn(value, 'title') || !Object.hasOwn(value, 'commit') ||
+          typeof value.title !== 'string' || value.title.trim() !== value.title || value.title.length === 0 ||
+          value.title.length > 255 || /[\u0000-\u001f]/u.test(value.title) ||
+          typeof value.commit !== 'object' || value.commit === null || Array.isArray(value.commit) ||
           (value.commit as Record<string, unknown>).projectId !== request.projectId)
-        throw new Error('Invalid create request');
+        throw new InvalidProjectHeadInputError('Invalid create request');
+      const commit = commitRequest({ ...request, payload: value.commit });
+      if (commit.expectedRevision !== null || commit.bundle.timeline.id !== request.projectId ||
+          commit.bundle.visual.id !== request.projectId || commit.bundle.visual.title !== value.title ||
+          commit.bundle.lookInstances.id !== request.projectId)
+        throw new InvalidProjectHeadInputError('Invalid project binding');
+      const root = resolve(config.projectsRoot);
+      if (await realpath(dirname(root)) !== dirname(root)) throw new ProjectFolderServiceError('unsafe-path');
+      try { await mkdir(root); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
+      const rootInfo = await lstat(root);
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || await realpath(root) !== root)
+        throw new ProjectFolderServiceError('unsafe-path');
       const result = await createFolderProject({
-        catalogPath: config.catalogPath, projectsRoot: config.projectsRoot, title: value.title,
-        commit: value.commit as ProjectHeadCommitRequest,
+        catalogPath: config.catalogPath, projectsRoot: config.projectsRoot, title: value.title, commit,
       });
-      if (!result.ok) return { kind: 'error', code: result.code };
+      if (!result.ok) return { kind: 'error', code: result.code, message: result.message, ...(result.recovery === undefined ? {} : { recovery: result.recovery }) };
       return { kind: 'created', ...result.value };
     },  });
   return { dispatch };

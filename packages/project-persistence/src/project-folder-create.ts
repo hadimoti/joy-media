@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, join, normalize } from 'node:path';
 import { folderError, type FolderResult } from './project-folder-contract.js';
 import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
-import { createProjectFolder, openProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
-import { SqliteProjectHeadStore, type ProjectHeadCommitRequest } from './project-head-store.js';
+import { createProjectFolder, openProjectFolder, resumeProjectFolder, projectFolderName, withProjectFolderOperation, captureProjectFolderBinding, sameProjectFolderBinding } from './project-folder-store.js';
+import { SqliteProjectHeadStore, readProjectHeadRequestFromDatabase, type ProjectHeadCommitRequest } from './project-head-store.js';
 
 export interface CreateFolderProjectOptions {
   readonly catalogPath: string;
@@ -43,15 +43,51 @@ export async function createFolderProject(options: CreateFolderProjectOptions): 
     const intent = catalog.readCreateIntent(commit.projectId);
     if (intent === undefined) return folderError('changed', 'Project creation intent is unavailable');
     const identity = { token: intent.token, operationDigest: intent.operationDigest };
-    let result = await openProjectFolder(intent.root, commit.projectId, 'write', identity);
-    if (!result.ok && result.code === 'missing') {
-      result = await createProjectFolder(projectsRoot, title, commit.projectId, identity);
-      if (!result.ok && result.code === 'exists')
-        result = await openProjectFolder(intent.root, commit.projectId, 'write', identity);
+    const recovery = { path: intent.root, projectId: commit.projectId, operationId: intent.operationDigest,
+      action: 'Keep the folder intact and inspect the saved creation request before retrying.' };
+    // A completed project is never recreated or rewritten on replay. The original
+    // receipt must still exist in the original token-bound folder.
+    if (intent.revision !== undefined) {
+      const existing = await openProjectFolder(intent.root, commit.projectId, 'read-only', identity);
+      if (!existing.ok) return existing;
+      handle = existing.value;
+      opened = true;
+      const captured = captureProjectFolderBinding(handle);
+      if (!captured.ok) return captured;
+      const locator = catalog.get(commit.projectId);
+      if (intent.binding === undefined || locator?.binding === undefined ||
+          !sameProjectFolderBinding(intent.binding, captured.value) ||
+          !sameProjectFolderBinding(locator.binding, captured.value))
+        return folderError('changed', 'Project folder identity changed; recovery is required');
+      const receipt = await withProjectFolderOperation(handle, commit.projectId, false,
+        database => readProjectHeadRequestFromDatabase(database, commit));
+      if (!receipt.ok) return receipt;
+      if (receipt.value.kind !== 'found' || receipt.value.receipt.resultingRevision !== intent.revision)
+        return folderError('changed', 'Completed project receipt is missing or changed; recovery is required');
+      return { ok: true, value: { projectId: commit.projectId, revision: intent.revision, replayed: true } };
     }
-    if (!result.ok) return result;
+    let result;
+    if (reservation === 'reserved') {
+      result = await createProjectFolder(projectsRoot, title, commit.projectId, identity, binding => {
+        if (!catalog.bindCreateIntent(intent, binding)) throw new Error('Creation binding conflict');
+      });
+    } else {
+      // An unbound prior reservation may have left an unknown partial folder or
+      // an original that was moved away. It is never recreated or adopted.
+      if (intent.binding === undefined)
+        return { ok: false, code: 'recovery', message: 'Incomplete project requires manual recovery; retained data was not changed', recovery };
+      result = await openProjectFolder(intent.root, commit.projectId, 'write', identity);
+      if (!result.ok && (result.code === 'missing' || result.code === 'damaged' || result.code === 'recovery'))
+        result = await resumeProjectFolder(intent.root, commit.projectId, identity, intent.binding);
+    }
+    if (!result.ok) return { ...result, recovery: result.recovery ?? recovery };
     handle = result.value;
     opened = true;
+    const initialBinding = captureProjectFolderBinding(handle);
+    if (!initialBinding.ok) return initialBinding;
+    const boundIntent = catalog.readCreateIntent(commit.projectId);
+    if (boundIntent?.binding === undefined || !sameProjectFolderBinding(boundIntent.binding, initialBinding.value))
+      return folderError('changed', 'Project creation binding changed; recovery is required');
     const saved = await withProjectFolderOperation(handle, commit.projectId, true, database => {
       const store = new SqliteProjectHeadStore({ database });
       try {
@@ -65,8 +101,13 @@ export async function createFolderProject(options: CreateFolderProjectOptions): 
     const revision = saved.value.receipt.resultingRevision;
     if (intent.revision !== undefined && intent.revision !== revision)
       return folderError('changed', 'Saved creation receipt does not match its intent');
-    if (!catalog.completeCreate(intent, revision))
+    const captured = captureProjectFolderBinding(handle);
+    if (!captured.ok) return captured;
+    if (!catalog.completeCreate(intent, revision, captured.value))
       return folderError('changed', 'Project creation requires reconciliation');
+    const after = captureProjectFolderBinding(handle);
+    if (!after.ok || !sameProjectFolderBinding(captured.value, after.value))
+      return folderError('changed', 'Project folder changed after registration; recovery is required');
     return { ok: true, value: { projectId: commit.projectId, revision, replayed: saved.value.replayed } };
   } catch {
     return folderError('changed', 'Project creation requires reconciliation');

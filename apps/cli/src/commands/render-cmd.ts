@@ -28,6 +28,7 @@ import {
 import { basename, dirname, join } from 'node:path';
 import { NON_FILE_ASSET_KINDS, type AssetRecordV1 } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
+import { folderProfile, locateFolderProject } from '../utils/project-folder-route.js';
 import { FlagValidationError, parseIntFlag } from '../utils/flags.js';
 import {
   c,
@@ -237,6 +238,8 @@ export async function handleRenderCommand(args: string[], flags: CliFlags): Prom
       );
     }
 
+    if (locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, flags.project))
+      return failCommand(json, flags.project, 'project-folder-unsupported', 'Folder project render planning is not yet available.', 1);
     let projectInfo;
     try {
       projectInfo = loadProject(flags.project, flags.sqlitePath);

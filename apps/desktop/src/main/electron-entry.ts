@@ -61,6 +61,9 @@ import {
 import { registerShutdownHooks } from './shutdown.js';
 import { resolveDesktopPaths } from '../store/paths.js';
 import { LocalDatabase } from '../store/local-database.js';
+import { SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
+import { desktopProjectFoldersDirectory } from '../store/project-folder-location.js';
+import { startProjectFolderWorker, createProjectFolderPorts, createProjectFolderControl } from '../store/project-folder-service.js';
 import { createJobOrchestrator } from '../jobs/job-orchestrator.js';
 import { startLocalJobApi, type LocalJobApi } from '../jobs/local-job-api.js';
 import { localWorkerEnv } from '../jobs/worker-env.js';
@@ -348,6 +351,18 @@ if (renderArgument !== undefined) {
     clearInterval(storageFlushInterval);
     storageFlush.flushNow();
   });
+  const folderCatalog = new SqliteProjectFolderCatalog(paths.databaseFile);
+  let configuredProjectsRoot: string | undefined;
+  try { configuredProjectsRoot = folderCatalog.getProjectsRoot(); }
+  finally { folderCatalog.close(); }
+  const projectsRoot = desktopProjectFoldersDirectory({
+    ...(configuredProjectsRoot === undefined ? {} : { configuredRoot: configuredProjectsRoot }),
+    isPackaged: app.isPackaged, environment: process.env,
+    documentsDirectory: () => app.getPath('documents'), homeDirectory: () => app.getPath('home'),
+  });
+  const folderWorker = startProjectFolderWorker({ catalogPath: paths.databaseFile, projectsRoot });
+  const folderPorts = createProjectFolderPorts(folderWorker, localDatabase.projectHeads, localDatabase.projectDocuments);
+  const folderControl = createProjectFolderControl(folderWorker);
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
     orchestrator: jobOrchestrator,
@@ -356,6 +371,9 @@ if (renderArgument !== undefined) {
     workerRunNonce: () => workerSupervisor.currentRunNonce(),
     projectDocuments: localDatabase.projectDocuments,
     projectHeads: localDatabase.projectHeads,
+    asyncProjectDocuments: folderPorts.documents,
+    asyncProjectHeads: folderPorts.heads,
+    folderProjects: folderControl,
     assets: localDatabase.localAssets,
     originals,
     library: assetLibrary,
@@ -473,10 +491,14 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close') &&
+        event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
       isJoyCodeSessionChannel(request?.channel ?? '') ||
       isApprovedProjectHeadChannel(request?.channel ?? '') ||
+      request?.channel === 'desktop.media.project.folder.create' ||
+      request?.channel === 'desktop.media.project.folder.close' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
         (request.channel.startsWith('desktop.media.project.head.') ||
@@ -518,7 +540,9 @@ if (renderArgument !== undefined) {
       shuttingDown = true;
       generationJobs.stop();
       await localJobApiStart?.catch(() => undefined);
-      await workerSupervisor.stopAndWait();
+      const results = await Promise.allSettled([workerSupervisor.stopAndWait(), folderWorker.shutdown()]);
+      const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+      if (failures.length > 0) throw new AggregateError(failures.map(result => result.reason), 'Worker shutdown failed');
     },
     discardUploads: async () => {
       await mediaChannel.discardProjectImports();

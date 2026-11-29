@@ -3,6 +3,10 @@ import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   openProjectFolder,
+  openProjectFolderDiscover,
+  captureProjectFolderBinding,
+  sameProjectFolderBinding,
+  type ProjectFolderCatalogRecord,
   SqliteProjectFolderCatalog,
   type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
@@ -13,7 +17,25 @@ export function folderProfile(sqlitePath?: string): { catalogPath: string } {
   return { catalogPath: resolve(sqlitePath ?? getDefaultSqlitePath({ provision: false })) };
 }
 
-export function locateFolderProject(catalogPath: string, projectId: string): string | undefined {
+export function listFolderLocations(catalogPath: string): Array<{ projectId: string; root: string }> {
+  if (!existsSync(catalogPath)) return [];
+  try {
+    const db = new DatabaseSync(catalogPath, { readOnly: true });
+    let hasCatalog: boolean;
+    try {
+      hasCatalog = db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_catalog'",
+      ).get() !== undefined;
+    } finally { db.close(); }
+    if (!hasCatalog) return [];
+    const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try { return catalog.list(); } finally { catalog.close(); }
+  } catch {
+    throw new CommandFailure('PROJECT_FOLDER_CATALOG_UNREADABLE', 'The project folder catalog could not be read.');
+  }
+}
+
+function lookupFolderProject(catalogPath: string, projectId: string): ProjectFolderCatalogRecord | undefined {
   if (!existsSync(catalogPath)) return undefined;
   try {
     const db = new DatabaseSync(catalogPath, { readOnly: true });
@@ -28,13 +50,17 @@ export function locateFolderProject(catalogPath: string, projectId: string): str
     if (!hasCatalog) return undefined;
     const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     try {
-      return catalog.get(projectId)?.root;
+      return catalog.get(projectId);
     } finally {
       catalog.close();
     }
   } catch {
     throw new CommandFailure('PROJECT_FOLDER_CATALOG_UNREADABLE', 'The project folder catalog could not be read.');
   }
+}
+
+export function locateFolderProject(catalogPath: string, projectId: string): string | undefined {
+  return lookupFolderProject(catalogPath, projectId)?.root;
 }
 
 /**
@@ -47,10 +73,36 @@ export async function openLocatedFolder(
   projectId: string,
   mode: 'read-only' | 'write',
 ): Promise<ProjectFolderHandle | undefined> {
-  const root = locateFolderProject(catalogPath, projectId);
-  if (root === undefined) return undefined;
-  const opened = await openProjectFolder(root, projectId, mode);
+  const record = lookupFolderProject(catalogPath, projectId);
+  if (record === undefined) return undefined;
+  if (record.binding === undefined)
+    throw new CommandFailure('PROJECT_FOLDER_BINDING_UNVERIFIED', 'The stored folder location requires explicit recovery.');
+  const opened = await openProjectFolder(record.root, projectId, mode);
   if (!opened.ok)
     throw new CommandFailure('PROJECT_FOLDER_' + opened.code.toUpperCase().replaceAll('-', '_'), opened.message);
+  const binding = captureProjectFolderBinding(opened.value);
+  if (!binding.ok || !sameProjectFolderBinding(record.binding, binding.value)) {
+    await opened.value.close();
+    throw new CommandFailure('PROJECT_FOLDER_CHANGED', 'The stored folder location now refers to a different project binding.');
+  }
   return opened.value;
+}
+
+/** An explicit path is inspected and used under one retained folder binding. */
+export async function openSelectedFolder(
+  catalogPath: string,
+  projectId: string | undefined,
+  explicitPath: string | undefined,
+  mode: 'read-only' | 'write',
+): Promise<ProjectFolderHandle | undefined> {
+  if (explicitPath === undefined)
+    return projectId === undefined ? undefined : openLocatedFolder(catalogPath, projectId, mode);
+  const result = await openProjectFolderDiscover(resolve(explicitPath), mode);
+  if (!result.ok)
+    throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+  if (projectId !== undefined && result.value.projectId !== projectId) {
+    await result.value.close();
+    throw new CommandFailure('PROJECT_FOLDER_WRONG_PROJECT', 'The folder does not contain the requested project.');
+  }
+  return result.value;
 }

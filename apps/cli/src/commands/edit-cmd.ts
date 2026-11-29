@@ -1,4 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
 import {
   TRANSITION_EDIT_POLICY,
   assertTransitionArguments,
@@ -136,11 +141,15 @@ import {
   ProjectHeadTrashedError,
   ProjectLifecycleUnsupportedError,
   readSavedProjectLifecycle,
+  readSavedProjectLifecycleFromDatabase,
   readSavedProjectOperationReceipt,
+  readSavedProjectOperationReceiptFromDatabase,
+  withProjectFolderOperation,
+  materializeProjectFolderAsset,
   SqliteProjectHeadStore,
   StaleProjectHeadError,
 } from '@joy-media/project-persistence/desktop';
-import type { ProjectHead, ProjectHeadReceipt } from '@joy-media/project-persistence/desktop';
+import type { ProjectHead, ProjectHeadReceipt, ProjectFolderHandle } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
 import { logStep } from '../utils/logger.js';
 import {
@@ -1093,9 +1102,9 @@ function requireRevision(head: ProjectHead, revision: string | undefined): void 
   }
 }
 
-function readHead(database: string, projectId: string): ProjectHead {
+function readHead(database: string, projectId: string, boundDb?: DatabaseSync): ProjectHead {
   try {
-    const lifecycle = readSavedProjectLifecycle(database, projectId);
+    const lifecycle = boundDb ? readSavedProjectLifecycleFromDatabase(boundDb, projectId) : readSavedProjectLifecycle(database, projectId);
     if (lifecycle.kind !== 'found')
       throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'The saved project was not found.');
     if (lifecycle.state === 'unsupported')
@@ -6542,9 +6551,11 @@ function commitEdit(
   expectedRevision: string | undefined,
   machine: CliFlags['machine'],
   audioBakes?: readonly LookAudioBakeInput[],
+  boundDb?: DatabaseSync,
+  verifiedReplacement?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number },
 ): ProjectHeadReceipt {
   assertEditActive({ machine });
-  const head = readHead(database, plan.projectId);
+  const head = readHead(database, plan.projectId, boundDb);
   const identity = {
     projectId: plan.projectId,
     expectedRevision: plan.baseRevision,
@@ -6555,7 +6566,7 @@ function commitEdit(
   let store: SqliteProjectHeadStore | undefined;
   try {
     // Refused edits and exact receipt replays must not provision or upgrade the catalog.
-    const existing = readSavedProjectOperationReceipt(database, identity);
+    const existing = boundDb ? readSavedProjectOperationReceiptFromDatabase(boundDb, identity) : readSavedProjectOperationReceipt(database, identity);
     if (action === 'undo') {
       if (existing === undefined) {
         throw new CommandFailure('EDIT_NOT_APPLIED', 'This edit plan has no committed receipt.');
@@ -6571,10 +6582,10 @@ function commitEdit(
       if (expectedRevision !== undefined && expectedRevision !== undo.expectedRevision) {
         throw new StaleProjectHeadError(head.revision);
       }
-      const previousUndo = readSavedProjectOperationReceipt(database, undo);
+      const previousUndo = boundDb ? readSavedProjectOperationReceiptFromDatabase(boundDb, undo) : readSavedProjectOperationReceipt(database, undo);
       if (previousUndo !== undefined) return previousUndo;
       if (head.revision !== undo.expectedRevision) throw new StaleProjectHeadError(head.revision);
-      store = new SqliteProjectHeadStore(database);
+      store = new SqliteProjectHeadStore(boundDb ? { database:boundDb } : database);
       const inverse = store.readUndoHead(plan.projectId, undo.expectedRevision);
       if (inverse === undefined || inverse.revision !== existing.baseRevision) {
         const replay = store.readOperationReceipt(undo);
@@ -6597,7 +6608,7 @@ function commitEdit(
     if (existing !== undefined) return existing;
     if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
     if (plan.operation.kind === 'media.replaceAsset')
-      verifyMediaReplacementOriginal(database, head, plan.operation);
+      verifyMediaReplacementOriginal(database, head, plan.operation, verifiedReplacement);
     if (isNativeLookOperation(plan.operation))
       verifyNativeLookAudio(database, head, plan.operation);
     const bundle = compileEdit(
@@ -6609,7 +6620,7 @@ function commitEdit(
     );
     verifyAppearanceLutOperation(database, bundle.visual, plan.operation);
     assertEditActive({ machine });
-    store = new SqliteProjectHeadStore(database);
+    store = new SqliteProjectHeadStore(boundDb ? { database:boundDb } : database);
     assertEditActive({ machine });
     // The store still checks the revision and request identity inside its commit transaction.
     return store.commitWithUndo({ ...identity, bundle });
@@ -8510,4 +8521,104 @@ function isPositiveInteger(value: unknown): value is number {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function withFolderReplacement<T>(
+  folder: ProjectFolderHandle,
+  operation: EditOperation,
+  action: (source?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number }) => T,
+): Promise<T> {
+  if (operation.kind !== 'media.replaceAsset') return action();
+  const scratch = await mkdtemp(join(tmpdir(), 'joy-cli-folder-replacement-'));
+  try {
+    const verified = await materializeProjectFolderAsset(folder, {
+      id:operation.toAssetId, sha256:operation.replacementSha256, bytes:operation.replacementBytes,
+    }, scratch);
+    if (!verified.ok)
+      throw new CommandFailure('PROJECT_FOLDER_' + verified.code.toUpperCase().replaceAll('-', '_'), verified.message);
+    try {
+      return action({status:'ready', path:verified.value.path, sha256:verified.value.asset.sha256, bytes:verified.value.asset.bytes});
+    } finally { await verified.value.dispose(); }
+  } finally { await rm(scratch, {recursive:true, force:true}); }
+}
+
+function assertFolderEditSupported(operation: EditOperation): void {
+  if (isNativeLookOperation(operation) ||
+      ((operation.kind === 'color.setClipGrade' || operation.kind === 'color.setOutputGrade') && operation.lut !== undefined) ||
+      ((operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
+        (operation.propertyId === 'lut.reference' || operation.propertyId === 'lut.intensity')))
+    throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This media-dependent edit is not yet available for folder projects.');
+}
+
+/** Folder-bound edits reuse the shared compiler and receipts without reopening a path. */
+export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Promise<number> {
+  try {
+    const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, flags.project, flags.projectFolder, 'write');
+    if (!folder) return await handleEditCommand(args, flags);
+    try {
+      const id = folder.projectId;
+      const result = await withProjectFolderOperation(folder, id, true, async db => {
+        assertEditActive(flags);
+        if (args[0] === 'prepare') {
+          if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
+          const head = readHead('', id, db);
+          requireRevision(head, flags.expectedRevision);
+          const requestKey = randomUUID();
+          const operation = args[1] === 'text.setContent'
+            ? textContentOperation(args[1], args[2], args[3])
+            : parseOperation(args, flags, head, requestKey);
+          if (operation === undefined || (args[1] === 'text.setContent' && args.length !== 4))
+            throw usageFailure('The edit arguments are invalid.');
+          assertFolderEditSupported(operation);
+          return await withFolderReplacement(folder, operation, source => {
+            assertEditActive(flags);
+            if (operation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, operation, source);
+            const policyDigest = policyForOperation(operation);
+            const preview = compileEdit(head, operation, requestKey, policyDigest);
+            verifyAppearanceLutOperation('', preview.visual, operation);
+            const intent: EditIntent = {version:1, kind:'prepared-edit', projectId:id,
+              baseRevision:head.revision, requestKey, operation, policyDigest};
+            const plan = {...intent, operationDigest:digest(intent)};
+            if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
+              throw new CommandFailure('EDIT_PLAN_INVALID', 'The prepared edit exceeds its bounded plan size.', 2);
+            return {kind:'prepared' as const, value:plan};
+          });
+        }
+        const action = args[0];
+        if ((action === 'apply' || action === 'undo') &&
+            ((args.length === 2 && args[1] !== undefined) || (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
+            (flags.apply || flags.dryRun)) {
+          const plan = args[1] === undefined ? validatePlan(flags.machine?.editPlan, id) : loadPlan(args[1], id);
+          assertFolderEditSupported(plan.operation);
+          const identity = {projectId:id, expectedRevision:plan.baseRevision, requestKey:plan.requestKey,
+            policyDigest:plan.policyDigest, operationDigest:plan.operationDigest};
+          const replay = !flags.dryRun && action === 'apply'
+            ? readSavedProjectOperationReceiptFromDatabase(db, identity) : undefined;
+          const execute = (source?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number }) => {
+            assertEditActive(flags);
+            if (flags.dryRun) {
+              const head = readHead('', id, db);
+              requireRevision(head, flags.expectedRevision);
+              if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+              if (plan.operation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, plan.operation, source);
+              compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
+              return {kind:'validation' as const, value:{kind:'edit-validation', projectId:id,
+                baseRevision:head.revision, operationDigest:plan.operationDigest, approval:'required'}};
+            }
+            const receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, undefined, db, source);
+            return {kind:'receipt' as const, value:receipt};
+          };
+          return replay || action === 'undo' ? execute() : await withFolderReplacement(folder, plan.operation, execute);
+        }
+        throw usageFailure('Use edit prepare, or edit apply/undo <plan.json> --apply.');
+      });
+      if (!result.ok)
+        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+      if (result.value.kind === 'receipt') {
+        if (flags.json) emitJson({version:1, kind:'edit-receipt', receipt:result.value.value});
+        else logStep('Saved revision', result.value.value.resultingRevision);
+      } else emitJson(result.value.value);
+      return 0;
+    } finally { await folder.close(); }
+  } catch (error) { return editFailure(error, flags); }
 }

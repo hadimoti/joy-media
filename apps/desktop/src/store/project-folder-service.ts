@@ -6,6 +6,7 @@ import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequ
 import type { AsyncProjectHeadPort, AsyncProjectDocumentPort, ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel.js';
 import {
   isProjectFolderWorkerRequest,
+  ProjectFolderServiceError,
   type ProjectFolderOperation,
   type ProjectFolderWorkerRequest,
   type ProjectFolderWorkerResponse,
@@ -39,7 +40,11 @@ export class ProjectFolderWorkerClient {
   }
 
   request(projectId: string, operation: ProjectFolderOperation, payload: unknown): Promise<ProjectFolderWorkerResponse> {
-    if (this.closing || this.failed) return Promise.reject(new ProjectFolderWorkerOutcomeUnknownError());
+    if (this.closing || this.failed || operation === 'shutdown') return Promise.reject(new ProjectFolderWorkerOutcomeUnknownError());
+    return this.send(projectId, operation, payload);
+  }
+
+  private send(projectId: string, operation: ProjectFolderOperation, payload: unknown): Promise<ProjectFolderWorkerResponse> {
     const request: ProjectFolderWorkerRequest = {
       version: 1, requestId: randomUUID(), projectId, operation, payload,
     };
@@ -62,6 +67,11 @@ export class ProjectFolderWorkerClient {
     this.closing = true;
     this.shutdownPromise = (async () => {
       if (this.pending.size > 0) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+      if (this.failed) throw new ProjectFolderWorkerOutcomeUnknownError();
+      const result = await this.send('worker-control', 'shutdown', {});
+      if (!result.ok || typeof result.value !== 'object' || result.value === null ||
+          (result.value as { kind?: unknown }).kind !== 'closed')
+        throw new ProjectFolderWorkerOutcomeUnknownError();
       await this.worker.terminate();
     })();
     return this.shutdownPromise;
@@ -135,6 +145,9 @@ export function createProjectFolderPorts(
         case 'publication-in-progress': throw new ProjectHeadPublicationInProgressError();
         case 'lifecycle-conflict': throw new ProjectLifecycleConflictError();
         case 'invalid-input': throw new InvalidProjectHeadInputError('Invalid project request');
+        case 'busy': case 'changed': case 'missing': case 'wrong-project': case 'damaged':
+        case 'unsafe-path': case 'read-only': case 'closed': case 'unsupported': case 'io':
+          throw new ProjectFolderServiceError(response.code);
         default: throw new Error('Project folder operation failed');
       }
     }
@@ -175,4 +188,20 @@ export function createProjectFolderPorts(
     put: write => run(write.projectId, 'document.write', write, () => legacyDocuments.put(write)),
   };
   return { heads, documents };
+}
+
+/** Main-process create and close; caller supplies no filesystem paths. */
+export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
+  return {
+    async create(title: string, request: Parameters<ProjectHeadPort['commit']>[0]): Promise<unknown> {
+      const response = await client.request(request.projectId, 'create', { title, commit: request });
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+    async close(projectId: string): Promise<unknown> {
+      const response = await client.request(projectId, 'close', {});
+      if (!response.ok) return { kind: 'error', code: response.code };
+      return response.value;
+    },
+  };
 }

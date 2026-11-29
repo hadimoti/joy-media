@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createProjectFolder, SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
+import { captureProjectFolderBinding, createProjectFolder, SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
 import { folderProfile, locateFolderProject, openLocatedFolder } from './project-folder-route.js';
 
 const fixtures: string[] = [];
@@ -39,10 +39,13 @@ describe('CLI folder locator', () => {
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     const folder = created.value.root;
+    const binding = captureProjectFolderBinding(created.value);
+    expect(binding.ok).toBe(true);
+    if (!binding.ok) { await created.value.close(); return; }
     await created.value.close();
     const catalog = new SqliteProjectFolderCatalog(profile);
     try {
-      expect(catalog.register({ projectId: 'different', root: folder }).kind).toBe('registered');
+      expect(catalog.register({ projectId: 'different', root: folder, binding: binding.value }).kind).toBe('registered');
     } finally {
       catalog.close();
     }
@@ -54,5 +57,29 @@ describe('CLI folder locator', () => {
       code: 'PROJECT_FOLDER_MISSING',
     });
     expect(await openLocatedFolder(profile, 'unknown', 'read-only')).toBeUndefined();
+  });
+});
+
+it('refuses a same-ID replacement at a catalog-bound path', async () => {
+  const root = fixture();
+  const profile = join(root, 'profile.sqlite');
+  const first = await createProjectFolder(root, 'same', 'same-id');
+  expect(first.ok).toBe(true);
+  if (!first.ok) return;
+  const folder = first.value.root;
+  const binding = captureProjectFolderBinding(first.value);
+  expect(binding.ok).toBe(true);
+  if (!binding.ok) { await first.value.close(); return; }
+  await first.value.close();
+  const catalog = new SqliteProjectFolderCatalog(profile);
+  try { expect(catalog.register({projectId:'same-id', root:folder, binding:binding.value}).kind).toBe('registered'); }
+  finally { catalog.close(); }
+  renameSync(folder, folder + '.held');
+  const replacement = await createProjectFolder(root, 'same', 'same-id');
+  expect(replacement.ok).toBe(true);
+  if (!replacement.ok) return;
+  await replacement.value.close();
+  await expect(openLocatedFolder(profile, 'same-id', 'read-only')).rejects.toMatchObject({
+    code:'PROJECT_FOLDER_CHANGED',
   });
 });

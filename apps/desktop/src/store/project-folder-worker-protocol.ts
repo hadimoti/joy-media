@@ -17,9 +17,18 @@ export const PROJECT_FOLDER_OPERATIONS = [
   'lifecycle.read',
   'lifecycle.transition',
   'close',
+  'shutdown',
 ] as const;
 
 export type ProjectFolderOperation = (typeof PROJECT_FOLDER_OPERATIONS)[number];
+
+/** Stable storage failure, carrying no host path or unsanitized exception text. */
+export class ProjectFolderServiceError extends Error {
+  constructor(readonly code: string) {
+    super('Project folder operation failed: ' + code);
+    this.name = 'ProjectFolderServiceError';
+  }
+}
 
 export interface ProjectFolderWorkerRequest {
   readonly version: 1;

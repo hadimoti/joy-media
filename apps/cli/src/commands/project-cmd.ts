@@ -19,8 +19,6 @@ import {
   readSavedProjectLifecycleFromDatabase,
   withProjectFolderOperation,
   createFolderProject,
-  inspectProjectFolder,
-  openProjectFolder,
   selectProjectFoldersDirectory,
   SqliteProjectFolderCatalog,
   readSavedProjectOperationReceipt,
@@ -35,7 +33,7 @@ import {
 } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES } from '../utils/flags.js';
-import { folderProfile, openLocatedFolder } from '../utils/project-folder-route.js';
+import { folderProfile, listFolderLocations, locateFolderProject, openLocatedFolder, openSelectedFolder } from '../utils/project-folder-route.js';
 import {
   c,
   logError,
@@ -115,11 +113,18 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     // the shared creation and independent-open paths are being connected.
     if (flags.projectsRoot !== undefined && sub !== 'create')
       throw usageFailure('--projects-root is only valid when creating a project.');
-    if (flags.projectFolder !== undefined && sub !== 'open')
-      throw usageFailure('--project-folder is only valid when opening a project.');
+    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show')
+      throw usageFailure('--project-folder is only valid for project open or show.');
+    // Until these operations use the folder binding, never operate on a legacy
+    // project that happens to share a registered folder project ID.
+    const folderTarget = sub === 'package' ? (args[1] === 'pack' ? args[2] : flags.project)
+      : ['rename', 'duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
+      : undefined;
+    if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
+      throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This operation is not yet available for folder projects.');
     switch (sub) {
       case 'list':
-        return runList(flags, json);
+        return await runList(flags, json);
       case 'create':
         return await runCreate(args, flags, json);
       case 'show':
@@ -140,7 +145,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       case 'restore':
         return runProjectLifecycleTransition(args, flags, json, sub);
       case 'status':
-        return runProjectLifecycleStatus(args, flags, json);
+        return await runProjectLifecycleStatus(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,
@@ -282,7 +287,7 @@ function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): numbe
   }
 }
 
-function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolean): number {
+async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   const projectId = args[1];
   if (
     args.length !== 2 ||
@@ -303,9 +308,18 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
   }
 
   let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
+  const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'read-only');
   try {
-    lifecycle = readSavedProjectLifecycle(databasePath, projectId);
+    if (folder) {
+      const result = await withProjectFolderOperation(folder, projectId, false, db =>
+        readSavedProjectLifecycleFromDatabase(db, projectId),
+      );
+      if (!result.ok)
+        throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+      lifecycle = result.value;
+    } else lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
+    if (error instanceof CommandFailure) throw error;
     if (error instanceof InvalidProjectHeadInputError) {
       if (hasLegacyProjectSnapshot(databasePath, projectId)) {
         if (json) emitJson(projectLifecycleStatus(projectId, 'legacy'));
@@ -318,6 +332,8 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
       'PROJECT_HEAD_UNREADABLE',
       'The saved project status could not be read.',
     );
+  } finally {
+    if (folder) await folder.close();
   }
 
   if (lifecycle.kind === 'found') {
@@ -334,6 +350,7 @@ function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: boolea
       lifecycleState: lifecycle.state,
       generation: lifecycle.generation,
       lifecycleRevision: lifecycle.lifecycleRevision,
+      ...(folder ? { capabilities: { nativeTrashRestore:'unsupported', nativePermanentPurge:'unsupported' } } : {}),
     };
     if (json) emitJson(result);
     else {
@@ -852,23 +869,10 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
       'Usage: joy-media project open [catalog-id] [--project-folder <directory>] [--sqlite-path <path>] [--json].',
     );
   }
-  if (flags.projectFolder !== undefined) {
-    const inspected = await inspectProjectFolder(resolve(flags.projectFolder));
-    if (!inspected.ok)
-      throw new CommandFailure('PROJECT_FOLDER_' + inspected.code.toUpperCase().replaceAll('-', '_'), inspected.message);
-    if (projectId !== undefined && projectId !== inspected.value.projectId)
-      throw new CommandFailure('PROJECT_FOLDER_WRONG_PROJECT', 'The folder does not contain the requested project.');
-    projectId = inspected.value.projectId;
-  }
-  if (projectId === undefined) throw usageFailure('A project ID or folder is required.');
   const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-  let folder;
-  if (flags.projectFolder !== undefined) {
-    const opened = await openProjectFolder(resolve(flags.projectFolder), projectId, 'read-only');
-    if (!opened.ok)
-      throw new CommandFailure('PROJECT_FOLDER_' + opened.code.toUpperCase().replaceAll('-', '_'), opened.message);
-    folder = opened.value;
-  } else folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'read-only');
+  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  projectId = folder?.projectId ?? projectId;
+  if (projectId === undefined) throw usageFailure('A project ID or folder is required.');
   let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
   try {
     if (folder) {
@@ -878,16 +882,6 @@ async function runOpen(args: string[], flags: CliFlags, json: boolean): Promise<
       if (!result.ok)
         throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
       lifecycle = result.value;
-      if (flags.projectFolder !== undefined && lifecycle.kind === 'found' && lifecycle.state === 'active') {
-        const catalogPath = resolve(flags.sqlitePath ?? getDefaultSqlitePath());
-        mkdirSync(dirname(catalogPath), { recursive: true });
-        const catalog = new SqliteProjectFolderCatalog(catalogPath);
-        try {
-          const registered = catalog.register({projectId, root:folder.root});
-          if (registered.kind === 'conflict')
-            throw new CommandFailure('PROJECT_FOLDER_CONFLICT', 'This project ID or folder is already bound to a different project.');
-        } finally { catalog.close(); }
-      }
     } else lifecycle = readSavedProjectLifecycle(databasePath, projectId);
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
@@ -988,13 +982,40 @@ function runListNative(flags: CliFlags, json: boolean): number {
   return 0;
 }
 
-function runList(flags: CliFlags, json: boolean): number {
+async function runList(flags: CliFlags, json: boolean): Promise<number> {
   if (flags.native) return runListNative(flags, json);
   if (flags.limit !== undefined || flags.cursor !== undefined)
     throw usageFailure('Project paging requires project list --native.');
-  const projects = listProjects(flags.sqlitePath, (id, why) =>
+  const legacy = listProjects(flags.sqlitePath, (id, why) =>
     logError(`Skipped project "${id}": its stored data is unreadable (${why}).`),
   );
+  const projects: Array<{ id:string; title:string; revision:string|number; trackCount:number; clipCount:number;
+    durationSeconds:number; updatedAt:string; path?:string; status?:string }> = [...legacy];
+  const catalogPath = folderProfile(flags.sqlitePath).catalogPath;
+  for (const location of listFolderLocations(catalogPath)) {
+    let folder;
+    try {
+      folder = await openLocatedFolder(catalogPath, location.projectId, 'read-only');
+      if (!folder) throw new Error('Folder locator was removed');
+      const result = await withProjectFolderOperation(folder, location.projectId, false, db =>
+        readSavedProjectLifecycleFromDatabase(db, location.projectId),
+      );
+      if (!result.ok || result.value.kind !== 'found') throw new Error('Folder project cannot be read');
+      const { head, state } = result.value;
+      const visual = head.bundle.visual;
+      const root = visual.compositions[visual.rootCompositionId];
+      const tracks = root?.tracks ?? [];
+      const index = projects.findIndex(project => project.id === location.projectId);
+      if (index >= 0) projects.splice(index, 1);
+      projects.push({ id:location.projectId, title:visual.title, revision:head.revision, trackCount:tracks.length,
+        clipCount:tracks.reduce((count, track) => count + track.clips.length, 0),
+        durationSeconds:Math.round((root?.durationUs ?? 0) / 1_000_000), updatedAt:visual.updatedAt,
+        path:folder.root, status:state });
+    } catch {
+      projects.push({ id:location.projectId, title:location.projectId, revision:'', trackCount:0, clipCount:0,
+        durationSeconds:0, updatedAt:'', path:location.root, status:'unavailable' });
+    } finally { if (folder) await folder.close(); }
+  }
   if (json) {
     emitJson(projects);
     return 0;
@@ -1010,7 +1031,7 @@ function runList(flags: CliFlags, json: boolean): number {
   printBanner();
   console.log(`  ${c(`Local Projects (${projects.length}):`, 'bold')}\n`);
 
-  const headers = ['ID', 'Title', 'Rev', 'Tracks', 'Clips', 'Duration', 'Updated'];
+  const headers = ['ID', 'Title', 'Rev', 'Tracks', 'Clips', 'Duration', 'Updated', 'Status', 'Path'];
   const rows = projects.map((p) => [
     p.id,
     p.title,
@@ -1019,6 +1040,8 @@ function runList(flags: CliFlags, json: boolean): number {
     String(p.clipCount),
     `${p.durationSeconds}s`,
     p.updatedAt.slice(0, 16).replace('T', ' '),
+    p.status ?? 'legacy',
+    p.path ?? '',
   ]);
 
   printTable(headers, rows);
@@ -1039,6 +1062,10 @@ async function runCreate(args: string[], flags: CliFlags, json: boolean): Promis
     );
   }
   const title = named ?? positional ?? 'Untitled Project';
+  if (flags.output !== undefined) throw usageFailure('--output is not supported for project create; use project export.');
+  if (flags.native && flags.projectsRoot !== undefined)
+    throw usageFailure('--projects-root cannot be combined with legacy --native creation.');
+  if (flags.native) return runCreateNative(title, flags, json);
   return await runCreateFolder(title, flags, json);
 }
 
@@ -1204,8 +1231,11 @@ function projectArgument(args: string[], flags: CliFlags, usage: string): string
 }
 
 async function runShow(args: string[], flags: CliFlags, json: boolean): Promise<number> {
-  const id = projectArgument(args, flags, 'Usage: joy-media project show <projectId|file.json>');
-  const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, id, 'read-only');
+  let id = flags.projectFolder !== undefined && args.length === 1 && flags.project === undefined
+    ? undefined : projectArgument(args, flags, 'Usage: joy-media project show <projectId|file.json>');
+  const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, id, flags.projectFolder, 'read-only');
+  id = folder?.projectId ?? id;
+  if (id === undefined) throw usageFailure('A project ID or folder is required.');
   let res;
   if (folder) {
     try {

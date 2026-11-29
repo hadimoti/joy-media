@@ -4,6 +4,8 @@ import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import {
   ProjectHeadClient,
   createDesktopProjectHeadTransport,
+  createDesktopFolderProject,
+  closeDesktopFolderProject,
   readDesktopProjectLifecycle,
   transitionDesktopProjectLifecycle,
   type PendingProjectHeadStore,
@@ -766,4 +768,20 @@ describe('ProjectHeadClient', () => {
     await expect(ackB).resolves.toMatchObject({ kind: 'saved' });
     expect(store.values.get('catalog-race')).toBe(newerBytes);
   });
+});
+
+it('retains the exact folder-create request on pending and validates the reply identity', async () => {
+  const request = { version: 1 as const, projectId: 'p1', requestKey: 'stable-request',
+    expectedRevision: null, policyDigest: 'policy', operationDigest: 'create', bundle: bundle('New') };
+  const calls: unknown[] = [];
+  const bridge = { async invoke(channel: string, payload?: unknown) {
+    calls.push({ channel, payload });
+    return calls.length === 1 ? { version: 1, kind: 'created', projectId: 'foreign', revision: 'r1', replayed: false }
+      : { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: true };
+  } };
+  expect(await createDesktopFolderProject(bridge, 'New', request)).toEqual({ kind: 'pending', projectId: 'p1' });
+  expect(await createDesktopFolderProject(bridge, 'New', request)).toEqual({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: true });
+  expect(calls[0]).toEqual(calls[1]);
+  expect((calls[0] as { channel: string }).channel).toBe('desktop.media.project.folder.create');
+  expect(await closeDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'closed', projectId: 'p1' }) }, 'p1')).toBe('closed');
 });

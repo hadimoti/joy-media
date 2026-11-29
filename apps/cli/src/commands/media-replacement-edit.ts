@@ -215,11 +215,12 @@ export function verifyMediaReplacementOriginal(
   database: string,
   head: ProjectHead,
   operation: MediaReplaceAssetOperation,
+  verifiedSource?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number },
 ): void {
   const asset = head.bundle.visual.assets[operation.toAssetId];
   if (asset === undefined)
     fail('EDIT_REPLACEMENT_UNVERIFIED', 'The replacement is no longer attached to this project.');
-  const resolved = resolveNativeProjectOriginal(database, asset);
+  const resolved = verifiedSource ?? resolveNativeProjectOriginal(database, asset);
   if (resolved.status === 'changed')
     fail(
       'EDIT_REPLACEMENT_ORIGINAL_CHANGED',

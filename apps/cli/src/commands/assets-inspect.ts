@@ -14,7 +14,7 @@ import {
 import { NON_FILE_ASSET_KINDS } from '@joy-media/project-schema';
 import type { CliFlags } from '../cli.js';
 import { logStep } from '../utils/logger.js';
-import { folderProfile, openLocatedFolder } from '../utils/project-folder-route.js';
+import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
 import {
   CommandFailure,
   emitJson,
@@ -28,13 +28,13 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 export async function inspectSavedAsset(args: readonly string[], flags: CliFlags): Promise<number> {
   try {
     const [id] = args;
-    const projectId = flags.project;
+    let projectId = flags.project;
     if (
       args.length !== 1 ||
       id === undefined ||
       !ID.test(id) ||
-      projectId === undefined ||
-      !ID.test(projectId) ||
+      (projectId === undefined && flags.projectFolder === undefined) ||
+      (projectId !== undefined && !ID.test(projectId)) ||
       flags.apply ||
       flags.kind !== undefined ||
       flags.library !== undefined
@@ -42,7 +42,9 @@ export async function inspectSavedAsset(args: readonly string[], flags: CliFlags
       throw usageFailure('Use assets inspect <asset-id> --project <catalog-id>.');
 
     const database = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
-    const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'read-only');
+    const folder = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+    projectId = folder?.projectId ?? projectId;
+    if (projectId === undefined) throw usageFailure('Choose a project ID or folder.');
     if (folder) {
       try {
         const result = await withProjectFolderOperation(folder, projectId, false, db =>

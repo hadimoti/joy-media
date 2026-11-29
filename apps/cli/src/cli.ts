@@ -11,7 +11,7 @@ import {
 import { handleBenchmarkCommand } from './commands/benchmark-cmd.js';
 import { handleDoctorCommand } from './commands/doctor-cmd.js';
 import { handleDoctorLocalCommand } from './commands/doctor-local-cmd.js';
-import { handleEditCommand } from './commands/edit-cmd.js';
+import { handleFolderAwareEdit } from './commands/edit-cmd.js';
 import { isTransitionOperationKind } from './commands/transition-edit.js';
 import { ConfigFileError, migrateLegacyProviders } from './utils/config.js';
 import { handleProjectCommand } from './commands/project-cmd.js';
@@ -19,7 +19,7 @@ import { handleQcCommand } from './commands/qc-cmd.js';
 import { handleRenderCommand } from './commands/render-cmd.js';
 import { handleRenderJobCommand } from './commands/render-jobs.js';
 import { handleTimelineCommand } from './commands/timeline-cmd.js';
-import { handleSavedTimelineQuery } from './commands/saved-timeline-query.js';
+import { handleFolderAwareTimelineQuery } from './commands/saved-timeline-query.js';
 import { handleSavedGraphCommand } from './commands/saved-graph-cmd.js';
 import { handleSceneCommand } from './commands/scene-cmd.js';
 import { handleWorkerCommand } from './commands/worker-cmd.js';
@@ -1392,6 +1392,20 @@ async function dispatchParsed(
     );
     return 2;
   }
+  if (flags.projectsRoot !== undefined && !(command === 'project' && subArgs[0] === 'create')) {
+    reportUsageError(command, '--projects-root is only valid for project create.', flags.json);
+    return 2;
+  }
+  if (flags.projectFolder !== undefined && !(
+    (command === 'project' && ['open', 'show'].includes(subArgs[0] ?? '')) ||
+    (command === 'assets' && subArgs[0] === 'inspect') ||
+    command === 'edit' ||
+    (command === 'timeline' && subArgs[0] === 'query') ||
+    (command === 'track' && subArgs[0] === 'list')
+  )) {
+    reportUsageError(command, '--project-folder is not supported for this command.', flags.json);
+    return 2;
+  }
   try {
     switch (command) {
       case 'agent':
@@ -1414,7 +1428,7 @@ async function dispatchParsed(
       case 'schema':
         return handleMachineSchemaCommand(subArgs, flags);
       case 'edit':
-        return handleEditCommand(subArgs, flags);
+        return await handleFolderAwareEdit(subArgs, flags);
       case 'settings':
       case 'guide':
       case 'workspace':
@@ -1433,11 +1447,11 @@ async function dispatchParsed(
         return handleWorkflowCommand(subArgs, flags);
       case 'timeline':
         if (subArgs[0] === 'query')
-          return handleSavedTimelineQuery('timeline', subArgs.slice(1), flags);
+          return await handleFolderAwareTimelineQuery('timeline', subArgs.slice(1), flags);
         return await handleTimelineCommand(subArgs, flags);
       case 'track':
         if (subArgs[0] === 'list')
-          return handleSavedTimelineQuery('track', subArgs.slice(1), flags);
+          return await handleFolderAwareTimelineQuery('track', subArgs.slice(1), flags);
         reportUsageError('track', 'Use track list --project <catalog-id>', flags.json);
         return 2;
       case 'worker':

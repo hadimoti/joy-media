@@ -51,6 +51,7 @@ function setup(
       | 'nativeRestoreDatabasePath'
       | 'asyncProjectDocuments'
       | 'asyncProjectHeads'
+      | 'folderProjects'
     >
   > = {},
   filePath = ':memory:',
@@ -153,7 +154,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(47);
+    expect(MEDIA_CHANNELS).toHaveLength(49);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
@@ -1853,6 +1854,31 @@ describe('desktop.media channels', () => {
       const result = handlers[channel]({});
       expect(result).toMatchObject({ ok: false, error: expect.stringContaining('not available') });
     }
+  });
+
+  it('validates folder create bindings and never accepts renderer paths', async () => {
+    const create = vi.fn(async () => ({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: false }));
+    const close = vi.fn(async () => ({ kind: 'closed' }));
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: { create, close } });
+    const request = {
+      version: 1 as const, projectId: 'p1', requestKey: 'request', expectedRevision: null,
+      policyDigest: 'policy', operationDigest: 'operation',
+      bundle: { timeline: { ...emptySpikeProject(), id: 'p1' },
+        visual: { ...createLegacyAnimationFixture(), id: 'p1', title: 'New' },
+        lookInstances: { id: 'p1', schemaVersion: 1, instances: {} } },
+    };
+    try {
+      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request }))
+        .toEqual({ ok: true, data: { version: 1, kind: 'created', projectId: 'p1', revision: 'r1', replayed: false } });
+      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New', request, root: 'C:\\foreign' }))
+        .toMatchObject({ ok: false });
+      expect(await handlers['desktop.media.project.folder.create']({ version: 1, title: 'New',
+        request: { ...request, bundle: { ...request.bundle, visual: { ...request.bundle.visual, id: 'foreign' } } } }))
+        .toMatchObject({ ok: false });
+      expect(create).toHaveBeenCalledOnce();
+      expect(await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'p1' }))
+        .toEqual({ ok: true, data: { version: 1, kind: 'closed', projectId: 'p1' } });
+    } finally { db.close(); }
   });
 
   it('awaits asynchronous project ports and preserves their IPC results', async () => {

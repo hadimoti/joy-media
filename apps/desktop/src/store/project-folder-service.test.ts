@@ -21,6 +21,11 @@ describe('project folder worker client', () => {
     expect(worker.terminate).not.toHaveBeenCalled();
     worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { revision: 'r1' } });
     await expect(pending).resolves.toMatchObject({ ok: true, value: { revision: 'r1' } });
+    await Promise.resolve();
+    const closing = worker.postMessage.mock.calls[1]?.[0] as { requestId: string; operation: string };
+    expect(closing.operation).toBe('shutdown');
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.emit('message', { version: 1, requestId: closing.requestId, ok: true, value: { kind: 'closed' } });
     await shutdown;
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
@@ -32,7 +37,7 @@ describe('project folder worker client', () => {
     worker.emit('exit', 1);
     await expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
     await expect(client.request('project-1', 'head.read', {})).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
-    await client.shutdown();
+    await expect(client.shutdown()).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
   });
 
   it('does not accept a reply for an unrelated request', async () => {
@@ -41,7 +46,7 @@ describe('project folder worker client', () => {
     const pending = client.request('project-1', 'head.read', {});
     worker.emit('message', { version: 1, requestId: 'other', ok: true, value: null });
     await expect(pending).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
-    await client.shutdown();
+    await expect(client.shutdown()).rejects.toBeInstanceOf(ProjectFolderWorkerOutcomeUnknownError);
   });
 });
 
@@ -64,5 +69,9 @@ it('uses legacy data only for explicitly unbound IDs, never after worker failure
   worker.emit('message', { version: 1, requestId: sent.requestId, ok: false, code: 'operation-failed' });
   await expect(failed).rejects.toThrow('Project folder operation failed');
   expect(legacyRead).toHaveBeenCalledOnce();
-  await client.shutdown();
+  const shutdown = client.shutdown();
+  const closing = worker.postMessage.mock.calls[2]?.[0] as { requestId: string; operation: string };
+  expect(closing.operation).toBe('shutdown');
+  worker.emit('message', { version: 1, requestId: closing.requestId, ok: true, value: { kind: 'closed' } });
+  await shutdown;
 });

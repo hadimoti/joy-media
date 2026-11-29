@@ -98,6 +98,8 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.original.restore.chunk',
   'desktop.media.project.original.restore.finish',
   'desktop.media.project.original.restore.abort',
+  'desktop.media.project.folder.create',
+  'desktop.media.project.folder.close',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
@@ -200,6 +202,10 @@ export interface MediaChannelDeps {
   readonly projectHeads?: ProjectHeadPort;
   readonly asyncProjectDocuments?: AsyncProjectDocumentPort;
   readonly asyncProjectHeads?: AsyncProjectHeadPort;
+  readonly folderProjects?: {
+    create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
+    close(projectId: string): Promise<unknown>;
+  };
   readonly assets: LocalAssetPort;
   readonly originals: LocalOriginalWriter;
   /** Main-process drop tickets and streaming imports. Absent means the import route refuses. */
@@ -1571,6 +1577,57 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { revoked: true } };
   };
 
+  const createFolderProject = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'title', 'request']) ||
+        payload['version'] !== 1 || typeof payload['title'] !== 'string' ||
+        payload['title'].trim() !== payload['title'] || payload['title'].length === 0 ||
+        payload['title'].length > 255 || /[\u0000-\u001f]/u.test(payload['title']) ||
+        !isPlainObject(payload['request']) || !hasExactKeys(payload['request'], [
+          'version', 'projectId', 'requestKey', 'expectedRevision', 'policyDigest', 'operationDigest', 'bundle',
+        ])) return { ok: false, error: 'Invalid project folder request' };
+    const request = asProjectHeadWrite(payload['request']);
+    if (request === undefined || request.expectedRevision !== null ||
+        !isPlainObject(request.bundle.timeline) || request.bundle.timeline.id !== request.projectId ||
+        !isPlainObject(request.bundle.visual) || request.bundle.visual.id !== request.projectId ||
+        request.bundle.visual.title !== payload['title'] ||
+        !isPlainObject(request.bundle.lookInstances) || request.bundle.lookInstances.id !== request.projectId)
+      return { ok: false, error: 'Invalid project folder request' };
+    const { version: _version, ...commit } = request;
+    try {
+      const value = await deps.folderProjects.create(payload['title'], commit);
+      if (!isPlainObject(value)) throw new Error('Invalid response');
+      if (value['kind'] === 'created' && value['projectId'] === request.projectId &&
+          asProjectHeadOpaque(value['revision'], 256) !== undefined && typeof value['replayed'] === 'boolean')
+        return { ok: true, data: { version: 1, kind: 'created', projectId: request.projectId,
+          revision: value['revision'], replayed: value['replayed'] } };
+      if (value['kind'] === 'error' && typeof value['code'] === 'string' &&
+          ['invalid-input','exists','missing','wrong-project','damaged','busy','changed','unsafe-path','read-only','closed','unsupported','recovery','io'].includes(value['code'])) {
+        const info = value['recovery'];
+        const recovery = isPlainObject(info) && typeof info['path'] === 'string' && info['path'].length <= 4096 &&
+          info['projectId'] === request.projectId && typeof info['operationId'] === 'string' &&
+          /^[a-f0-9]{64}$/u.test(info['operationId']) && typeof info['action'] === 'string' && info['action'].length <= 512
+          ? { path: info['path'], projectId: info['projectId'], operationId: info['operationId'], action: info['action'] } : undefined;
+        return { ok: true, data: { version: 1, kind: 'error', code: value['code'], ...(recovery === undefined ? {} : { recovery }) } };
+      }
+    } catch { /* a lost reply is indeterminate; caller retains its immutable request */ }
+    return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId } };
+  };
+
+  const closeFolderProject = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'projectId']))
+      return { ok: false, error: 'Invalid project folder request' };
+    const request = asProjectHeadRead(payload);
+    if (request === undefined) return { ok: false, error: 'Invalid project folder request' };
+    try {
+      const value = await deps.folderProjects.close(request.projectId);
+      if (isPlainObject(value) && value['kind'] === 'closed')
+        return { ok: true, data: { version: 1, kind: 'closed', projectId: request.projectId } };
+    } catch { /* preserve an indeterminate close as a pending outcome */ }
+    return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId } };
+  };
+
   const asyncProjectDocuments: AsyncProjectDocumentPort = deps.asyncProjectDocuments ?? {
     get: async (projectId, revisionId) => deps.projectDocuments.get(projectId, revisionId),
     put: async write => deps.projectDocuments.put(write),
@@ -1849,6 +1906,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       nativeRestore?.finish(payload) ?? notAvailable(),
     'desktop.media.project.original.restore.abort': (payload) =>
       nativeRestore?.abort(payload) ?? notAvailable(),
+    'desktop.media.project.folder.create': createFolderProject,
+    'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,

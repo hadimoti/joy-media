@@ -1052,6 +1052,35 @@ export class SqliteProjectHeadStore {
   }
 }
 
+/** Confirm an exact request without provisioning tables on a borrowed connection. */
+export function readProjectHeadRequestFromDatabase(
+  db: DatabaseSync,
+  request: ProjectHeadCommitRequest,
+): ProjectHeadRequestLookup {
+  const { inputDigest } = validateRequest(request);
+  const table = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  if (table('project_head_receipts')) {
+    const row = db.prepare(
+      'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash, resulting_revision FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?',
+    ).get(request.projectId, hash(request.requestKey)) as unknown as ReceiptRow | undefined;
+    if (row !== undefined) {
+      assertReceiptMatches(row, request, inputDigest);
+      return { kind: 'found', receipt: receiptFromRow(row) };
+    }
+  }
+  if (table('project_head_retired_requests')) {
+    const retired = db.prepare(
+      'SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash FROM project_head_retired_requests WHERE project_id = ? AND request_key_digest = ?',
+    ).get(request.projectId, hash(request.requestKey)) as unknown as RetiredRequestRow | undefined;
+    if (retired !== undefined) {
+      assertRetiredRequestMatches(retired, request, inputDigest);
+      return { kind: 'retired' };
+    }
+  }
+  return { kind: 'missing' };
+}
+
 /** Read on an already held connection; caller owns transaction and connection. */
 export function readSavedProjectHeadFromDatabase(db: DatabaseSync, projectId: string): ProjectHead | undefined {
   validateProjectId(projectId);
@@ -1094,6 +1123,17 @@ export function readSavedProjectOperationReceipt(
   const db = new DatabaseSync(filePath, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout = 5000');
+    return readSavedProjectOperationReceiptFromDatabase(db, request);
+  } finally {
+    db.close();
+  }
+}
+
+/** Read an operation receipt on a held connection without schema changes. */
+export function readSavedProjectOperationReceiptFromDatabase(
+  db: DatabaseSync, request: Omit<ProjectHeadCommitRequest, 'bundle'>,
+): ProjectHeadReceipt | undefined {
+  validateRequestIdentity(request);
     const table = (name: string): boolean =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ? AND type = 'table'").get(name) !==
       undefined;
@@ -1130,10 +1170,8 @@ export function readSavedProjectOperationReceipt(
     )
       throw new ProjectHeadRequestConflictError();
     return receiptFromRow(row);
-  } finally {
-    db.close();
-  }
 }
+
 
 export type SavedProjectPackageImportPreflight =
   | { readonly kind: 'available' }
@@ -1425,6 +1463,11 @@ function isStoredRevision(revision: unknown): revision is string {
     revision.length <= 256 &&
     isWellFormedUnicode(revision)
   );
+}
+
+/** Validate a worker request before opening or mutating any folder. */
+export function assertValidProjectHeadCommitRequest(request: ProjectHeadCommitRequest): void {
+  validateRequest(request);
 }
 
 function validateRequest(request: ProjectHeadCommitRequest): {

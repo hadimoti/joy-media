@@ -16,6 +16,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { DatabaseSync } from 'node:sqlite';
 import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
+import { folderProfile, locateFolderProject } from '../utils/project-folder-route.js';
 import {
   resolveWindowsRenderRuntime,
   type WindowsRenderRuntime,
@@ -151,6 +152,8 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     );
 
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  if (locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, projectId))
+    throw new RenderEncodeError('project_folder_unsupported', 'Folder project encoding is not available until the renderer can consume verified owned media.');
   const requestedOutput = resolve(userOutput);
   const parentPath = await realpath(dirname(requestedOutput)).catch(() => undefined);
   if (parentPath === undefined)

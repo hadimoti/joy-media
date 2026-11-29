@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 
+const binding = { version: 1 as const, scheme: 'win32-ntfs-dev-ino' as const, root: {dev:'1',ino:'2',birthtimeNs:'11'}, assets: {dev:'1',ino:'3',birthtimeNs:'12'}, database: {dev:'1',ino:'4',birthtimeNs:'13'}, anchor: {dev:'1',ino:'5',birthtimeNs:'14'} };
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -14,8 +15,8 @@ describe('machine-local project folder catalog', () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-catalog-'));
     roots.push(root);
     const database = join(root, 'catalog.sqlite');
-    const first = { projectId: 'one', root: join(root, 'one.joyproj') };
-    const second = { projectId: 'two', root: join(root, 'two.joyproj') };
+    const first = { projectId: 'one', root: join(root, 'one.joyproj'), binding };
+    const second = { projectId: 'two', root: join(root, 'two.joyproj'), binding };
     const catalog = new SqliteProjectFolderCatalog(database);
     try {
       expect(catalog.register(first)).toEqual({ kind: 'registered' });
@@ -40,8 +41,8 @@ describe('machine-local project folder catalog', () => {
     roots.push(root);
     const catalog = new SqliteProjectFolderCatalog(join(root, 'catalog.sqlite'));
     try {
-      expect(() => catalog.register({ projectId: 'one', root: 'relative.joyproj' })).toThrow();
-      expect(() => catalog.register({ projectId: '', root })).toThrow();
+      expect(() => catalog.register({ projectId: 'one', root: 'relative.joyproj', binding })).toThrow();
+      expect(() => catalog.register({ projectId: '', root, binding })).toThrow();
       expect(catalog.list()).toEqual([]);
     } finally { catalog.close(); }
   });
@@ -62,16 +63,19 @@ it('keeps create intents hidden, rejects conflicting bindings, and publishes rec
     expect(catalog.register({ projectId: 'p1', root: intent.root })).toEqual({ kind: 'conflict' });
     expect(catalog.reserveCreate({ ...intent, token: 'retry' })).toBe('existing');
     expect(catalog.reserveCreate({ ...intent, operationDigest: 'different' })).toBe('conflict');
-    expect(catalog.completeCreate({ ...intent, token: 'foreign' }, 'r1')).toBe(false);
+    expect(catalog.completeCreate({ ...intent, token: 'foreign' }, 'r1', binding)).toBe(false);
     expect(catalog.list()).toEqual([]);
   } finally { catalog.close(); }
 
   const reopened = new SqliteProjectFolderCatalog(path);
   try {
     expect(reopened.readCreateIntent('p1')).toEqual(intent);
-    expect(reopened.completeCreate(intent, 'r1')).toBe(true);
-    expect(reopened.list()).toEqual([{ projectId: 'p1', root: intent.root }]);
-    expect(reopened.completeCreate(intent, 'different')).toBe(false);
+    expect(reopened.completeCreate(intent, 'r1', binding)).toBe(false);
+    expect(reopened.bindCreateIntent(intent, binding)).toBe(true);
+    expect(reopened.bindCreateIntent(intent, { ...binding, root: { dev: '1', ino: '999', birthtimeNs: '11' } })).toBe(false);
+    expect(reopened.completeCreate(intent, 'r1', binding)).toBe(true);
+    expect(reopened.list()).toEqual([{ projectId: 'p1', root: intent.root, binding }]);
+    expect(reopened.completeCreate(intent, 'different', binding)).toBe(false);
     expect(reopened.readCreateIntent('p1')?.revision).toBe('r1');
   } finally { reopened.close(); }
 });
