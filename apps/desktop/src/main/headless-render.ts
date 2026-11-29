@@ -13,11 +13,17 @@ import {
   statSync,
 } from 'node:fs';
 import { appendFile, open, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   readSavedProjectHead,
+  readSavedProjectLifecycleFromDatabase,
   resolveNativeProjectOriginal,
+  openProjectFolder,
+  withProjectFolderOperation,
+  materializeProjectFolderAsset,
+  type ProjectFolderBinding,
+  type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
 import { PACKAGED_RENDERER_ORIGIN, PACKAGED_RENDERER_SCHEME } from './window.js';
 import { localMediaResponse } from './local-media-response.js';
@@ -78,10 +84,16 @@ function readBoundedPrivateBytes(
   }
 }
 
+interface RenderFolderScope {
+  readonly root: string;
+  readonly binding: ProjectFolderBinding;
+}
+
 interface RenderRequest {
   readonly version: 1;
   readonly kind: 'render';
   readonly databasePath: string;
+  readonly folder?: RenderFolderScope;
   readonly projectId: string;
   readonly expectedRevision: string;
   readonly preset: string;
@@ -126,6 +138,8 @@ type HeadlessRequest =
 
 function readRequest(requestPath: string): HeadlessRequest {
   const request: unknown = JSON.parse(readBoundedPrivateBytes(requestPath, 8192).toString('utf8'));
+  if (isRecord(request) && 'folder' in request && request.kind !== undefined && request.kind !== 'render')
+    throw new Error('Folder scope is supported only for encoding.');
   if (
     isRecord(request) &&
     request.version === 1 &&
@@ -234,14 +248,34 @@ function readRequest(requestPath: string): HeadlessRequest {
     !ID.test(request.preset)
   )
     throw new Error('Invalid offscreen render request.');
+  const folder = 'folder' in request ? parseRenderFolderScope(request.folder) : undefined;
   return {
     version: 1,
     kind: 'render',
     databasePath: request.databasePath,
+    ...(folder === undefined ? {} : { folder }),
     projectId: request.projectId,
     expectedRevision: request.expectedRevision,
     preset: request.preset,
   };
+}
+
+function parseRenderFolderScope(value: unknown): RenderFolderScope {
+  if (!isRecord(value) || Object.keys(value).length !== 2 || typeof value.root !== 'string' ||
+      value.root !== resolve(value.root) || !isRecord(value.binding))
+    throw new Error('Invalid folder render scope.');
+  const binding = value.binding;
+  if (Object.keys(binding).length !== 6 || binding.version !== 1 ||
+      (binding.scheme !== 'win32-ntfs-dev-ino' && binding.scheme !== 'linux-ext4-dev-ino'))
+    throw new Error('Invalid folder render binding.');
+  for (const key of ['root', 'assets', 'database', 'anchor']) {
+    const pair = binding[key];
+    if (!isRecord(pair) || Object.keys(pair).length !== 3 ||
+        !['dev', 'ino', 'birthtimeNs'].every((field) =>
+          typeof pair[field] === 'string' && /^[1-9][0-9]*$/u.test(pair[field] as string)))
+      throw new Error('Invalid folder render binding.');
+  }
+  return { root: value.root, binding: binding as unknown as ProjectFolderBinding };
 }
 
 function publicMessage(error: unknown): string {
@@ -332,9 +366,30 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     app.exit(2);
     return;
   }
-  const directory = dirname(requestPath);
+  // Validate the request and the folder work-directory boundary before
+  // creating a Chromium profile, media copy, output, or even an error receipt.
+  // A rejected request cannot establish a trusted destination for those writes.
+  let request: HeadlessRequest;
+  let directory = dirname(requestPath);
+  try {
+    request = readRequest(requestPath);
+    if (request.kind === 'render' && request.folder !== undefined) {
+      const root = realpathSync(request.folder.root);
+      directory = realpathSync(directory);
+      const relation = relative(root, directory);
+      if (relation === '' || (!isAbsolute(relation) && relation !== '..' && !relation.startsWith('..' + sep)))
+        throw new Error('Choose a renderer work directory outside the source project folder.');
+    }
+    // Folder renders receive a fresh CLI-owned stage, never reuse an
+    // existing browser directory in a directly supplied render request.
+    const chromiumProfile = join(directory, 'browser');
+    mkdirSync(chromiumProfile, { recursive: request.kind !== 'render' || request.folder === undefined });
+  } catch {
+    console.error('Invalid offscreen request or work directory; no render receipt was created.');
+    app.exit(2);
+    return;
+  }
   const chromiumProfile = join(directory, 'browser');
-  mkdirSync(chromiumProfile, { recursive: true });
   app.setPath('userData', chromiumProfile);
   app.setPath('sessionData', chromiumProfile);
   app.commandLine.appendSwitch('disable-background-networking');
@@ -342,6 +397,13 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   let outputPath = join(directory, 'encoded.mp4');
   const receiptPath = join(directory, 'result.json');
   let head: ReturnType<typeof readSavedProjectHead>;
+  let renderFolder: ProjectFolderHandle | undefined;
+  let folderOpening: Promise<void> | undefined;
+  let folderCleanupFailed = false;
+  const assetResponses = new Map<
+    string,
+    Promise<{ bytes: Uint8Array<ArrayBuffer>; mimeType: string } | undefined>
+  >();
   let completed = false;
   let nativeController: AbortController | undefined;
   let nativeTask: Promise<void> | undefined;
@@ -367,7 +429,10 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         cleanupError instanceof Error &&
         cleanupError.message === 'The native AAC export was stopped.'
       );
-    if (nativeCleanupUnconfirmed || groupStuck || stoppedWithUnexpectedError) {
+    if (folderOpening !== undefined) await folderOpening.catch(() => undefined);
+    await Promise.allSettled(assetResponses.values());
+    try { await renderFolder?.close(); } catch { folderCleanupFailed = true; }
+    if (folderCleanupFailed || nativeCleanupUnconfirmed || groupStuck || stoppedWithUnexpectedError) {
       data = { version: 1, kind: 'error', code: 'renderer_cleanup_unconfirmed' };
       code = 1;
     } else if (process.platform === 'linux') {
@@ -393,10 +458,24 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   void app
     .whenReady()
     .then(async () => {
-      if (statSync(requestPath).size > 8192) throw new Error('Invalid offscreen render request.');
-      const request = readRequest(requestPath);
       let lookAudioInput: Uint8Array<ArrayBuffer> | undefined;
-      if (request.kind === 'render' || request.kind === 'sample-frame')
+      if (completed) return;
+      if (request.kind === 'render' && request.folder !== undefined) {
+        const scope = request.folder;
+        folderOpening = (async () => {
+          const opened = await openProjectFolder(scope.root, request.projectId, 'read-only', undefined, scope.binding);
+          if (!opened.ok) throw new Error('The saved folder is unavailable: ' + opened.code);
+          renderFolder = opened.value;
+          const lifecycle = await withProjectFolderOperation(renderFolder, request.projectId, false, (db) =>
+            readSavedProjectLifecycleFromDatabase(db, request.projectId),
+          );
+          if (!lifecycle.ok || lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
+            throw new Error('An active saved folder project was not found.');
+          head = lifecycle.value.head;
+        })();
+        await folderOpening;
+        if (completed) return;
+      } else if (request.kind === 'render' || request.kind === 'sample-frame')
         head = readSavedProjectHead(request.databasePath, request.projectId);
       if (request.kind === 'render' || request.kind === 'sample-frame') {
         if (head === undefined) throw new Error('The saved project was not found.');
@@ -462,10 +541,6 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       });
 
       let totalMediaBytes = 0;
-      const assetResponses = new Map<
-        string,
-        Promise<{ bytes: Uint8Array<ArrayBuffer>; mimeType: string } | undefined>
-      >();
       async function loadAsset(id: string) {
         if (
           request.kind === 'verify-export' ||
@@ -478,17 +553,40 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           return undefined;
         const expected = head.bundle.visual.assets[id];
         if (expected === undefined) return undefined;
-        const asset = resolveNativeProjectOriginal(request.databasePath, expected);
-        if (asset.status !== 'ready') return undefined;
-        totalMediaBytes += asset.bytes;
-        if (totalMediaBytes > MAX_MEDIA_BYTES)
-          throw new Error('The offscreen media limit was exceeded.');
-        const contents = await readFile(asset.path);
-        if (
-          contents.byteLength !== asset.bytes ||
-          createHash('sha256').update(contents).digest('hex') !== asset.sha256
-        )
-          return undefined;
+        let contents: Buffer;
+        if (renderFolder !== undefined) {
+          if (typeof expected.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(expected.sha256) ||
+              typeof expected.bytes !== 'number' || !Number.isSafeInteger(expected.bytes) || expected.bytes < 1)
+            return undefined;
+          // Reserve the byte budget before any asynchronous materialization.
+          if (totalMediaBytes + expected.bytes > MAX_MEDIA_BYTES)
+            throw new Error('The offscreen media limit was exceeded.');
+          totalMediaBytes += expected.bytes;
+          const owned = await materializeProjectFolderAsset(renderFolder, {
+            id, kind: expected.kind, sha256: expected.sha256, bytes: expected.bytes,
+          }, directory);
+          if (!owned.ok) return undefined;
+          try {
+            contents = readBoundedPrivateBytes(owned.value.path, MAX_MEDIA_BYTES, expected.bytes, expected.sha256);
+          } finally {
+            try { await owned.value.dispose(); } catch {
+              folderCleanupFailed = true;
+              throw new Error('The verified folder media copy could not be disposed.');
+            }
+          }
+        } else {
+          const asset = resolveNativeProjectOriginal(request.databasePath, expected);
+          if (asset.status !== 'ready') return undefined;
+          totalMediaBytes += asset.bytes;
+          if (totalMediaBytes > MAX_MEDIA_BYTES)
+            throw new Error('The offscreen media limit was exceeded.');
+          contents = await readFile(asset.path);
+          if (
+            contents.byteLength !== asset.bytes ||
+            createHash('sha256').update(contents).digest('hex') !== asset.sha256
+          )
+            return undefined;
+        }
         const mime = expected.descriptor?.mimeType;
         return {
           bytes: new Uint8Array(contents),
@@ -500,7 +598,7 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       }
       sandbox.protocol.handle(PACKAGED_RENDERER_SCHEME, async (input) => {
         const url = new URL(input.url);
-        if (input.method !== 'GET' || url.hostname !== 'renderer' || url.search !== '')
+        if (completed || input.method !== 'GET' || url.hostname !== 'renderer' || url.search !== '')
           return new Response(null, { status: 403 });
         if (url.pathname === '/headless-look-audio' && request.kind === 'decode-look-audio')
           return lookAudioInput === undefined

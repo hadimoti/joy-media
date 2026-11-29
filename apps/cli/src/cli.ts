@@ -1401,6 +1401,7 @@ async function dispatchParsed(
     (command === 'project' && (['open', 'show'].includes(subArgs[0] ?? '') ||
       (subArgs[0] === 'package' && subArgs[1] === 'pack'))) ||
     (command === 'assets' && subArgs[0] === 'inspect') ||
+    (command === 'render' && subArgs[0] === 'encode') ||
     command === 'edit' ||
     (command === 'timeline' && subArgs[0] === 'query') ||
     (command === 'track' && subArgs[0] === 'list')

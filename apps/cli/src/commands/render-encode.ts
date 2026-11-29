@@ -12,11 +12,18 @@ import {
   rm,
   writeFile,
 } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { readSavedProjectHead } from '@joy-media/project-persistence/desktop';
+import {
+  captureProjectFolderBinding,
+  readSavedProjectHead,
+  readSavedProjectLifecycleFromDatabase,
+  withProjectFolderOperation,
+  type ProjectFolderBinding,
+} from '@joy-media/project-persistence/desktop';
 import type { CliFlags } from '../cli.js';
-import { folderProfile, locateFolderProject } from '../utils/project-folder-route.js';
+import { folderProfile, openSelectedFolder } from '../utils/project-folder-route.js';
+import { CommandFailure } from '../utils/project-loader.js';
 import {
   resolveWindowsRenderRuntime,
   type WindowsRenderRuntime,
@@ -97,7 +104,9 @@ export async function handleRenderEncodeCommand(args: string[], flags: CliFlags)
     const failure =
       error instanceof RenderEncodeError
         ? error
-        : new RenderEncodeError('encode_failed', 'The MP4 could not be encoded or published.');
+        : error instanceof CommandFailure
+          ? new RenderEncodeError(error.code.toLowerCase(), error.message, error.exitCode)
+          : new RenderEncodeError('encode_failed', 'The MP4 could not be encoded or published.');
     if (flags.json)
       printJson({
         version: 1,
@@ -152,8 +161,27 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     );
 
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  if (locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, projectId))
-    throw new RenderEncodeError('project_folder_unsupported', 'Folder project encoding is not available until the renderer can consume verified owned media.');
+  let folder: { root: string; binding: ProjectFolderBinding } | undefined;
+  let folderHead: ReturnType<typeof readSavedProjectHead>;
+  const selected = await openSelectedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only');
+  if (selected !== undefined) {
+    try {
+      const binding = captureProjectFolderBinding(selected);
+      if (!binding.ok)
+        throw new CommandFailure('PROJECT_FOLDER_' + binding.code.toUpperCase().replaceAll('-', '_'), binding.message);
+      const lifecycle = await withProjectFolderOperation(selected, projectId, false, (db) =>
+        readSavedProjectLifecycleFromDatabase(db, projectId),
+      );
+      if (!lifecycle.ok)
+        throw new CommandFailure('PROJECT_FOLDER_' + lifecycle.code.toUpperCase().replaceAll('-', '_'), lifecycle.message);
+      if (lifecycle.value.kind !== 'found' || lifecycle.value.state !== 'active')
+        throw new RenderEncodeError('project_missing', 'An active saved folder project was not found.');
+      folder = { root: selected.root, binding: binding.value };
+      folderHead = lifecycle.value.head;
+    } finally {
+      await selected.close();
+    }
+  }
   const requestedOutput = resolve(userOutput);
   const parentPath = await realpath(dirname(requestedOutput)).catch(() => undefined);
   if (parentPath === undefined)
@@ -164,8 +192,19 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     throw new RenderEncodeError('output_exists', 'Choose a regular output file.');
   // Resolve the existing leaf as well: on NTFS an 8.3 name can alias the same destination.
   const output = requestedState === 'file' ? await realpath(requestedPath) : requestedPath;
+  if (folder !== undefined) {
+    const root = await realpath(folder.root);
+    assertOutsideFolder(root, parentPath);
+    assertOutsideFolder(root, output);
+    if (key !== undefined) {
+      const receiptParent = await canonicalProspectivePath(dirname(databasePath));
+      assertOutsideFolder(root, receiptParent);
+      assertOutsideFolder(root, await canonicalProspectivePath(join(receiptParent, 'encode-receipts')));
+    }
+  }
   const intent = JSON.stringify({
     databasePath,
+    ...(folder === undefined ? {} : { folder }),
     projectId,
     preset: encoderPreset,
     output,
@@ -214,7 +253,7 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
     }
   }
 
-  const head = readSavedProjectHead(databasePath, projectId);
+  const head = folder === undefined ? readSavedProjectHead(databasePath, projectId) : folderHead;
   if (head === undefined)
     throw new RenderEncodeError('project_missing', 'The saved native project was not found.');
   if (flags.expectedRevision !== undefined && flags.expectedRevision !== head.revision) {
@@ -247,6 +286,7 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
       JSON.stringify({
         version: 1,
         databasePath,
+        ...(folder === undefined ? {} : { folder }),
         projectId,
         expectedRevision: head.revision,
         preset: encoderPreset,
@@ -302,6 +342,22 @@ async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: Abor
   } finally {
     if (!keepRecoveryFiles)
       await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+function assertOutsideFolder(root: string, destination: string): void {
+  const inside = relative(root, destination);
+  if (!isAbsolute(inside) && inside !== '..' && !inside.startsWith('..' + sep))
+    throw new RenderEncodeError('invalid_output', 'Choose an output and receipt directory outside the source project folder.');
+}
+
+/** Resolve existing ancestors even when the requested receipt directory is new. */
+async function canonicalProspectivePath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(path) === path) throw error;
+    return join(await canonicalProspectivePath(dirname(path)), basename(path));
   }
 }
 
