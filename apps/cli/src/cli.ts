@@ -417,7 +417,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['import <file.json>', 'Import a project from JSON'],
       [
         'package pack <catalog-id>',
-        'Create a Desktop-editable .joyproject.json package from one saved native revision',
+        'Create a Desktop-editable .joyproject.json package from one saved revision',
       ],
       [
         'package inspect <file.joyproject.json>',
@@ -425,7 +425,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         'package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key>',
-        'Preview an import to a new native project ID. Commit with --apply --expected-package-digest <sha256>.',
+        'Preview an import to a new project ID; use --projects-root for a folder project. Commit with --apply --expected-package-digest <sha256>.',
       ],
     ],
     options: [
@@ -1392,8 +1392,9 @@ async function dispatchParsed(
     );
     return 2;
   }
-  if (flags.projectsRoot !== undefined && !(command === 'project' && subArgs[0] === 'create')) {
-    reportUsageError(command, '--projects-root is only valid for project create.', flags.json);
+  if (flags.projectsRoot !== undefined && !(command === 'project' && (subArgs[0] === 'create' ||
+      (subArgs[0] === 'package' && subArgs[1] === 'unpack')))) {
+    reportUsageError(command, '--projects-root is only valid for project create or package unpack.', flags.json);
     return 2;
   }
   if (flags.projectFolder !== undefined && !(

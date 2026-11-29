@@ -70,7 +70,7 @@ import {
   inspectProjectPackageFile,
   ProjectPackageInspectionError,
 } from './project-package-inspect.js';
-import { ProjectPackageUnpackError, unpackProjectPackageFile } from './project-package-unpack.js';
+import { ProjectPackageUnpackError, unpackProjectPackageFile, unpackFolderProjectPackageFile } from './project-package-unpack.js';
 
 export interface ProjectCommandFlags {
   width?: number | undefined;
@@ -114,14 +114,17 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     const sub = args[0] ?? 'list';
     // Never silently ignore an explicit folder destination or selector while
     // the shared creation and independent-open paths are being connected.
-    if (flags.projectsRoot !== undefined && sub !== 'create')
-      throw usageFailure('--projects-root is only valid when creating a project.');
+    const folderImport = sub === 'package' && args[1] === 'unpack' && flags.projectsRoot !== undefined;
+    if (flags.projectsRoot !== undefined && sub !== 'create' && !folderImport)
+      throw usageFailure('--projects-root is only valid for project create or package unpack.');
+    if (folderImport && flags.native)
+      throw usageFailure('--projects-root cannot be combined with --native.');
     if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' &&
         !(sub === 'package' && args[1] === 'pack'))
       throw usageFailure('--project-folder is only valid for project open, show or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
-    const folderTarget = sub === 'package' ? (args[1] === 'pack' ? undefined : flags.project)
+    const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
       : ['duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
       : undefined;
     if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
@@ -200,7 +203,7 @@ async function runPackage(args: string[], flags: CliFlags, json: boolean): Promi
       throw error;
     }
   }
-  if (args[1] === 'unpack') return runPackageUnpack(args, flags, json);
+  if (args[1] === 'unpack') return await runPackageUnpack(args, flags, json);
   if (
     args[1] !== 'pack' ||
     args.length !== 3 ||
@@ -242,9 +245,9 @@ async function runPackage(args: string[], flags: CliFlags, json: boolean): Promi
   }
 }
 
-function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): number {
+async function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   const usage =
-    'Usage: joy-media project package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key> [--apply --expected-package-digest <sha256>] [--sqlite-path <path>] [--format=json].';
+    'Usage: joy-media project package unpack <file.joyproject.json> --project <new-id> --idempotency-key <key> [--apply --expected-package-digest <sha256>] [--sqlite-path <path>] [--projects-root <directory>] [--format=json].';
   if (
     args.length !== 3 ||
     args[2] === undefined ||
@@ -257,14 +260,17 @@ function runPackageUnpack(args: string[], flags: CliFlags, json: boolean): numbe
     throw usageFailure(usage);
   try {
     flags.machine?.signal.throwIfAborted();
-    const result = unpackProjectPackageFile({
+    const options = {
       packagePath: args[2],
       projectId: flags.project,
       requestKey: flags.idempotencyKey,
       apply: Boolean(flags.apply),
       expectedPackageDigest: flags.expectedPackageDigest,
       databasePath: flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
-    });
+    };
+    const result = flags.projectsRoot !== undefined
+      ? await unpackFolderProjectPackageFile({ ...options, projectsRoot: flags.projectsRoot })
+      : unpackProjectPackageFile(options);
     if (json) emitJson(result);
     else if (result.kind === 'project-package-unpack-prepared') {
       logStep(

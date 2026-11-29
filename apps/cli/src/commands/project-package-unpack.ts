@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
+  validateFolderProjectInitialOriginals,
+  createFolderProject,
   ProjectPackageImportAssetConflictError,
   ProjectHeadRequestConflictError,
   ProjectHeadRequestRetiredError,
@@ -40,6 +42,10 @@ export interface ProjectPackageUnpackOptions {
   readonly requestKey: string;
   readonly apply: boolean;
   readonly expectedPackageDigest?: string | undefined;
+}
+
+export interface FolderPackageUnpackOptions extends ProjectPackageUnpackOptions {
+  readonly projectsRoot: string;
 }
 
 export interface ProjectPackageUnpackResult {
@@ -237,6 +243,74 @@ export function unpackProjectPackageFile(
     throw error;
   } finally {
     store.close();
+  }
+}
+
+
+/** Explicit folder-target import. Preparation is read-only; creation reuses
+ * the existing hidden intent, owned-original importer, and first-head receipt. */
+export async function unpackFolderProjectPackageFile(
+  options: FolderPackageUnpackOptions,
+): Promise<ProjectPackageUnpackResult> {
+  validateOptions(options);
+  if (typeof options.projectsRoot !== 'string' || !options.projectsRoot.trim())
+    throw new ProjectPackageUnpackError('PROJECT_PACKAGE_IMPORT_STORAGE_FAILED', 'Choose a destination project directory.');
+  const projectsRoot = resolve(options.projectsRoot);
+  const verified = readVerifiedProjectPackageFile(options.packagePath);
+  if (options.expectedPackageDigest !== undefined && options.expectedPackageDigest !== verified.contentDigest)
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_DIGEST_MISMATCH',
+      'The package bytes changed after preparation. Review the package again before applying.',
+    );
+  const plan = prepareImportPlan(verified, options.projectId);
+  const commit = {
+    projectId: options.projectId,
+    requestKey: options.requestKey,
+    expectedRevision: null,
+    policyDigest: 'folder-project-package-import-v1',
+    operationDigest: packageImportOperationDigest(verified.contentDigest, plan.assetIds),
+    bundle: plan.bundle,
+  };
+  const originals = plan.embeddedMedia.map(({ asset, bytes }) => ({ assetId: asset.id, bytes }));
+  const validation = validateFolderProjectInitialOriginals(commit, originals);
+  if (!validation.ok)
+    throw new ProjectPackageUnpackError('PROJECT_PACKAGE_INVALID', 'The verified package could not be normalized for folder project storage. Check its original media metadata.');
+  const base = {
+    version: 1 as const,
+    projectId: options.projectId,
+    contentDigest: verified.contentDigest,
+    media: verified.inspection.media,
+    documents: {
+      ...verified.inspection.documents,
+      lookInstances: Object.keys(verified.pkg.documents.lookInstances?.instances ?? {}).length,
+    },
+  };
+  if (!options.apply)
+    return { ...base, kind: 'project-package-unpack-prepared', approvalRequired: true };
+  const catalogPath = resolve(options.databasePath);
+  try {
+    mkdirSync(dirname(catalogPath), { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    const created = await createFolderProject({
+      catalogPath, projectsRoot, title: plan.bundle.visual.title, commit,
+      originals,
+    });
+    if (!created.ok)
+      throw new ProjectPackageUnpackError(
+        created.reservationConflict === true
+          ? 'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT' : 'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
+        created.reservationConflict === true
+          ? 'The requested project identity conflicts with an existing creation request.'
+          : 'The folder import did not complete. Keep retained data intact and retry the same request or inspect recovery.',
+      );
+    return { ...base, kind: 'project-package-unpacked', baseRevision: null,
+      resultingRevision: created.value.revision };
+  } catch (error) {
+    if (error instanceof ProjectPackageUnpackError) throw error;
+    throw new ProjectPackageUnpackError(
+      'PROJECT_PACKAGE_IMPORT_STORAGE_FAILED',
+      'The folder import outcome could not be confirmed. Keep retained data intact and retry the same request.',
+    );
   }
 }
 

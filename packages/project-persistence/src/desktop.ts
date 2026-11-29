@@ -83,8 +83,8 @@ export type { FolderErrorCode, FolderResult, FolderRecovery, ProjectFolderHandle
 export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 export type { ProjectFolderCatalogRecord, ProjectFolderCatalogRegistration } from './project-folder-catalog.js';
 
-export { createFolderProject } from './project-folder-create.js';
-export type { CreateFolderProjectOptions, CreatedFolderProject } from './project-folder-create.js';
+export { createFolderProject, validateFolderProjectInitialOriginals } from './project-folder-create.js';
+export type { CreateFolderProjectOptions, CreatedFolderProject, CreateFolderProjectResult } from './project-folder-create.js';
 
 export { selectProjectFoldersDirectory } from './project-folder-location.js';
 export type { ProjectFolderLocationInput } from './project-folder-location.js';
