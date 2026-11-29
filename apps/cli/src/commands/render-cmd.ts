@@ -160,6 +160,7 @@ export interface RenderCompleteEvent {
 export type RenderErrorCode =
   | 'usage'
   | 'project-load'
+  | 'project-folder-unsupported'
   | 'invalid-project'
   | 'output'
   | 'cancelled'
