@@ -15,6 +15,7 @@ import {
   ProjectLifecycleConflictError,
   ProjectLifecycleUnsupportedError,
   readSavedProjectHead,
+  readSavedProjectHeadFromDatabase,
   readSavedProjectLifecycle,
   readSavedProjectLifecycleFromDatabase,
   withProjectFolderOperation,
@@ -118,7 +119,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
     const folderTarget = sub === 'package' ? (args[1] === 'pack' ? args[2] : flags.project)
-      : ['rename', 'duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
+      : ['duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
       : undefined;
     if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
       throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This operation is not yet available for folder projects.');
@@ -138,7 +139,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       case 'open':
         return await runOpen(args, flags, json);
       case 'rename':
-        return runRenameNative(args, flags, json);
+        return await runRenameFolderAware(args, flags, json);
       case 'duplicate':
         return runDuplicateNative(args, flags, json);
       case 'trash':
@@ -730,7 +731,7 @@ function hasLegacyProjectSnapshot(databasePath: string, projectId: string): bool
   }
 }
 
-function runRenameNative(args: string[], flags: CliFlags, json: boolean): number {
+function parseRename(args: string[], flags: CliFlags): { projectId: string; title: string; expectedRevision: string; requestKey: string } {
   const projectId = args[1];
   const title = args.slice(2).join(' ').trim();
   const expectedRevision = flags.expectedRevision;
@@ -755,7 +756,73 @@ function runRenameNative(args: string[], flags: CliFlags, json: boolean): number
       'APPROVAL_REQUIRED',
       'Project rename requires explicit --apply approval. No project data was changed.',
     );
+  return { projectId, title, expectedRevision, requestKey };
+}
 
+async function runRenameFolderAware(args: string[], flags: CliFlags, json: boolean): Promise<number> {
+  const { projectId, title, expectedRevision, requestKey } = parseRename(args, flags);
+  const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'write');
+  if (!folder) return runRenameNative(args, flags, json);
+
+  let response: { version: 1; kind: 'project-renamed'; projectId: string; title: string;
+    baseRevision: string | null; resultingRevision: string; replayed: boolean };
+  let operationFailed = false;
+  try {
+    const result = await withProjectFolderOperation(folder, projectId, true, db => {
+      const head = readSavedProjectHeadFromDatabase(db, projectId);
+      if (head === undefined)
+        throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+      const policyDigest = createHash('sha256')
+        .update('joy-media-cli-native-project-rename-v1').digest('hex');
+      const operationDigest = createHash('sha256')
+        .update(JSON.stringify({ operation: 'project.rename', projectId, title })).digest('hex');
+      const identity = { projectId, requestKey, expectedRevision, policyDigest, operationDigest };
+      const store = new SqliteProjectHeadStore({ database: db });
+      try {
+        const prior = store.readOperationReceipt(identity);
+        if (prior !== undefined) return { version: 1 as const, kind: 'project-renamed' as const,
+          projectId, title, baseRevision: prior.baseRevision, resultingRevision: prior.resultingRevision, replayed: true };
+        if (head.revision !== expectedRevision) throw new StaleProjectHeadError(head.revision);
+        const updatedAt = nextStableProjectUpdateTime(head.bundle.visual.updatedAt);
+        const bundle = { ...head.bundle, visual: { ...head.bundle.visual, title, updatedAt } };
+        flags.machine?.signal.throwIfAborted();
+        const receipt = store.commitWithUndo({ ...identity, bundle });
+        return { version: 1 as const, kind: 'project-renamed' as const, projectId, title,
+          baseRevision: receipt.baseRevision, resultingRevision: receipt.resultingRevision, replayed: false };
+      } finally { store.close(); }
+    });
+    if (!result.ok)
+      throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+    response = result.value;
+  } catch (error) {
+    operationFailed = true;
+    if (error instanceof InvalidProjectHeadInputError)
+      throw usageFailure('The project ID or request key is not valid for the native store.');
+    if (error instanceof ProjectHeadRequestConflictError)
+      throw new CommandFailure('PROJECT_HEAD_REQUEST_CONFLICT', 'That idempotency key is already bound to a different rename request.');
+    if (error instanceof ProjectHeadRequestRetiredError)
+      throw new CommandFailure('PROJECT_HEAD_REQUEST_RETIRED', 'That rename request was retired.');
+    if (error instanceof ProjectHeadTrashedError)
+      throw new CommandFailure('PROJECT_TRASHED', 'Restore the saved project before editing it.');
+    if (error instanceof ProjectHeadPublicationInProgressError)
+      throw new CommandFailure('PROJECT_HEAD_BUSY', 'A saved project operation is in progress. Retry after it finishes.');
+    throw error;
+  } finally {
+    try { await folder.close(); }
+    catch {
+      if (!operationFailed)
+        throw new CommandFailure('PROJECT_RENAME_OUTCOME_UNKNOWN',
+          'The rename may have completed, but the project folder did not close cleanly. ' +
+          'Inspect the saved project. Retry only the exact original rename request, including its expected revision and idempotency key.');
+    }
+  }
+  if (json) emitJson(response);
+  else logSuccess(`Renamed saved project to ${c(title, 'bold')} (${projectId}).`);
+  return 0;
+}
+
+function runRenameNative(args: string[], flags: CliFlags, json: boolean): number {
+  const { projectId, title, expectedRevision, requestKey } = parseRename(args, flags);
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   let head: ReturnType<typeof readSavedProjectHead>;
   try {
