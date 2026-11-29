@@ -6,7 +6,7 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
-import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, MAX_FOLDER_REPLACEMENT_BYTES } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, MAX_FOLDER_REPLACEMENT_BYTES, type FolderRestoreControls } from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -120,7 +120,7 @@ export interface MissingMediaHost {
   /** Missing assets that a timeline clip still references. */
   list(audioClipSources?: ExportAudioClipSources): Promise<readonly MissingMediaEntry[]>;
   /** Exact-match relink: the file must match the recorded hash (and length, when recorded). */
-  relink(entry: MissingMediaEntry, file: Blob): Promise<ReplacementVerdict>;
+  relink(entry: MissingMediaEntry, file: Blob, controls?: FolderRestoreControls): Promise<ReplacementVerdict>;
   /**
    * Explicit override: stores the file as a new asset with its own metadata and
    * repoints every clip that used the missing asset. The original record and
@@ -145,6 +145,7 @@ export interface MissingMediaHost {
   /** Matches chosen files to the current missing list by content. Writes nothing. */
   matchFiles(
     files: readonly { readonly file: Blob; readonly fileName: string }[],
+    signal?:AbortSignal,
   ): Promise<BatchMatchResult>;
   /**
    * True while the project still has the record and uses the entry was listed with. The panel asks
@@ -674,43 +675,45 @@ export function createMissingMediaHost(
   return {
     list,
 
-    async relink(entry, file) {
+    async relink(entry, file, controls) {
+      if (controls?.signal?.aborted) return { ok:false, reason:'cancelled' };
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
-      const stillWanted = relinkFenceFor(entry);
+      const fence = relinkFenceFor(entry);
+      const stillWanted = () => controls?.signal?.aborted!==true && fence();
       if (requiresFolderRecovery(entry)) {
         if (!canExactRelink(entry) || entry.folderExactRestoreRevision === undefined)
           return { ok: false, reason: 'folder-recovery-unavailable' };
         let checked: ReplacementVerdict;
-        try { checked = await verifyReplacementMedia(entry.record, file); }
-        catch { return { ok: false, reason: 'read-failed' }; }
+        try { checked = await verifyReplacementMedia(entry.record, file, controls?.signal); }
+        catch { return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' }; }
         if (!checked.ok) return checked;
-        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        if (!stillWanted()) return { ok: false, reason: controls?.signal?.aborted?'cancelled':'stale' };
         const result = await restoreFolderMedia(session.visualProject.id, entry.assetId,
-          entry.folderExactRestoreRevision, file, stillWanted);
-        if (result === 'stale') return { ok: false, reason: 'stale' };
+          entry.folderExactRestoreRevision, file, stillWanted, recordedIntegrity(entry.record)?.sha256, controls);
+        if (result === 'stale' || result==='cancelled') return { ok: false, reason: result };
         if (result === 'unconfirmed') return { ok: false, reason: 'folder-restore-unconfirmed' };
-        if (result !== 'restored') return { ok: false, reason: 'folder-recovery-unavailable' };
-        if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
+        if (result !== 'restored' && result !== 'restored-cleanup-pending') return { ok: false, reason: 'folder-recovery-unavailable' };
+        if (!fence()) return { ok: false, reason: 'stale-kept' };
         options.onExactRelink?.();
-        return { ok: true };
+        return result==='restored-cleanup-pending'?{ok:true,cleanupWarning:true}:{ok:true};
       }
       if (options.restoreNative !== undefined) {
         let checked: ReplacementVerdict;
         try {
-          checked = await verifyReplacementMedia(entry.record, file);
+          checked = await verifyReplacementMedia(entry.record, file, controls?.signal);
         } catch {
-          return { ok: false, reason: 'read-failed' };
+          return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' };
         }
         if (!checked.ok) return checked;
-        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        if (!stillWanted()) return { ok: false, reason: controls?.signal?.aborted?'cancelled':'stale' };
         let native: ReplacementVerdict;
         try {
           native = await options.restoreNative(entry, file, stillWanted);
         } catch {
           return { ok: false, reason: 'write-failed' };
         }
-        if (!native.ok) return native;
+        if (!native.ok) return native.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:native;
         if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
       }
       let store: RelinkCache;
@@ -721,7 +724,7 @@ export function createMissingMediaHost(
       }
       const verdict = await relinkMissingMedia(store, entry.record, file, { stillWanted });
       if (verdict.ok && stillWanted()) options.onExactRelink?.();
-      if (!verdict.ok || stillWanted()) return verdict;
+      if (!verdict.ok || stillWanted()) return !verdict.ok&&verdict.reason==='stale'&&controls?.signal?.aborted?{ok:false,reason:'cancelled'}:verdict;
       // The project changed after the cache committed the write under its lock and released it.
       // The file is kept: removing the id now could delete a later writer's bytes.
       return { ok: false, reason: 'stale-kept' };
@@ -774,9 +777,11 @@ export function createMissingMediaHost(
       return replaceWithFile(entry, stored, fence);
     },
 
-    async matchFiles(files) {
+    async matchFiles(files,signal) {
+      signal?.throwIfAborted();
       const entries = await list();
-      const match = await matchReplacementFiles(entries.filter(canExactRelink), files);
+      signal?.throwIfAborted();
+      const match = await matchReplacementFiles(entries.filter(canExactRelink), files,signal);
       return { ...match, unresolvedAssetIds: [
         ...match.unresolvedAssetIds, ...entries.filter(entry => !canExactRelink(entry)).map(entry => entry.assetId),
       ] };

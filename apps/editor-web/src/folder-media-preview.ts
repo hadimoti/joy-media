@@ -12,7 +12,18 @@ export function supportsFolderStreamingPreview(): boolean {
     window.joyDesktop.channels.includes(RELEASE_CHANNEL);
 }
 const RESTORE_CHANNEL = 'desktop.media.project.folder.restore-original';
-const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
+export const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
+const RECOVERY_CHANNEL = 'desktop.media.project.folder.recovery';
+const RECOVERY_CHUNK_BYTES = 4 * 1024 * 1024;
+export function supportsFolderStreamRecovery(): boolean {
+  return typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' &&
+    window.joyDesktop?.channels?.includes(CHANNEL)===true && window.joyDesktop.channels.includes(RECOVERY_CHANNEL);
+}
+export interface FolderRestoreControls {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (phase:'uploading'|'finalizing',written:number,total:number)=>void;
+}
+type RestoreOutcome = 'restored'|'restored-cleanup-pending'|'cancelled'|'stale'|'unconfirmed'|'unavailable';
 const REPLACEMENT_CHANNEL = 'desktop.media.project.folder.import-replacement';
 export const MAX_FOLDER_REPLACEMENT_BYTES = MAX_RESTORE_BYTES;
 export function supportsFolderReplacement(): boolean {
@@ -55,7 +66,9 @@ export async function folderMediaPreview(
       : undefined;
     const streaming = supportsFolderStreamingPreview() && typeof asset.bytes === 'number' &&
       asset.bytes > MAX_BYTES && asset.bytes <= MAX_STREAM_BYTES;
-    const wireMode = streaming ? mode === 'probe' ? 'probe-stream' : 'stream' : mode;
+    const recoveryProbe = mode==='probe' && supportsFolderStreamRecovery() && typeof asset.bytes==='number' &&
+      asset.bytes>MAX_RESTORE_BYTES && asset.bytes<=MAX_STREAM_BYTES;
+    const wireMode = recoveryProbe ? 'probe-recovery' : streaming ? mode === 'probe' ? 'probe-stream' : 'stream' : mode;
     const value = await bridge.invoke(CHANNEL, { version: 1, projectId, assetId: asset.id, mode: wireMode,
       ...(draft === undefined ? {} : { draft }) });
     if (!record(value)) return unavailable;
@@ -75,14 +88,14 @@ export async function folderMediaPreview(
     if ((value.kind !== (mode === 'probe' ? 'available' : streaming ? 'stream' : 'ready') && !(mode === 'probe' && value.kind === 'missing')) ||
         typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
         typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
-        value.bytes < 1 || value.bytes > (streaming ? MAX_STREAM_BYTES : MAX_BYTES) ||
+        value.bytes < 1 || value.bytes > (streaming || recoveryProbe ? MAX_STREAM_BYTES : MAX_BYTES) ||
         typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType) ||
         asset.sha256 !== value.sha256 || asset.bytes !== value.bytes ||
         claims.some(c => c.malformed || (c.sha256 !== undefined && c.sha256 !== value.sha256) ||
           (c.bytes !== undefined && c.bytes !== value.bytes))) { release(); return unavailable; }
     if (mode === 'probe') {
-      if (value.kind === 'missing') return bridge.channels.includes(RESTORE_CHANNEL) &&
-        value.bytes <= MAX_RESTORE_BYTES && typeof value.revision === 'string' &&
+      if (value.kind === 'missing') return (recoveryProbe || (bridge.channels.includes(RESTORE_CHANNEL) &&
+        value.bytes <= MAX_RESTORE_BYTES)) && typeof value.revision === 'string' &&
         value.revision.length > 0 && value.revision.length <= 256
         ? { kind: 'missing', revision: value.revision } : unavailable;
       return { kind: 'available' };
@@ -99,27 +112,97 @@ export async function folderMediaPreview(
 }
 
 
+/** Stream one acknowledged chunk at a time, never retaining the whole file. */
+async function restoreLargeFolderMedia(
+  projectId:string,assetId:string,expectedRevision:string,file:Blob,sha256:string,
+  stillWanted:()=>boolean,controls?:FolderRestoreControls,
+):Promise<RestoreOutcome> {
+  if(!supportsFolderStreamRecovery()||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
+  const bridge=window.joyDesktop!;
+  const invoke=(request:unknown)=>bridge.invoke(RECOVERY_CHANNEL,{version:1,projectId,request});
+  const wanted=()=>!controls?.signal?.aborted&&stillWanted();
+  const notWanted=():RestoreOutcome=>controls?.signal?.aborted?'cancelled':'stale';
+  let token:string|undefined,finishSent=false;
+  let outcome:RestoreOutcome='unavailable';
+  try {
+    if(!wanted())return notWanted();
+    const begun=await invoke({action:'begin',assetId,expectedRevision,sha256,bytes:file.size});
+    if(record(begun)&&begun.kind==='stale')return begun.cleanupWarning===true?'unconfirmed':'stale';
+    if(!record(begun)||begun.kind!=='begun'||typeof begun.token!=='string'||!STREAM_TOKEN.test(begun.token))
+      return record(begun)&&begun.cleanupWarning===true?'unconfirmed':'unavailable';
+    token=begun.token;
+    if(begun.revision!==expectedRevision||begun.sha256!==sha256||begun.bytes!==file.size)
+      throw new Error('Unexpected upload receipt');
+    let offset=0;
+    controls?.onProgress?.('uploading',0,file.size);
+    while(offset<file.size) {
+      if(!wanted()) {outcome=notWanted();break;}
+      const bytes=new Uint8Array(await file.slice(offset,offset+RECOVERY_CHUNK_BYTES).arrayBuffer());
+      if(!wanted()) {outcome=notWanted();break;}
+      // btoa receives only small pieces; 24 KiB is a multiple of three.
+      const chunks:string[]=[];
+      for(let i=0;i<bytes.length;i+=24*1024)chunks.push(btoa(String.fromCharCode(...bytes.subarray(i,i+24*1024))));
+      const receipt=await invoke({action:'append',token,offset,dataBase64:chunks.join('')});
+      if(!record(receipt)||receipt.kind!=='appended'||receipt.nextOffset!==offset+bytes.length)
+        throw new Error('Unexpected chunk receipt');
+      offset=receipt.nextOffset;
+      controls?.onProgress?.('uploading',offset,file.size);
+    }
+    if(offset===file.size&&wanted()) {
+      controls?.onProgress?.('finalizing',offset,file.size);
+      if(!wanted())outcome=notWanted();
+      else {
+        finishSent=true;
+        const receipt=await invoke({action:'finish',token});
+        outcome=record(receipt)&&receipt.kind==='restored'&&receipt.revision===expectedRevision&&
+          receipt.sha256===sha256&&receipt.bytes===file.size
+          ? receipt.cleanupWarning===true?'restored-cleanup-pending':'restored'
+          : record(receipt)&&receipt.kind==='stale'&&receipt.cleanupWarning!==true?'stale':'unconfirmed';
+      }
+    } else if(!wanted())outcome=notWanted();
+  } catch {outcome=finishSent||token===undefined?'unconfirmed':wanted()?'unavailable':notWanted();}
+  finally {
+    if(token!==undefined&&!finishSent) {
+      try {
+        const discarded=await invoke({action:'abort',token});
+        if(!record(discarded)||discarded.kind!=='discarded')outcome='unconfirmed';
+      }catch{outcome='unconfirmed';}
+    }
+  }
+  return outcome;
+}
+
 /** Exact restore is a bounded folder operation, never a legacy cache write. */
 export async function restoreFolderMedia(
   projectId: string, assetId: string, expectedRevision: string, file: Blob,
   stillWanted: () => boolean,
-): Promise<'restored' | 'stale' | 'unconfirmed' | 'unavailable'> {
+  expectedSha256?:string,
+  controls?:FolderRestoreControls,
+): Promise<RestoreOutcome> {
+  if(file.size>MAX_RESTORE_BYTES)
+    return expectedSha256===undefined?'unavailable':restoreLargeFolderMedia(projectId,assetId,expectedRevision,file,expectedSha256,stillWanted,controls);
+  const wanted=()=>!controls?.signal?.aborted&&stillWanted();
+  const notWanted=():RestoreOutcome=>controls?.signal?.aborted?'cancelled':'stale';
   const bridge = typeof window === 'undefined' ? undefined : window.joyDesktop;
   if (!bridge?.channels?.includes(RESTORE_CHANNEL) || window.location?.origin !== 'joy-media-app://renderer' ||
       file.size < 1 || file.size > MAX_RESTORE_BYTES) return 'unavailable';
-  if (!stillWanted()) return 'stale';
+  if (!wanted()) return notWanted();
   let dataBase64: string;
   try {
     // A multiple of 3 keeps each intermediate base64 chunk unpadded.
     const chunks: string[] = [];
     for (let offset = 0; offset < file.size; offset += 24 * 1024) {
+      if (!wanted()) return notWanted();
       const bytes = new Uint8Array(await file.slice(offset, offset + 24 * 1024).arrayBuffer());
+      if (!wanted()) return notWanted();
       chunks.push(btoa(String.fromCharCode(...bytes)));
     }
     dataBase64 = chunks.join('');
-  } catch { return 'unavailable'; }
-  if (!stillWanted()) return 'stale';
+  } catch { return wanted()?'unavailable':notWanted(); }
+  if (!wanted()) return notWanted();
   try {
+    controls?.onProgress?.('finalizing',file.size,file.size);
+    if (!wanted()) return notWanted();
     const result = await bridge.invoke(RESTORE_CHANNEL, { version: 1, projectId, assetId, expectedRevision, dataBase64 });
     if (record(result) && result.kind === 'restored' && result.revision === expectedRevision) return 'restored';
     if (record(result) && result.kind === 'stale') return 'stale';

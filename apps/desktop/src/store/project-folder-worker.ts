@@ -36,6 +36,7 @@ import {
 import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest, restoreFolderOriginal, parseFolderReplacementRequest, importFolderReplacement } from './project-folder-preview.js';
 
 import { FolderPreviewSnapshots, FOLDER_PREVIEW_TOKEN } from './project-folder-preview-snapshots.js';
+import { FolderRecoveryUploads, parseFolderRecoveryRequest } from './project-folder-recovery.js';
 
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
@@ -119,6 +120,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   const catalog = new SqliteProjectFolderCatalog(config.catalogPath);
   const sessions = new Map<string, FolderSession>();
   const snapshots = new FolderPreviewSnapshots();
+  const recovery = new FolderRecoveryUploads(config.previewScratchRoot);
   const previewCancellation = new AbortController();
 
   const getSession = async (projectId: string, write: boolean): Promise<FolderSession | undefined> => {
@@ -242,6 +244,14 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         throw new InvalidProjectHeadInputError('Invalid preview token');
       return { kind: await snapshots.release(request.projectId, payload.token) ? 'released' : 'pending' };
     },
+    'media.recovery': request => {
+      const payload=parseFolderRecoveryRequest(request.payload);
+      if (payload===undefined) throw new InvalidProjectHeadInputError('Invalid folder recovery request');
+      if (payload.action==='append') return recovery.append(request.projectId,payload);
+      if (payload.action==='abort') return recovery.abort(request.projectId,payload.token);
+      if (payload.action==='begin') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
+      return inSession(request,true,(session,db)=>recovery.finish(session.handle,db,payload.token));
+    },
     'media.restore-original': request => {
       const restore = parseFolderRestoreRequest(request.payload);
       if (restore === undefined) throw new InvalidProjectHeadInputError('Invalid folder restore');
@@ -307,12 +317,14 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
     }),
     'shutdown': async () => {
       const cleaned = await snapshots.releaseAll();
+      const recovered = await recovery.abortAll();
       await closeProjectFolderSessions(sessions, () => catalog.close());
-      if (!cleaned) throw new ProjectFolderServiceError('io');
+      if (!cleaned || !recovered) throw new ProjectFolderServiceError('io');
       return { kind: 'closed' };
     },
     'close': async request => {
       const cleaned = await snapshots.releaseProject(request.projectId);
+      const recovered = await recovery.abortProject(request.projectId);
       const session = sessions.get(request.projectId);
       if (session !== undefined) {
         let headClosed = true;
@@ -321,7 +333,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         sessions.delete(request.projectId);
         if (!headClosed) throw new ProjectFolderServiceError('io');
       }
-      if (!cleaned) throw new ProjectFolderServiceError('io');
+      if (!cleaned || !recovered) throw new ProjectFolderServiceError('io');
       return { kind: 'closed' };
     },
     'create': async request => {

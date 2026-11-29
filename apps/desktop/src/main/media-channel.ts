@@ -54,6 +54,7 @@ import type {
 import type { DroppedMediaImportService } from './dropped-media-import.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { FOLDER_PREVIEW_TOKEN } from '../store/project-folder-preview-snapshots.js';
+import { parseFolderRecoveryRequest, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
 import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
 import {
   MAX_LOCAL_ORIGINAL_BYTES,
@@ -106,6 +107,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.preview',
   'desktop.media.project.folder.preview.release',
   'desktop.media.project.folder.restore-original',
+  'desktop.media.project.folder.recovery',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
@@ -215,6 +217,7 @@ export interface MediaChannelDeps {
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
     releasePreview?(projectId: string, token: string): Promise<unknown>;
     importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
+    restoreStream?(projectId:string, request:FolderRecoveryRequest):Promise<unknown>;
     restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
@@ -1642,14 +1645,14 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: true, data: { kind: value.kind } };
       if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
           typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
-          value.bytes < 1 || value.bytes > (request.mode === 'stream' || request.mode === 'probe-stream' ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
+          value.bytes < 1 || value.bytes > (request.mode === 'stream' || request.mode === 'probe-stream' || request.mode === 'probe-recovery' ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
           typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType))
         return unavailable;
       const identity = { sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
-      if (request.mode === 'probe' && value.kind === 'missing' &&
+      if ((request.mode === 'probe' || request.mode === 'probe-recovery') && value.kind === 'missing' &&
           asProjectHeadOpaque(value.revision, 256) !== undefined)
         return { ok: true, data: { kind: 'missing', ...identity, revision: value.revision } };
-      if ((request.mode === 'probe' || request.mode === 'probe-stream') && value.kind === 'available')
+      if ((request.mode === 'probe' || request.mode === 'probe-stream' || request.mode === 'probe-recovery') && value.kind === 'available')
         return { ok: true, data: { kind: 'available', ...identity } };
       if (request.mode === 'stream' && value.kind === 'stream' && typeof value.token === 'string' &&
           FOLDER_PREVIEW_TOKEN.test(value.token) && identity.bytes > MAX_FOLDER_PREVIEW_BYTES)
@@ -1673,6 +1676,33 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (isPlainObject(value) && value.kind === 'released') return { ok: true, data: { kind: 'released' } };
     } catch { /* token cannot be used again; worker cleanup may need reconciliation */ }
     return { ok: true, data: { kind: 'pending' } };
+  };
+
+  const streamFolderRecovery = async (payload:unknown):Promise<MediaResult> => {
+    if(deps.folderProjects?.restoreStream===undefined)return notAvailable();
+    if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','request'])||payload.version!==1)
+      return {ok:false,error:'Invalid folder recovery request'};
+    const projectId=asProjectHeadProjectId(payload.projectId), request=parseFolderRecoveryRequest(payload.request);
+    if(projectId===undefined||request===undefined)return {ok:false,error:'Invalid folder recovery request'};
+    const unavailable={ok:true,data:{kind:'unavailable'}} as const;
+    try {
+      const value=await deps.folderProjects.restoreStream(projectId,request);
+      if(!isPlainObject(value))return unavailable;
+      const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
+      if(value.kind==='stale'||value.kind==='unavailable')return {ok:true,data:{kind:value.kind,...warning}};
+      if(request.action==='begin'&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
+          value.revision===request.expectedRevision&&value.sha256===request.sha256&&value.bytes===request.bytes)
+        return {ok:true,data:{kind:'begun',token:value.token,revision:value.revision,sha256:value.sha256,bytes:value.bytes}};
+      if(request.action==='append'&&value.kind==='appended'&&typeof value.nextOffset==='number'&&
+          Number.isSafeInteger(value.nextOffset)&&value.nextOffset>request.offset&&value.nextOffset<=MAX_FOLDER_ORIGINAL_BYTES)
+        return {ok:true,data:{kind:'appended',nextOffset:value.nextOffset}};
+      if(request.action==='finish'&&value.kind==='restored'&&asProjectHeadOpaque(value.revision,256)!==undefined&&
+          typeof value.sha256==='string'&&/^[a-f0-9]{64}$/u.test(value.sha256)&&typeof value.bytes==='number'&&
+          Number.isSafeInteger(value.bytes)&&value.bytes>16*1024*1024&&value.bytes<=MAX_FOLDER_ORIGINAL_BYTES)
+        return {ok:true,data:{kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning}};
+      if(request.action==='abort'&&value.kind==='discarded')return {ok:true,data:{kind:'discarded'}};
+      return unavailable;
+    }catch{return unavailable;}
   };
 
   const restoreFolderProjectOriginal = async (payload: unknown): Promise<MediaResult> => {
@@ -2010,6 +2040,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.preview': previewFolderProject,
     'desktop.media.project.folder.preview.release': releaseFolderProjectPreview,
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
+    'desktop.media.project.folder.recovery': streamFolderRecovery,
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,

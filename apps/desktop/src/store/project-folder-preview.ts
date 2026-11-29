@@ -35,7 +35,7 @@ export type FolderReplacementResult =
   | { readonly kind: 'imported'; readonly revision: string; readonly replacementId: string; readonly sha256: string; readonly bytes: number };
 export interface FolderPreviewRequest {
   readonly assetId: string;
-  readonly mode: 'probe' | 'read' | 'probe-stream' | 'stream';
+  readonly mode: 'probe' | 'read' | 'probe-stream' | 'stream' | 'probe-recovery';
   readonly draft?: { readonly kind: 'audio' | 'video' | 'image'; readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 }
 type Identity = { readonly sha256: string; readonly bytes: number; readonly mimeType: string };
@@ -52,9 +52,9 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
   const input = value as Record<string, unknown>;
   if (Object.keys(input).length !== (input.draft === undefined ? 2 : 3) || typeof input.assetId !== 'string' ||
       input.assetId.length < 1 || input.assetId.length > 1024 || input.assetId.includes('\0') ||
-      (input.mode !== 'probe' && input.mode !== 'read' && input.mode !== 'probe-stream' && input.mode !== 'stream')) return undefined;
+      (input.mode !== 'probe' && input.mode !== 'read' && input.mode !== 'probe-stream' && input.mode !== 'stream' && input.mode !== 'probe-recovery')) return undefined;
   if (input.draft !== undefined) {
-    if (input.mode === 'stream' || input.mode === 'probe-stream') return undefined;
+    if (input.mode === 'stream' || input.mode === 'probe-stream' || input.mode === 'probe-recovery') return undefined;
     const d = input.draft as Record<string, unknown> | null;
     if (!/^folder-replacement-[a-f0-9]{16}$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
         Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
@@ -81,6 +81,7 @@ export async function readFolderPreview(
   const state = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
   if (state.kind !== 'found' || state.state !== 'active') return unavailable;
   const streaming = request.mode === 'stream' || request.mode === 'probe-stream';
+  const recoveryProbe = request.mode === 'probe-recovery';
   if (streaming && snapshots === undefined) return unavailable;
   const assets = state.head.bundle.visual.assets;
   const declared = Object.hasOwn(assets, request.assetId);
@@ -95,8 +96,8 @@ export async function readFolderPreview(
       isUnresolvedImportAssetId(asset.id) || !['audio', 'video', 'image'].includes(asset.kind) ||
       typeof asset.sha256 !== 'string' || !HASH.test(asset.sha256) ||
       typeof asset.bytes !== 'number' || !Number.isSafeInteger(asset.bytes) ||
-      asset.bytes < 1 || asset.bytes > (streaming ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
-      (streaming && asset.bytes <= MAX_FOLDER_PREVIEW_BYTES)) return unavailable;
+      asset.bytes < 1 || asset.bytes > (streaming || recoveryProbe ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
+      (streaming && asset.bytes <= MAX_FOLDER_PREVIEW_BYTES) || (recoveryProbe && asset.bytes <= MAX_FOLDER_RESTORE_BYTES)) return unavailable;
   const mime = asset.descriptor?.mimeType;
   const mimeType = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
     mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
@@ -109,8 +110,8 @@ export async function readFolderPreview(
     id: asset.id, kind: asset.kind, sha256: identity.sha256, bytes: identity.bytes,
   }, scratch, signal);
   if (!materialized.ok) {
-    if (declared && request.mode === 'probe' && materialized.code === 'missing' &&
-        identity.bytes <= MAX_FOLDER_RESTORE_BYTES)
+    if (declared && materialized.code === 'missing' &&
+        ((request.mode === 'probe' && identity.bytes <= MAX_FOLDER_RESTORE_BYTES) || recoveryProbe))
       return { kind: 'missing', revision: state.head.revision, ...identity };
     return unavailable;
   }
@@ -118,7 +119,7 @@ export async function readFolderPreview(
   try {
     if (signal?.aborted || materialized.value.asset.sha256 !== identity.sha256 ||
         materialized.value.asset.bytes !== identity.bytes) return unavailable;
-    if (streaming) {
+    if (streaming || recoveryProbe) {
       const token = request.mode === 'stream'
         ? await snapshots!.prepare(handle.projectId, asset.id, identity, materialized.value, scratch, signal) : undefined;
       detachedToken = token;

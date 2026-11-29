@@ -13,7 +13,7 @@ import {
   shippedSampleFor,
   type IntegrityClaim,
 } from './media-identity.js';
-import { supportsFolderReplacement, type FolderProbe } from './folder-media-preview.js';
+import { MAX_FOLDER_REPLACEMENT_BYTES, supportsFolderReplacement, type FolderProbe } from './folder-media-preview.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 
 /**
@@ -79,7 +79,8 @@ export function canExactRelink(entry: MissingMediaEntry): boolean {
 
 /** Only a verified missing saved revision and a packaged native capability permit a folder replacement. */
 export function canDifferentFile(entry: MissingMediaEntry): boolean {
-  return !requiresFolderRecovery(entry) || (entry.folderExactRestoreRevision !== undefined && supportsFolderReplacement());
+  return !requiresFolderRecovery(entry) || (entry.folderExactRestoreRevision !== undefined && supportsFolderReplacement() &&
+    typeof entry.record.bytes==='number' && entry.record.bytes<=MAX_FOLDER_REPLACEMENT_BYTES);
 }
 
 /**
@@ -257,11 +258,13 @@ export function missingPreviewClips(
 export async function matchReplacementFiles(
   missing: readonly MissingMediaEntry[],
   files: readonly { readonly file: Blob; readonly fileName: string }[],
+  signal?:AbortSignal,
 ): Promise<BatchMatchResult> {
   const remaining = [...missing];
   const matches: MediaFileMatch[] = [];
   const unmatchedFileNames: string[] = [];
   for (const candidate of files) {
+    signal?.throwIfAborted();
     let matchedIndex = -1;
     let digest: string | undefined;
     let unreadable = false;
@@ -274,8 +277,9 @@ export async function matchReplacementFiles(
         continue;
       if (digest === undefined) {
         try {
-          digest = await sha256OfBlob(candidate.file);
+          digest = await sha256OfBlob(candidate.file,signal===undefined?{}:{signal});
         } catch {
+          signal?.throwIfAborted();
           unreadable = true;
           break;
         }
@@ -297,6 +301,7 @@ export async function matchReplacementFiles(
       fileName: candidate.fileName,
     });
   }
+  signal?.throwIfAborted();
   return {
     matches,
     unmatchedFileNames,

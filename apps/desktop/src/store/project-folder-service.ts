@@ -6,6 +6,7 @@ import { isAbsolute, join } from 'node:path';
 import { localMediaResponse } from '../main/local-media-response.js';
 import { FOLDER_PREVIEW_TOKEN, FOLDER_PREVIEW_MAX_STREAMS, type FolderPreviewIdentity } from './project-folder-preview-snapshots.js';
 import { MAX_FOLDER_PREVIEW_BYTES } from './project-folder-preview.js';
+import { RECOVERY_TOKEN, type FolderRecoveryBegin, type FolderRecoveryRequest } from './project-folder-recovery.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { Worker } from 'node:worker_threads';
 import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
@@ -268,6 +269,16 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     readers: Set<Promise<void>>; workerToken?: string; touched: number;
   };
   const streams = new Map<string, Stream>();
+  type Recovery = { projectId: string; request: FolderRecoveryBegin; busy: boolean; revoked: boolean; finalizing: boolean };
+  const recoveries = new Map<string,Recovery>();
+  const recoveryPublications = new Set<Promise<unknown>>();
+  let recoveryClosing = false;
+  const waitForRecoveryPublications = async (): Promise<void> => {
+    recoveryClosing=true;
+    // Publication has already been submitted. A normal quit must not use the
+    // generic worker drain timeout to interrupt an in-progress original import.
+    await Promise.allSettled([...recoveryPublications]);
+  };
   const epochs = new Map<string, number>();
   const closingProjects = new Set<string>();
   const drain = async (stream: Stream) => {
@@ -293,6 +304,20 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       const response = await client.request(projectId, 'media.preview.release', { token });
       return response.ok && object(response.value) && response.value.kind === 'released';
     } catch { return false; }
+  };
+  const abortRecovery = async (projectId: string, token: string): Promise<unknown> => {
+    const recovery = recoveries.get(token);
+    if (recovery === undefined) return { kind: 'discarded' };
+    if (recovery.projectId !== projectId || recovery.finalizing) return { kind: 'unavailable' };
+    recovery.revoked = true;
+    try {
+      const result=await client.request(projectId,'media.recovery',{action:'abort',token});
+      if(result.ok && object(result.value) && result.value.kind==='discarded') {
+        recoveries.delete(token);
+        return {kind:'discarded'};
+      }
+    } catch { /* retain the unconfirmed cleanup for close/shutdown */ }
+    return {kind:'unavailable',cleanupWarning:true};
   };
   const ensureRoom = async (): Promise<boolean> => {
     const residents = [...streams].filter(([, stream]) => stream.workerToken !== undefined);
@@ -386,7 +411,11 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     async revokePreviewStreams(): Promise<void> {
       rendererEpoch++;
       const owned = [...streams];
-      await Promise.all(owned.map(([token, stream]) => release(stream.projectId, token)));
+      const transfers=[...recoveries];
+      await Promise.all([
+        ...owned.map(([token, stream]) => release(stream.projectId, token)),
+        ...transfers.filter(([,recovery])=>!recovery.finalizing).map(([token, recovery])=>abortRecovery(recovery.projectId,token)),
+      ]);
     },
     async stopPreviewStreams(): Promise<void> {
       stopped = true;
@@ -430,6 +459,88 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         return { kind: 'stream', token, sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
       });
     },
+    hasRecoveryPublication(): boolean { return recoveryPublications.size>0; },
+    waitForRecoveryPublications,
+    async restoreStream(projectId:string, request:FolderRecoveryRequest):Promise<unknown> {
+      if(request.action==='abort')return abortRecovery(projectId,request.token);
+      if(stopped || recoveryClosing || closingProjects.has(projectId))return {kind:'unavailable'};
+      if(request.action==='begin') {
+        const epoch=epochs.get(projectId)??0, renderer=rendererEpoch;
+        let value:unknown;
+        try {
+          const response=await client.request(projectId,'media.recovery',request);
+          if(!response.ok)return {kind:'unavailable',cleanupWarning:true};
+          value=unpack(response);
+        } catch { return {kind:'unavailable',cleanupWarning:true}; }
+        if(!object(value))return {kind:'unavailable',cleanupWarning:true};
+        if(value.kind==='stale')return {kind:'stale'};
+        if(value.kind!=='begun' || typeof value.token!=='string' || !RECOVERY_TOKEN.test(value.token))
+          return {kind:'unavailable',...(value.cleanupWarning===true||value.kind==='begun'?{cleanupWarning:true}:{})};
+        const token=value.token;
+        if(recoveries.has(token))return {kind:'unavailable'};
+        recoveries.set(token,{projectId,request,busy:false,revoked:false,finalizing:false});
+        if(stopped || recoveryClosing || closingProjects.has(projectId) || epoch!==(epochs.get(projectId)??0) || renderer!==rendererEpoch ||
+            value.revision!==request.expectedRevision || value.sha256!==request.sha256 || value.bytes!==request.bytes) {
+          const cleanup=await abortRecovery(projectId,token);
+          return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
+        }
+        return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes};
+      }
+      const recovery=recoveries.get(request.token);
+      if(!recovery || recovery.projectId!==projectId || recovery.revoked || recovery.busy)return {kind:'unavailable'};
+      recovery.busy=true;
+      const finishing=request.action==='finish';
+      recovery.finalizing=finishing;
+      let settlePublication: (()=>void)|undefined;
+      let publication: Promise<unknown>|undefined;
+      if(finishing){
+        publication=new Promise<void>(resolve=>{settlePublication=resolve;});
+        recoveryPublications.add(publication);
+      }
+      try {
+        const response=await client.request(projectId,'media.recovery',request);
+        if(finishing) recovery.revoked=true;
+        const bound=response.ok&&object(response.value)&&response.value.kind==='bound';
+        const value=request.action==='finish'?bound?response.value.value:undefined:response.ok?response.value:undefined;
+        if(!object(value)){
+          if(finishing){
+            recovery.finalizing=false;
+            // The outcome remains unknown. Abort discards staging only, never
+            // published original bytes, and is attempted after the finish reply.
+            const cleanup=await abortRecovery(projectId,request.token);
+            return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
+          }
+          return {kind:'unavailable'};
+        }
+        if(request.action==='append') {
+          if(!recovery.revoked && value.kind==='appended' && typeof value.nextOffset==='number' &&
+              Number.isSafeInteger(value.nextOffset) && value.nextOffset>request.offset && value.nextOffset<=recovery.request.bytes)
+            return {kind:'appended',nextOffset:value.nextOffset};
+          return {kind:'unavailable',...(value.cleanupWarning===true?{cleanupWarning:true}:{})};
+        }
+        const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
+        if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='stale'||value.kind==='unavailable'))
+          recoveries.delete(request.token);
+        if(value.kind==='restored' && value.revision===recovery.request.expectedRevision &&
+            value.sha256===recovery.request.sha256 && value.bytes===recovery.request.bytes) {
+          return {kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning};
+        }
+        return {kind:value.kind==='stale'?'stale':'unavailable',...warning};
+      } catch {
+        if(finishing){
+          recovery.finalizing=false;
+          recovery.revoked=true;
+          const cleanup=await abortRecovery(projectId,request.token);
+          return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
+        }
+        return {kind:'unavailable'};
+      } finally {
+        recovery.busy=false;
+        recovery.finalizing=false;
+        if(publication!==undefined)recoveryPublications.delete(publication);
+        settlePublication?.();
+      }
+    },
     async restoreOriginal(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown> {
       const response = await client.request(projectId, 'media.restore-original', request);
       if (!response.ok) return { kind: 'unavailable' };
@@ -445,12 +556,14 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     async close(projectId: string): Promise<unknown> {
       if (closingProjects.has(projectId)) return { kind: 'pending' };
       closingProjects.add(projectId);
+      for(const recovery of recoveries.values()) if(recovery.projectId===projectId)recovery.revoked=true;
       try {
         await invalidateProject(projectId);
         return await serialize(async () => {
           const response = await client.request(projectId, 'close', {});
           if (!response.ok) return { kind: 'error', code: response.code };
           for (const [token, stream] of streams) if (stream.projectId === projectId) streams.delete(token);
+          for(const [token,recovery] of recoveries)if(recovery.projectId===projectId)recoveries.delete(token);
           return response.value;
         });
       } finally { closingProjects.delete(projectId); }

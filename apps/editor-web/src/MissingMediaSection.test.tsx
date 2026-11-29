@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecordV1 } from '@joy-media/project-schema';
 import { MissingMediaSection } from './MissingMediaSection.js';
+import * as folderPreview from './folder-media-preview.js';
 import type { MissingMediaEntry } from './missing-media.js';
 import type { MissingMediaHost } from './missing-media-host.js';
 
@@ -105,6 +106,7 @@ const HIDE_LABEL = 'Hide missing media for this session';
 
 afterEach(async () => {
   await unmount();
+  vi.restoreAllMocks();
 });
 
 describe('MissingMediaSection banner', () => {
@@ -337,6 +339,62 @@ describe('MissingMediaSection review dialog', () => {
     },
   );
 
+  it('enables batch controls for a large match absent from the displayed entries and retains earlier confirmed restores on cancel', async () => {
+    vi.spyOn(folderPreview,'supportsFolderStreamRecovery').mockReturnValue(true);
+    const displayed=entriesOf(2);
+    const files=[new File(['large'],'fresh.wav'),new File(['small'],'small.wav')];
+    Object.defineProperty(files[0]!,'size',{value:17*1024*1024});
+    const actual=displayed.map((entry,index):MissingMediaEntry=>({
+      ...entry,assetId:'fresh-'+index,
+      record:{...entry.record,id:'fresh-'+index,bytes:files[index]!.size},
+      reason:'folder-unavailable',folderExactRestoreRevision:'r1',folderRecoveryUnavailable:true,
+    }));
+    let resolveSmall!: (value:{ok:false;reason:'cancelled'})=>void;
+    const pendingSmall=new Promise<{ok:false;reason:'cancelled'}>(resolve=>{resolveSmall=resolve;});
+    const relink=vi.fn<MissingMediaHost['relink']>(async(entry,_file,controls)=>{
+      expect(controls?.signal).toBeDefined();
+      if(entry.assetId===actual[0]!.assetId){
+        controls?.onProgress?.('uploading',4*1024*1024,files[0]!.size);
+        return {ok:true,cleanupWarning:true};
+      }
+      controls?.signal?.addEventListener('abort',()=>resolveSmall({ok:false,reason:'cancelled'}),{once:true});
+      return pendingSmall;
+    });
+    const matchFiles=vi.fn<MissingMediaHost['matchFiles']>(async(_files,signal)=>{
+      expect(signal).toBeDefined();
+      return {matches:actual.map((entry,index)=>({entry,assetId:entry.assetId,file:files[index]!,fileName:files[index]!.name})),unmatchedFileNames:[],unresolvedAssetIds:[]};
+    });
+    const host={...hostWith(displayed),matchFiles,relink};
+    const mounted=await mount(host);
+    await act(async()=>buttonNamed(mounted,'Review')?.click());
+    await chooseFiles(files);
+    expect(relink).toHaveBeenCalledTimes(2);
+    const cancel=buttonNamed(document,'Cancel restore');expect(cancel).toBeDefined();
+    await act(async()=>cancel?.click());
+    const text=document.body.textContent!;
+    expect(text).toContain('Relinked 1 of 2 matched file(s).');
+    expect(text).toContain('Batch recovery cancelled. Confirmed originals are retained.');
+    expect(text).toContain('Temporary upload cleanup could not be confirmed for 1 restored file(s).');
+    expect(text).not.toContain('not relinked because the project changed');
+  });
+  it('reports cancellation even when the last selected match has a confirmed receipt', async () => {
+    vi.spyOn(folderPreview,'supportsFolderStreamRecovery').mockReturnValue(true);
+    const displayed=entriesOf(2),file=new File(['large'],'large.wav');
+    Object.defineProperty(file,'size',{value:17*1024*1024});
+    let complete!: (value:{ok:true})=>void;
+    const pending=new Promise<{ok:true}>(resolve=>{complete=resolve;});
+    const relink=vi.fn<MissingMediaHost['relink']>(async(_entry,_file,controls)=>{
+      controls?.signal?.addEventListener('abort',()=>complete({ok:true}),{once:true});
+      return pending;
+    });
+    const host={...hostWith(displayed),matchFiles:async()=>({matches:[{entry:displayed[0]!,assetId:displayed[0]!.assetId,file,fileName:file.name}],unmatchedFileNames:[],unresolvedAssetIds:[]}),relink};
+    const mounted=await mount(host);
+    await act(async()=>buttonNamed(mounted,'Review')?.click());
+    await chooseFiles([file]);
+    await act(async()=>buttonNamed(document,'Cancel restore')?.click());
+    expect(document.body.textContent).toContain('Relinked 1 of 1 matched file(s).');
+    expect(document.body.textContent).toContain('Batch recovery cancelled. Confirmed originals are retained.');
+  });
   it('reports batch unconfirmed and kept outcomes after rows disappear on refresh', async () => {
     const entries: MissingMediaEntry[] = entriesOf(3).map(entry => ({ ...entry, state: 'unverified',
       reason: 'folder-unavailable', folderRecoveryUnavailable: true, folderExactRestoreRevision: 'r1' }));

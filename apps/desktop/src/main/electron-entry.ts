@@ -491,7 +491,7 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
-    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
@@ -502,6 +502,7 @@ if (renderArgument !== undefined) {
       request?.channel === 'desktop.media.project.folder.preview' ||
       request?.channel === 'desktop.media.project.folder.preview.release' ||
       request?.channel === 'desktop.media.project.folder.restore-original' ||
+      request?.channel === 'desktop.media.project.folder.recovery' ||
       request?.channel === 'desktop.media.project.folder.import-replacement' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
@@ -540,6 +541,11 @@ if (renderArgument !== undefined) {
       else app.on('window-all-closed', () => listener());
     },
     onProcessSignal: (signalName, listener) => process.on(signalName, listener),
+    beforeShutdown: async () => {
+      shuttingDown = true;
+      storageFlush.flushNow();
+      await folderControl.waitForRecoveryPublications();
+    },
     stopWorker: async () => {
       shuttingDown = true;
       generationJobs.stop();
@@ -749,7 +755,17 @@ if (renderArgument !== undefined) {
     win.webContents.on('render-process-gone', () => hostHealth.record('renderer-gone'));
     win.webContents.on('did-finish-load', () => hostHealth.record('renderer-loaded'));
     // Alt+F4 and the taskbar close button skip the window control, so every close flushes too.
-    win.on('close', () => storageFlush.flushNow());
+    let closeAfterRecovery = false;
+    win.on('close', event => {
+      storageFlush.flushNow();
+      if (!folderControl.hasRecoveryPublication()) return;
+      event.preventDefault();
+      if (closeAfterRecovery) return;
+      closeAfterRecovery = true;
+      void folderControl.waitForRecoveryPublications().then(() => {
+        if (!win.isDestroyed()) win.close();
+      });
+    });
     cancelWhenPageGoes(agentRequests, win);
     // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
     const revokePreviews = () => { if (mainWindow === win) void folderControl.revokePreviewStreams(); };

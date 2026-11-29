@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecordV1, JoyProjectV1 } from '@joy-media/project-schema';
-import { folderMediaPreview } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia } from './folder-media-preview.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { deriveMissingMedia } from './missing-media.js';
 import { createMissingMediaHost } from './missing-media-host.js';
@@ -29,6 +29,93 @@ function resolver(get = vi.fn(async () => undefined as Blob | undefined)) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('folder preview consumers', () => {
+  it('uploads a verified large original in bounded chunks and preserves progress/receipt', async () => {
+    const file=new Blob([new Uint8Array(17*1024*1024+7).fill(17)]);
+    const token='a'.repeat(48),digest='b'.repeat(64),recovery='desktop.media.project.folder.recovery';
+    const progress=vi.fn(),requests:string[]=[];
+    let offset=0;
+    const invoke=vi.fn(async (_channel:string,payload:{request:Record<string,unknown>}):Promise<unknown>=>{
+      const request=payload.request;
+      requests.push(String(request.action));
+      if(request.action==='begin')return {kind:'begun',revision:'r1',sha256:digest,bytes:file.size,token};
+      if(request.action==='append'){
+        expect(request.offset).toBe(offset);
+        const bytes=Buffer.from(request.dataBase64 as string,'base64');
+        expect(bytes.length).toBeLessThanOrEqual(4*1024*1024);
+        expect(bytes.every(b=>b===17)).toBe(true);
+        offset+=bytes.length;
+        return {kind:'appended',nextOffset:offset};
+      }
+      if(request.action==='finish')return {kind:'restored',revision:'r1',sha256:digest,bytes:file.size,cleanupWarning:true};
+      return {kind:'discarded'};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,recovery],invoke}});
+    expect(await restoreFolderMedia('p1','asset','r1',file,()=>true,digest,{onProgress:progress})).toBe('restored-cleanup-pending');
+    expect(offset).toBe(file.size);
+    expect(requests).toEqual(['begin','append','append','append','append','append','finish']);
+    expect(progress).toHaveBeenLastCalledWith('finalizing',file.size,file.size);
+    const large={...asset,bytes:file.size,sha256:digest};
+    invoke.mockResolvedValueOnce({kind:'missing',revision:'r1',sha256:digest,bytes:file.size,mimeType:'audio/wav'});
+    expect(await folderMediaPreview('p1',large,integrityClaims(large,undefined),'probe')).toEqual({kind:'missing',revision:'r1'});
+    expect(invoke).toHaveBeenLastCalledWith(channel,{version:1,projectId:'p1',assetId:large.id,mode:'probe-recovery'});
+  },30000);
+  it('keeps an unconfirmed cleanup distinct from a stale restore refusal', async () => {
+    const file=new Blob([new Uint8Array(17*1024*1024)]),digest='b'.repeat(64),token='a'.repeat(48);
+    let offset=0;
+    const invoke=vi.fn(async (_channel:string,payload:{request:Record<string,unknown>}):Promise<unknown>=>{
+      if(payload.request.action==='begin')return {kind:'begun',revision:'r1',sha256:digest,bytes:file.size,token};
+      if(payload.request.action==='append'){
+        offset+=Buffer.from(payload.request.dataBase64 as string,'base64').length;
+        return {kind:'appended',nextOffset:offset};
+      }
+      if(payload.request.action==='finish')return {kind:'stale',cleanupWarning:true};
+      return {kind:'discarded'};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,'desktop.media.project.folder.recovery'],invoke}});
+    expect(await restoreFolderMedia('p1','asset','r1',file,()=>true,digest)).toBe('unconfirmed');
+    invoke.mockResolvedValueOnce({kind:'unavailable',cleanupWarning:true});
+    expect(await restoreFolderMedia('p1','asset','r1',file,()=>true,digest)).toBe('unconfirmed');
+  },30000);
+  it('cancels a small folder restore during encoding without calling native publication', async () => {
+    const controller=new AbortController();
+    const invoke=vi.fn(async()=>({kind:'restored',revision:'r1'}));
+    bridge(invoke);
+    const file=new Blob([new Uint8Array(48*1024)]);
+    const slice=file.slice.bind(file);
+    vi.spyOn(file,'slice').mockImplementation((start,end,type)=>{
+      const piece=slice(start,end,type);
+      const read=piece.arrayBuffer.bind(piece);
+      vi.spyOn(piece,'arrayBuffer').mockImplementation(async()=>{
+        const data=await read();controller.abort();return data;
+      });
+      return piece;
+    });
+    expect(await restoreFolderMedia('p1','small','r1',file,()=>true,undefined,{signal:controller.signal})).toBe('cancelled');
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  it('preserves a confirmed small restore after publication was submitted', async () => {
+    const controller=new AbortController(),progress=vi.fn();
+    const invoke=vi.fn(async()=>{controller.abort();return {kind:'restored',revision:'r1'};});
+    bridge(invoke);
+    const file=new Blob(['exact original']);
+    expect(await restoreFolderMedia('p1','small','r1',file,()=>true,undefined,{signal:controller.signal,onProgress:progress})).toBe('restored');
+    expect(progress).toHaveBeenLastCalledWith('finalizing',file.size,file.size);
+    expect(invoke).toHaveBeenCalledOnce();
+  });
+  it('cancels large staging before sending publication', async () => {
+    const file=new Blob([new Uint8Array(17*1024*1024)]),digest='b'.repeat(64),token='a'.repeat(48);
+    const controller=new AbortController(),actions:string[]=[];
+    const invoke=vi.fn(async (_channel:string,payload:{request:Record<string,unknown>})=>{
+      actions.push(String(payload.request.action));
+      if(payload.request.action==='begin')return {kind:'begun',revision:'r1',sha256:digest,bytes:file.size,token};
+      if(payload.request.action==='append'){controller.abort();return {kind:'appended',nextOffset:4*1024*1024};}
+      return {kind:'discarded'};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,'desktop.media.project.folder.recovery'],invoke}});
+    expect(await restoreFolderMedia('p1','asset','r1',file,()=>true,digest,{signal:controller.signal})).toBe('cancelled');
+    expect(actions).toEqual(['begin','append','abort']);
+  },30000);
+
   it('resolves a large folder original as a fixed native URL without legacy cache and releases it on clear', async () => {
     const large = { ...asset, bytes: 33 * 1024 * 1024 };
     const token = 'a'.repeat(48);

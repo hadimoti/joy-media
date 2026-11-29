@@ -400,3 +400,11 @@ describe('missing clips on the timeline (T-R03)', () => {
     expect(flattenRootTimelineVideoClips).toHaveBeenCalledTimes(1);
   });
 });
+
+
+it('refuses batch matching after its explicit cancellation signal', async () => {
+  const cancellation=new AbortController();
+  cancellation.abort();
+  await expect(matchReplacementFiles([], [{file:new Blob(['source']),fileName:'source.wav'}],cancellation.signal))
+    .rejects.toMatchObject({name:'AbortError'});
+});

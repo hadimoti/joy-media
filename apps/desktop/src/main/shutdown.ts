@@ -12,6 +12,9 @@ export interface ShutdownDeps {
     listener: (event?: { preventDefault(): void }) => void,
   ) => void;
   readonly onProcessSignal: (signal: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  /** An already-submitted publication may be non-interruptible. Drain that
+   * operation before starting the generic bounded shutdown deadline. */
+  readonly beforeShutdown?: () => void | Promise<void>;
   readonly stopWorker: () => void | Promise<void>;
   /** Drops unfinished chunked uploads and their temporary files. */
   readonly discardUploads: () => void | Promise<void>;
@@ -29,8 +32,7 @@ export function registerShutdownHooks(deps: ShutdownDeps): () => Promise<void> {
   let quitPromise: Promise<void> | undefined;
   let allowQuit = false;
 
-  function shutdown(): Promise<void> {
-    if (shutdownPromise === undefined) {
+  function boundedShutdown(): Promise<void> {
       let timedOut = false;
       let timer: ReturnType<typeof setTimeout>;
       const deadline = new Promise<never>((_, reject) => {
@@ -59,7 +61,21 @@ export function registerShutdownHooks(deps: ShutdownDeps): () => Promise<void> {
         }
         if (errors.length > 0) throw new AggregateError(errors, 'Shutdown did not complete');
       })();
-      shutdownPromise = Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+      return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+  }
+
+  function shutdown(): Promise<void> {
+    if (shutdownPromise === undefined) {
+      const prepare = deps.beforeShutdown;
+      shutdownPromise = prepare === undefined ? boundedShutdown() : (async () => {
+        let preparationError: unknown;
+        try { await prepare(); } catch(error) { preparationError=error; }
+        try { await boundedShutdown(); }
+        catch(error) {
+          throw preparationError===undefined?error:new AggregateError([preparationError,error],'Shutdown did not complete');
+        }
+        if(preparationError!==undefined)throw preparationError;
+      })();
     }
     return shutdownPromise;
   }

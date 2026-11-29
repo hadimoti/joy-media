@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import { createFolderProject, openProjectFolder, readSavedProjectHeadFromDatabase, SqliteProjectFolderCatalog, withProjectFolderOperation } from '@joy-media/project-persistence/desktop';
 import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
+import { MAX_RECOVERY_CHUNK_BYTES } from './project-folder-recovery.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -23,6 +24,67 @@ function inventory(root: string) {
 }
 
 describe('saved folder media preview', () => {
+  it('streams a large exact restore with bounded acknowledgements, abort and saved revision preservation', async () => {
+    const root=mkdtempSync(join(tmpdir(),'joy-folder-large-restore-test-')); roots.push(root);
+    const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');
+    mkdirSync(projectsRoot);mkdirSync(scratch);
+    const catalogPath=join(root,'profile.sqlite3'),projectId='large-restore-fixture';
+    const original=Buffer.alloc(17*1024*1024+7,11);
+    const asset={id:'large-original',kind:'audio' as const,displayName:'Large original',sha256:sha(original),bytes:original.length,descriptor:{mimeType:'audio/wav'}};
+    const empty=createEmptyEditorProject({projectId,title:'Large restore',now:'2026-11-30T00:00:00Z',width:320,height:180,fps:30});
+    const bundle={timeline:empty.timeline,visual:{...empty.visual,assets:{[asset.id]:asset}},lookInstances:emptyLookInstancesDocument(projectId)};
+    const created=await createFolderProject({catalogPath,projectsRoot,title:'Large restore',commit:{projectId,requestKey:'create',expectedRevision:null,policyDigest:'policy',operationDigest:'operation',bundle}});
+    expect(created.ok).toBe(true);
+    if(!created.ok)throw new Error('Fixture creation failed');
+    const revision=created.value.revision;
+    const catalog=new SqliteProjectFolderCatalog(catalogPath,{readOnly:true});
+    const folder=catalog.list()[0]!.root;catalog.close();
+    const owned=join(folder,'assets',asset.sha256+'.bin');
+    const runtime=createProjectFolderWorkerRuntime({catalogPath,projectsRoot,previewScratchRoot:scratch});
+    let count=0;
+    const dispatch=async(operation:string,payload:unknown,scope=projectId)=>{
+      const reply=await runtime.dispatch({version:1,requestId:'req-'+(++count),projectId:scope,operation,payload});
+      if(!reply?.ok)throw new Error('Unexpected worker error '+JSON.stringify(reply));
+      return reply.value as Record<string,unknown>;
+    };
+    const bound=(value:Record<string,unknown>)=>value.value as Record<string,unknown>;
+    const begin={action:'begin',assetId:asset.id,expectedRevision:revision,sha256:asset.sha256,bytes:asset.bytes};
+    const upload=async(data:Buffer)=>{
+      const begun=bound(await dispatch('media.recovery',begin));
+      expect(begun).toMatchObject({kind:'begun',revision,bytes:asset.bytes,sha256:asset.sha256});
+      const token=begun.token as string;
+      for(let offset=0;offset<data.length;offset+=MAX_RECOVERY_CHUNK_BYTES){
+        const chunk=data.subarray(offset,offset+MAX_RECOVERY_CHUNK_BYTES);
+        expect(await dispatch('media.recovery',{action:'append',token,offset,dataBase64:chunk.toString('base64')}))
+          .toEqual({kind:'appended',nextOffset:offset+chunk.length});
+      }
+      return token;
+    };
+    try {
+      expect(bound(await dispatch('media.preview',{assetId:asset.id,mode:'probe-recovery'}))).toMatchObject({kind:'missing',revision,bytes:asset.bytes,sha256:asset.sha256});
+      expect(bound(await dispatch('media.recovery',{...begin,expectedRevision:'old'}))).toEqual({kind:'stale'});
+      expect(bound(await dispatch('media.recovery',{...begin,sha256:'0'.repeat(64)}))).toEqual({kind:'unavailable'});
+      const first=bound(await dispatch('media.recovery',begin));
+      const token=first.token as string;
+      expect(await dispatch('media.recovery',{action:'append',token,offset:0,dataBase64:'AQID'},'foreign')).toEqual({kind:'unavailable'});
+      expect(await dispatch('media.recovery',{action:'append',token,offset:2,dataBase64:'AQID'})).toEqual({kind:'unavailable'});
+      expect(await dispatch('media.recovery',{action:'append',token,offset:0,dataBase64:'AQID'})).toEqual({kind:'appended',nextOffset:3});
+      expect(await dispatch('media.recovery',{action:'abort',token})).toEqual({kind:'discarded'});
+      expect(existsSync(owned)).toBe(false);expect(readdirSync(scratch)).toEqual([]);
+      const wrong=Buffer.from(original);wrong[0]=12;
+      expect(bound(await dispatch('media.recovery',{action:'finish',token:await upload(wrong)}))).toEqual({kind:'unavailable'});
+      expect(existsSync(owned)).toBe(false);
+      const receipt=bound(await dispatch('media.recovery',{action:'finish',token:await upload(original)}));
+      expect(receipt).toEqual({kind:'restored',revision,sha256:asset.sha256,bytes:asset.bytes});
+      expect(sha(readFileSync(owned))).toBe(asset.sha256);
+      expect(bound(await dispatch('media.preview',{assetId:asset.id,mode:'probe-recovery'}))).toMatchObject({kind:'available',sha256:asset.sha256,bytes:asset.bytes});
+      expect(bound(await dispatch('head.read',{}))).toMatchObject({revision,bundle});
+      expect(readdirSync(scratch)).toEqual([]);
+      expect(bound(await dispatch('media.recovery',{action:'finish',token:await upload(original)}))).toEqual(receipt);
+    } finally {await dispatch('shutdown',{},'worker-control');}
+    expect(readdirSync(scratch)).toEqual([]);
+  },60000);
+
   it('streams a saved original above the buffered limit and releases its detached snapshot', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-stream-test-')); roots.push(root);
     const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);

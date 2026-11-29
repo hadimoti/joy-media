@@ -123,6 +123,32 @@ describe('project folder worker client', () => {
     }
   });
 
+  it('holds submitted recovery publication until its receipt settles, refuses late abort and new uploads', async () => {
+    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker());
+    const control=createProjectFolderControl(client);
+    const token='a'.repeat(48);
+    const begin={action:'begin' as const,assetId:'large',expectedRevision:'r1',sha256:'b'.repeat(64),bytes:17*1024*1024};
+    const started=control.restoreStream('p1',begin);
+    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
+    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:begin.expectedRevision,sha256:begin.sha256,bytes:begin.bytes}}});
+    expect(await started).toMatchObject({kind:'begun',token});
+    const finish=control.restoreStream('p1',{action:'finish',token});
+    expect(control.hasRecoveryPublication()).toBe(true);
+    let drained=false;
+    const closing=control.waitForRecoveryPublications().then(()=>{drained=true;});
+    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
+    expect(await control.restoreStream('p2',begin)).toEqual({kind:'unavailable'});
+    expect(drained).toBe(false);
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
+    const receipt={kind:'restored',revision:'r1',sha256:begin.sha256,bytes:begin.bytes};
+    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    expect(await finish).toEqual(receipt);
+    await closing;
+    expect(drained).toBe(true);
+    expect(control.hasRecoveryPublication()).toBe(false);
+  });
+
   it('sends cooperative preview cancellation before waiting for ordinary shutdown', async () => {
     const worker=new FakeWorker(), dispose=vi.fn(async()=>{});
     const client=new ProjectFolderWorkerClient(worker.asWorker(),1000,dispose);

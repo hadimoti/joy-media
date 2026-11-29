@@ -154,7 +154,8 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(53);
+    expect(MEDIA_CHANNELS).toHaveLength(54);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.recovery');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.preview.release');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-replacement');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
@@ -1905,6 +1906,22 @@ describe('desktop.media channels', () => {
         .toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
       expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
     } finally { db.close(); }
+  });
+
+  it('validates and sanitizes a streamed recovery receipt without accepting paths', async () => {
+    const begin={action:'begin',assetId:'original',expectedRevision:'r1',bytes:17*1024*1024,sha256:'1'.repeat(64)};
+    const token='a'.repeat(48);
+    const restoreStream=vi.fn(async()=>({kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,path:'private-path'}));
+    const {handlers,db}=setup(undefined,undefined,{folderProjects:{
+      create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),restoreStream,
+    }});
+    const invoke=handlers['desktop.media.project.folder.recovery'];
+    try{
+      expect(await invoke({version:1,projectId:'p1',request:begin})).toEqual({ok:true,data:{kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token}});
+      expect(await invoke({version:1,projectId:'p1',request:{...begin,path:'arbitrary'}})).toMatchObject({ok:false});
+      expect(await invoke({version:1,projectId:'p1',request:{...begin,bytes:5*1024**3+1}})).toMatchObject({ok:false});
+      expect(restoreStream).toHaveBeenCalledOnce();
+    }finally{db.close();}
   });
 
   it('routes a bounded exact folder-original restore to the project port', async () => {
