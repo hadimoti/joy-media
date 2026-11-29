@@ -24,6 +24,93 @@ function inventory(root: string) {
 }
 
 describe('saved folder media preview', () => {
+  it('imports a streamed replacement as a distinct owned asset and previews its verified draft', async () => {
+    const root=mkdtempSync(join(tmpdir(),'joy-stream-replace-'));roots.push(root);
+    const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');mkdirSync(projectsRoot);mkdirSync(scratch);
+    const catalogPath=join(root,'profile.sqlite3'),projectId='large-replacement-fixture';
+    const absent=Buffer.from('absent original');
+    const asset={id:'absent-audio',kind:'audio' as const,displayName:'Absent',sha256:sha(absent),bytes:absent.length,descriptor:{mimeType:'audio/wav'}};
+    const replacement=Buffer.alloc(33*1024*1024+7,13),replacementId='folder-replacement-0123456789abcdef';
+    const draft={kind:'audio' as const,sha256:sha(replacement),bytes:replacement.length,mimeType:'audio/wav'};
+    const empty=createEmptyEditorProject({projectId,title:'Large replace',now:'2026-11-30T00:00:00Z',width:320,height:180,fps:30});
+    const bundle={timeline:empty.timeline,visual:{...empty.visual,assets:{[asset.id]:asset}},lookInstances:emptyLookInstancesDocument(projectId)};
+    const created=await createFolderProject({catalogPath,projectsRoot,title:'Large replace',commit:{projectId,requestKey:'create',expectedRevision:null,policyDigest:'policy',operationDigest:'operation',bundle}});
+    if(!created.ok)throw new Error(created.message);
+    const revision=created.value.revision;
+    const catalog=new SqliteProjectFolderCatalog(catalogPath,{readOnly:true});
+    const folder=catalog.list()[0]!.root;catalog.close();
+    const oldPath=join(folder,'assets',asset.sha256+'.bin'),newPath=join(folder,'assets',draft.sha256+'.bin');
+    const runtime=createProjectFolderWorkerRuntime({catalogPath,projectsRoot,previewScratchRoot:scratch});
+    let count=0;
+    const dispatch=async(operation:string,payload:unknown,scope=projectId)=>{
+      const reply=await runtime.dispatch({version:1,requestId:'replace-'+(++count),projectId:scope,operation,payload});
+      if(!reply?.ok)throw new Error('Unexpected worker error '+JSON.stringify(reply));
+      return reply.value as Record<string,unknown>;
+    };
+    const bound=(value:Record<string,unknown>)=>value.value as Record<string,unknown>;
+    const begin={action:'begin-replacement',assetId:asset.id,expectedRevision:revision,replacementId,sha256:draft.sha256,bytes:draft.bytes,mimeType:draft.mimeType};
+    try {
+      expect(bound(await dispatch('media.recovery',{...begin,mimeType:'video/mp4'}))).toEqual({kind:'unavailable'});
+      expect(bound(await dispatch('media.recovery',{...begin,sha256:asset.sha256}))).toEqual({kind:'unavailable'});
+      const aborted=bound(await dispatch('media.recovery',begin));
+      expect(aborted).toMatchObject({kind:'begun',replacementId});
+      expect(await dispatch('media.recovery',{action:'abort',token:aborted.token})).toEqual({kind:'discarded'});
+      expect(existsSync(newPath)).toBe(false);
+      const begun=bound(await dispatch('media.recovery',begin));
+      const token=begun.token;
+      for(let offset=0;offset<replacement.length;offset+=MAX_RECOVERY_CHUNK_BYTES){
+        const chunk=replacement.subarray(offset,offset+MAX_RECOVERY_CHUNK_BYTES);
+        expect(await dispatch('media.recovery',{action:'append',token,offset,dataBase64:chunk.toString('base64')}))
+          .toEqual({kind:'appended',nextOffset:offset+chunk.length});
+      }
+      expect(bound(await dispatch('media.recovery',{action:'finish',token}))).toEqual({kind:'imported',revision,replacementId,sha256:draft.sha256,bytes:draft.bytes});
+      expect(existsSync(oldPath)).toBe(false);expect(sha(readFileSync(newPath))).toBe(draft.sha256);
+      expect(bound(await dispatch('head.read',{}))).toMatchObject({revision,bundle});
+      expect(bound(await dispatch('media.preview',{assetId:replacementId,mode:'stream'}))).toEqual({kind:'not-declared'});
+      expect(bound(await dispatch('media.preview',{assetId:replacementId,mode:'stream',draft:{...draft,sha256:'0'.repeat(64)}}))).toEqual({kind:'unavailable'});
+      const preview=bound(await dispatch('media.preview',{assetId:replacementId,mode:'stream',draft}));
+      expect(preview).toMatchObject({kind:'stream',sha256:draft.sha256,bytes:draft.bytes,mimeType:draft.mimeType});
+      expect(bound(await dispatch('media.preview.access',{token:preview.token}))).toMatchObject({kind:'stream-access',sha256:draft.sha256,bytes:draft.bytes});
+      // A conflicting saved declaration invalidates the previously verified draft.
+      const conflict={id:replacementId,kind:'audio' as const,displayName:'Conflicting declaration',sha256:'c'.repeat(64),bytes:draft.bytes,descriptor:{mimeType:draft.mimeType}};
+      const changed={...bundle,visual:{...bundle.visual,assets:{...bundle.visual.assets,[replacementId]:conflict}}};
+      const committed=bound(await dispatch('head.commit',{projectId,requestKey:'conflict',expectedRevision:revision,policyDigest:'policy',operationDigest:'conflict',bundle:changed}));
+      expect(committed.revision).not.toBe(revision);
+      expect(bound(await dispatch('media.preview.access',{token:preview.token}))).toEqual({kind:'unavailable'});
+      expect(bound(await dispatch('media.preview',{assetId:replacementId,mode:'stream',draft}))).toEqual({kind:'unavailable'});
+      expect(await dispatch('media.preview.release',{token:preview.token})).toEqual({kind:'released'});
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {await dispatch('shutdown',{},'worker-control');}
+  },60000);
+
+  it('uses the streamed publication path for a small replacement of a large absent original', async () => {
+    const root=mkdtempSync(join(tmpdir(),'joy-small-replace-large-'));roots.push(root);
+    const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');mkdirSync(projectsRoot);mkdirSync(scratch);
+    const catalogPath=join(root,'profile.sqlite3'),projectId='small-replace-large';
+    const old={id:'large-absent',kind:'audio' as const,displayName:'Absent',sha256:'b'.repeat(64),bytes:33*1024*1024,descriptor:{mimeType:'audio/wav'}};
+    const replacement=Buffer.from('different original'),replacementId='folder-replacement-0123456789abcdef',digest=sha(replacement);
+    const empty=createEmptyEditorProject({projectId,title:'Small replacement',now:'2026-11-30T00:00:00Z',width:320,height:180,fps:30});
+    const bundle={timeline:empty.timeline,visual:{...empty.visual,assets:{[old.id]:old}},lookInstances:emptyLookInstancesDocument(projectId)};
+    const created=await createFolderProject({catalogPath,projectsRoot,title:empty.visual.title,commit:{projectId,requestKey:'create',expectedRevision:null,policyDigest:'policy',operationDigest:'operation',bundle}});
+    if(!created.ok)throw new Error(created.message);
+    const revision=created.value.revision;
+    const runtime=createProjectFolderWorkerRuntime({catalogPath,projectsRoot,previewScratchRoot:scratch});let count=0;
+    const dispatch=async(operation:string,payload:unknown,scope=projectId)=>{
+      const reply=await runtime.dispatch({version:1,requestId:'small-'+(++count),projectId:scope,operation,payload});
+      if(!reply?.ok)throw new Error('Unexpected worker error '+JSON.stringify(reply));return reply.value as Record<string,unknown>;
+    };
+    const bound=(value:Record<string,unknown>)=>value.value as Record<string,unknown>;
+    try{
+      const begin={action:'begin-replacement',assetId:old.id,expectedRevision:revision,replacementId,sha256:digest,bytes:replacement.length,mimeType:'audio/wav'};
+      const begun=bound(await dispatch('media.recovery',begin));expect(begun).toMatchObject({kind:'begun',replacementId});
+      const token=begun.token;
+      expect(await dispatch('media.recovery',{action:'append',token,offset:0,dataBase64:replacement.toString('base64')})).toEqual({kind:'appended',nextOffset:replacement.length});
+      expect(bound(await dispatch('media.recovery',{action:'finish',token}))).toEqual({kind:'imported',revision,replacementId,sha256:digest,bytes:replacement.length});
+      expect(bound(await dispatch('head.read',{}))).toMatchObject({revision,bundle});
+      expect(readdirSync(scratch)).toEqual([]);
+    }finally{await dispatch('shutdown',{},'worker-control');}
+  });
+
   it('streams a large exact restore with bounded acknowledgements, abort and saved revision preservation', async () => {
     const root=mkdtempSync(join(tmpdir(),'joy-folder-large-restore-test-')); roots.push(root);
     const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');

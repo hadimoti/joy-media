@@ -71,6 +71,7 @@ export const IPC_CHANNELS = [
   'desktop.media.project.folder.preview.release',
   'desktop.media.project.folder.restore-original',
   'desktop.media.project.folder.recovery',
+  'desktop.media.project.folder.replacement-stream',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',

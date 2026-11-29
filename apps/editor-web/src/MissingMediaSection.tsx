@@ -10,7 +10,7 @@ import type {
 } from './missing-media-host.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import { isUnresolvedImportedOriginal } from './media-identity.js';
-import { MAX_RESTORE_BYTES, supportsFolderStreamRecovery, supportsFolderStreamingPreview } from './folder-media-preview.js';
+import { MAX_RESTORE_BYTES, supportsFolderStreamRecovery, supportsFolderStreamReplacement, supportsFolderStreamingPreview, folderReplacementLimit } from './folder-media-preview.js';
 
 /** Why a row is listed, when it is more than a file that is not stored here. */
 const STATE_TEXT: Readonly<Record<NonNullable<MissingMediaEntry['state']>, string>> = {
@@ -71,6 +71,7 @@ export function MissingMediaSection({
   const [warnings, setWarnings] = useState<Readonly<Record<string, string>>>({});
   const [message, setMessage] = useState<string | undefined>(undefined);
   const [streamingRestore,setStreamingRestore]=useState<'verifying'|'uploading'|'finalizing'|undefined>();
+  const [streamingReplacement,setStreamingReplacement]=useState(false);
   const restoreController=useRef<AbortController|undefined>(undefined);
   useEffect(()=>()=>{restoreController.current?.abort();restoreController.current=undefined;},[projectId,host]);
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -146,6 +147,7 @@ export function MissingMediaSection({
     setTargetAssetId(undefined);
     setReviewOpen(false);
     setStreamingRestore(undefined);
+    setStreamingReplacement(false);
   }, [projectId, host]);
 
   const relinkOne = async (entry: MissingMediaEntry, file: File | undefined) => {
@@ -221,14 +223,39 @@ export function MissingMediaSection({
       return;
     }
     setWarnings((previous) => omit(previous, entry.assetId));
-    setMessage(recoveredText(name, outcome.repointed, outcome.leftUnchanged));
+    setMessage(recoveredText(name, outcome.repointed, outcome.leftUnchanged)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));
     await reload();
     onChanged?.();
   };
 
   const overrideWithFile = async (entry: MissingMediaEntry, file: File | undefined) => {
-    if (file === undefined) return;
-    await override(entry, file.name || 'The chosen file', () => host.useDifferentFile(entry, file));
+    if (file === undefined||!canDifferentFile(entry)||restoreController.current!==undefined) return;
+    const large=requiresFolderRecovery(entry)&&supportsFolderStreamReplacement()&&
+      (file.size>MAX_RESTORE_BYTES||(typeof entry.record.bytes==='number'&&entry.record.bytes>MAX_RESTORE_BYTES));
+    if(!large){await override(entry,file.name||'The chosen file',()=>host.useDifferentFile(entry,file));return;}
+    const controller=new AbortController();
+    const current=()=>scopeRef.current.projectId===projectId&&scopeRef.current.host===host;
+    restoreController.current=controller;
+    setStreamingReplacement(true);setStreamingRestore('verifying');setMessage('Verifying replacement '+file.name+'...');
+    try {
+      const outcome=await host.useDifferentFile(entry,file,{
+        signal:controller.signal,onProgress:(phase,written,total)=>{
+          if(restoreController.current!==controller||!current())return;
+          setStreamingRestore(phase);setMessage(phase==='finalizing'?'Verifying and publishing the replacement...':
+            'Uploading '+file.name+': '+Math.floor(written/total*100)+'%');
+        },
+      });
+      if(!current())return;
+      if(!outcome.ok){setMessage(refusalText(file.name,outcome.reason,outcome.uses)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));return;}
+      setWarnings(previous=>omit(previous,entry.assetId));
+      setMessage(recoveredText(file.name,outcome.repointed,outcome.leftUnchanged)+(outcome.cleanupWarning===true?' Temporary upload cleanup could not be confirmed.':''));
+      await reload();
+      if(current())onChanged?.();
+    }catch{
+      if(current())setMessage('Replacement could not be confirmed. Refresh the missing-media list and retry if needed.');
+    }finally{
+      if(restoreController.current===controller){restoreController.current=undefined;setStreamingRestore(undefined);setStreamingReplacement(false);}
+    }
   };
 
   const matchMany = async (files: readonly File[]) => {
@@ -387,7 +414,7 @@ export function MissingMediaSection({
               </p>
             )}
             {streamingRestore!==undefined&&streamingRestore!=='finalizing'&&(
-              <button type="button" className="asset-import-btn" onClick={()=>restoreController.current?.abort()}>Cancel restore</button>
+              <button type="button" className="asset-import-btn" onClick={()=>restoreController.current?.abort()}>{streamingReplacement?'Cancel replacement':'Cancel restore'}</button>
             )}
             {entries.length === 0 ? (
               <p className="asset-library-empty">Nothing is missing from this project.</p>
@@ -412,7 +439,7 @@ export function MissingMediaSection({
                               ? CATALOG_UNCHECKED_TEXT
                               : entry.reason === 'folder-unavailable'
                                 ? entry.folderExactRestoreRevision !== undefined
-                                  ? canDifferentFile(entry) ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to 16 MiB).' : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
+                                  ? canDifferentFile(entry) ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to '+(supportsFolderStreamReplacement()?'5 GiB':'16 MiB')+').' : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
                                   : (supportsFolderStreamRecovery()
                                     ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview and exact restore).'
                                     : supportsFolderStreamingPreview()
@@ -544,8 +571,10 @@ function refusalText(
   uses: readonly string[] = [],
 ): string {
   switch (reason) {
+    case 'cancelled':
+      return name+' was not used. Replacement cancelled before publication.';
     case 'folder-replacement-too-large':
-      return 'This folder replacement route supports files up to 16 MiB. No edit was applied.';
+      return 'This folder replacement route supports files up to '+(folderReplacementLimit()>MAX_RESTORE_BYTES?'5 GiB':'16 MiB')+'. No edit was applied.';
     case 'folder-replacement-same-original':
       return 'This is the exact original. Choose Restore exact original instead.';
     case 'folder-replacement-unconfirmed':

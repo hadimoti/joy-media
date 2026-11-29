@@ -26,6 +26,9 @@ describe('project folder worker client', () => {
     const client = new ProjectFolderWorkerClient(worker.asWorker());
     const control = createProjectFolderControl(client);
     const resident = new Map<string, string>();
+    const draftId='folder-replacement-0123456789abcdef';
+    const draft={kind:'audio' as const,sha256,bytes,mimeType};
+    let draftPreparations=0;
     let sequence = 0;
     let maxResident = 0;
     worker.postMessage.mockImplementation(message => {
@@ -33,6 +36,10 @@ describe('project folder worker client', () => {
       let value: unknown = { kind: 'unavailable' };
       if (req.operation === 'media.preview') {
         if (resident.size < 8) {
+          if(req.payload.assetId===draftId){
+            expect(req.payload).toMatchObject({assetId:draftId,mode:'stream',draft});
+            draftPreparations++;
+          }
           const token = (++sequence).toString(16).padStart(48,'0');
           resident.set(token, req.payload.assetId!);
           maxResident = Math.max(maxResident, resident.size);
@@ -55,7 +62,7 @@ describe('project folder worker client', () => {
     };
     try {
       for (let i=0; i<10; i++) {
-        const stream = await control.preview('p1', { assetId: 'asset-'+i, mode: 'stream' }) as { kind: string; token: string };
+        const stream = await control.preview('p1', { assetId: i===0?draftId:'asset-'+i, mode: 'stream', ...(i===0?{draft}:{}) }) as { kind: string; token: string };
         expect(stream).toMatchObject({ kind: 'stream', bytes, sha256, mimeType });
         expect(stream.token).toMatch(/^[a-f0-9]{48}$/u);
         tokens.push(stream.token);
@@ -63,9 +70,10 @@ describe('project folder worker client', () => {
       }
       expect(new Set(tokens).size).toBe(10);
       expect(maxResident).toBe(8);
-      expect([...resident.values()]).not.toContain('asset-0');
+      expect([...resident.values()]).not.toContain(draftId);
       await readRange(tokens[0]!);
-      expect([...resident.values()]).toContain('asset-0');
+      expect([...resident.values()]).toContain(draftId);
+      expect(draftPreparations).toBe(2);
       expect((await control.servePreview(new Request(url(tokens[0]!), { method: 'HEAD' }))).headers.get('content-length')).toBe(String(bytes));
       expect((await control.servePreview(new Request(url(tokens[0]!)+'?extra=1'))).status).toBe(404);
       expect(await control.releasePreview('foreign', tokens[0]!)).toEqual({ kind: 'pending' });
@@ -147,6 +155,26 @@ describe('project folder worker client', () => {
     await closing;
     expect(drained).toBe(true);
     expect(control.hasRecoveryPublication()).toBe(false);
+  });
+
+  it('prevents crossing exact recovery and replacement-stream token scopes', async () => {
+    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker());
+    const control=createProjectFolderControl(client);
+    const token='a'.repeat(48),replacementId='folder-replacement-0123456789abcdef';
+    const begin={action:'begin-replacement' as const,assetId:'old',replacementId,expectedRevision:'r1',sha256:'b'.repeat(64),bytes:17*1024*1024,mimeType:'audio/wav'};
+    expect(await control.restoreStream('p1',begin)).toEqual({kind:'unavailable'});
+    const started=control.restoreStream('p1',begin,true);
+    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
+    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:'r1',sha256:begin.sha256,bytes:begin.bytes,replacementId}}});
+    expect(await started).toMatchObject({kind:'begun',token,replacementId});
+    expect(await control.restoreStream('p1',{action:'finish',token})).toEqual({kind:'unavailable'});
+    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+    const finish=control.restoreStream('p1',{action:'finish',token},true);
+    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
+    const receipt={kind:'imported',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,replacementId};
+    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    expect(await finish).toEqual(receipt);
   });
 
   it('sends cooperative preview cancellation before waiting for ordinary shutdown', async () => {

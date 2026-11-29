@@ -267,6 +267,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
   type Stream = FolderPreviewIdentity & {
     projectId: string; assetId: string; controller: AbortController;
     readers: Set<Promise<void>>; workerToken?: string; touched: number;
+    draft?: import('./project-folder-preview.js').FolderPreviewRequest['draft'];
   };
   const streams = new Map<string, Stream>();
   type Recovery = { projectId: string; request: FolderRecoveryBegin; busy: boolean; revoked: boolean; finalizing: boolean };
@@ -381,7 +382,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
           if (!valid()) return unavailable();
           if (stream.workerToken === undefined) {
             if (!await ensureRoom() || !valid()) return unavailable();
-            const value = unpack(await client.request(stream.projectId, 'media.preview', { assetId: stream.assetId, mode: 'stream' }));
+            const value = unpack(await client.request(stream.projectId, 'media.preview', { assetId: stream.assetId, mode: 'stream', ...(stream.draft===undefined?{}:{draft:stream.draft}) }));
             if (!verified(value)) return unavailable();
             if (!valid() || value.sha256 !== stream.sha256 || value.bytes !== stream.bytes || value.mimeType !== stream.mimeType) {
               await releaseWorker(stream.projectId, value.token);
@@ -442,7 +443,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
           // of another asset. Probe the trusted route without admitting a
           // resident snapshot, and preserve only explicit fallback outcomes.
           if (!valid()) return { kind: 'unavailable' };
-          const disposition = unpack(await client.request(projectId, 'media.preview', { assetId: request.assetId, mode: 'probe-stream' }));
+          const disposition = unpack(await client.request(projectId, 'media.preview', { assetId: request.assetId, mode: 'probe-stream', ...(request.draft===undefined?{}:{draft:request.draft}) }));
           return valid() && object(disposition) && (disposition.kind === 'unbound' || disposition.kind === 'not-declared')
             ? { kind: disposition.kind } : { kind: 'unavailable' };
         }
@@ -455,16 +456,23 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         }
         const token = randomBytes(24).toString('hex');
         streams.set(token, { projectId, assetId: request.assetId, sha256: value.sha256, bytes: value.bytes,
-          mimeType: value.mimeType, workerToken: value.token, touched: ++clock, controller: new AbortController(), readers: new Set() });
+          mimeType: value.mimeType, workerToken: value.token, touched: ++clock, controller: new AbortController(), readers: new Set(),
+          ...(request.draft===undefined?{}:{draft:{...request.draft}}) });
         return { kind: 'stream', token, sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
       });
     },
     hasRecoveryPublication(): boolean { return recoveryPublications.size>0; },
     waitForRecoveryPublications,
-    async restoreStream(projectId:string, request:FolderRecoveryRequest):Promise<unknown> {
+    async restoreStream(projectId:string, request:FolderRecoveryRequest,replacement=false):Promise<unknown> {
+      if(request.action==='begin'||request.action==='begin-replacement'){
+        if((request.action==='begin-replacement')!==replacement)return {kind:'unavailable'};
+      }else{
+        const existing=recoveries.get(request.token);
+        if(existing!==undefined&&(existing.request.action==='begin-replacement')!==replacement)return {kind:'unavailable'};
+      }
       if(request.action==='abort')return abortRecovery(projectId,request.token);
       if(stopped || recoveryClosing || closingProjects.has(projectId))return {kind:'unavailable'};
-      if(request.action==='begin') {
+      if(request.action==='begin'||request.action==='begin-replacement') {
         const epoch=epochs.get(projectId)??0, renderer=rendererEpoch;
         let value:unknown;
         try {
@@ -480,11 +488,13 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         if(recoveries.has(token))return {kind:'unavailable'};
         recoveries.set(token,{projectId,request,busy:false,revoked:false,finalizing:false});
         if(stopped || recoveryClosing || closingProjects.has(projectId) || epoch!==(epochs.get(projectId)??0) || renderer!==rendererEpoch ||
-            value.revision!==request.expectedRevision || value.sha256!==request.sha256 || value.bytes!==request.bytes) {
+            value.revision!==request.expectedRevision || value.sha256!==request.sha256 || value.bytes!==request.bytes ||
+            value.replacementId!==(request.action==='begin-replacement'?request.replacementId:undefined)) {
           const cleanup=await abortRecovery(projectId,token);
           return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
         }
-        return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes};
+        return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes,
+          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:{})};
       }
       const recovery=recoveries.get(request.token);
       if(!recovery || recovery.projectId!==projectId || recovery.revoked || recovery.busy)return {kind:'unavailable'};
@@ -519,11 +529,13 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
           return {kind:'unavailable',...(value.cleanupWarning===true?{cleanupWarning:true}:{})};
         }
         const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
-        if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='stale'||value.kind==='unavailable'))
+        if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='imported'||value.kind==='stale'||value.kind==='unavailable'))
           recoveries.delete(request.token);
-        if(value.kind==='restored' && value.revision===recovery.request.expectedRevision &&
-            value.sha256===recovery.request.sha256 && value.bytes===recovery.request.bytes) {
-          return {kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning};
+        if(value.revision===recovery.request.expectedRevision && value.sha256===recovery.request.sha256 && value.bytes===recovery.request.bytes) {
+          if(recovery.request.action==='begin'&&value.kind==='restored')
+            return {kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning};
+          if(recovery.request.action==='begin-replacement'&&value.kind==='imported'&&value.replacementId===recovery.request.replacementId)
+            return {kind:'imported',revision:value.revision,sha256:value.sha256,bytes:value.bytes,replacementId:value.replacementId,...warning};
         }
         return {kind:value.kind==='stale'?'stale':'unavailable',...warning};
       } catch {

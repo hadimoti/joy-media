@@ -226,13 +226,20 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         if (snapshot === undefined || state.kind !== 'found' || state.state !== 'active') return { kind: 'unavailable' };
         const assets = state.head.bundle.visual.assets;
         const asset = Object.hasOwn(assets, snapshot.assetId) ? assets[snapshot.assetId] : undefined;
-        if (!asset || asset.id !== snapshot.assetId || asset.sha256 !== snapshot.sha256 ||
-            asset.bytes !== snapshot.bytes || asset.originalIdentity?.state === 'unresolved-import' ||
-            !['audio','video','image'].includes(asset.kind)) return { kind: 'unavailable' };
-        const mime = asset.descriptor?.mimeType;
-        const currentMime = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
-          mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
-        if (currentMime !== snapshot.mimeType) return { kind: 'unavailable' };
+        if(asset===undefined){
+          // A previously verified owned draft may be absent from the saved head
+          // until save, or after undo. It never grants a different asset identity.
+          if(!snapshot.verifiedDraft||!/^folder-replacement-[a-f0-9]{16}$/u.test(snapshot.assetId))
+            return {kind:'unavailable'};
+        }else{
+          if (asset.id !== snapshot.assetId || asset.sha256 !== snapshot.sha256 ||
+              asset.bytes !== snapshot.bytes || asset.originalIdentity?.state === 'unresolved-import' ||
+              asset.kind!==snapshot.assetKind || !['audio','video','image'].includes(asset.kind)) return { kind: 'unavailable' };
+          const mime = asset.descriptor?.mimeType;
+          const currentMime = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
+            mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
+          if (currentMime !== snapshot.mimeType) return { kind: 'unavailable' };
+        }
         return { kind: 'stream-access', token, path: snapshot.path, sha256: snapshot.sha256,
           bytes: snapshot.bytes, mimeType: snapshot.mimeType };
       });
@@ -249,7 +256,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       if (payload===undefined) throw new InvalidProjectHeadInputError('Invalid folder recovery request');
       if (payload.action==='append') return recovery.append(request.projectId,payload);
       if (payload.action==='abort') return recovery.abort(request.projectId,payload.token);
-      if (payload.action==='begin') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
+      if (payload.action==='begin'||payload.action==='begin-replacement') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
       return inSession(request,true,(session,db)=>recovery.finish(session.handle,db,payload.token));
     },
     'media.restore-original': request => {

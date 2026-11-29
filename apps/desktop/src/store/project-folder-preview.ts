@@ -54,12 +54,11 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
       input.assetId.length < 1 || input.assetId.length > 1024 || input.assetId.includes('\0') ||
       (input.mode !== 'probe' && input.mode !== 'read' && input.mode !== 'probe-stream' && input.mode !== 'stream' && input.mode !== 'probe-recovery')) return undefined;
   if (input.draft !== undefined) {
-    if (input.mode === 'stream' || input.mode === 'probe-stream' || input.mode === 'probe-recovery') return undefined;
     const d = input.draft as Record<string, unknown> | null;
     if (!/^folder-replacement-[a-f0-9]{16}$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
         Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
         typeof d.sha256 !== 'string' || !HASH.test(d.sha256) || typeof d.bytes !== 'number' ||
-        !Number.isSafeInteger(d.bytes) || d.bytes < 1 || d.bytes > MAX_FOLDER_RESTORE_BYTES ||
+        !Number.isSafeInteger(d.bytes) || d.bytes < 1 || d.bytes > MAX_FOLDER_ORIGINAL_BYTES ||
         typeof d.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(d.mimeType) ||
         !d.mimeType.toLowerCase().startsWith(d.kind + '/')) return undefined;
     return { assetId: input.assetId, mode: input.mode, draft: { kind: d.kind, sha256: d.sha256, bytes: d.bytes, mimeType: d.mimeType } };
@@ -120,8 +119,11 @@ export async function readFolderPreview(
     if (signal?.aborted || materialized.value.asset.sha256 !== identity.sha256 ||
         materialized.value.asset.bytes !== identity.bytes) return unavailable;
     if (streaming || recoveryProbe) {
+      const draft=request.draft;
+      const verifiedDraft=draft!==undefined&&draft.kind===asset.kind&&draft.sha256===identity.sha256&&
+        draft.bytes===identity.bytes&&draft.mimeType===identity.mimeType;
       const token = request.mode === 'stream'
-        ? await snapshots!.prepare(handle.projectId, asset.id, identity, materialized.value, scratch, signal) : undefined;
+        ? await snapshots!.prepare(handle.projectId, asset.id, identity, materialized.value, scratch, signal, verifiedDraft) : undefined;
       detachedToken = token;
       if (request.mode === 'stream' && token === undefined) return unavailable;
       const current = readSavedProjectLifecycleFromDatabase(db, handle.projectId);

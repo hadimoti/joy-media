@@ -154,7 +154,8 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(54);
+    expect(MEDIA_CHANNELS).toHaveLength(55);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.replacement-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.recovery');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.preview.release');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-replacement');
@@ -1921,6 +1922,19 @@ describe('desktop.media channels', () => {
       expect(await invoke({version:1,projectId:'p1',request:{...begin,path:'arbitrary'}})).toMatchObject({ok:false});
       expect(await invoke({version:1,projectId:'p1',request:{...begin,bytes:5*1024**3+1}})).toMatchObject({ok:false});
       expect(restoreStream).toHaveBeenCalledOnce();
+    }finally{db.close();}
+  });
+
+  it('distinguishes replacement-stream admissions from exact recovery and sanitizes receipts', async () => {
+    const begin={action:'begin-replacement',assetId:'old',replacementId:'folder-replacement-0123456789abcdef',expectedRevision:'r1',bytes:33*1024*1024,sha256:'1'.repeat(64),mimeType:'audio/wav'};
+    const token='a'.repeat(48);
+    const restoreStream=vi.fn(async()=>({kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,replacementId:begin.replacementId,path:'private-path'}));
+    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),restoreStream}});
+    const payload={version:1,projectId:'p1',request:begin};
+    try {
+      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({ok:false});
+      expect(await handlers['desktop.media.project.folder.replacement-stream'](payload)).toEqual({ok:true,data:{kind:'begun',revision:'r1',sha256:begin.sha256,bytes:begin.bytes,token,replacementId:begin.replacementId}});
+      expect(restoreStream).toHaveBeenCalledWith('p1',begin,true);
     }finally{db.close();}
   });
 

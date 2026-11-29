@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AssetRecordV1, JoyProjectV1 } from '@joy-media/project-schema';
-import { folderMediaPreview, restoreFolderMedia } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia, importFolderReplacement } from './folder-media-preview.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { deriveMissingMedia } from './missing-media.js';
 import { createMissingMediaHost } from './missing-media-host.js';
@@ -29,6 +29,55 @@ function resolver(get = vi.fn(async () => undefined as Blob | undefined)) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('folder preview consumers', () => {
+  it('streams a replacement with its own identity and then previews the owned draft', async () => {
+    const file=new Blob([new Uint8Array(33*1024*1024+7).fill(13)],{type:'audio/wav'});
+    const digest='b'.repeat(64),token='a'.repeat(48),replacementId='folder-replacement-0123456789abcdef';
+    const replacement={...asset,id:replacementId,bytes:file.size,sha256:digest};
+    const replacementChannel='desktop.media.project.folder.replacement-stream';
+    let offset=0;const progress=vi.fn();
+    const invoke=vi.fn(async(name:string,payload:Record<string,unknown>):Promise<unknown>=>{
+      if(name===channel)return {kind:'stream',token,sha256:digest,bytes:file.size,mimeType:'audio/wav'};
+      expect(name).toBe(replacementChannel);
+      const request=payload.request as Record<string,unknown>;
+      if(request.action==='begin-replacement'){
+        expect(request).toMatchObject({assetId:asset.id,replacementId,expectedRevision:'r1',sha256:digest,bytes:file.size});
+        return {kind:'begun',token,revision:'r1',sha256:digest,bytes:file.size,replacementId};
+      }
+      if(request.action==='append'){
+        expect(request.offset).toBe(offset);
+        const chunk=Buffer.from(request.dataBase64 as string,'base64');
+        expect(chunk.length).toBeLessThanOrEqual(4*1024*1024);offset+=chunk.length;
+        return {kind:'appended',nextOffset:offset};
+      }
+      if(request.action==='finish')return {kind:'imported',revision:'r1',sha256:digest,bytes:file.size,replacementId,cleanupWarning:true};
+      return {kind:'discarded'};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,
+      'desktop.media.project.folder.preview.release','desktop.media.project.folder.recovery','desktop.media.project.folder.import-replacement',replacementChannel],invoke}});
+    expect(await importFolderReplacement('p1',asset.id,'r1',replacement,file,()=>true,{onProgress:progress})).toBe('imported-cleanup-pending');
+    expect(offset).toBe(file.size);expect(progress).toHaveBeenLastCalledWith('finalizing',file.size,file.size);
+    expect(await folderMediaPreview('p1',replacement,integrityClaims(replacement,undefined),'read')).toMatchObject({kind:'stream',url:'joy-media-app://renderer/_joy-folder-preview/'+token});
+    expect(invoke).toHaveBeenLastCalledWith(channel,{version:1,projectId:'p1',assetId:replacementId,mode:'stream',
+      draft:{kind:'audio',sha256:digest,bytes:file.size,mimeType:'audio/wav'}});
+  },30000);
+
+  it('forces the streamed replacement channel for a small selected file when the original is large', async () => {
+    const file=new Blob(['different original'],{type:'audio/wav'}),digest='a'.repeat(64),token='b'.repeat(48);
+    const replacement={...asset,id:'folder-replacement-0123456789abcdef',sha256:digest,bytes:file.size};
+    const replacementChannel='desktop.media.project.folder.replacement-stream';
+    const invoke=vi.fn(async(name:string,payload:Record<string,unknown>):Promise<unknown>=>{
+      expect(name).toBe(replacementChannel);const request=payload.request as Record<string,unknown>;
+      if(request.action==='begin-replacement')return {kind:'begun',token,revision:'r1',sha256:digest,bytes:file.size,replacementId:replacement.id};
+      if(request.action==='append')return {kind:'appended',nextOffset:file.size};
+      if(request.action==='finish')return {kind:'imported',revision:'r1',sha256:digest,bytes:file.size,replacementId:replacement.id};
+      return {kind:'discarded'};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,
+      'desktop.media.project.folder.preview.release','desktop.media.project.folder.recovery','desktop.media.project.folder.import-replacement',replacementChannel],invoke}});
+    expect(await importFolderReplacement('p1',asset.id,'r1',replacement,file,()=>true,undefined,true)).toBe('imported');
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
   it('uploads a verified large original in bounded chunks and preserves progress/receipt', async () => {
     const file=new Blob([new Uint8Array(17*1024*1024+7).fill(17)]);
     const token='a'.repeat(48),digest='b'.repeat(64),recovery='desktop.media.project.folder.recovery';
@@ -351,6 +400,40 @@ describe('folder preview consumers', () => {
     expect(change.document.assets[result.replacementId]).toMatchObject({ sha256: digest, bytes: newBytes.length });
     expect(change.timeline).toBeDefined();
     expect(get).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
+  });
+
+  it('reports cleanup warning when a confirmed streamed replacement cannot apply its edit', async () => {
+    const old={...asset,bytes:33*1024*1024,sha256:'a'.repeat(64)};
+    const empty=createEmptyEditorProject({projectId:'native-project-id',title:'Replacement',now:'2026-11-29T00:00:00Z',width:320,height:180,fps:30});
+    const timeline={...empty.timeline,compositions:{root:{...empty.timeline.compositions.root!,
+      tracks:empty.timeline.compositions.root!.tracks.map(track=>track.family==='audio'?{...track,clips:[{
+        id:'fixture-clip',kind:'video' as const,assetId:old.id,startUs:0,durationUs:1000000,sourceInUs:0,
+      }]}:track)}}};
+    const session={timelineProject:timeline,visualProject:{...empty.visual,assets:{[old.id]:old}},
+      historyEntries:[],historyCursorSequence:0,dispatchCompound:vi.fn(()=>{throw new Error('Edit refused');})};
+    const get=vi.fn(async()=>undefined),put=vi.fn(async()=>{});
+    const file=new Blob(['different original'],{type:'audio/wav'}),digest=createHash('sha256').update('different original').digest('hex');
+    const replacementChannel='desktop.media.project.folder.replacement-stream',token='a'.repeat(48);
+    let replacementId:unknown;
+    const invoke=vi.fn(async(name:string,payload:Record<string,unknown>):Promise<unknown>=>{
+      if(name===channel)return {kind:'missing',revision:'revision-1',sha256:old.sha256,bytes:old.bytes,mimeType:'audio/wav'};
+      expect(name).toBe(replacementChannel);
+      const request=payload.request as Record<string,unknown>;
+      if(request.action==='begin-replacement'){
+        replacementId=request.replacementId;
+        return {kind:'begun',token,revision:'revision-1',sha256:digest,bytes:file.size,replacementId};
+      }
+      if(request.action==='append')return {kind:'appended',nextOffset:file.size};
+      if(request.action==='finish')return {kind:'imported',revision:'revision-1',sha256:digest,bytes:file.size,replacementId,cleanupWarning:true};
+      throw new Error('Unexpected request');
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:[channel,
+      'desktop.media.project.folder.preview.release','desktop.media.project.folder.recovery','desktop.media.project.folder.import-replacement',replacementChannel],invoke}});
+    const host=createMissingMediaHost(session,async()=>({get,put}));
+    const [entry]=await host.list();
+    expect(await host.useDifferentFile(entry!,file)).toEqual({ok:false,reason:'folder-replacement-kept',cleanupWarning:true});
+    expect(session.dispatchCompound).toHaveBeenCalledOnce();
+    expect(get).not.toHaveBeenCalled();expect(put).not.toHaveBeenCalled();
   });
 
   it('keeps exact folder restore unavailable if the catalog is unchecked', async () => {

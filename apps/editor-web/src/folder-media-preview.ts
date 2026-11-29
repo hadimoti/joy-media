@@ -26,6 +26,14 @@ export interface FolderRestoreControls {
 type RestoreOutcome = 'restored'|'restored-cleanup-pending'|'cancelled'|'stale'|'unconfirmed'|'unavailable';
 const REPLACEMENT_CHANNEL = 'desktop.media.project.folder.import-replacement';
 export const MAX_FOLDER_REPLACEMENT_BYTES = MAX_RESTORE_BYTES;
+const REPLACEMENT_STREAM_CHANNEL='desktop.media.project.folder.replacement-stream';
+export function supportsFolderStreamReplacement():boolean {
+  return supportsFolderStreamingPreview()&&supportsFolderStreamRecovery()&&supportsFolderReplacement()&&
+    window.joyDesktop?.channels?.includes(REPLACEMENT_STREAM_CHANNEL)===true;
+}
+export function folderReplacementLimit():number {
+  return supportsFolderStreamReplacement()?MAX_STREAM_BYTES:MAX_FOLDER_REPLACEMENT_BYTES;
+}
 export function supportsFolderReplacement(): boolean {
   return typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' &&
     window.joyDesktop?.channels?.includes(REPLACEMENT_CHANNEL) === true;
@@ -60,7 +68,7 @@ export async function folderMediaPreview(
       (asset.kind === 'audio' || asset.kind === 'video' || asset.kind === 'image') &&
       typeof asset.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(asset.sha256) &&
       typeof asset.bytes === 'number' && Number.isSafeInteger(asset.bytes) &&
-      asset.bytes > 0 && asset.bytes <= MAX_FOLDER_REPLACEMENT_BYTES &&
+      asset.bytes > 0 && asset.bytes <= folderReplacementLimit() &&
       typeof asset.descriptor?.mimeType === 'string'
       ? { kind: asset.kind, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.descriptor.mimeType }
       : undefined;
@@ -116,22 +124,24 @@ export async function folderMediaPreview(
 async function restoreLargeFolderMedia(
   projectId:string,assetId:string,expectedRevision:string,file:Blob,sha256:string,
   stillWanted:()=>boolean,controls?:FolderRestoreControls,
+  replacement?:{readonly id:string;readonly mimeType:string},
 ):Promise<RestoreOutcome> {
-  if(!supportsFolderStreamRecovery()||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
+  if((replacement===undefined?!supportsFolderStreamRecovery():!supportsFolderStreamReplacement())||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
   const bridge=window.joyDesktop!;
-  const invoke=(request:unknown)=>bridge.invoke(RECOVERY_CHANNEL,{version:1,projectId,request});
+  const invoke=(request:unknown)=>bridge.invoke(replacement===undefined?RECOVERY_CHANNEL:REPLACEMENT_STREAM_CHANNEL,{version:1,projectId,request});
   const wanted=()=>!controls?.signal?.aborted&&stillWanted();
   const notWanted=():RestoreOutcome=>controls?.signal?.aborted?'cancelled':'stale';
   let token:string|undefined,finishSent=false;
   let outcome:RestoreOutcome='unavailable';
   try {
     if(!wanted())return notWanted();
-    const begun=await invoke({action:'begin',assetId,expectedRevision,sha256,bytes:file.size});
+    const begun=await invoke({action:replacement===undefined?'begin':'begin-replacement',assetId,expectedRevision,sha256,bytes:file.size,
+      ...(replacement===undefined?{}:{replacementId:replacement.id,mimeType:replacement.mimeType})});
     if(record(begun)&&begun.kind==='stale')return begun.cleanupWarning===true?'unconfirmed':'stale';
     if(!record(begun)||begun.kind!=='begun'||typeof begun.token!=='string'||!STREAM_TOKEN.test(begun.token))
       return record(begun)&&begun.cleanupWarning===true?'unconfirmed':'unavailable';
     token=begun.token;
-    if(begun.revision!==expectedRevision||begun.sha256!==sha256||begun.bytes!==file.size)
+    if(begun.revision!==expectedRevision||begun.sha256!==sha256||begun.bytes!==file.size||begun.replacementId!==replacement?.id)
       throw new Error('Unexpected upload receipt');
     let offset=0;
     controls?.onProgress?.('uploading',0,file.size);
@@ -154,7 +164,7 @@ async function restoreLargeFolderMedia(
       else {
         finishSent=true;
         const receipt=await invoke({action:'finish',token});
-        outcome=record(receipt)&&receipt.kind==='restored'&&receipt.revision===expectedRevision&&
+        outcome=record(receipt)&&receipt.kind===(replacement===undefined?'restored':'imported')&&receipt.replacementId===replacement?.id&&receipt.revision===expectedRevision&&
           receipt.sha256===sha256&&receipt.bytes===file.size
           ? receipt.cleanupWarning===true?'restored-cleanup-pending':'restored'
           : record(receipt)&&receipt.kind==='stale'&&receipt.cleanupWarning!==true?'stale':'unconfirmed';
@@ -214,11 +224,16 @@ export async function restoreFolderMedia(
 /** Store verified bytes in the bound folder before applying the undoable document edit. */
 export async function importFolderReplacement(
   projectId: string, originalId: string, expectedRevision: string, asset: AssetRecordV1, file: Blob,
-  stillWanted: () => boolean,
-): Promise<'imported' | 'stale' | 'unconfirmed' | 'unavailable'> {
-  if (!supportsFolderReplacement() || file.size < 1 || file.size > MAX_FOLDER_REPLACEMENT_BYTES ||
+  stillWanted: () => boolean, controls?:FolderRestoreControls, forceStream=false,
+): Promise<'imported' | 'imported-cleanup-pending' | 'cancelled' | 'stale' | 'unconfirmed' | 'unavailable'> {
+  if (!supportsFolderReplacement() || file.size < 1 || file.size > folderReplacementLimit() ||
       asset.bytes !== file.size || typeof asset.sha256 !== 'string' ||
       typeof asset.descriptor?.mimeType !== 'string') return 'unavailable';
+  if(forceStream||file.size>MAX_FOLDER_REPLACEMENT_BYTES){
+    const result=await restoreLargeFolderMedia(projectId,originalId,expectedRevision,file,asset.sha256,stillWanted,controls,
+      {id:asset.id,mimeType:asset.descriptor.mimeType});
+    return result==='restored'?'imported':result==='restored-cleanup-pending'?'imported-cleanup-pending':result;
+  }
   if (!stillWanted()) return 'stale';
   let dataBase64: string;
   try {

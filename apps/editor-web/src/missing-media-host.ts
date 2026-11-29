@@ -6,7 +6,7 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
-import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, MAX_FOLDER_REPLACEMENT_BYTES, type FolderRestoreControls } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, folderReplacementLimit, MAX_RESTORE_BYTES, type FolderRestoreControls } from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -68,6 +68,7 @@ export interface MissingMediaSession {
 export type UseDifferentFileRefusal =
   | 'folder-recovery-unavailable'
   | 'folder-replacement-too-large'
+  | 'cancelled'
   | 'folder-replacement-same-original'
   | 'folder-replacement-unconfirmed'
   | 'folder-replacement-kept'
@@ -100,6 +101,7 @@ export type UseDifferentFileOutcome =
   | {
       readonly ok: true;
       readonly replacementId: string;
+      readonly cleanupWarning?:true;
       readonly clipCount: number;
       /** Exactly the places that now name the new asset. */
       readonly repointed: readonly string[];
@@ -112,6 +114,7 @@ export type UseDifferentFileOutcome =
   | {
       readonly ok: false;
       readonly reason: UseDifferentFileRefusal;
+      readonly cleanupWarning?:true;
       /** For `kind-conflict`: the uses that cannot show the asset. */
       readonly uses?: readonly string[];
     };
@@ -131,7 +134,7 @@ export interface MissingMediaHost {
    * If the session, project or entry changes while the file is hashed or stored, nothing is
    * dispatched and the new file is removed again (it was stored only under its new id).
    */
-  useDifferentFile(entry: MissingMediaEntry, file: Blob): Promise<UseDifferentFileOutcome>;
+  useDifferentFile(entry: MissingMediaEntry, file: Blob,controls?:FolderRestoreControls): Promise<UseDifferentFileOutcome>;
   /**
    * The same override with the shipped sample file of the entry's sample id, checked against the
    * file's known checksum and size first. Only the fixed sample ids have one.
@@ -512,12 +515,13 @@ export function createMissingMediaHost(
   const replaceWithFile = async (
     entry: MissingMediaEntry,
     file: Blob,
-    fence: RecoveryFence = fenceFor(entry),
+    fence: RecoveryFence = fenceFor(entry), controls?:FolderRestoreControls,
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
     const folder = requiresFolderRecovery(entry);
     if (!canDifferentFile(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
-    if (folder && file.size > MAX_FOLDER_REPLACEMENT_BYTES) return { ok: false, reason: 'folder-replacement-too-large' };
+    if(controls?.signal?.aborted)return {ok:false,reason:'cancelled'};
+    if (folder && file.size > folderReplacementLimit()) return { ok: false, reason: 'folder-replacement-too-large' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (
       usesFor(entry.assetId).length === 0 &&
@@ -545,22 +549,26 @@ export function createMissingMediaHost(
     const replacementId = randomId(folder);
     let record: AssetRecordV1;
     try {
-      record = await buildReplacementAsset(entry.record, replacementId, file);
+      record = await buildReplacementAsset(entry.record, replacementId, file,controls?.signal);
       // Different source bytes must not inherit the old source's dimensions, duration or animation.
       if (folder) record = { ...record, descriptor: { mimeType: record.descriptor!.mimeType } };
     } catch {
-      return { ok: false, reason: 'read-failed' };
+      return { ok: false, reason: controls?.signal?.aborted?'cancelled':'read-failed' };
     }
+    if(controls?.signal?.aborted)return {ok:false,reason:'cancelled'};
     // Fence 1: after hashing. Nothing has been written yet.
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     let store: RelinkCache | undefined;
+    let cleanupWarning=false;
     if (folder) {
       if (record.sha256 === entry.record.sha256) return { ok: false, reason: 'folder-replacement-same-original' };
       const result = await importFolderReplacement(session.visualProject.id, entry.assetId,
-        entry.folderExactRestoreRevision!, record, file, () => stillCurrent(fence, entry));
-      if (result === 'stale') return { ok: false, reason: 'stale' };
+        entry.folderExactRestoreRevision!, record, file, () => stillCurrent(fence, entry),controls,
+        typeof entry.record.bytes==='number'&&entry.record.bytes>MAX_RESTORE_BYTES);
+      if (result === 'stale'||result==='cancelled') return { ok: false, reason: result };
       if (result === 'unconfirmed') return { ok: false, reason: 'folder-replacement-unconfirmed' };
-      if (result !== 'imported') return { ok: false, reason: 'write-failed' };
+      if (result !== 'imported'&&result!=='imported-cleanup-pending') return { ok: false, reason: 'write-failed' };
+      cleanupWarning=result==='imported-cleanup-pending';
     } else {
       try {
         store = await cache();
@@ -603,7 +611,7 @@ export function createMissingMediaHost(
     // refer to these later. Never delete durable originals as a renderer-side rollback.
     if (!stillCurrent(fence, entry)) {
       if (store !== undefined) await rollBack(store, replacementId);
-      return { ok: false, reason: folder ? 'folder-replacement-kept' : 'stale' };
+      return { ok: false, reason: folder ? 'folder-replacement-kept' : 'stale',...(cleanupWarning?{cleanupWarning:true as const}:{}) };
     }
     const repointed = repointableUseLabels(
       session.timelineProject,
@@ -660,12 +668,13 @@ export function createMissingMediaHost(
       // The edit was not applied. This call created the file under a new id no document names,
       // so removing it cannot take bytes from any project.
       if (store !== undefined) await rollBack(store, replacementId);
-      if (folder) return { ok: false, reason: 'folder-replacement-kept' };
+      if (folder) return { ok: false, reason: 'folder-replacement-kept',...(cleanupWarning?{cleanupWarning:true as const}:{}) };
       throw error;
     }
     return {
       ok: true,
       replacementId,
+      ...(cleanupWarning?{cleanupWarning:true as const}:{}),
       clipCount: affectedClipIds.size,
       repointed,
       leftUnchanged,
@@ -730,7 +739,7 @@ export function createMissingMediaHost(
       return { ok: false, reason: 'stale-kept' };
     },
 
-    useDifferentFile: (entry, file) => replaceWithFile(entry, file),
+    useDifferentFile: (entry, file,controls) => replaceWithFile(entry, file,fenceFor(entry),controls),
 
     async useShippedSample(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
