@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, lstatSync, realpathSync } from 'node:fs';
+import { constants, createReadStream, lstatSync, realpathSync } from 'node:fs';
 import { link, unlink, open, mkdtemp, rm } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
-import { Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { folderError, MAX_FOLDER_ORIGINAL_BYTES, type FolderAsset, type FolderAssetQuery,
   type FolderAssetSource, type FolderResult, type ProjectFolderHandle } from './project-folder-contract.js';
 import { beginFolderOperation, folderAssetsPath, folderDatabase, validateFolderPaths, withProjectFolderOperation } from './project-folder-store.js';
@@ -85,22 +83,42 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
   if (!valid.ok) return valid;
   let temp = '';
   try {
-    const info = lstatSync(source.path);
+    const info = lstatSync(source.path,{bigint:true});
     if (!info.isFile() || info.isSymbolicLink() || realpathSync(source.path) !== resolve(source.path))
       return folderError('unsafe-path', 'Source is a link or alias');
-    if (info.size < 1 || info.size > MAX_FOLDER_ORIGINAL_BYTES) return folderError('invalid-input', 'Original size is outside supported limits');
-    temp = join(folderAssetsPath(handle), '.import-' + randomUUID());
-    const hash = createHash('sha256');
-    let bytes = 0;
-    const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
-      bytes += chunk.length;
-      if (bytes > MAX_FOLDER_ORIGINAL_BYTES) return callback(new Error('Original exceeds maximum size'));
-      hash.update(chunk);
-      callback(null, chunk);
-    }});
-    await pipeline(createReadStream(source.path), meter, createWriteStream(temp, {flags:'wx'}));
-    const staged=await open(temp,'r+');
-    try { await staged.sync(); } finally { await staged.close(); }
+    if (info.size < 1n || info.size > BigInt(MAX_FOLDER_ORIGINAL_BYTES)) return folderError('invalid-input', 'Original size is outside supported limits');
+    const input=await open(source.path,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const hash=createHash('sha256');
+    let bytes=0;
+    try {
+      const opened=await input.stat({bigint:true});
+      if (!opened.isFile() || opened.dev!==info.dev || opened.ino!==info.ino || opened.size!==info.size)
+        return folderError('changed','Source changed before reading');
+      temp=join(folderAssetsPath(handle),'.import-'+randomUUID());
+      const output=await open(temp,'wx',0o600);
+      try {
+        const buffer=Buffer.allocUnsafe(1024*1024);
+        for (;;) {
+          const read=await input.read(buffer,0,buffer.length,null);
+          if (!read.bytesRead) break;
+          bytes+=read.bytesRead;
+          if (bytes>MAX_FOLDER_ORIGINAL_BYTES) return folderError('changed','Source size changed while reading');
+          hash.update(buffer.subarray(0,read.bytesRead));
+          for (let offset=0;offset<read.bytesRead;) {
+            const written=await output.write(buffer,offset,read.bytesRead-offset,null);
+            if (!written.bytesWritten) throw new Error('Short write');
+            offset+=written.bytesWritten;
+          }
+        }
+        await output.sync();
+      } finally { await output.close(); }
+      const after=await input.stat({bigint:true});
+      const pathAfter=lstatSync(source.path,{bigint:true});
+      if (BigInt(bytes)!==opened.size || after.dev!==opened.dev || after.ino!==opened.ino ||
+          after.size!==opened.size || after.mtimeNs!==opened.mtimeNs || after.ctimeNs!==opened.ctimeNs ||
+          pathAfter.dev!==opened.dev || pathAfter.ino!==opened.ino || pathAfter.isSymbolicLink())
+        return folderError('changed','Source changed while reading');
+    } finally { await input.close(); }
     const sha256 = hash.digest('hex');
     if (bytes < 1 || (source.expectedBytes !== undefined && bytes !== source.expectedBytes) ||
         (source.expectedSha256 !== undefined && sha256 !== source.expectedSha256))
@@ -122,6 +140,10 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
       const actual = await digestFile(destination);
       if (actual.bytes !== bytes || actual.sha256 !== sha256) return folderError('changed', 'Existing original is corrupt');
     }
+    if (process.platform==='linux') {
+      const directory=await open(folderAssetsPath(handle),constants.O_RDONLY|constants.O_DIRECTORY);
+      try { await directory.sync(); } finally { await directory.close(); }
+    }
     const final = validateHandle(handle, true);
     if (!final.ok) return final;
     const asset: FolderAsset = existing ?? {id:source.id, kind:source.kind, displayName:source.displayName,
@@ -136,7 +158,8 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
     return folderError((error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'io',
       'Original import failed; check the source, project access and free space');
   } finally {
-    if (temp) { try { await unlink(temp); } catch { /* do not mask the primary result */ } }
+    // A failed cleanup leaves a uniquely named, non-authoritative stage; retries never adopt it.
+    if (temp) { try { await unlink(temp); } catch { /* retain the original diagnostic */ } }
   }
 }
 

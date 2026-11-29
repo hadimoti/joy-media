@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statfsSync } from 'node:fs';
 import { basename, join, parse, resolve } from 'node:path';
@@ -6,8 +7,41 @@ import { DatabaseSync } from 'node:sqlite';
 import { folderError, type FolderResult, type ProjectFolderHandle } from './project-folder-contract.js';
 
 const ID = /^[^\u0000-\u001f]{1,256}$/u;
-type Identity = {dev:bigint; ino:bigint};
+type Identity = {dev:bigint; ino:bigint; birthtimeNs:bigint};
 const states = new WeakMap<ProjectFolderHandle, FolderHandle>();
+interface ReadGuard { close():Promise<void> }
+async function acquireGuard(path:string, mode:'read-only'|'write', expected:Identity):Promise<ReadGuard|undefined> {
+  let fd:number|undefined;
+  try {
+    if (process.platform==='linux') {
+      fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+      if (!equal(fstatSync(fd,{bigint:true}),expected)) { closeSync(fd); return undefined; }
+    }
+    const ps="$ErrorActionPreference='Stop'; try {$a=if($env:JOY_FOLDER_GUARD_MODE -eq 'write'){[IO.FileAccess]::ReadWrite}else{[IO.FileAccess]::Read}; $s=if($env:JOY_FOLDER_GUARD_MODE -eq 'write'){[IO.FileShare]::ReadWrite}else{[IO.FileShare]::Read}; $f=[IO.File]::Open($env:JOY_FOLDER_GUARD_PATH,[IO.FileMode]::Open,$a,$s); [Console]::Out.WriteLine('READY'); [Console]::ReadLine()|Out-Null; $f.Dispose()} catch {exit 31}";
+    const child=process.platform==='linux'
+      ? spawn('flock',['-n',mode==='write'?'-x':'-s','/proc/self/fd/3','sh','-c','printf READY; read line'],{stdio:['pipe','pipe','ignore',fd!]})
+      : spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',ps],{stdio:['pipe','pipe','ignore'],env:{...process.env,JOY_FOLDER_GUARD_PATH:path,JOY_FOLDER_GUARD_MODE:mode}});
+    const ready=await new Promise<boolean>((done)=>{
+      let settled=false;
+      const finish=(value:boolean)=>{if(!settled){settled=true;clearTimeout(timer);done(value);}};
+      const timer=setTimeout(()=>{child.kill();finish(false);},10000);
+      child.once('error',()=>finish(false));
+      child.once('exit',()=>finish(false));
+      child.stdout!.once('data',chunk=>finish(String(chunk).startsWith('READY')));
+    });
+    if (!ready) { if(fd!==undefined)closeSync(fd); return undefined; }
+    return {close:async()=>{
+      child.stdin!.end('stop\\n');
+      await new Promise<void>(done=>{
+        if(child.exitCode!==null || child.signalCode!==null) return done();
+        const timer=setTimeout(()=>child.kill(),5000);
+        child.once('exit',()=>{clearTimeout(timer);done();});
+      });
+      if(fd!==undefined)closeSync(fd);
+    }};
+  } catch { if(fd!==undefined)closeSync(fd); return undefined; }
+}
+function immutablePath(path:string):string { return pathToFileURL(path).href+'?immutable=1'; }
 
 /** Restrict the implementation to the host/filesystem combination with a tested anchor. */
 function qualified(root: string): boolean {
@@ -27,11 +61,11 @@ function qualified(root: string): boolean {
 
 function identity(path: string): Identity {
   const info = lstatSync(path, {bigint:true});
-  if (info.isSymbolicLink() || info.ino === 0n || info.dev === 0n || realpathSync(path) !== resolve(path))
+  if (info.isSymbolicLink() || info.ino === 0n || info.dev === 0n || info.birthtimeNs <= 0n || realpathSync(path) !== resolve(path))
     throw new Error('Unsafe path');
-  return {dev:info.dev, ino:info.ino};
+  return {dev:info.dev, ino:info.ino, birthtimeNs:info.birthtimeNs};
 }
-function equal(a:Identity, b:Identity): boolean { return a.dev === b.dev && a.ino === b.ino; }
+function equal(a:Identity, b:Identity): boolean { return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs; }
 
 class FolderHandle implements ProjectFolderHandle {
   closed = false;
@@ -41,7 +75,7 @@ class FolderHandle implements ProjectFolderHandle {
   private closePromise?: Promise<void>;
   constructor(readonly root:string, readonly projectId:string, readonly mode:'read-only'|'write',
     readonly projectDb:DatabaseSync, private readonly lease:DatabaseSync,
-    private readonly ids:readonly Identity[], readonly rootFd?:number, readonly assetsFd?:number) {}
+    readonly ids:readonly Identity[], readonly rootFd?:number, readonly assetsFd?:number, private readonly guard?:ReadGuard) {}
   get databasePath():string { return join(this.root,'project.sqlite'); }
   begin(): boolean { if (this.closing || this.closed) return false; this.active++; return true; }
   end(): void { this.active--; if (this.active === 0) this.drain?.(); }
@@ -56,11 +90,16 @@ class FolderHandle implements ProjectFolderHandle {
     this.closing = true;
     this.closePromise = (async () => {
       if (this.active) await new Promise<void>(resolveDrain => { this.drain = resolveDrain; });
-      try { this.projectDb.close(); }
-      finally {
-        try { if (this.mode === 'write') this.lease.exec('ROLLBACK'); }
-        finally { this.lease.close(); if (this.assetsFd!==undefined) closeSync(this.assetsFd); if (this.rootFd!==undefined) closeSync(this.rootFd); this.closed = true; }
-      }
+      let failure:unknown;
+      const attempt=(action:()=>void)=>{ try { action(); } catch(error) { failure ??= error; } };
+      attempt(()=>this.projectDb.close());
+      if(this.mode==='write') attempt(()=>this.lease.exec('ROLLBACK'));
+      attempt(()=>this.lease.close());
+      try { await this.guard?.close(); } catch(error) { failure ??= error; }
+      if(this.assetsFd!==undefined) attempt(()=>closeSync(this.assetsFd!));
+      if(this.rootFd!==undefined) attempt(()=>closeSync(this.rootFd!));
+      this.closed=true;
+      if(failure!==undefined) throw failure;
     })();
     return this.closePromise;
   }
@@ -92,14 +131,16 @@ export function projectFolderName(title:string,projectId:string):string {
 function validCreation(c:ProjectFolderCreation|undefined):boolean {
   return c===undefined || (typeof c.token==='string' && ID.test(c.token) && typeof c.operationDigest==='string' && ID.test(c.operationDigest));
 }
-export async function createProjectFolder(parent:string,title:string,projectId:string,creation?:ProjectFolderCreation):Promise<FolderResult<ProjectFolderHandle>> {
+export async function createProjectFolder(parent:string,title:string,projectId:string,creation?:ProjectFolderCreation,onReserved?:(binding:ProjectFolderBinding)=>Promise<void>|void):Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId) || typeof title !== 'string' || !parent || !validCreation(creation)) return folderError('invalid-input','Invalid folder input');
   const base = resolve(parent);
+  const root = join(base,projectFolderName(title,projectId));
+  let created=false;
   if (!qualified(base)) return folderError('unsupported','This drive is not qualified for project editing');
   try {
     if (realpathSync(base) !== base) return folderError('unsafe-path','Project parent is an alias');
-    const root = join(base,projectFolderName(title,projectId));
     mkdirSync(root);
+    created=true;
     // Never remove a published or partially initialized folder after an error.
     mkdirSync(join(root,'assets')); mkdirSync(join(root,'cache'));
     const anchor = new DatabaseSync(join(root,'assets','.anchor.sqlite'));
@@ -109,20 +150,23 @@ export async function createProjectFolder(parent:string,title:string,projectId:s
       db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL);`);
     } finally { db.close(); }
     // Acquire both anchors before publishing metadata; incomplete folders refuse open.
-    return await attach(root,projectId,'write',true,creation);
+    return await attach(root,projectId,'write',true,creation,onReserved);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
-    return folderError(code === 'EEXIST'?'exists':'io',code === 'EEXIST'?'Project folder already exists':'Project initialization failed; retain the folder for recovery');
+    if (created) return creationRecovery(root,projectId,creation);
+    return folderError(code === 'EEXIST'?'exists':'io',code === 'EEXIST'?'Project folder already exists':'Project initialization failed; check parent access');
   }
 }
-async function attach(root:string,projectId:string,mode:'read-only'|'write',initialize:boolean,creation?:ProjectFolderCreation):Promise<FolderResult<ProjectFolderHandle>> {
+async function attach(root:string,projectId:string|undefined,mode:'read-only'|'write',initialize:boolean,creation?:ProjectFolderCreation,onReserved?:(binding:ProjectFolderBinding)=>Promise<void>|void,expectedBinding?:ProjectFolderBinding,resume=false):Promise<FolderResult<ProjectFolderHandle>> {
   let projectDb:DatabaseSync|undefined;
   let lease:DatabaseSync|undefined;
   let rootFd:number|undefined;
   let assetsFd:number|undefined;
+  let guard:ReadGuard|undefined;
   try {
     const paths=[root,join(root,'assets'),join(root,'project.sqlite'),join(root,'assets','.anchor.sqlite')];
     const before=paths.map(identity);
+    if (expectedBinding && !sameProjectFolderBinding(bindingFromIdentities(before),expectedBinding)) return folderError('changed','Folder identity differs from the reserved creation');
     let databasePath=paths[2]!; let anchorPath=paths[3]!;
     if (process.platform==='linux') {
       const flags=constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW;
@@ -133,30 +177,53 @@ async function attach(root:string,projectId:string,mode:'read-only'|'write',init
       databasePath=`/proc/self/fd/${rootFd}/project.sqlite`;
       anchorPath=`/proc/self/fd/${assetsFd}/.anchor.sqlite`;
     }
-    projectDb=new DatabaseSync(databasePath,{readOnly:mode==='read-only'});
-    lease=new DatabaseSync(anchorPath,{readOnly:mode==='read-only'});
-    if (process.platform==='linux') {
-      const dbMode=projectDb.prepare('PRAGMA journal_mode').get() as {journal_mode:string};
-      const leaseMode=lease.prepare('PRAGMA journal_mode').get() as {journal_mode:string};
-      if (dbMode.journal_mode.toLowerCase()!=='wal' || leaseMode.journal_mode.toLowerCase()!=='wal') return folderError('unsupported','Project requires a qualified WAL folder');
-      if (mode==='write') projectDb.exec('BEGIN IMMEDIATE; ROLLBACK; SELECT 1');
+    guard=await acquireGuard(anchorPath,mode,before[3]!);
+    if (!guard) return folderError('busy','Project is active or its inspection guard is unavailable');
+    if (!paths.map(identity).every((entry,i)=>equal(entry,before[i]!))) return folderError('changed','Project binding changed while acquiring access');
+    if (mode==='read-only') {
+      for(const file of [databasePath,anchorPath])
+        if (['-wal','-shm','-journal'].some(suffix=>existsSync(file+suffix)))
+          return folderError('busy','Project has an active or uncheckpointed journal; close or recover it before inspection');
     }
+    lease=new DatabaseSync(mode==='read-only'?immutablePath(anchorPath):anchorPath,{readOnly:mode==='read-only'});
     if (mode==='write') {
       try {
         if (process.platform==='linux') lease.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE; ROLLBACK; SELECT 1');
         lease.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
-      }
-      catch (error) {
+      } catch (error) {
         if ((error as {errcode?:number}).errcode === 5 || (error as {errcode?:number}).errcode === 6)
-          return folderError('busy','Project is already open for writing');
+          return folderError('busy','Project is already open for writing or inspection');
         return folderError('io','Could not acquire project lease; check drive access');
       }
+    }
+    projectDb=new DatabaseSync(mode==='read-only'?immutablePath(databasePath):databasePath,{readOnly:mode==='read-only'});
+    if (process.platform==='linux' && mode==='write') {
+      const dbMode=projectDb.prepare('PRAGMA journal_mode').get() as {journal_mode:string};
+      const leaseMode=lease.prepare('PRAGMA journal_mode').get() as {journal_mode:string};
+      if (dbMode.journal_mode.toLowerCase()!=='wal' || leaseMode.journal_mode.toLowerCase()!=='wal') return folderError('unsupported','Project requires a qualified WAL folder');
+      projectDb.exec('BEGIN IMMEDIATE; ROLLBACK; SELECT 1');
     }
     const after=paths.map(identity);
     if (!before.every((x,i)=>equal(x,after[i]!))) return folderError('unsafe-path','Project folder changed during open');
     if (initialize) {
-      projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_creation (token TEXT NOT NULL, operation_digest TEXT NOT NULL); CREATE TABLE joy_folder_metadata (version INTEGER NOT NULL, project_id TEXT NOT NULL)');
-      if (creation) projectDb.prepare('INSERT INTO joy_folder_creation VALUES (?,?)').run(creation.token,creation.operationDigest);
+      if (projectId===undefined) return folderError('invalid-input','Project ID is required');
+      const metadata=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_metadata'").get();
+      if (metadata) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
+      if (resume) {
+        if (!creation || !expectedBinding) return folderError('invalid-input','Reserved creation identity is required');
+        const marker=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
+        if (!marker) return creationRecovery(root,projectId,creation);
+        const rows=projectDb.prepare('SELECT token,operation_digest FROM joy_folder_creation').all() as {token:string;operation_digest:string}[];
+        if (rows.length!==1 || rows[0]?.token!==creation.token || rows[0]?.operation_digest!==creation.operationDigest)
+          return folderError('wrong-project','Creation marker does not match the reserved operation');
+      } else {
+        if (onReserved) await onReserved(bindingFromIdentities(after));
+        if (!paths.map(identity).every((entry,i)=>equal(entry,after[i]!))) return folderError('changed','Folder binding changed during reservation');
+        projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_creation (token TEXT NOT NULL, operation_digest TEXT NOT NULL)');
+        if (creation) projectDb.prepare('INSERT INTO joy_folder_creation VALUES (?,?)').run(creation.token,creation.operationDigest);
+        projectDb.exec('COMMIT');
+      }
+      projectDb.exec('BEGIN IMMEDIATE; CREATE TABLE joy_folder_metadata (version INTEGER NOT NULL, project_id TEXT NOT NULL)');
       projectDb.prepare('INSERT INTO joy_folder_metadata VALUES (1,?)').run(projectId);
       projectDb.exec('COMMIT');
     } else {
@@ -164,7 +231,9 @@ async function attach(root:string,projectId:string,mode:'read-only'|'write',init
       if (check.quick_check !== 'ok') return folderError('damaged','Project database failed integrity check');
       const rows=projectDb.prepare('SELECT version,project_id FROM joy_folder_metadata').all() as {version:number;project_id:string}[];
       if (rows.length!==1 || rows[0]?.version!==1) return folderError('damaged','Project folder is incomplete');
-      if (rows[0].project_id!==projectId) return folderError('wrong-project','Project ID does not match folder');
+      if (!ID.test(rows[0].project_id)) return folderError('damaged','Project folder identity is invalid');
+      if (projectId!==undefined && rows[0].project_id!==projectId) return folderError('wrong-project','Project ID does not match folder');
+      projectId=rows[0].project_id;
       if (creation) {
         const has=projectDb.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
         if (!has) return folderError('wrong-project','Creation identity does not match folder');
@@ -174,15 +243,25 @@ async function attach(root:string,projectId:string,mode:'read-only'|'write',init
       }
     }
     if (mode === 'write') {
-      const cache=join(root,'cache');
-      if (!existsSync(cache)) mkdirSync(cache);
-      else identity(cache);
+      const cache=join(rootFd===undefined ? root : `/proc/self/fd/${rootFd}`,'cache');
+      try { mkdirSync(cache); }
+      catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error; }
+      const info=lstatSync(cache);
+      if (!info.isDirectory() || info.isSymbolicLink()) return folderError('unsafe-path','Project cache path is unsafe');
+      if (!paths.map(identity).every((entry,i)=>equal(entry,after[i]!))) return folderError('changed','Folder binding changed during open');
     }
-    const handle=new FolderHandle(root,projectId,mode,projectDb,lease,after,rootFd,assetsFd);
-    states.set(handle,handle); projectDb=undefined; lease=undefined; rootFd=undefined; assetsFd=undefined;
+    if (projectId===undefined) return folderError('damaged','Project folder identity is missing');
+    const handle=new FolderHandle(root,projectId,mode,projectDb,lease,after,rootFd,assetsFd,guard);
+    states.set(handle,handle); projectDb=undefined; lease=undefined; rootFd=undefined; assetsFd=undefined; guard=undefined;
     return {ok:true,value:handle};
-  } catch { return folderError('damaged','Project folder is incomplete or cannot be read'); }
-  finally { if (lease) { try { lease.close(); } catch {} } if (projectDb) { try { projectDb.close(); } catch {} } if (assetsFd!==undefined) closeSync(assetsFd); if (rootFd!==undefined) closeSync(rootFd); }
+  } catch { return initialize && projectId!==undefined ? creationRecovery(root,projectId,creation) : folderError('damaged','Project folder is incomplete or cannot be read'); }
+  finally {
+    if (projectDb) { try { projectDb.close(); } catch {} }
+    if (lease) { try { lease.close(); } catch {} }
+    if (guard) { try { await guard.close(); } catch {} }
+    if (assetsFd!==undefined) { try { closeSync(assetsFd); } catch {} }
+    if (rootFd!==undefined) { try { closeSync(rootFd); } catch {} }
+  }
 }
 export async function openProjectFolder(root:string,projectId:string,mode:'read-only'|'write',creation?:ProjectFolderCreation):Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId)||!root||(mode!=='read-only'&&mode!=='write')||!validCreation(creation)) return folderError('invalid-input','Invalid folder input');
@@ -194,6 +273,17 @@ export async function openProjectFolder(root:string,projectId:string,mode:'read-
   return attach(absolute,projectId,mode,false,creation);
 }
 
+/** Discover the ID while retaining the same verified binding for subsequent operations. */
+export async function openProjectFolderDiscover(root:string,mode:'read-only'|'write'):Promise<FolderResult<ProjectFolderHandle>> {
+  if (!root || (mode!=='read-only' && mode!=='write')) return folderError('invalid-input','Invalid folder input');
+  const absolute=resolve(root);
+  if (!basename(absolute).toLowerCase().endsWith('.joyproj')) return folderError('invalid-input','Expected a .joyproj folder');
+  if (!qualified(absolute)) return folderError('unsupported','This drive is not qualified for project access');
+  try { validateFolderPaths(absolute); }
+  catch (error) { return folderError((error as NodeJS.ErrnoException)?.code==='ENOENT'?'missing':'unsafe-path','Project folder is missing or has an unsafe path'); }
+  return attach(absolute,undefined,mode,false);
+}
+
 /** Keep the anchors alive around a trusted head-store operation for this project's identity. */
 export async function withProjectFolderOperation<T>(
   handle:ProjectFolderHandle, projectId:string, write:boolean, action:(db:DatabaseSync)=>Promise<T>|T,
@@ -203,9 +293,14 @@ export async function withProjectFolderOperation<T>(
   if (!operation.ok) return operation;
   try {
     const state=states.get(handle)!;
-    const value=await action(state.projectDb);
-    if (!state.valid()) return folderError('changed','Folder binding changed; inspect the operation receipt before retrying');
-    return {ok:true,value};
+    try {
+      const value=await action(state.projectDb);
+      if (!state.valid()) return folderError('changed','Folder binding changed; inspect the operation receipt before retrying');
+      return {ok:true,value};
+    } catch (error) {
+      if (!state.valid()) return folderError('changed','Folder binding changed; inspect the operation receipt before retrying');
+      throw error;
+    }
   } finally { operation.value(); }
 }
 
@@ -223,30 +318,92 @@ export function folderDatabase(handle:ProjectFolderHandle):DatabaseSync {
   return state.projectDb;
 }
 
-/** Inspect the embedded ID without creating files or claiming the project. */
+/** Read a closed folder without changing its identity or journal files. */
 export async function inspectProjectFolder(root:string):Promise<FolderResult<{projectId:string}>> {
-  const absolute=resolve(root);
-  if (!basename(absolute).toLowerCase().endsWith('.joyproj')) return folderError('invalid-input','Expected a .joyproj folder');
-  if (!qualified(absolute)) return folderError('unsupported','This drive is not qualified for project access');
-  let db:DatabaseSync|undefined; let lease:DatabaseSync|undefined; let rootFd:number|undefined; let assetsFd:number|undefined;
+  const opened=await openProjectFolderDiscover(root,'read-only');
+  if(!opened.ok) return opened;
+  try { return {ok:true,value:{projectId:opened.value.projectId}}; }
+  finally { await opened.value.close(); }
+}
+
+export interface ProjectFolderBinding {
+  readonly version:1;
+  readonly scheme:'win32-ntfs-dev-ino'|'linux-ext4-dev-ino';
+  readonly root:{readonly dev:string;readonly ino:string;readonly birthtimeNs:string};
+  readonly assets:{readonly dev:string;readonly ino:string;readonly birthtimeNs:string};
+  readonly database:{readonly dev:string;readonly ino:string;readonly birthtimeNs:string};
+  readonly anchor:{readonly dev:string;readonly ino:string;readonly birthtimeNs:string};
+}
+function bindingFromIdentities(ids:readonly Identity[]):ProjectFolderBinding {
+  const serial=(id:Identity)=>({dev:id.dev.toString(),ino:id.ino.toString(),birthtimeNs:id.birthtimeNs.toString()});
+  return {version:1,scheme:process.platform==='win32'?'win32-ntfs-dev-ino':'linux-ext4-dev-ino',
+    root:serial(ids[0]!),assets:serial(ids[1]!),database:serial(ids[2]!),anchor:serial(ids[3]!)};
+}
+/** Verify the reservation on an immutable, guarded closed database before writable access. */
+async function preflightReservation(root:string,projectId:string,creation:ProjectFolderCreation,expected:ProjectFolderBinding):Promise<FolderResult<true>> {
+  let db:DatabaseSync|undefined; let guard:ReadGuard|undefined; let rootFd:number|undefined; let assetsFd:number|undefined;
   try {
-    const paths=[absolute,join(absolute,'assets'),join(absolute,'project.sqlite'),join(absolute,'assets','.anchor.sqlite')];
-    const before=paths.map(identity);
-    let dbPath=paths[2]!; let anchorPath=paths[3]!;
+    const paths=[root,join(root,'assets'),join(root,'project.sqlite'),join(root,'assets','.anchor.sqlite')];
+    const ids=paths.map(identity);
+    if (!sameProjectFolderBinding(bindingFromIdentities(ids),expected)) return folderError('changed','Folder identity differs from the reserved creation');
+    let databasePath=paths[2]!,anchorPath=paths[3]!;
     if(process.platform==='linux') {
       const flags=constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW;
-      rootFd=openSync(absolute,flags); assetsFd=openSync(`/proc/self/fd/${rootFd}/assets`,flags);
-      if (!equal(fstatSync(rootFd,{bigint:true}),before[0]!) || !equal(fstatSync(assetsFd,{bigint:true}),before[1]!))
-        return folderError('unsafe-path','Project folder changed during inspection');
-      dbPath=`/proc/self/fd/${rootFd}/project.sqlite`; anchorPath=`/proc/self/fd/${assetsFd}/.anchor.sqlite`;
+      rootFd=openSync(root,flags); assetsFd=openSync(`/proc/self/fd/${rootFd}/assets`,flags);
+      if(!equal(fstatSync(rootFd,{bigint:true}),ids[0]!) || !equal(fstatSync(assetsFd,{bigint:true}),ids[1]!))
+        return folderError('changed','Folder binding changed during recovery inspection');
+      databasePath=`/proc/self/fd/${rootFd}/project.sqlite`;
+      anchorPath=`/proc/self/fd/${assetsFd}/.anchor.sqlite`;
     }
-    db=new DatabaseSync(dbPath,{readOnly:true}); lease=new DatabaseSync(anchorPath,{readOnly:true});
+    guard=await acquireGuard(anchorPath,'read-only',ids[3]!);
+    if(!guard) return creationRecovery(root,projectId,creation);
+    if(!paths.map(identity).every((entry,i)=>equal(entry,ids[i]!))) return folderError('changed','Folder binding changed during recovery inspection');
+    for(const file of [databasePath,anchorPath])
+      if(['-wal','-shm','-journal'].some(suffix=>existsSync(file+suffix))) return creationRecovery(root,projectId,creation);
+    db=new DatabaseSync(immutablePath(databasePath),{readOnly:true});
     const check=db.prepare('PRAGMA quick_check').get() as {quick_check:string};
-    const rows=db.prepare('SELECT version,project_id FROM joy_folder_metadata').all() as {version:number;project_id:string}[];
-    if(check.quick_check!=='ok'||rows.length!==1||rows[0]?.version!==1||!ID.test(rows[0].project_id))
-      return folderError('damaged','Project folder metadata is invalid');
-    if(!paths.map(identity).every((entry,i)=>equal(entry,before[i]!))) return folderError('unsafe-path','Project folder changed during inspection');
-    return {ok:true,value:{projectId:rows[0].project_id}};
-  } catch { return folderError('damaged','Project folder cannot be inspected'); }
-  finally { if(db) db.close(); if(lease) lease.close(); if(assetsFd!==undefined) closeSync(assetsFd); if(rootFd!==undefined) closeSync(rootFd); }
+    const marker=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();
+    const metadata=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_metadata'").get();
+    if(check.quick_check!=='ok' || !marker) return creationRecovery(root,projectId,creation);
+    if(metadata) return folderError('changed','Folder metadata already exists; inspect its saved receipt');
+    const rows=db.prepare('SELECT token,operation_digest FROM joy_folder_creation').all() as {token:string;operation_digest:string}[];
+    if(rows.length!==1 || rows[0]?.token!==creation.token || rows[0]?.operation_digest!==creation.operationDigest)
+      return folderError('wrong-project','Creation marker does not match the reserved operation');
+    if(!paths.map(identity).every((entry,i)=>equal(entry,ids[i]!))) return folderError('changed','Folder binding changed during recovery inspection');
+    return {ok:true,value:true};
+  } catch { return creationRecovery(root,projectId,creation); }
+  finally {
+    if(db) { try { db.close(); } catch {} }
+    if(guard) { try { await guard.close(); } catch {} }
+    if(assetsFd!==undefined) { try { closeSync(assetsFd); } catch {} }
+    if(rootFd!==undefined) { try { closeSync(rootFd); } catch {} }
+  }
+}
+
+/** Resume only the exact, machine-recorded reservation with its durable marker. */
+export async function resumeProjectFolder(root:string,projectId:string,creation:ProjectFolderCreation,expectedBinding:ProjectFolderBinding):Promise<FolderResult<ProjectFolderHandle>> {
+  if (!root || !ID.test(projectId) || !validCreation(creation) || !expectedBinding) return folderError('invalid-input','Reserved creation identity is required');
+  const absolute=resolve(root);
+  if (!qualified(absolute)) return folderError('unsupported','This drive is not qualified for project access');
+  try { validateFolderPaths(absolute); }
+  catch { return creationRecovery(absolute,projectId,creation); }
+  const preflight=await preflightReservation(absolute,projectId,creation,expectedBinding);
+  if(!preflight.ok) return preflight;
+  return attach(absolute,projectId,'write',true,creation,undefined,expectedBinding,true);
+}
+
+export function captureProjectFolderBinding(handle:ProjectFolderHandle):FolderResult<ProjectFolderBinding> {
+  const operation=beginFolderOperation(handle);
+  if(!operation.ok) return operation;
+  try {
+    return {ok:true,value:bindingFromIdentities(states.get(handle)!.ids)};
+  } finally { operation.value(); }
+}
+export function sameProjectFolderBinding(a:ProjectFolderBinding,b:ProjectFolderBinding):boolean {
+  return a.version===b.version && a.scheme===b.scheme && (['root','assets','database','anchor'] as const)
+    .every(key=>a[key].dev===b[key].dev && a[key].ino===b[key].ino && a[key].birthtimeNs===b[key].birthtimeNs);
+}
+
+function creationRecovery(path:string,projectId:string,creation?:ProjectFolderCreation):FolderResult<never> {
+  return folderError('recovery','Creation interrupted; preserve the folder and use recovery for this operation',{path,projectId,operationId:creation?.token ?? projectId,action:'Preserve the folder; resume only with its matching recorded reservation'});
 }

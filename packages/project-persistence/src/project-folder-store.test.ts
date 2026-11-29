@@ -1,8 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createProjectFolder, openProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
+import { createProjectFolder, resumeProjectFolder, captureProjectFolderBinding, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
 
 const dirs: string[] = [];
 function fixture(): string { const path = mkdtempSync(join(tmpdir(), 'joy-folder-')); dirs.push(path); return path; }
@@ -18,9 +19,11 @@ describe('project folder identity', () => {
     expect(created.value.root.endsWith('.joyproj')).toBe(true);
     const busy = await openProjectFolder(created.value.root, 'project-1', 'write');
     expect(busy).toMatchObject({ok:false,code:'busy'});
+    const readWhileWriting = await openProjectFolder(created.value.root, 'other', 'read-only');
+    expect(readWhileWriting).toMatchObject({ok:false,code:'busy'});
+    await created.value.close();
     const wrong = await openProjectFolder(created.value.root, 'other', 'read-only');
     expect(wrong).toMatchObject({ok:false,code:'wrong-project'});
-    await created.value.close();
     const opened = await openProjectFolder(created.value.root, 'project-1', 'write');
     expect(opened.ok).toBe(true);
     if (opened.ok) await opened.value.close();
@@ -40,6 +43,76 @@ describe('project folder identity', () => {
     if(normal.ok) await normal.value.close();
     const adopt=await openProjectFolder(root,'one','read-only',{token:'token',operationDigest:'digest'});
     expect(adopt).toMatchObject({ok:false,code:'wrong-project'});
+  });
+
+  it('resumes only a matching reserved skeleton and preserves unmarked partials', async () => {
+    const parent=fixture(), creation={token:'request',operationDigest:'digest'};
+    let reserved:import('./project-folder-store.js').ProjectFolderBinding|undefined;
+    const interrupted=await createProjectFolder(parent,'Interrupted','p',creation,binding=>{reserved=binding;throw new Error('stop before marker');});
+    expect(interrupted).toMatchObject({ok:false,code:'recovery',recovery:{projectId:'p',operationId:'request'}});
+    if(interrupted.ok || !reserved || !interrupted.recovery) throw new Error('missing recovery details');
+    const incomplete=interrupted.recovery.path;
+    const inventory=()=>Object.fromEntries(readdirSync(incomplete,{recursive:true,withFileTypes:true})
+      .filter(x=>x.isFile()).map(x=>{const file=join(x.parentPath,x.name);
+        return [file.slice(incomplete.length),createHash('sha256').update(readFileSync(file)).digest('hex')];}));
+    const before=inventory();
+    expect(await resumeProjectFolder(incomplete,'p',creation,reserved)).toMatchObject({ok:false,code:'recovery'});
+    expect(inventory()).toEqual(before);
+    writeFileSync(join(incomplete,'project.sqlite-wal'),'uncheckpointed');
+    const pending=inventory();
+    expect(await resumeProjectFolder(incomplete,'p',creation,reserved)).toMatchObject({ok:false,code:'recovery'});
+    expect(inventory()).toEqual(pending);
+
+    const created=await createProjectFolder(parent,'Recoverable','q',creation);
+    if(!created.ok) throw new Error(created.message);
+    const root=created.value.root;
+    const binding=captureProjectFolderBinding(created.value);
+    if(!binding.ok) throw new Error(binding.message);
+    try {
+      const drop=await withProjectFolderOperation(created.value,'q',true,db=>db.exec('DROP TABLE joy_folder_metadata'));
+      expect(drop.ok).toBe(true);
+    } finally { await created.value.close(); }
+    const copy=join(parent,'copy.joyproj'); cpSync(root,copy,{recursive:true});
+    expect(await resumeProjectFolder(copy,'q',creation,binding.value)).toMatchObject({ok:false,code:'changed'});
+    const resumed=await resumeProjectFolder(root,'q',creation,binding.value);
+    if(!resumed.ok) throw new Error(resumed.message);
+    await resumed.value.close();
+  });
+
+  it('releases its writer guard even when the canonical database close fails', async () => {
+    const parent=fixture();
+    const opened=await createProjectFolder(parent,'Close failure','p');
+    if(!opened.ok) throw new Error(opened.message);
+    const root=opened.value.root;
+    await withProjectFolderOperation(opened.value,'p',true,db=>db.close());
+    await expect(opened.value.close()).rejects.toThrow();
+    const retried=await openProjectFolder(root,'p','write');
+    if(!retried.ok) throw new Error(retried.message);
+    await retried.value.close();
+  });
+
+  it('inspects a closed folder without changing its inventory or bytes', async () => {
+    const parent=fixture();
+    const created=await createProjectFolder(parent,'Inspect','p');
+    if(!created.ok) throw new Error(created.message);
+    const root=created.value.root;
+    await created.value.close();
+    const inventory=()=>Object.fromEntries(readdirSync(root,{recursive:true,withFileTypes:true})
+      .filter(x=>x.isFile()).map(x=>{const file=join(x.parentPath,x.name);
+        return [file.slice(root.length),createHash('sha256').update(readFileSync(file)).digest('hex')];}));
+    const before=inventory();
+    const inspected=await inspectProjectFolder(root);
+    expect(inspected).toMatchObject({ok:true,value:{projectId:'p'}});
+    expect(inventory()).toEqual(before);
+    const discovered=await openProjectFolderDiscover(root,'read-only');
+    if(!discovered.ok) throw new Error(discovered.message);
+    expect(discovered.value.projectId).toBe('p');
+    await discovered.value.close();
+    expect(inventory()).toEqual(before);
+    writeFileSync(join(root,'project.sqlite-wal'),'pending');
+    const withJournal=inventory();
+    expect(await inspectProjectFolder(root)).toMatchObject({ok:false,code:'busy'});
+    expect(inventory()).toEqual(withJournal);
   });
 
   it('reports a corrupt database without modifying it during inspection', async () => {

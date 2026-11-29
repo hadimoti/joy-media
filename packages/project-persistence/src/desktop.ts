@@ -12,6 +12,7 @@ export type { AcquireAssetCatalogLockOptions } from './asset-catalog-lock.js';
 export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
 export {
+  assertValidProjectHeadCommitRequest,
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
   ProjectPackageImportAssetConflictError,
@@ -27,6 +28,8 @@ export {
   readSavedProjectHead,
   readSavedProjectHeadFromDatabase,
   readSavedProjectOperationReceipt,
+  readSavedProjectOperationReceiptFromDatabase,
+  readProjectHeadRequestFromDatabase,
   readSavedProjectPackageImportPreflight,
   listSavedProjectHeads,
   SqliteProjectHeadStore,
@@ -69,12 +72,12 @@ export type { NativeOriginalResolution } from './native-project-original.js';
 
 export * from './profile-settings-store.js';
 
-export { createProjectFolder, openProjectFolder, inspectProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
-export type { ProjectFolderCreation } from './project-folder-store.js';
+export { createProjectFolder, resumeProjectFolder, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation, captureProjectFolderBinding, sameProjectFolderBinding } from './project-folder-store.js';
+export type { ProjectFolderCreation, ProjectFolderBinding } from './project-folder-store.js';
 export { importProjectFolderAsset, materializeProjectFolderAsset } from './project-folder-resolver.js';
 export type { MaterializedFolderAsset } from './project-folder-resolver.js';
 export { MAX_FOLDER_ORIGINAL_BYTES } from './project-folder-contract.js';
-export type { FolderErrorCode, FolderResult, ProjectFolderHandle, FolderAsset,
+export type { FolderErrorCode, FolderResult, FolderRecovery, ProjectFolderHandle, FolderAsset,
   FolderAssetSource, FolderAssetQuery } from './project-folder-contract.js';
 
 export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
