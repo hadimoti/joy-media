@@ -13,6 +13,7 @@ import {
   type ProjectHead,
 } from '@joy-media/project-persistence/desktop';
 import { CommandFailure } from '../utils/project-loader.js';
+import type { OriginalResolver } from './appearance-lut.js';
 import { resolveWindowsRenderRuntime } from '../utils/windows-render-runtime.js';
 import { runHeadlessRenderer } from './render-encode.js';
 import {
@@ -86,11 +87,12 @@ function readVerifiedAudio(
   database: string,
   head: ProjectHead,
   assetId: string,
+  resolveOriginal: OriginalResolver,
 ): { bytes: Buffer; sha256: string } {
   const asset = head.bundle.visual.assets[assetId];
   if (asset?.kind !== 'audio')
     fail('EDIT_LOOK_AUDIO_UNAVAILABLE', 'The saved composition audio is unavailable.');
-  const source = resolveNativeProjectOriginal(database, asset);
+  const source = resolveOriginal(database, asset);
   if (source.status !== 'ready')
     fail(
       'EDIT_LOOK_AUDIO_UNAVAILABLE',
@@ -137,7 +139,7 @@ function readVerifiedAudio(
     }
   }
 }
-function sourceIdentity(database: string, head: ProjectHead) {
+function sourceIdentity(database: string, head: ProjectHead, resolveOriginal: OriginalResolver) {
   const clip = selectCompositionAudioClip(head.bundle.visual);
   if (clip === undefined)
     fail('EDIT_LOOK_AUDIO_UNAVAILABLE', 'The root composition has no saved audio clip to bake.');
@@ -153,16 +155,17 @@ function sourceIdentity(database: string, head: ProjectHead) {
     head.bundle.visual.universalTimeline?.items.filter((item) => item.id === clip.clipId) ?? [];
   if (duplicates.length !== 1)
     fail('EDIT_LOOK_AUDIO_CHANGED', 'The saved audio clip identity is ambiguous.');
-  const source = readVerifiedAudio(database, head, clip.assetId);
+  const source = readVerifiedAudio(database, head, clip.assetId, resolveOriginal);
   return { clip, source, identity: { ...clip, sha256: source.sha256, bytes: source.bytes.length } };
 }
 export function verifyNativeLookAudio(
   database: string,
   head: ProjectHead,
   operation: NativeLookOperation,
+  resolveOriginal: OriginalResolver = resolveNativeProjectOriginal,
 ): void {
   if (operation.kind === 'look.detach' || !operation.bakeFromAudio) return;
-  const { identity } = sourceIdentity(database, head);
+  const { identity } = sourceIdentity(database, head, resolveOriginal);
   const proof = operation.audioAuthority;
   if (
     proof === undefined ||
@@ -226,13 +229,14 @@ export async function prepareNativeLookAudio(
   head: ProjectHead,
   operation: AudioLook,
   signal?: AbortSignal,
+  resolveOriginal: OriginalResolver = resolveNativeProjectOriginal,
 ): Promise<{ operation: AudioLook; bakes: readonly LookAudioBakeInput[] }> {
   signal?.throwIfAborted();
   if (!operation.bakeFromAudio)
     fail('EDIT_LOOK_AUDIO_CHANGED', 'This operation does not request an audio bake.');
   // Validate all targets and locks before starting an owned codec child.
   compileNativeLook(head, { ...operation, bakeFromAudio: false });
-  const { clip, source, identity } = sourceIdentity(database, head);
+  const { clip, source, identity } = sourceIdentity(database, head, resolveOriginal);
   const runtime = resolveWindowsRenderRuntime(import.meta.url);
   if (runtime === undefined)
     fail(
@@ -309,7 +313,7 @@ export async function prepareNativeLookAudio(
         'EDIT_LOOK_AUDIO_CHANGED',
         'The reviewed audio bake changed. Prepare a fresh Look plan.',
       );
-    verifyNativeLookAudio(database, head, { ...operation, audioAuthority });
+    verifyNativeLookAudio(database, head, { ...operation, audioAuthority }, resolveOriginal);
     await new Promise<void>((resolve) => setImmediate(resolve));
     signal?.throwIfAborted();
     succeeded = true;

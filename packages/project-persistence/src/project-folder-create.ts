@@ -48,13 +48,16 @@ export async function createFolderProject(options: CreateFolderProjectOptions): 
     // A completed project is never recreated or rewritten on replay. The original
     // receipt must still exist in the original token-bound folder.
     if (intent.revision !== undefined) {
-      const existing = await openProjectFolder(intent.root, commit.projectId, 'read-only', identity);
+      const locator = catalog.get(commit.projectId);
+      if (intent.binding === undefined || locator?.binding === undefined || locator.root !== intent.root ||
+          !sameProjectFolderBinding(intent.binding, locator.binding))
+        return folderError('changed', 'Project folder identity changed; recovery is required');
+      const existing = await openProjectFolder(intent.root, commit.projectId, 'read-only', identity, intent.binding);
       if (!existing.ok) return existing;
       handle = existing.value;
       opened = true;
       const captured = captureProjectFolderBinding(handle);
       if (!captured.ok) return captured;
-      const locator = catalog.get(commit.projectId);
       if (intent.binding === undefined || locator?.binding === undefined ||
           !sameProjectFolderBinding(intent.binding, captured.value) ||
           !sameProjectFolderBinding(locator.binding, captured.value))
@@ -76,11 +79,13 @@ export async function createFolderProject(options: CreateFolderProjectOptions): 
       // an original that was moved away. It is never recreated or adopted.
       if (intent.binding === undefined)
         return { ok: false, code: 'recovery', message: 'Incomplete project requires manual recovery; retained data was not changed', recovery };
-      result = await openProjectFolder(intent.root, commit.projectId, 'write', identity);
+      result = await openProjectFolder(intent.root, commit.projectId, 'write', identity, intent.binding);
       if (!result.ok && (result.code === 'missing' || result.code === 'damaged' || result.code === 'recovery'))
         result = await resumeProjectFolder(intent.root, commit.projectId, identity, intent.binding);
     }
-    if (!result.ok) return { ...result, recovery: result.recovery ?? recovery };
+    if (!result.ok) return { ...result, recovery: {
+      ...(result.recovery ?? recovery), projectId: commit.projectId, operationId: intent.operationDigest,
+    } };
     handle = result.value;
     opened = true;
     const initialBinding = captureProjectFolderBinding(handle);

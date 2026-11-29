@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyEditorProject } from '@joy-media/project-schema';
 import { CommandFailure, errorMessage, reportFailure } from '../utils/project-loader.js';
-import { verifyColorLutOriginal } from './appearance-lut.js';
+import { verifyColorLutOriginal, type OriginalResolver } from './appearance-lut.js';
 
 const io = vi.hoisted(() => ({
   resolve: vi.fn(),
@@ -30,7 +30,7 @@ const validCube = Buffer.from(
   'LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n',
 );
 
-function original(bytes = validCube) {
+function original(bytes = validCube, resolver?: OriginalResolver) {
   const sha256 = createHash('sha256').update(bytes).digest('hex');
   const { visual } = createEmptyEditorProject({
     projectId: 'lut-error-boundary',
@@ -63,7 +63,7 @@ function original(bytes = validCube) {
     return count;
   });
   io.close.mockReturnValue(undefined);
-  return () => verifyColorLutOriginal('private.sqlite3', project, { assetId: 'cube', sha256 });
+  return () => verifyColorLutOriginal('private.sqlite3', project, { assetId: 'cube', sha256 }, resolver);
 }
 function caught(action: () => void): CommandFailure {
   try {
@@ -134,6 +134,16 @@ describe('native LUT failures keep local paths private in every message consumer
     });
     expect(caught(action).code).toBe('EDIT_COLOR_LUT_CHANGED');
     expect(io.close).toHaveBeenCalledOnce();
+  });
+  it('uses the supplied verified resolver without reopening the native catalog', () => {
+    const sha256 = createHash('sha256').update(validCube).digest('hex');
+    const resolver: OriginalResolver = vi.fn(() => ({ status:'ready' as const, path:privatePath, bytes:validCube.length, sha256 }));
+    const action = original(validCube, resolver);
+    io.resolve.mockImplementation(() => { throw new Error('native resolver must not run'); });
+    expect(action).not.toThrow();
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(io.resolve).not.toHaveBeenCalled();
+    expect(io.close).toHaveBeenCalledWith(77);
   });
   it('still accepts an exact valid 3D cube and closes its descriptor', () => {
     expect(original()).not.toThrow();

@@ -18,6 +18,7 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import {
   InvalidProjectHeadInputError,
+  ProjectFolderLegacyAdmissionError,
   ProjectHeadRequestConflictError,
   ASSET_CATALOG_LOCK_WAIT_MS,
   acquireAssetCatalogLock,
@@ -1096,6 +1097,7 @@ export async function handleAssetsImport(args: string[], flags: CliFlags): Promi
           bundle: changedBundle(head, projectAsset),
         });
       } catch (error) {
+        if (error instanceof ProjectFolderLegacyAdmissionError) throw error;
         if (error instanceof StaleProjectHeadError)
           throw failure(
             'PROJECT_HEAD_STALE',

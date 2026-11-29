@@ -1,5 +1,6 @@
 import { isAbsolute, normalize } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { hasLegacyProjectIdentity } from './project-folder-admission.js';
 import { sameProjectFolderBinding, type ProjectFolderBinding } from './project-folder-store.js';
 
 /** Machine-local locator, never proof of the folder's contents or identity. */
@@ -69,6 +70,7 @@ export class SqliteProjectFolderCatalog {
         !isAbsolute(record.root) || normalize(record.root) !== record.root) throw new Error('Invalid folder catalog record');
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (hasLegacyProjectIdentity(this.db, record.projectId)) { this.db.exec('COMMIT'); return { kind: 'conflict' }; }
       const pending = this.db.prepare('SELECT 1 FROM project_folder_create_intents WHERE (project_id = ? OR folder_root = ?) AND revision IS NULL')
         .get(record.projectId, record.root);
       const seedOnly = this.db.prepare('SELECT 1 FROM project_folder_create_seeds s WHERE s.project_id = ? AND NOT EXISTS (SELECT 1 FROM project_folder_catalog c WHERE c.project_id = s.project_id)')
@@ -94,6 +96,7 @@ export class SqliteProjectFolderCatalog {
       throw new Error('Invalid create seed');
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (hasLegacyProjectIdentity(this.db, projectId)) { this.db.exec('COMMIT'); return { kind: 'conflict' }; }
       const prior = this.db.prepare('SELECT request_digest, input_digest, created_at FROM project_folder_create_seeds WHERE project_id = ?')
         .get(projectId) as { request_digest: string; input_digest: string; created_at: string } | undefined;
       if (prior !== undefined) {
@@ -117,6 +120,7 @@ export class SqliteProjectFolderCatalog {
     if (this.readOnly) throw new Error('Folder catalog is read-only');
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      if (hasLegacyProjectIdentity(this.db, intent.projectId)) { this.db.exec('COMMIT'); return 'conflict'; }
       const seed = this.db.prepare('SELECT request_digest FROM project_folder_create_seeds WHERE project_id = ?')
         .get(intent.projectId) as { request_digest: string } | undefined;
       if (seed !== undefined && seed.request_digest !== intent.requestKeyDigest) {
@@ -183,6 +187,38 @@ export class SqliteProjectFolderCatalog {
       this.db.prepare('UPDATE project_folder_create_intents SET revision = ?, binding_json = ? WHERE project_id = ?').run(revision, JSON.stringify(binding), intent.projectId);
       this.db.exec('COMMIT'); return true;
     } catch (error) { try { this.db.exec('ROLLBACK'); } catch {} throw error; }
+  }
+  /** A reservation is never an unbound legacy project, even before locator publication. */
+  projectDisposition(projectId: string):
+    | { readonly kind: 'bound'; readonly record: ProjectFolderCatalogRecord }
+    | { readonly kind: 'pending' }
+    | { readonly kind: 'unbound' } {
+    this.db.exec('BEGIN');
+    try {
+      const table = (name: string) => this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+      ).get(name) !== undefined;
+      const hasCatalog = table('project_folder_catalog');
+      const hasIntent = table('project_folder_create_intents');
+      const hasSeed = table('project_folder_create_seeds');
+      const intent = hasIntent ? this.db.prepare(
+        'SELECT revision FROM project_folder_create_intents WHERE project_id = ?',
+      ).get(projectId) as { revision: string | null } | undefined : undefined;
+      const record = hasCatalog ? this.get(projectId) : undefined;
+      const seed = hasSeed ? this.db.prepare(
+        'SELECT 1 FROM project_folder_create_seeds WHERE project_id = ?',
+      ).get(projectId) : undefined;
+      let result: ReturnType<SqliteProjectFolderCatalog['projectDisposition']>;
+      if (intent !== undefined && (intent.revision === null || record === undefined))
+        result = { kind: 'pending' };
+      else if (record !== undefined) result = { kind: 'bound', record };
+      else result = seed === undefined ? { kind: 'unbound' } : { kind: 'pending' };
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try { this.db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+      throw error;
+    }
   }
   get(projectId: string): ProjectFolderCatalogRecord | undefined {
     const hasBinding = this.db.prepare('PRAGMA table_info(project_folder_catalog)').all()

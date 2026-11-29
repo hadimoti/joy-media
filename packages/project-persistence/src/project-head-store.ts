@@ -12,6 +12,7 @@ import {
   type Stats,
 } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { assertLegacyProjectAdmission } from './project-folder-admission.js';
 import { dirname, join, resolve } from 'node:path';
 import {
   type AssetRecordV1,
@@ -397,6 +398,7 @@ export class SqliteProjectHeadStore {
     );
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, request.projectId);
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
       if (retired !== undefined) throw new ProjectHeadRequestRetiredError();
@@ -566,6 +568,7 @@ export class SqliteProjectHeadStore {
     const keyDigest = hash(request.requestKey);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, request.projectId);
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
       if (retired !== undefined) {
@@ -676,6 +679,7 @@ export class SqliteProjectHeadStore {
     this.db.exec('BEGIN IMMEDIATE');
     let verifiedPrivateAssets: readonly VerifiedPackageOriginal[] = [];
     try {
+      assertLegacyProjectAdmission(this.db, request.projectId);
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const retired = this.#readRetiredRequest(request.projectId, request.requestKey);
       if (retired !== undefined) {
@@ -790,6 +794,7 @@ export class SqliteProjectHeadStore {
     const { inputDigest } = validateRequest(request);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, request.projectId);
       if (this.#isPurged(request.projectId)) throw new StaleProjectHeadError(null);
       const previous = this.db
         .prepare(
@@ -877,6 +882,7 @@ export class SqliteProjectHeadStore {
     if (expectedRevision !== null) validateBoundedString(expectedRevision, 'expectedRevision', 256);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, projectId);
       if (!this.#isPurged(projectId)) {
         const row = this.db
           .prepare('SELECT revision FROM project_heads WHERE project_id = ?')

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
   ProjectHeadTrashedError, ProjectHeadPublicationInProgressError, ProjectLifecycleConflictError,
-  InvalidProjectHeadInputError } from '@joy-media/project-persistence/desktop';
+  InvalidProjectHeadInputError, ProjectFolderLegacyAdmissionError } from '@joy-media/project-persistence/desktop';
 import type { AsyncProjectHeadPort, AsyncProjectDocumentPort, ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel.js';
 import {
   isProjectFolderWorkerRequest,
@@ -14,7 +14,7 @@ import {
 
 /** A failed worker can have completed a write. Callers must reconcile before retrying. */
 export class ProjectFolderWorkerOutcomeUnknownError extends Error {
-  constructor() {
+  constructor(readonly failures?: ReadonlyArray<{ readonly projectId?: string; readonly phase: 'head' | 'folder' | 'catalog' }>) {
     super('Project folder operation outcome is unknown');
     this.name = 'ProjectFolderWorkerOutcomeUnknownError';
   }
@@ -33,7 +33,7 @@ export class ProjectFolderWorkerClient {
   private drainWaiters: Array<() => void> = [];
   private shutdownPromise: Promise<void> | undefined;
 
-  constructor(private readonly worker: Worker) {
+  constructor(private readonly worker: Worker, private readonly shutdownTimeoutMs = 10_000) {
     worker.on('message', (message: unknown) => this.receive(message));
     worker.on('error', () => this.fail());
     worker.on('exit', () => this.fail());
@@ -66,13 +66,35 @@ export class ProjectFolderWorkerClient {
     if (this.shutdownPromise !== undefined) return this.shutdownPromise;
     this.closing = true;
     this.shutdownPromise = (async () => {
-      if (this.pending.size > 0) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
-      if (this.failed) throw new ProjectFolderWorkerOutcomeUnknownError();
-      const result = await this.send('worker-control', 'shutdown', {});
-      if (!result.ok || typeof result.value !== 'object' || result.value === null ||
-          (result.value as { kind?: unknown }).kind !== 'closed')
-        throw new ProjectFolderWorkerOutcomeUnknownError();
-      await this.worker.terminate();
+      let primary: unknown;
+      const bounded = async <T>(work: Promise<T>): Promise<T> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([work, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new ProjectFolderWorkerOutcomeUnknownError()), this.shutdownTimeoutMs);
+          })]);
+        } finally { if (timer !== undefined) clearTimeout(timer); }
+      };
+      try {
+        await bounded((async () => {
+          if (this.pending.size > 0) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+          if (this.failed) throw new ProjectFolderWorkerOutcomeUnknownError();
+          const result = await this.send('worker-control', 'shutdown', {});
+          if (!result.ok) throw new ProjectFolderWorkerOutcomeUnknownError(result.failures);
+          if (typeof result.value !== 'object' || result.value === null ||
+              (result.value as { kind?: unknown }).kind !== 'closed')
+            throw new ProjectFolderWorkerOutcomeUnknownError();
+        })());
+      } catch (error) {
+        primary = error;
+        this.fail();
+      } finally {
+        try { await bounded(this.worker.terminate()); }
+        catch (error) {
+          primary = primary === undefined ? error : new AggregateError([primary, error], 'Folder worker shutdown failed');
+        }
+      }
+      if (primary !== undefined) throw primary;
     })();
     return this.shutdownPromise;
   }
@@ -90,6 +112,18 @@ export class ProjectFolderWorkerClient {
         (response.ok === false && response.code === 'stale' &&
           response.currentRevision !== null && typeof response.currentRevision !== 'string') ||
         (response.ok === true && !Object.hasOwn(response, 'value'))) {
+      this.fail();
+      return;
+    }
+    if (response.ok === false && response.code === 'shutdown-failed' &&
+        (!Array.isArray(response.failures) || response.failures.length > 4096 ||
+          !response.failures.every((item: unknown) => {
+            if (typeof item !== 'object' || item === null || Array.isArray(item)) return false;
+            const failure = item as Record<string, unknown>;
+            return ['head', 'folder', 'catalog'].includes(String(failure.phase)) &&
+              (failure.projectId === undefined || (typeof failure.projectId === 'string' &&
+                /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(failure.projectId)));
+          }))) {
       this.fail();
       return;
     }
@@ -146,7 +180,7 @@ export function createProjectFolderPorts(
         case 'lifecycle-conflict': throw new ProjectLifecycleConflictError();
         case 'invalid-input': throw new InvalidProjectHeadInputError('Invalid project request');
         case 'busy': case 'changed': case 'missing': case 'wrong-project': case 'damaged':
-        case 'unsafe-path': case 'read-only': case 'closed': case 'unsupported': case 'io':
+        case 'unsafe-path': case 'read-only': case 'closed': case 'unsupported': case 'recovery': case 'io':
           throw new ProjectFolderServiceError(response.code);
         default: throw new Error('Project folder operation failed');
       }
@@ -154,7 +188,13 @@ export function createProjectFolderPorts(
     const value = response.value;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid worker response');
     const result = value as { kind?: unknown; value?: unknown };
-    if (result.kind === 'unbound') return fallback();
+    if (result.kind === 'unbound') {
+      try { return fallback(); }
+      catch (error) {
+        if (error instanceof ProjectFolderLegacyAdmissionError) throw new ProjectFolderServiceError('recovery');
+        throw error;
+      }
+    }
     if (result.kind !== 'bound') throw new Error('Invalid worker response');
     return result.value as T;
   };

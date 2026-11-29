@@ -118,3 +118,20 @@ it('persists an explicitly selected root without creating a project', () => {
   try { expect(reopened.getProjectsRoot()).toBe(chosen); expect(() => reopened.setProjectsRoot(chosen)).toThrow('read-only'); }
   finally { reopened.close(); }
 });
+
+it('distinguishes seed-only and incomplete creation from an unbound legacy ID', () => {
+  const root = mkdtempSync(join(tmpdir(), 'joy-folder-disposition-'));
+  roots.push(root);
+  const catalog = new SqliteProjectFolderCatalog(join(root, 'profile.sqlite'));
+  try {
+    expect(catalog.projectDisposition('unknown')).toEqual({ kind: 'unbound' });
+    expect(catalog.reserveCreateSeed('seeded', 'a'.repeat(64), 'b'.repeat(64))).toMatchObject({ kind: 'seed' });
+    expect(catalog.projectDisposition('seeded')).toEqual({ kind: 'pending' });
+    const intent = { projectId: 'pending', requestKeyDigest: 'a', operationDigest: 'b', token: 't', root: join(root, 'pending.joyproj') };
+    expect(catalog.reserveCreate(intent)).toBe('reserved');
+    expect(catalog.projectDisposition('pending')).toEqual({ kind: 'pending' });
+    expect(catalog.bindCreateIntent(intent, binding)).toBe(true);
+    expect(catalog.completeCreate(intent, 'r1', binding)).toBe(true);
+    expect(catalog.projectDisposition('pending')).toMatchObject({ kind: 'bound', record: { projectId: 'pending', binding } });
+  } finally { catalog.close(); }
+});

@@ -88,3 +88,5 @@ export type { CreateFolderProjectOptions, CreatedFolderProject } from './project
 
 export { selectProjectFoldersDirectory } from './project-folder-location.js';
 export type { ProjectFolderLocationInput } from './project-folder-location.js';
+
+export { assertLegacyProjectAdmission, ProjectFolderLegacyAdmissionError } from './project-folder-admission.js';

@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { SqliteProjectStore } from '@joy-media/project-persistence/desktop';
+import { ProjectFolderLegacyAdmissionError, SqliteProjectStore } from '@joy-media/project-persistence/desktop';
 import type { JoyProjectV1 } from '@joy-media/project-schema';
 import { FlagValidationError } from './flags.js';
 import { getDefaultSqlitePath } from './config.js';
@@ -70,6 +70,11 @@ export function usageFailure(message: string): CommandFailure {
   return new CommandFailure('USAGE', message, 2);
 }
 
+function folderAdmissionFailure(): CommandFailure {
+  return new CommandFailure('PROJECT_FOLDER_RECOVERY',
+    'Project routing changed. Refresh and retry; incomplete creation may require its original request.');
+}
+
 export function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message || err.name;
   if (typeof err === 'string') return err;
@@ -97,6 +102,8 @@ export function reportFailure(err: unknown, json: boolean, context: string): num
   let message: string;
   if (err instanceof CommandFailure) {
     ({ code, exitCode, message } = err);
+  } else if (err instanceof ProjectFolderLegacyAdmissionError) {
+    ({ code, exitCode, message } = folderAdmissionFailure());
   } else if (err instanceof FlagValidationError) {
     code = 'USAGE';
     exitCode = 2;
@@ -286,6 +293,7 @@ function isBusyError(err: unknown): boolean {
 
 function databaseFailure(err: unknown, dbPath: string): CommandFailure {
   if (err instanceof CommandFailure) return err;
+  if (err instanceof ProjectFolderLegacyAdmissionError) return folderAdmissionFailure();
   const message = errorMessage(err);
   if (isBusyError(err)) {
     return new CommandFailure(

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AudioState } from '@joy-media/commands';
-import { SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
+import { ProjectFolderLegacyAdmissionError, SqliteProjectHeadStore } from '@joy-media/project-persistence/desktop';
 import {
   evaluateCameraExpressionTransform,
   evaluateUniversalObjectTransform,
@@ -3052,6 +3052,21 @@ describe('native edit command', () => {
       stdout.mockRestore();
     }
   }
+
+  it('reports a late folder admission refusal from the edit commit', async () => {
+    const preview = await invoke(['prepare', 'text.setContent', 'title', 'Approved title']);
+    expect(preview.code).toBe(0);
+    writeFileSync(planFile, JSON.stringify(preview.value));
+    const reject = vi.spyOn(SqliteProjectHeadStore.prototype, 'commitWithUndo')
+      .mockImplementation(() => { throw new ProjectFolderLegacyAdmissionError(); });
+    try {
+      expect(await invoke(['apply', planFile, '--apply'])).toMatchObject({
+        code: 1, value: { code: 'PROJECT_FOLDER_RECOVERY' },
+      });
+      expect(reject).toHaveBeenCalledOnce();
+      expect(store.readHead(projectId)?.revision).toBe(baseRevision);
+    } finally { reject.mockRestore(); }
+  });
 
   it('prepares a saved 3D camera change with readback, replay and exact Undo', async () => {
     const before = store.readHead(projectId)!;

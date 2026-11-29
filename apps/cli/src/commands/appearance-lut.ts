@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { resolveNativeProjectOriginal } from '@joy-media/project-persistence/desktop';
+import { resolveNativeProjectOriginal, type NativeOriginalResolution } from '@joy-media/project-persistence/desktop';
 import {
   canonicalBindingKey,
   colorPropertyBinding,
   decodeColorLutReference,
   isColorLutReferenceAvailable,
   type ColorLutReference,
+  type AssetRecordV1,
   type JoyProjectV1,
 } from '@joy-media/project-schema';
 import { MAX_CUBE_LUT_BYTES, parseCubeLut } from '@joy-media/renderer-pixi';
 import { CommandFailure } from '../utils/project-loader.js';
+
+export type OriginalResolver = (database:string, asset:AssetRecordV1) => NativeOriginalResolution;
 
 export interface ColorLutPatch {
   readonly builtIn?: NonNullable<ColorLutReference['builtIn']>;
@@ -121,6 +124,7 @@ export function verifyColorLutOriginal(
   database: string,
   project: JoyProjectV1,
   reference: Omit<ColorLutReference, 'intensity'>,
+  resolveOriginal: OriginalResolver = resolveNativeProjectOriginal,
 ): void {
   assertColorLutReference(project, reference);
   if (reference.builtIn !== undefined) return;
@@ -130,7 +134,7 @@ export function verifyColorLutOriginal(
       'EDIT_COLOR_LUT_UNAVAILABLE',
       'The custom LUT is missing or changed in the saved project.',
     );
-  const original = resolveNativeProjectOriginal(database, asset);
+  const original = resolveOriginal(database, asset);
   if (original.status !== 'ready')
     fail(
       original.status === 'changed' ? 'EDIT_COLOR_LUT_CHANGED' : 'EDIT_COLOR_LUT_UNAVAILABLE',
@@ -194,12 +198,13 @@ export function verifyAppearanceLutOperation(
     readonly lut?: unknown;
     readonly value?: unknown;
   },
+  resolveOriginal: OriginalResolver = resolveNativeProjectOriginal,
 ): void {
   if (
     (operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
     operation.propertyId === 'lut.reference'
   ) {
-    verifyColorLutOriginal(database, project, readColorLutKey(operation.value, project));
+    verifyColorLutOriginal(database, project, readColorLutKey(operation.value, project), resolveOriginal);
     return;
   }
   if (
@@ -219,7 +224,7 @@ export function verifyAppearanceLutOperation(
       grade.lut === undefined
     )
       fail('EDIT_COLOR_LUT_INVALID', 'The prepared Color grade has no exact LUT reference.');
-    verifyColorLutOriginal(database, project, grade.lut);
+    verifyColorLutOriginal(database, project, grade.lut, resolveOriginal);
     // Intensity affects held references too, even when the durable base is a builtin.
     if (
       operation.propertyId === 'lut.intensity' ||
@@ -245,7 +250,7 @@ export function verifyAppearanceLutOperation(
             );
           if (checked.has(key.value)) continue;
           checked.add(key.value);
-          verifyColorLutOriginal(database, project, readColorLutKey(key.value, project));
+          verifyColorLutOriginal(database, project, readColorLutKey(key.value, project), resolveOriginal);
         }
       }
     }

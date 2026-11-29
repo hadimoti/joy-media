@@ -58,6 +58,8 @@ export function createProjectFolderWorkerDispatcher(handlers: Handlers) {
         return { version: 1, requestId: value.requestId, ok: true, value: response };
       } catch (error) {
         // Return only known domain classifications, never filesystem exception text or paths.
+        if (error instanceof ProjectFolderShutdownError)
+          return { version: 1, requestId: value.requestId, ok: false, code: 'shutdown-failed', failures: error.failures };
         if (error instanceof StaleProjectHeadError)
           return { version: 1, requestId: value.requestId, ok: false, code: 'stale', currentRevision: error.currentRevision };
         const code = error instanceof ProjectFolderServiceError ? error.code :
@@ -83,6 +85,25 @@ interface FolderSession {
   readonly handle: ProjectFolderHandle;
   readonly heads?: SqliteProjectHeadStore;
 }
+type CloseFailure = { readonly projectId?: string; readonly phase: 'head' | 'folder' | 'catalog' };
+class ProjectFolderShutdownError extends Error {
+  constructor(readonly failures: CloseFailure[]) { super('Project folder shutdown failed'); }
+}
+
+/** Attempt all cleanup steps, retaining each failed phase without exposing host paths. */
+export async function closeProjectFolderSessions(
+  sessions: Map<string, FolderSession>, closeCatalog: () => void,
+): Promise<void> {
+  const failures: CloseFailure[] = [];
+  for (const [projectId, session] of sessions) {
+    try { session.heads?.close(); } catch { failures.push({ projectId, phase: 'head' }); }
+    try { await session.handle.close(); } catch { failures.push({ projectId, phase: 'folder' }); }
+    sessions.delete(projectId);
+  }
+  try { closeCatalog(); } catch { failures.push({ phase: 'catalog' }); }
+  if (failures.length > 0) throw new ProjectFolderShutdownError(failures);
+}
+
 interface WorkerConfiguration {
   readonly catalogPath: string;
   readonly projectsRoot: string;
@@ -95,12 +116,24 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
 
   const getSession = async (projectId: string, write: boolean): Promise<FolderSession | undefined> => {
     const existing = sessions.get(projectId);
-    if (existing !== undefined && (!write || existing.handle.mode === 'write')) return existing;
-    if (existing !== undefined) { await existing.handle.close(); sessions.delete(projectId); }
-    const locator = catalog.get(projectId);
-    if (locator === undefined) return undefined;
+    const disposition = catalog.projectDisposition(projectId);
+    if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+    if (disposition.kind === 'unbound') {
+      if (existing !== undefined) throw new ProjectFolderServiceError('changed');
+      return undefined;
+    }
+    const locator = disposition.record;
     if (locator.binding === undefined) throw new ProjectFolderServiceError('changed');
-    const opened = await openProjectFolder(locator.root, projectId, write ? 'write' : 'read-only');
+    if (existing !== undefined) {
+      const captured = captureProjectFolderBinding(existing.handle);
+      if (!captured.ok) throw new ProjectFolderServiceError(captured.code);
+      if (!sameProjectFolderBinding(locator.binding, captured.value))
+        throw new ProjectFolderServiceError('changed');
+      if (!write || existing.handle.mode === 'write') return existing;
+      await existing.handle.close();
+      sessions.delete(projectId);
+    }
+    const opened = await openProjectFolder(locator.root, projectId, write ? 'write' : 'read-only', undefined, locator.binding);
     if (!opened.ok) throw new ProjectFolderServiceError(opened.code);
     try {
       const captured = captureProjectFolderBinding(opened.value);
@@ -209,12 +242,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         .put(value as ProjectDocumentWrite);
     }),
     'shutdown': async () => {
-      for (const [projectId, session] of sessions) {
-        session.heads?.close();
-        await session.handle.close();
-        sessions.delete(projectId);
-      }
-      catalog.close();
+      await closeProjectFolderSessions(sessions, () => catalog.close());
       return { kind: 'closed' };
     },
     'close': async request => {

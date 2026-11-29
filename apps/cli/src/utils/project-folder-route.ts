@@ -37,26 +37,20 @@ export function listFolderLocations(catalogPath: string): Array<{ projectId: str
 
 function lookupFolderProject(catalogPath: string, projectId: string): ProjectFolderCatalogRecord | undefined {
   if (!existsSync(catalogPath)) return undefined;
+  let disposition: ReturnType<SqliteProjectFolderCatalog['projectDisposition']>;
   try {
-    const db = new DatabaseSync(catalogPath, { readOnly: true });
-    let hasCatalog: boolean;
-    try {
-      hasCatalog = db.prepare(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_catalog'",
-      ).get() !== undefined;
-    } finally {
-      db.close();
-    }
-    if (!hasCatalog) return undefined;
     const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
     try {
-      return catalog.get(projectId);
+      disposition = catalog.projectDisposition(projectId);
     } finally {
       catalog.close();
     }
   } catch {
     throw new CommandFailure('PROJECT_FOLDER_CATALOG_UNREADABLE', 'The project folder catalog could not be read.');
   }
+  if (disposition.kind === 'pending')
+    throw new CommandFailure('PROJECT_FOLDER_RECOVERY', 'Project creation is incomplete. Retry the original creation request to recover it.');
+  return disposition.kind === 'bound' ? disposition.record : undefined;
 }
 
 export function locateFolderProject(catalogPath: string, projectId: string): string | undefined {
@@ -77,7 +71,7 @@ export async function openLocatedFolder(
   if (record === undefined) return undefined;
   if (record.binding === undefined)
     throw new CommandFailure('PROJECT_FOLDER_BINDING_UNVERIFIED', 'The stored folder location requires explicit recovery.');
-  const opened = await openProjectFolder(record.root, projectId, mode);
+  const opened = await openProjectFolder(record.root, projectId, mode, undefined, record.binding);
   if (!opened.ok)
     throw new CommandFailure('PROJECT_FOLDER_' + opened.code.toUpperCase().replaceAll('-', '_'), opened.message);
   const binding = captureProjectFolderBinding(opened.value);

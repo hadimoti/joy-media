@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { assertLegacyProjectAdmission } from '@joy-media/project-persistence/desktop';
 
 /**
  * The project document the editor saves through `desktop.media.project.document.*` (PLAN-v4 §6i).
@@ -89,6 +90,7 @@ export class SqliteProjectDocumentStore {
   put(write: ProjectDocumentWrite): ProjectDocumentWriteResult {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, write.projectId);
       const current = this.db
         .prepare(
           'SELECT revision_id, document_json, look_instances_json FROM project_documents WHERE project_id = ?',

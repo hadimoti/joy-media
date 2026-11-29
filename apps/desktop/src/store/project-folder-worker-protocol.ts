@@ -41,7 +41,8 @@ export interface ProjectFolderWorkerRequest {
 
 export type ProjectFolderWorkerResponse =
   | { readonly version: 1; readonly requestId: string; readonly ok: true; readonly value: unknown }
-  | { readonly version: 1; readonly requestId: string; readonly ok: false; readonly code: string; readonly currentRevision?: string | null };
+  | { readonly version: 1; readonly requestId: string; readonly ok: false; readonly code: string; readonly currentRevision?: string | null;
+      readonly failures?: ReadonlyArray<{ readonly projectId?: string; readonly phase: 'head' | 'folder' | 'catalog' }> };
 
 const MAX_ENVELOPE_BYTES = 32 * 1024 * 1024;
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;

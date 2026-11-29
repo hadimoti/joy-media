@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { ProjectFolderLegacyAdmissionError } from '@joy-media/project-persistence/desktop';
 import { ensureProjectDocumentSchema, SqliteProjectDocumentStore } from './project-documents.js';
 
 function createStore(): SqliteProjectDocumentStore {
@@ -9,6 +10,34 @@ function createStore(): SqliteProjectDocumentStore {
 }
 
 describe('SqliteProjectDocumentStore', () => {
+  it('rolls back a reserved project write and permits an unrelated legacy write', () => {
+    const db = new DatabaseSync(':memory:');
+    ensureProjectDocumentSchema(db);
+    db.exec(`CREATE TABLE project_folder_create_seeds (
+      project_id TEXT PRIMARY KEY NOT NULL, request_digest TEXT NOT NULL,
+      input_digest TEXT NOT NULL, created_at TEXT NOT NULL
+    )`);
+    db.exec(`CREATE TABLE project_head_receipts (project_id TEXT NOT NULL)`);
+    db.prepare('INSERT INTO project_folder_create_seeds VALUES (?, ?, ?, ?)')
+      .run('reserved', 'request', 'input', 'T0');
+    const documents = new SqliteProjectDocumentStore(db, () => 'T0');
+    try {
+      expect(() => documents.put({
+        projectId: 'reserved', baseRevisionId: '', revisionId: 'r1', document: { n: 1 },
+      })).toThrow(ProjectFolderLegacyAdmissionError);
+      expect(db.prepare('SELECT * FROM project_documents').all()).toEqual([]);
+      expect(db.prepare('SELECT * FROM project_head_receipts').all()).toEqual([]);
+      expect(documents.put({
+        projectId: 'legacy', baseRevisionId: '', revisionId: 'r2', document: { n: 2 },
+      })).toEqual({ kind: 'saved', revisionId: 'r2' });
+      expect(documents.get('legacy')).toEqual({
+        projectId: 'legacy', revisionId: 'r2', document: { n: 2 },
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   it('keeps the latest revision of each project and reads it back as written', () => {
     const documents = createStore();
     expect(

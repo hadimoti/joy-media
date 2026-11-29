@@ -13,6 +13,7 @@
  * same convention `desktop-store.ts` already established.
  */
 import { DatabaseSync } from 'node:sqlite';
+import { assertLegacyProjectAdmission } from './project-folder-admission.js';
 import { retainNewestSnapshots } from './persistence.js';
 import type { ProjectStore, StoredSnapshot, StoredTransaction } from './persistence.js';
 
@@ -65,7 +66,7 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   }
 
   writeSnapshot(projectId: string, snapshot: StoredSnapshot<P>, retainSnapshots?: number): void {
-    this.transaction(() => {
+    this.transaction(projectId, () => {
       const kept = retainNewestSnapshots(this.snapshots(projectId), snapshot, retainSnapshots);
       this.replaceSnapshots(projectId, kept);
     });
@@ -82,7 +83,7 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
     snapshot: StoredSnapshot<P>,
     retainSnapshots?: number,
   ): ConditionalSnapshotWriteResult {
-    return this.transaction(() => {
+    return this.transaction(projectId, () => {
       const existing = this.snapshots(projectId);
       const actualRevision = existing.at(-1)?.revision ?? 0;
       if (actualRevision !== expectedCurrentRevision)
@@ -98,7 +99,8 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   }
 
   writeTransaction(projectId: string, transaction: StoredTransaction<T>): void {
-    this.db
+    this.transaction(projectId, () => {
+      this.db
       .prepare(
         'INSERT OR REPLACE INTO transactions (project_id, revision, payload, checksum) VALUES (?, ?, ?, ?)',
       )
@@ -108,6 +110,7 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
         JSON.stringify(transaction.payload),
         transaction.checksum,
       );
+    });
   }
 
   snapshots(projectId: string): readonly StoredSnapshot<P>[] {
@@ -147,7 +150,7 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
   }
 
   deleteProject(projectId: string): void {
-    this.transaction(() => {
+    this.transaction(projectId, () => {
       this.db.prepare('DELETE FROM snapshots WHERE project_id = ?').run(projectId);
       this.db.prepare('DELETE FROM transactions WHERE project_id = ?').run(projectId);
     });
@@ -174,9 +177,10 @@ export class SqliteProjectStore<P, T> implements ProjectStore<P, T> {
     }
   }
 
-  private transaction<T>(run: () => T): T {
+  private transaction<T>(projectId: string, run: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assertLegacyProjectAdmission(this.db, projectId);
       const result = run();
       this.db.exec('COMMIT');
       return result;

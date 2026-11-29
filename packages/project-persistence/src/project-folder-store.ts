@@ -1,7 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, statfsSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statfsSync } from 'node:fs';
 import { basename, join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { folderError, type FolderResult, type ProjectFolderHandle } from './project-folder-contract.js';
@@ -46,7 +46,16 @@ function immutablePath(path:string):string { return pathToFileURL(path).href+'?i
 /** Restrict the implementation to the host/filesystem combination with a tested anchor. */
 function qualified(root: string): boolean {
   if (process.platform === 'linux') {
-    try { return Number(statfsSync(root).type) === 0xef53; } catch { return false; }
+    let fd:number|undefined;
+    try {
+      fd=openSync(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+      if(Number(statfsSync(`/proc/self/fd/${fd}`).type)!==0xef53) return false;
+      const info=readFileSync(`/proc/self/fdinfo/${fd}`,'utf8');
+      const id=/^mnt_id:\s*(\d+)$/mu.exec(info)?.[1];
+      if(!id) return false;
+      const line=readFileSync('/proc/self/mountinfo','utf8').split('\n').find(entry=>entry.split(' ',1)[0]===id);
+      return line?.split(' - ')[1]?.split(' ',1)[0]==='ext4';
+    } catch { return false; } finally { if(fd!==undefined)closeSync(fd); }
   }
   if (process.platform !== 'win32') return false;
   const drive = parse(root).root;
@@ -66,6 +75,18 @@ function identity(path: string): Identity {
   return {dev:info.dev, ino:info.ino, birthtimeNs:info.birthtimeNs};
 }
 function equal(a:Identity, b:Identity): boolean { return a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs; }
+function existsNoFollow(path:string):boolean {
+  try { lstatSync(path); return true; } catch(error) { if((error as NodeJS.ErrnoException)?.code==='ENOENT') return false; throw error; }
+}
+function hasWalHeader(path:string, expected:Identity):boolean {
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+  try {
+    if(!equal(fstatSync(fd,{bigint:true}),expected)) return false;
+    const header=Buffer.alloc(100);
+    if(readSync(fd,header,0,header.length,0)!==header.length) return false;
+    return header.subarray(0,16).equals(Buffer.from('SQLite format 3\0')) && header[18]===2 && header[19]===2;
+  } finally { closeSync(fd); }
+}
 
 class FolderHandle implements ProjectFolderHandle {
   closed = false;
@@ -131,30 +152,80 @@ export function projectFolderName(title:string,projectId:string):string {
 function validCreation(c:ProjectFolderCreation|undefined):boolean {
   return c===undefined || (typeof c.token==='string' && ID.test(c.token) && typeof c.operationDigest==='string' && ID.test(c.operationDigest));
 }
+type PublishResult = 'ok'|'exists'|'unsupported'|'io';
+function publishStage(stage:string,target:string,parentFd?:number):PublishResult {
+  if(process.platform==='linux') {
+    if(parentFd===undefined) return 'unsupported';
+    const program="import ctypes,os,sys\ntry: f=ctypes.CDLL(None,use_errno=True).renameat2\nexcept AttributeError: sys.exit(95)\nf.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]\nr=f(3,os.fsencode(sys.argv[1]),3,os.fsencode(sys.argv[2]),1)\ne=ctypes.get_errno() if r else 0\nsys.exit(0 if not r else 17 if e==17 else 95 if e in (22,38,95) else 74)";
+    const child=spawnSync('/usr/bin/python3',['-I','-c',program,basename(stage),basename(target)],{stdio:['ignore','pipe','pipe',parentFd]});
+    if(child.status===0) return 'ok';
+    if(child.status===17) return 'exists';
+    if(child.error || child.status===95) return 'unsupported';
+    return 'io';
+  }
+  if(process.platform==='win32') {
+    const script="try {[IO.Directory]::Move($env:JOY_STAGE_PATH,$env:JOY_TARGET_PATH);exit 0} catch {exit 17}";
+    const child=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',script],{encoding:'utf8',env:{...process.env,JOY_STAGE_PATH:stage,JOY_TARGET_PATH:target}});
+    if(child.status===0) return 'ok';
+    if(child.error) return 'unsupported';
+    return existsNoFollow(target)?'exists':'io';
+  }
+  return 'unsupported';
+}
+
 export async function createProjectFolder(parent:string,title:string,projectId:string,creation?:ProjectFolderCreation,onReserved?:(binding:ProjectFolderBinding)=>Promise<void>|void):Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId) || typeof title !== 'string' || !parent || !validCreation(creation)) return folderError('invalid-input','Invalid folder input');
-  const base = resolve(parent);
-  const root = join(base,projectFolderName(title,projectId));
-  let created=false;
-  if (!qualified(base)) return folderError('unsupported','This drive is not qualified for project editing');
+  const base=resolve(parent), root=join(base,projectFolderName(title,projectId));
+  if(!qualified(base)) return folderError('unsupported','This drive is not qualified for project editing');
+  let stage=''; let stageFd:number|undefined; let assetsFd:number|undefined; let parentFd:number|undefined; let published=false;
   try {
-    if (realpathSync(base) !== base) return folderError('unsafe-path','Project parent is an alias');
-    mkdirSync(root);
-    created=true;
-    // Never remove a published or partially initialized folder after an error.
-    mkdirSync(join(root,'assets')); mkdirSync(join(root,'cache'));
-    const anchor = new DatabaseSync(join(root,'assets','.anchor.sqlite'));
+    if(realpathSync(base)!==base) return folderError('unsafe-path','Project parent is an alias');
+    const parentIdentity=identity(base);
+    let privateParent=base;
+    if(process.platform==='linux') {
+      parentFd=openSync(base,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+      if(!equal(fstatSync(parentFd,{bigint:true}),parentIdentity)) return folderError('changed','Project parent changed during creation');
+      privateParent=`/proc/self/fd/${parentFd}`;
+    }
+    const privateStage=mkdtempSync(join(privateParent,'.joy-stage-'));
+    stage=join(base,basename(privateStage));
+    let stagedRoot=stage;
+    const initial=identity(stage);
+    if(process.platform==='linux') {
+      stageFd=openSync(privateStage,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+      if(!equal(fstatSync(stageFd,{bigint:true}),initial)) return creationRecovery(stage,projectId,creation);
+      stagedRoot=`/proc/self/fd/${stageFd}`;
+    }
+    mkdirSync(join(stagedRoot,'assets')); mkdirSync(join(stagedRoot,'cache'));
+    if(process.platform==='linux') assetsFd=openSync(join(stagedRoot,'assets'),constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW);
+    const stagedAssets=assetsFd===undefined?join(stagedRoot,'assets'):`/proc/self/fd/${assetsFd}`;
+    const anchor=new DatabaseSync(join(stagedAssets,'.anchor.sqlite'));
     try { anchor.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_anchor (version INTEGER NOT NULL); INSERT INTO joy_anchor VALUES (1)'); } finally { anchor.close(); }
-    const db = new DatabaseSync(join(root,'project.sqlite'));
-    try {
-      db.exec(`PRAGMA journal_mode=WAL; CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL);`);
-    } finally { db.close(); }
-    // Acquire both anchors before publishing metadata; incomplete folders refuse open.
-    return await attach(root,projectId,'write',true,creation,onReserved);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code;
-    if (created) return creationRecovery(root,projectId,creation);
-    return folderError(code === 'EEXIST'?'exists':'io',code === 'EEXIST'?'Project folder already exists':'Project initialization failed; check parent access');
+    const db=new DatabaseSync(join(stagedRoot,'project.sqlite'));
+    try { db.exec('PRAGMA journal_mode=WAL; CREATE TABLE joy_folder_assets (asset_id TEXT PRIMARY KEY, kind TEXT NOT NULL, display_name TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, relative_path TEXT NOT NULL)'); } finally { db.close(); }
+    const stagedIds=[stage,join(stage,'assets'),join(stage,'project.sqlite'),join(stage,'assets','.anchor.sqlite')].map(identity);
+    if(!equal(stagedIds[0]!,initial) || (stageFd!==undefined && !equal(fstatSync(stageFd,{bigint:true}),stagedIds[0]!)) ||
+      (assetsFd!==undefined && !equal(fstatSync(assetsFd,{bigint:true}),stagedIds[1]!))) return creationRecovery(stage,projectId,creation);
+    if(stageFd!==undefined) fsyncSync(stageFd);
+    const outcome=publishStage(privateStage,root,parentFd);
+    if(outcome!=='ok') {
+      const details={path:stage,projectId,operationId:creation?.token ?? projectId,action:'Preserve the stage and inspect the target before retrying'};
+      return folderError(outcome==='exists'?'exists':outcome==='unsupported'?'unsupported':'recovery',
+        outcome==='exists'?'Project target already exists; staged data was preserved':outcome==='unsupported'?'Atomic publication is unavailable; staged data was preserved':'Project publication failed; staged data was preserved',details);
+    }
+    published=true;
+    if(parentFd!==undefined) fsyncSync(parentFd);
+    if(existsNoFollow(stage)) return creationRecovery(stage,projectId,creation);
+    const targetIds=[root,join(root,'assets'),join(root,'project.sqlite'),join(root,'assets','.anchor.sqlite')].map(identity);
+    if(!equal(identity(base),parentIdentity) || !stagedIds.every((entry,i)=>equal(entry,targetIds[i]!)) ||
+      (stageFd!==undefined && !equal(fstatSync(stageFd,{bigint:true}),targetIds[0]!)) ||
+      (assetsFd!==undefined && !equal(fstatSync(assetsFd,{bigint:true}),targetIds[1]!))) return creationRecovery(root,projectId,creation);
+    return await attach(root,projectId,'write',true,creation,onReserved,bindingFromIdentities(stagedIds));
+  } catch { return creationRecovery(published?root:stage || root,projectId,creation); }
+  finally {
+    if(assetsFd!==undefined) { try {closeSync(assetsFd)} catch {} }
+    if(stageFd!==undefined) { try {closeSync(stageFd)} catch {} }
+    if(parentFd!==undefined) { try {closeSync(parentFd)} catch {} }
   }
 }
 async function attach(root:string,projectId:string|undefined,mode:'read-only'|'write',initialize:boolean,creation?:ProjectFolderCreation,onReserved?:(binding:ProjectFolderBinding)=>Promise<void>|void,expectedBinding?:ProjectFolderBinding,resume=false):Promise<FolderResult<ProjectFolderHandle>> {
@@ -180,9 +251,18 @@ async function attach(root:string,projectId:string|undefined,mode:'read-only'|'w
     guard=await acquireGuard(anchorPath,mode,before[3]!);
     if (!guard) return folderError('busy','Project is active or its inspection guard is unavailable');
     if (!paths.map(identity).every((entry,i)=>equal(entry,before[i]!))) return folderError('changed','Project binding changed while acquiring access');
+    if(process.platform==='linux') {
+      if(!hasWalHeader(databasePath,before[2]!) || !hasWalHeader(anchorPath,before[3]!))
+        return folderError('unsupported','Project database requires WAL on a qualified ext4 volume');
+      for(const file of [databasePath,anchorPath]) {
+        if(existsNoFollow(file+'-journal')) return folderError('recovery','Project has an unexpected rollback journal');
+        for(const suffix of ['-wal','-shm']) if(existsNoFollow(file+suffix) && lstatSync(file+suffix).isSymbolicLink())
+          return folderError('unsafe-path','Project journal path is a link');
+      }
+    }
     if (mode==='read-only') {
       for(const file of [databasePath,anchorPath])
-        if (['-wal','-shm','-journal'].some(suffix=>existsSync(file+suffix)))
+        if (['-wal','-shm','-journal'].some(suffix=>existsNoFollow(file+suffix)))
           return folderError('busy','Project has an active or uncheckpointed journal; close or recover it before inspection');
     }
     lease=new DatabaseSync(mode==='read-only'?immutablePath(anchorPath):anchorPath,{readOnly:mode==='read-only'});
@@ -263,14 +343,14 @@ async function attach(root:string,projectId:string|undefined,mode:'read-only'|'w
     if (rootFd!==undefined) { try { closeSync(rootFd); } catch {} }
   }
 }
-export async function openProjectFolder(root:string,projectId:string,mode:'read-only'|'write',creation?:ProjectFolderCreation):Promise<FolderResult<ProjectFolderHandle>> {
+export async function openProjectFolder(root:string,projectId:string,mode:'read-only'|'write',creation?:ProjectFolderCreation,expectedBinding?:ProjectFolderBinding):Promise<FolderResult<ProjectFolderHandle>> {
   if (!ID.test(projectId)||!root||(mode!=='read-only'&&mode!=='write')||!validCreation(creation)) return folderError('invalid-input','Invalid folder input');
   const absolute=resolve(root);
   if (!basename(absolute).toLowerCase().endsWith('.joyproj')) return folderError('invalid-input','Expected a .joyproj folder');
   if (!qualified(absolute)) return folderError('unsupported','This drive is not qualified for project access');
   try { validateFolderPaths(absolute); }
   catch (error) { return folderError((error as NodeJS.ErrnoException)?.code==='ENOENT'?'missing':'unsafe-path','Project folder is missing or has an unsafe path'); }
-  return attach(absolute,projectId,mode,false,creation);
+  return attach(absolute,projectId,mode,false,creation,undefined,expectedBinding);
 }
 
 /** Discover the ID while retaining the same verified binding for subsequent operations. */
@@ -359,7 +439,7 @@ async function preflightReservation(root:string,projectId:string,creation:Projec
     if(!guard) return creationRecovery(root,projectId,creation);
     if(!paths.map(identity).every((entry,i)=>equal(entry,ids[i]!))) return folderError('changed','Folder binding changed during recovery inspection');
     for(const file of [databasePath,anchorPath])
-      if(['-wal','-shm','-journal'].some(suffix=>existsSync(file+suffix))) return creationRecovery(root,projectId,creation);
+      if(['-wal','-shm','-journal'].some(suffix=>existsNoFollow(file+suffix))) return creationRecovery(root,projectId,creation);
     db=new DatabaseSync(immutablePath(databasePath),{readOnly:true});
     const check=db.prepare('PRAGMA quick_check').get() as {quick_check:string};
     const marker=db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='joy_folder_creation'").get();

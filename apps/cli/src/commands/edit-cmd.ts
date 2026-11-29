@@ -51,7 +51,7 @@ import {
   type ColorGradePatch,
   type EffectParameters,
 } from './appearance-edit.js';
-import { assertColorLutReference, verifyAppearanceLutOperation } from './appearance-lut.js';
+import { assertColorLutReference, verifyAppearanceLutOperation, type OriginalResolver } from './appearance-lut.js';
 import {
   compileScopedAppearance,
   isScopedAppearanceKind,
@@ -137,6 +137,7 @@ import {
 } from '@joy-media/project-schema';
 import {
   InvalidProjectHeadInputError,
+  ProjectFolderLegacyAdmissionError,
   ProjectHeadRequestConflictError,
   ProjectHeadTrashedError,
   ProjectLifecycleUnsupportedError,
@@ -6553,6 +6554,7 @@ function commitEdit(
   audioBakes?: readonly LookAudioBakeInput[],
   boundDb?: DatabaseSync,
   verifiedReplacement?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number },
+  resolveOriginal?: OriginalResolver,
 ): ProjectHeadReceipt {
   assertEditActive({ machine });
   const head = readHead(database, plan.projectId, boundDb);
@@ -6610,7 +6612,7 @@ function commitEdit(
     if (plan.operation.kind === 'media.replaceAsset')
       verifyMediaReplacementOriginal(database, head, plan.operation, verifiedReplacement);
     if (isNativeLookOperation(plan.operation))
-      verifyNativeLookAudio(database, head, plan.operation);
+      verifyNativeLookAudio(database, head, plan.operation, resolveOriginal);
     const bundle = compileEdit(
       head,
       plan.operation,
@@ -6618,7 +6620,7 @@ function commitEdit(
       plan.policyDigest,
       audioBakes,
     );
-    verifyAppearanceLutOperation(database, bundle.visual, plan.operation);
+    verifyAppearanceLutOperation(database, bundle.visual, plan.operation, resolveOriginal);
     assertEditActive({ machine });
     store = new SqliteProjectHeadStore(boundDb ? { database:boundDb } : database);
     assertEditActive({ machine });
@@ -6626,6 +6628,7 @@ function commitEdit(
     return store.commitWithUndo({ ...identity, bundle });
   } catch (error) {
     if (machine?.signal.aborted === true) throw machine.signal.reason;
+    if (error instanceof ProjectFolderLegacyAdmissionError) throw error;
     if (error instanceof CommandFailure) throw error;
     if (error instanceof StaleProjectHeadError && machine) throw error;
     if (
@@ -8530,24 +8533,63 @@ async function withFolderReplacement<T>(
 ): Promise<T> {
   if (operation.kind !== 'media.replaceAsset') return action();
   const scratch = await mkdtemp(join(tmpdir(), 'joy-cli-folder-replacement-'));
+  let failed = false;
   try {
     const verified = await materializeProjectFolderAsset(folder, {
       id:operation.toAssetId, sha256:operation.replacementSha256, bytes:operation.replacementBytes,
     }, scratch);
     if (!verified.ok)
       throw new CommandFailure('PROJECT_FOLDER_' + verified.code.toUpperCase().replaceAll('-', '_'), verified.message);
+    let actionFailed = false;
     try {
       return action({status:'ready', path:verified.value.path, sha256:verified.value.asset.sha256, bytes:verified.value.asset.bytes});
-    } finally { await verified.value.dispose(); }
-  } finally { await rm(scratch, {recursive:true, force:true}); }
+    } catch (error) { actionFailed = true; throw error; }
+    finally { try { await verified.value.dispose(); } catch (error) { if (!actionFailed) throw error; } }
+  } catch (error) { failed = true; throw error; }
+  finally { try { await rm(scratch, {recursive:true, force:true}); } catch (error) { if (!failed) throw error; } }
 }
 
-function assertFolderEditSupported(operation: EditOperation): void {
-  if (isNativeLookOperation(operation) ||
-      ((operation.kind === 'color.setClipGrade' || operation.kind === 'color.setOutputGrade') && operation.lut !== undefined) ||
-      ((operation.kind === 'color.setClipKeyframe' || operation.kind === 'color.setOutputKeyframe') &&
-        (operation.propertyId === 'lut.reference' || operation.propertyId === 'lut.intensity')))
-    throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This media-dependent edit is not yet available for folder projects.');
+class FolderOriginalRequired extends Error {
+  constructor(readonly asset: Parameters<OriginalResolver>[1]) { super('Folder original required'); }
+}
+
+/** Materialize only originals requested by a verifier, and retain them through its operation. */
+async function withFolderOriginals<T>(folder: ProjectFolderHandle, action:(resolve:OriginalResolver)=>Promise<T>): Promise<T> {
+  const verified = new Map<string, {status:'ready';path:string;sha256:string;bytes:number}>();
+  const disposers: Array<() => Promise<void>> = [];
+  let scratch: string | undefined;
+  let failed = false;
+  const resolveOriginal: OriginalResolver = (_database, asset) => {
+    const found = verified.get(asset.id);
+    if (!found) throw new FolderOriginalRequired(asset);
+    if (found.sha256 !== asset.sha256 || (asset.bytes !== undefined && found.bytes !== asset.bytes))
+      throw new CommandFailure('PROJECT_FOLDER_CHANGED', 'The project original identity changed.');
+    return found;
+  };
+  try {
+    for (;;) {
+      try { return await action(resolveOriginal); }
+      catch (error) {
+        if (!(error instanceof FolderOriginalRequired)) throw error;
+        const asset = error.asset;
+        if (verified.has(asset.id) || !asset.sha256)
+          throw new CommandFailure('PROJECT_FOLDER_CHANGED', 'The project original has no verified identity.');
+        scratch ??= await mkdtemp(join(tmpdir(), 'joy-cli-folder-verified-'));
+        const result = await materializeProjectFolderAsset(folder, {id:asset.id, kind:asset.kind,
+          sha256:asset.sha256, ...(asset.bytes === undefined ? {} : { bytes:asset.bytes })}, scratch);
+        if (!result.ok)
+          throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
+        verified.set(asset.id, {status:'ready', path:result.value.path, sha256:result.value.asset.sha256, bytes:result.value.asset.bytes});
+        disposers.push(() => result.value.dispose());
+      }
+    }
+  } catch (error) { failed = true; throw error; }
+  finally {
+    let cleanupError: unknown;
+    for (const dispose of disposers.reverse()) try { await dispose(); } catch (error) { cleanupError ??= error; }
+    if (scratch) try { await rm(scratch, {recursive:true, force:true}); } catch (error) { cleanupError ??= error; }
+    if (!failed && cleanupError) throw cleanupError;
+  }
 }
 
 /** Folder-bound edits reuse the shared compiler and receipts without reopening a path. */
@@ -8557,7 +8599,7 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
     if (!folder) return await handleEditCommand(args, flags);
     try {
       const id = folder.projectId;
-      const result = await withProjectFolderOperation(folder, id, true, async db => {
+      const result = await withFolderOriginals(folder, resolveOriginal => withProjectFolderOperation(folder, id, true, async db => {
         assertEditActive(flags);
         if (args[0] === 'prepare') {
           if (flags.apply) throw usageFailure('Prepare does not accept --apply.');
@@ -8569,15 +8611,21 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
             : parseOperation(args, flags, head, requestKey);
           if (operation === undefined || (args[1] === 'text.setContent' && args.length !== 4))
             throw usageFailure('The edit arguments are invalid.');
-          assertFolderEditSupported(operation);
-          return await withFolderReplacement(folder, operation, source => {
+          let preparedOperation = operation;
+          let bakes: readonly LookAudioBakeInput[] | undefined;
+          if (isNativeLookOperation(operation) && operation.kind !== 'look.detach' && operation.bakeFromAudio) {
+            const prepared = await prepareNativeLookAudio('', head, operation, flags.machine?.signal, resolveOriginal);
+            preparedOperation = prepared.operation;
+            bakes = prepared.bakes;
+          }
+          return await withFolderReplacement(folder, preparedOperation, source => {
             assertEditActive(flags);
-            if (operation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, operation, source);
-            const policyDigest = policyForOperation(operation);
-            const preview = compileEdit(head, operation, requestKey, policyDigest);
-            verifyAppearanceLutOperation('', preview.visual, operation);
+            if (preparedOperation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, preparedOperation, source);
+            const policyDigest = policyForOperation(preparedOperation);
+            const preview = compileEdit(head, preparedOperation, requestKey, policyDigest, bakes);
+            verifyAppearanceLutOperation('', preview.visual, preparedOperation, resolveOriginal);
             const intent: EditIntent = {version:1, kind:'prepared-edit', projectId:id,
-              baseRevision:head.revision, requestKey, operation, policyDigest};
+              baseRevision:head.revision, requestKey, operation:preparedOperation, policyDigest};
             const plan = {...intent, operationDigest:digest(intent)};
             if (Buffer.byteLength(JSON.stringify(plan), 'utf8') > MAX_PLAN_BYTES)
               throw new CommandFailure('EDIT_PLAN_INVALID', 'The prepared edit exceeds its bounded plan size.', 2);
@@ -8589,29 +8637,39 @@ export async function handleFolderAwareEdit(args: string[], flags: CliFlags): Pr
             ((args.length === 2 && args[1] !== undefined) || (args.length === 1 && flags.machine?.editPlan !== undefined)) &&
             (flags.apply || flags.dryRun)) {
           const plan = args[1] === undefined ? validatePlan(flags.machine?.editPlan, id) : loadPlan(args[1], id);
-          assertFolderEditSupported(plan.operation);
           const identity = {projectId:id, expectedRevision:plan.baseRevision, requestKey:plan.requestKey,
             policyDigest:plan.policyDigest, operationDigest:plan.operationDigest};
           const replay = !flags.dryRun && action === 'apply'
             ? readSavedProjectOperationReceiptFromDatabase(db, identity) : undefined;
+          let bakes: readonly LookAudioBakeInput[] | undefined;
+          if (!replay && action === 'apply' && isNativeLookOperation(plan.operation) &&
+              plan.operation.kind !== 'look.detach' && plan.operation.bakeFromAudio) {
+            const head = readHead('', id, db);
+            if (flags.expectedRevision !== undefined && flags.expectedRevision !== plan.baseRevision)
+              throw new StaleProjectHeadError(head.revision);
+            if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
+            bakes = (await prepareNativeLookAudio('', head, plan.operation, flags.machine?.signal, resolveOriginal)).bakes;
+          }
           const execute = (source?: { readonly status:'ready'; readonly path:string; readonly sha256:string; readonly bytes:number }) => {
             assertEditActive(flags);
-            if (flags.dryRun) {
+            if (!replay && (flags.dryRun || action === 'apply')) {
               const head = readHead('', id, db);
               requireRevision(head, flags.expectedRevision);
               if (head.revision !== plan.baseRevision) throw new StaleProjectHeadError(head.revision);
               if (plan.operation.kind === 'media.replaceAsset') verifyMediaReplacementOriginal('', head, plan.operation, source);
-              compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest);
-              return {kind:'validation' as const, value:{kind:'edit-validation', projectId:id,
+              if (isNativeLookOperation(plan.operation)) verifyNativeLookAudio('', head, plan.operation, resolveOriginal);
+              const preview = compileEdit(head, plan.operation, plan.requestKey, plan.policyDigest, bakes);
+              verifyAppearanceLutOperation('', preview.visual, plan.operation, resolveOriginal);
+              if (flags.dryRun) return {kind:'validation' as const, value:{kind:'edit-validation', projectId:id,
                 baseRevision:head.revision, operationDigest:plan.operationDigest, approval:'required'}};
             }
-            const receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, undefined, db, source);
+            const receipt = commitEdit('', plan, action, flags.expectedRevision, flags.machine, bakes, db, source, resolveOriginal);
             return {kind:'receipt' as const, value:receipt};
           };
           return replay || action === 'undo' ? execute() : await withFolderReplacement(folder, plan.operation, execute);
         }
         throw usageFailure('Use edit prepare, or edit apply/undo <plan.json> --apply.');
-      });
+      }));
       if (!result.ok)
         throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
       if (result.value.kind === 'receipt') {
