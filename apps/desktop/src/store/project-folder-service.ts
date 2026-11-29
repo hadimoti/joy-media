@@ -238,7 +238,7 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       if (!response.ok) return { kind: 'error', code: response.code };
       return response.value;
     },
-    async preview(projectId: string, request: { assetId: string; mode: 'probe' | 'read' }): Promise<unknown> {
+    async preview(projectId: string, request: import('./project-folder-preview.js').FolderPreviewRequest): Promise<unknown> {
       const response = await client.request(projectId, 'media.preview', request);
       if (!response.ok) return { kind: 'unavailable' };
       const result = response.value as { kind?: unknown; value?: unknown } | undefined;
@@ -247,6 +247,12 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     },
     async restoreOriginal(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown> {
       const response = await client.request(projectId, 'media.restore-original', request);
+      if (!response.ok) return { kind: 'unavailable' };
+      const result = response.value as { kind?: unknown; value?: unknown } | undefined;
+      return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
+    },
+    async importReplacement(projectId: string, request: import('./project-folder-preview.js').FolderReplacementRequest): Promise<unknown> {
+      const response = await client.request(projectId, 'media.import-replacement', request);
       if (!response.ok) return { kind: 'unavailable' };
       const result = response.value as { kind?: unknown; value?: unknown } | undefined;
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };

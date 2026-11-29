@@ -65,6 +65,35 @@ describe('folder preview consumers', () => {
     expect(await resolver(get).resolve(asset.id)).toMatchObject({ source: 'opfs' });
   });
 
+  it('preserves legacy replacement cache preview while refusing an unverified folder-owned draft', async () => {
+    const legacy = { ...asset, id: 'replacement-0123456789abcdef' };
+    const owned = { ...asset, id: 'folder-replacement-0123456789abcdef' };
+    const invoke = vi.fn(async (_channel: string, request: Record<string, unknown>) =>
+      request.draft === undefined ? { kind: 'not-declared' } : { kind: 'unavailable' });
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: { channels: [channel, 'desktop.media.project.folder.restore-original',
+        'desktop.media.project.folder.import-replacement'], invoke } });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cache');
+    const get = vi.fn(async () => new Blob([bytes], { type: 'audio/wav' }));
+    const instance = new ProjectMediaResolver({
+      projectId: 'cloud-scope-id', controlPlaneReady: false,
+      project: { id: 'native-project-id', assets: { [legacy.id]: legacy, [owned.id]: owned } } as unknown as JoyProjectV1,
+      client: { assets: vi.fn(async () => []) }, originalCache: { get },
+    });
+    expect(await instance.resolve(legacy.id)).toMatchObject({ source: 'opfs' });
+    expect(invoke).toHaveBeenCalledWith(channel, { version: 1, projectId: 'native-project-id', assetId: legacy.id, mode: 'read' });
+    expect(get).toHaveBeenCalledOnce();
+    await expect(instance.resolve(owned.id)).rejects.toThrow('saved folder original');
+    expect(invoke).toHaveBeenCalledWith(channel, { version: 1, projectId: 'native-project-id', assetId: owned.id, mode: 'read',
+      draft: { kind: 'audio', ...identity } });
+    expect(get).toHaveBeenCalledOnce();
+    // Even a bound host reporting not-declared rather than unavailable cannot authorize fallback.
+    invoke.mockResolvedValue({ kind: 'not-declared' });
+    instance.clear();
+    await expect(instance.resolve(owned.id)).rejects.toThrow('saved folder original');
+    expect(get).toHaveBeenCalledOnce();
+  });
+
   it('does not call the packaged-only preview channel in Desktop development', async () => {
     const invoke = vi.fn(async () => { throw new Error('blocked origin'); });
     bridge(invoke, 'http://localhost:5173');
@@ -139,6 +168,47 @@ describe('folder preview consumers', () => {
     expect(restored).toBe(true); expect(await host.list()).toEqual([]);
     expect(onExactRelink).toHaveBeenCalledOnce(); expect(restoreNative).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled(); expect(session.dispatchCompound).not.toHaveBeenCalled();
+  });
+
+  it('repoints a missing folder asset only after an exact native import receipt and never writes the legacy cache', async () => {
+    const empty = createEmptyEditorProject({ projectId: 'native-project-id', title: 'Replacement',
+      now: '2026-11-29T00:00:00Z', width: 320, height: 180, fps: 30 });
+    const timeline = { ...empty.timeline, compositions: { root: { ...empty.timeline.compositions.root!,
+      tracks: empty.timeline.compositions.root!.tracks.map(track => track.family === 'audio' ? {
+        ...track, clips: [{ id: 'fixture-clip', kind: 'video' as const, assetId: asset.id,
+          startUs: 0, durationUs: 1000000, sourceInUs: 0 }],
+      } : track) } } };
+    const session = { timelineProject: timeline, visualProject: { ...empty.visual, assets: { [asset.id]: asset } },
+      historyEntries: [], historyCursorSequence: 0, dispatchCompound: vi.fn((_label: string, _parts: unknown) => {}) };
+    const get = vi.fn(async () => undefined), put = vi.fn(async () => {});
+    const newBytes = new TextEncoder().encode('a different original');
+    const digest = createHash('sha256').update(newBytes).digest('hex');
+    const replacementChannel = 'desktop.media.project.folder.import-replacement';
+    const invoke = vi.fn(async (name: string, payload: Record<string, unknown>) => {
+      if (name === replacementChannel) {
+        expect(session.dispatchCompound).not.toHaveBeenCalled();
+        expect(payload).toMatchObject({ projectId: 'native-project-id', assetId: asset.id,
+          expectedRevision: 'revision-1', sha256: digest, bytes: newBytes.length, mimeType: 'audio/wav',
+          dataBase64: Buffer.from(newBytes).toString('base64') });
+        return { kind: 'imported', revision: 'revision-1', replacementId: payload.replacementId,
+          sha256: digest, bytes: newBytes.length };
+      }
+      return { kind: 'missing', revision: 'revision-1', ...identity };
+    });
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: { channels: [channel, 'desktop.media.project.folder.restore-original', replacementChannel], invoke } });
+    const host = createMissingMediaHost(session, async () => ({ get, put }));
+    const [entry] = await host.list();
+    const result = await host.useDifferentFile(entry!, new Blob([newBytes], { type: 'audio/wav' }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.replacementId).toMatch(/^folder-replacement-[a-f0-9]{16}$/);
+    expect(session.dispatchCompound).toHaveBeenCalledOnce();
+    const change = session.dispatchCompound.mock.calls[0]![1] as { document: JoyProjectV1; timeline: unknown };
+    expect(change.document.assets[asset.id]).toEqual(asset);
+    expect(change.document.assets[result.replacementId]).toMatchObject({ sha256: digest, bytes: newBytes.length });
+    expect(change.timeline).toBeDefined();
+    expect(get).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
   });
 
   it('keeps exact folder restore unavailable if the catalog is unchecked', async () => {

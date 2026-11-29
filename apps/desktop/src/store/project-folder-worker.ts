@@ -33,7 +33,7 @@ import {
   type ProjectFolderWorkerResponse,
 } from './project-folder-worker-protocol.js';
 
-import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest, restoreFolderOriginal } from './project-folder-preview.js';
+import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest, restoreFolderOriginal, parseFolderReplacementRequest, importFolderReplacement } from './project-folder-preview.js';
 
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
@@ -199,6 +199,11 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       const restore = parseFolderRestoreRequest(request.payload);
       if (restore === undefined) throw new InvalidProjectHeadInputError('Invalid folder restore');
       return inSession(request, true, (session, database) => restoreFolderOriginal(session.handle, database, restore));
+    },
+    'media.import-replacement': request => {
+      const replacement = parseFolderReplacementRequest(request.payload);
+      if (replacement === undefined) throw new InvalidProjectHeadInputError('Invalid folder replacement');
+      return inSession(request, true, (session, database) => importFolderReplacement(session.handle, database, replacement));
     },
     'head.inspect': request => inSession(request, false, (_session, database) => {
       const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);

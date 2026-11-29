@@ -87,6 +87,70 @@ describe('saved folder media preview', () => {
     expect(Object.keys(before).filter(p => p.endsWith('.bin'))).toHaveLength(1);
   });
 
+  it('imports a different project-owned original and retains it across save and reopen', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-replacement-test-')); roots.push(root);
+    const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);
+    const catalogPath = join(root, 'profile.sqlite3'), projectId = 'folder-replacement-fixture';
+    const old = Buffer.from('missing original');
+    const replacement = Buffer.from('different owned original');
+    const asset = { id: 'missing-audio', kind: 'audio' as const, displayName: 'old.wav',
+      bytes: old.length, sha256: sha(old), descriptor: { mimeType: 'audio/wav' } };
+    const newId = 'folder-replacement-0123456789abcdef';
+    const newAsset = { ...asset, id: newId, displayName: 'replacement.wav',
+      bytes: replacement.length, sha256: sha(replacement) };
+    const empty = createEmptyEditorProject({ projectId, title: 'Replacement fixture',
+      now: '2026-11-29T00:00:00Z', width: 640, height: 360, fps: 30 });
+    const bundle = { timeline: empty.timeline, visual: { ...empty.visual, assets: { [asset.id]: asset } },
+      lookInstances: emptyLookInstancesDocument(projectId) };
+    const created = await createFolderProject({ catalogPath, projectsRoot, title: empty.visual.title,
+      commit: { projectId, requestKey: 'seed-replacement', expectedRevision: null,
+        policyDigest: 'test', operationDigest: 'test', bundle },
+    });
+    if (!created.ok) throw new Error(created.message);
+    const revision = created.value.revision;
+    const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    const folder = catalog.list()[0]!.root; catalog.close();
+    const worker = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+    let count = 0;
+    const call = (operation: string, payload: unknown) => worker.dispatch({
+      version: 1, requestId: 'replacement-' + (++count), projectId, operation, payload,
+    });
+    const request = { assetId: asset.id, expectedRevision: revision, replacementId: newId,
+      sha256: newAsset.sha256, bytes: newAsset.bytes, mimeType: 'audio/wav', dataBase64: replacement.toString('base64') };
+    const draft = { kind: 'audio', sha256: newAsset.sha256, bytes: newAsset.bytes, mimeType: 'audio/wav' };
+    try {
+      expect(await call('media.import-replacement', { ...request, expectedRevision: 'older' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'stale' } },
+      });
+      expect(await call('media.import-replacement', { ...request, sha256: '0'.repeat(64) })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'unavailable' } },
+      });
+      expect(await call('media.import-replacement', request)).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'imported', revision,
+          replacementId: newId, sha256: newAsset.sha256, bytes: newAsset.bytes } },
+      });
+      expect(await call('media.preview', { assetId: newId, mode: 'read', draft })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array(replacement) } },
+      });
+      expect(await call('media.preview', { assetId: newId, mode: 'read' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'not-declared' } },
+      });
+      expect(await call('head.read', {})).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { revision, bundle } },
+      });
+      const savedBundle = { ...bundle, visual: { ...bundle.visual, assets: { ...bundle.visual.assets, [newId]: newAsset } } };
+      expect(await call('head.commit', { projectId, requestKey: 'save-replacement', expectedRevision: revision,
+        policyDigest: 'test', operationDigest: 'test', bundle: savedBundle })).toMatchObject({ ok: true });
+      expect(await call('close', {})).toMatchObject({ ok: true, value: { kind: 'closed' } });
+      expect(await call('head.read', {})).toMatchObject({ ok: true, value: { kind: 'bound', value: { bundle: savedBundle } } });
+      expect(await call('media.preview', { assetId: newId, mode: 'read' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array(replacement) } },
+      });
+    } finally { await worker.dispatch({ version: 1, requestId: 'replacement-shutdown', projectId: 'worker-control', operation: 'shutdown', payload: {} }); }
+    expect(readFileSync(join(folder, 'assets', newAsset.sha256 + '.bin'))).toEqual(replacement);
+    expect(existsSync(join(folder, 'assets', asset.sha256 + '.bin'))).toBe(false);
+  });
+
   it('reads and probes verified originals without modifying the saved folder or falling back to legacy', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-preview-test-')); roots.push(root);
     const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);

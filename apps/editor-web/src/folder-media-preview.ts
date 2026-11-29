@@ -5,6 +5,12 @@ const CHANNEL = 'desktop.media.project.folder.preview';
 const MAX_BYTES = 32 * 1024 * 1024;
 const RESTORE_CHANNEL = 'desktop.media.project.folder.restore-original';
 const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
+const REPLACEMENT_CHANNEL = 'desktop.media.project.folder.import-replacement';
+export const MAX_FOLDER_REPLACEMENT_BYTES = MAX_RESTORE_BYTES;
+export function supportsFolderReplacement(): boolean {
+  return typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' &&
+    window.joyDesktop?.channels?.includes(REPLACEMENT_CHANNEL) === true;
+}
 export type FolderProbe = 'available' | 'unavailable' | 'unbound' | 'not-declared' | 'ready' |
   { readonly kind: 'missing'; readonly revision: string };
 type Preview =
@@ -29,9 +35,22 @@ export async function folderMediaPreview(
     return { kind: 'unbound' };
   if (isUnresolvedImportedOriginal(asset.id, asset)) return unavailable;
   try {
-    const value = await bridge.invoke(CHANNEL, { version: 1, projectId, assetId: asset.id, mode });
+    const folderOwned = /^folder-replacement-[a-f0-9]{16}$/u.test(asset.id);
+    const draft = supportsFolderReplacement() && folderOwned &&
+      (asset.kind === 'audio' || asset.kind === 'video' || asset.kind === 'image') &&
+      typeof asset.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(asset.sha256) &&
+      typeof asset.bytes === 'number' && Number.isSafeInteger(asset.bytes) &&
+      asset.bytes > 0 && asset.bytes <= MAX_FOLDER_REPLACEMENT_BYTES &&
+      typeof asset.descriptor?.mimeType === 'string'
+      ? { kind: asset.kind, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.descriptor.mimeType }
+      : undefined;
+    const value = await bridge.invoke(CHANNEL, { version: 1, projectId, assetId: asset.id, mode,
+      ...(draft === undefined ? {} : { draft }) });
     if (!record(value)) return unavailable;
-    if (value.kind === 'unbound' || value.kind === 'not-declared') return { kind: value.kind };
+    // An unbound project (including a package imported into a legacy project) still has
+    // its ordinary verified resolver. A folder-bound owned draft must never use that fallback.
+    if (value.kind === 'unbound') return { kind: 'unbound' };
+    if (value.kind === 'not-declared') return folderOwned ? unavailable : { kind: 'not-declared' };
     if ((value.kind !== (mode === 'probe' ? 'available' : 'ready') && !(mode === 'probe' && value.kind === 'missing')) ||
         typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
         typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
@@ -78,6 +97,39 @@ export async function restoreFolderMedia(
   try {
     const result = await bridge.invoke(RESTORE_CHANNEL, { version: 1, projectId, assetId, expectedRevision, dataBase64 });
     if (record(result) && result.kind === 'restored' && result.revision === expectedRevision) return 'restored';
+    if (record(result) && result.kind === 'stale') return 'stale';
+    return 'unconfirmed';
+  } catch { return 'unconfirmed'; }
+}
+
+
+/** Store verified bytes in the bound folder before applying the undoable document edit. */
+export async function importFolderReplacement(
+  projectId: string, originalId: string, expectedRevision: string, asset: AssetRecordV1, file: Blob,
+  stillWanted: () => boolean,
+): Promise<'imported' | 'stale' | 'unconfirmed' | 'unavailable'> {
+  if (!supportsFolderReplacement() || file.size < 1 || file.size > MAX_FOLDER_REPLACEMENT_BYTES ||
+      asset.bytes !== file.size || typeof asset.sha256 !== 'string' ||
+      typeof asset.descriptor?.mimeType !== 'string') return 'unavailable';
+  if (!stillWanted()) return 'stale';
+  let dataBase64: string;
+  try {
+    const chunks: string[] = [];
+    for (let offset = 0; offset < file.size; offset += 24 * 1024) {
+      if (!stillWanted()) return 'stale';
+      const bytes = new Uint8Array(await file.slice(offset, offset + 24 * 1024).arrayBuffer());
+      chunks.push(btoa(String.fromCharCode(...bytes)));
+    }
+    dataBase64 = chunks.join('');
+  } catch { return 'unavailable'; }
+  if (!stillWanted()) return 'stale';
+  try {
+    const result = await window.joyDesktop!.invoke(REPLACEMENT_CHANNEL, {
+      version: 1, projectId, assetId: originalId, expectedRevision, replacementId: asset.id,
+      sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.descriptor.mimeType, dataBase64,
+    });
+    if (record(result) && result.kind === 'imported' && result.revision === expectedRevision &&
+        result.replacementId === asset.id && result.sha256 === asset.sha256 && result.bytes === asset.bytes) return 'imported';
     if (record(result) && result.kind === 'stale') return 'stale';
     return 'unconfirmed';
   } catch { return 'unconfirmed'; }

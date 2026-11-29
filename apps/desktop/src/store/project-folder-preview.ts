@@ -23,9 +23,19 @@ export type FolderRestoreResult =
   | { readonly kind: 'restored'; readonly revision: string };
 // Match the existing folder asset ID contract; IDs are opaque DB keys, not paths.
 const HASH = /^[a-f0-9]{64}$/u;
+export interface FolderReplacementRequest extends FolderRestoreRequest {
+  readonly replacementId: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly mimeType: string;
+}
+export type FolderReplacementResult =
+  | { readonly kind: 'unavailable' | 'stale' }
+  | { readonly kind: 'imported'; readonly revision: string; readonly replacementId: string; readonly sha256: string; readonly bytes: number };
 export interface FolderPreviewRequest {
   readonly assetId: string;
   readonly mode: 'probe' | 'read';
+  readonly draft?: { readonly kind: 'audio' | 'video' | 'image'; readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 }
 type Identity = { readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 export type FolderPreviewResult =
@@ -38,9 +48,19 @@ const unavailable = { kind: 'unavailable' } as const;
 export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
   const input = value as Record<string, unknown>;
-  if (Object.keys(input).length !== 2 || typeof input.assetId !== 'string' ||
+  if (Object.keys(input).length !== (input.draft === undefined ? 2 : 3) || typeof input.assetId !== 'string' ||
       input.assetId.length < 1 || input.assetId.length > 1024 || input.assetId.includes('\0') ||
       (input.mode !== 'probe' && input.mode !== 'read')) return undefined;
+  if (input.draft !== undefined) {
+    const d = input.draft as Record<string, unknown> | null;
+    if (!/^folder-replacement-[a-f0-9]{16}$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
+        Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
+        typeof d.sha256 !== 'string' || !HASH.test(d.sha256) || typeof d.bytes !== 'number' ||
+        !Number.isSafeInteger(d.bytes) || d.bytes < 1 || d.bytes > MAX_FOLDER_RESTORE_BYTES ||
+        typeof d.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(d.mimeType) ||
+        !d.mimeType.toLowerCase().startsWith(d.kind + '/')) return undefined;
+    return { assetId: input.assetId, mode: input.mode, draft: { kind: d.kind, sha256: d.sha256, bytes: d.bytes, mimeType: d.mimeType } };
+  }
   return { assetId: input.assetId, mode: input.mode };
 }
 
@@ -54,8 +74,14 @@ export async function readFolderPreview(
   const state = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
   if (state.kind !== 'found' || state.state !== 'active') return unavailable;
   const assets = state.head.bundle.visual.assets;
-  if (!Object.hasOwn(assets, request.assetId)) return { kind: 'not-declared' };
-  const asset = assets[request.assetId]!;
+  const declared = Object.hasOwn(assets, request.assetId);
+  if (!declared && request.draft === undefined) return { kind: 'not-declared' };
+  // A draft can only resolve an already registered, digest-matched project-owned replacement.
+  // Saved metadata always takes precedence; the renderer never supplies a filesystem locator.
+  const asset = declared ? assets[request.assetId]! : {
+    id: request.assetId, ...request.draft!, descriptor: { mimeType: request.draft!.mimeType },
+    originalIdentity: undefined,
+  };
   if (asset.id !== request.assetId || asset.originalIdentity?.state === 'unresolved-import' ||
       isUnresolvedImportAssetId(asset.id) || !['audio', 'video', 'image'].includes(asset.kind) ||
       typeof asset.sha256 !== 'string' || !HASH.test(asset.sha256) ||
@@ -73,7 +99,7 @@ export async function readFolderPreview(
     id: asset.id, kind: asset.kind, sha256: identity.sha256, bytes: identity.bytes,
   }, scratch);
   if (!materialized.ok) {
-    if (request.mode === 'probe' && materialized.code === 'missing' &&
+    if (declared && request.mode === 'probe' && materialized.code === 'missing' &&
         identity.bytes <= MAX_FOLDER_RESTORE_BYTES)
       return { kind: 'missing', revision: state.head.revision, ...identity };
     return unavailable;
@@ -164,5 +190,58 @@ export async function restoreFolderOriginal(
     return proof.kind === 'available' && final.kind === 'found' && final.state === 'active' &&
       final.head.revision === request.expectedRevision
       ? { kind: 'restored', revision: request.expectedRevision } : unavailable;
+  } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+
+/** Import bounded replacement bytes as a separate project-owned asset before any document edit. */
+export function parseFolderReplacementRequest(value: unknown): FolderReplacementRequest | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const p = value as Record<string, unknown>;
+  if (Object.keys(p).length !== 7 || typeof p.replacementId !== 'string' ||
+      !/^folder-replacement-[a-f0-9]{16}$/u.test(p.replacementId) || p.replacementId === p.assetId ||
+      typeof p.sha256 !== 'string' || !HASH.test(p.sha256) ||
+      typeof p.bytes !== 'number' || !Number.isSafeInteger(p.bytes) || p.bytes < 1 || p.bytes > MAX_FOLDER_RESTORE_BYTES ||
+      typeof p.mimeType !== 'string' || !/^(audio|video|image)\/[a-z0-9.+-]+$/iu.test(p.mimeType)) return undefined;
+  const restore = parseFolderRestoreRequest({ assetId: p.assetId, expectedRevision: p.expectedRevision, dataBase64: p.dataBase64 });
+  return restore === undefined ? undefined : { ...restore, replacementId: p.replacementId, sha256: p.sha256, bytes: p.bytes, mimeType: p.mimeType };
+}
+
+export async function importFolderReplacement(
+  handle: ProjectFolderHandle, db: DatabaseSync, request: FolderReplacementRequest,
+): Promise<FolderReplacementResult> {
+  const state = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+  if (state.kind !== 'found' || state.state !== 'active') return unavailable;
+  if (state.head.revision !== request.expectedRevision) return { kind: 'stale' };
+  const assets = state.head.bundle.visual.assets;
+  if (!Object.hasOwn(assets, request.assetId) || Object.hasOwn(assets, request.replacementId)) return unavailable;
+  const old = assets[request.assetId]!;
+  if (old.id !== request.assetId || !['audio','video','image'].includes(old.kind) ||
+      !request.mimeType.toLowerCase().startsWith(old.kind + '/') || old.sha256 === request.sha256) return unavailable;
+  const probe = await readFolderPreview(handle, db, { assetId: old.id, mode: 'probe' });
+  if (probe.kind !== 'missing' || probe.revision !== request.expectedRevision) return unavailable;
+  const bytes = Buffer.from(request.dataBase64, 'base64');
+  if (bytes.length !== request.bytes || bytes.toString('base64') !== request.dataBase64 ||
+      createHash('sha256').update(bytes).digest('hex') !== request.sha256) return unavailable;
+  const scratch = await realpath(tmpdir());
+  const root = await realpath(handle.root);
+  const relation = relative(root, scratch);
+  if (!isAbsolute(relation) && relation !== '..' && !relation.startsWith('..' + sep)) return unavailable;
+  const directory = await mkdtemp(join(scratch, 'joy-folder-replacement-'));
+  try {
+    const path = join(directory, 'original.bin');
+    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+    const current = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+    if (current.kind !== 'found' || current.state !== 'active' ||
+        current.head.revision !== request.expectedRevision) return { kind: 'stale' };
+    const imported = await importProjectFolderAsset(handle, {
+      id: request.replacementId, kind: old.kind, displayName: old.displayName.slice(0, 1000) + ' (replacement)', path,
+      expectedSha256: request.sha256, expectedBytes: request.bytes,
+    });
+    if (!imported.ok) return unavailable;
+    const final = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+    return final.kind === 'found' && final.state === 'active' && final.head.revision === request.expectedRevision
+      ? { kind: 'imported', revision: request.expectedRevision, replacementId: request.replacementId,
+        sha256: imported.value.sha256, bytes: imported.value.bytes } : unavailable;
   } finally { await rm(directory, { recursive: true, force: true }); }
 }

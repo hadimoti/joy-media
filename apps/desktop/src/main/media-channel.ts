@@ -52,7 +52,7 @@ import type {
   StoredProjectDocument,
 } from '../store/project-documents.js';
 import type { DroppedMediaImportService } from './dropped-media-import.js';
-import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest } from '../store/project-folder-preview.js';
+import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
 import {
   MAX_LOCAL_ORIGINAL_BYTES,
   MAX_ORIGINAL_CHUNK_BYTES,
@@ -103,6 +103,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
   'desktop.media.project.folder.restore-original',
+  'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
@@ -208,7 +209,8 @@ export interface MediaChannelDeps {
   readonly folderProjects?: {
     create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
-    preview?(projectId: string, request: { assetId: string; mode: 'probe' | 'read' }): Promise<unknown>;
+    preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
+    importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
     restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
@@ -1621,10 +1623,10 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
 
   const previewFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects?.preview === undefined) return notAvailable();
-    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','assetId','mode']) ||
+    if (!isPlainObject(payload) || !hasExactKeys(payload, payload.draft === undefined ? ['version','projectId','assetId','mode'] : ['version','projectId','assetId','mode','draft']) ||
         payload.version !== 1) return { ok: false, error: 'Invalid project preview request' };
     const projectId = asProjectHeadProjectId(payload.projectId);
-    const request = parseFolderPreviewRequest({ assetId: payload.assetId, mode: payload.mode });
+    const request = parseFolderPreviewRequest({ assetId: payload.assetId, mode: payload.mode, ...(payload.draft === undefined ? {} : { draft: payload.draft }) });
     if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid project preview request' };
     const unavailable = { ok: true, data: { kind: 'unavailable' } } as const;
     try {
@@ -1665,6 +1667,26 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       if (isPlainObject(value) && value.kind === 'stale')
         return { ok: true, data: { kind: 'stale' } };
     } catch { /* failure to receive a verified receipt is not proof of rollback */ }
+    return { ok: true, data: { kind: 'unavailable' } };
+  };
+
+  const importFolderProjectReplacement = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.importReplacement === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','assetId','expectedRevision','replacementId','sha256','bytes','mimeType','dataBase64']) ||
+        payload.version !== 1) return { ok: false, error: 'Invalid folder replacement request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    const request = parseFolderReplacementRequest({ assetId: payload.assetId, expectedRevision: payload.expectedRevision,
+      replacementId: payload.replacementId, sha256: payload.sha256, bytes: payload.bytes,
+      mimeType: payload.mimeType, dataBase64: payload.dataBase64 });
+    if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid folder replacement request' };
+    try {
+      const value = await deps.folderProjects.importReplacement(projectId, request);
+      if (isPlainObject(value) && value.kind === 'imported' && value.revision === request.expectedRevision &&
+          value.replacementId === request.replacementId && value.sha256 === request.sha256 && value.bytes === request.bytes)
+        return { ok: true, data: { kind: 'imported', revision: value.revision, replacementId: value.replacementId,
+          sha256: value.sha256, bytes: value.bytes } };
+      if (isPlainObject(value) && value.kind === 'stale') return { ok: true, data: { kind: 'stale' } };
+    } catch { /* an uncertain receipt cannot authorize a document change */ }
     return { ok: true, data: { kind: 'unavailable' } };
   };
 
@@ -1964,6 +1986,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.folder.preview': previewFolderProject,
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
+    'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,

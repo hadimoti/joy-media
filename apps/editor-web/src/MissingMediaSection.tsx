@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from './icons.js';
-import { canExactRelink, requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
+import { canExactRelink, canDifferentFile, requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
 import { RELINK_REFUSAL_MESSAGES } from './media-relink.js';
 import type {
   MissingMediaHost,
@@ -175,7 +175,7 @@ export function MissingMediaSection({
     name: string,
     run: () => Promise<UseDifferentFileOutcome>,
   ) => {
-    if (requiresFolderRecovery(entry)) return;
+    if (!canDifferentFile(entry)) return;
     let outcome: UseDifferentFileOutcome;
     try {
       outcome = await run();
@@ -356,7 +356,7 @@ export function MissingMediaSection({
                               ? CATALOG_UNCHECKED_TEXT
                               : entry.reason === 'folder-unavailable'
                                 ? entry.folderExactRestoreRevision !== undefined
-                                  ? 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
+                                  ? canDifferentFile(entry) ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to 16 MiB).' : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
                                   : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
                                 : STATE_TEXT[entry.state]}
                         </span>
@@ -400,7 +400,7 @@ export function MissingMediaSection({
                       )}
                     </div>
                     {(warnings[entry.assetId] !== undefined ||
-                      (!requiresFolderRecovery(entry) && (entry.state === 'unverified' ||
+                      (canDifferentFile(entry) && (entry.state === 'unverified' ||
                       entry.state === 'undeclared'))) && (
                       <div className="missing-media-warning" role="alert">
                         {warnings[entry.assetId] !== undefined && (
@@ -434,7 +434,7 @@ export function MissingMediaSection({
                               Use stored file
                             </button>
                           )}
-                        {!requiresFolderRecovery(entry) && (
+                        {canDifferentFile(entry) && (
                         <label className="missing-media-relink">
                           Use different file
                           <input
@@ -484,6 +484,14 @@ function refusalText(
   uses: readonly string[] = [],
 ): string {
   switch (reason) {
+    case 'folder-replacement-too-large':
+      return 'This folder replacement route supports files up to 16 MiB. No edit was applied.';
+    case 'folder-replacement-same-original':
+      return 'This is the exact original. Choose Restore exact original instead.';
+    case 'folder-replacement-unconfirmed':
+      return 'The folder import receipt could not be confirmed. No replacement edit was applied; imported bytes may have been retained.';
+    case 'folder-replacement-kept':
+      return 'The replacement was imported into the project, but the edit could not be applied. The original and imported bytes were kept.';
     case 'folder-recovery-unavailable':
       return 'Restoring a saved folder original is not supported by this preview route. Nothing was changed.';
     case 'empty-file':

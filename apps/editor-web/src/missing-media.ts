@@ -13,7 +13,7 @@ import {
   shippedSampleFor,
   type IntegrityClaim,
 } from './media-identity.js';
-import type { FolderProbe } from './folder-media-preview.js';
+import { supportsFolderReplacement, type FolderProbe } from './folder-media-preview.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 
 /**
@@ -75,6 +75,11 @@ export function requiresFolderRecovery(entry: MissingMediaEntry): boolean {
 }
 export function canExactRelink(entry: MissingMediaEntry): boolean {
   return !requiresFolderRecovery(entry) || entry.folderExactRestoreRevision !== undefined;
+}
+
+/** Only a verified missing saved revision and a packaged native capability permit a folder replacement. */
+export function canDifferentFile(entry: MissingMediaEntry): boolean {
+  return !requiresFolderRecovery(entry) || (entry.folderExactRestoreRevision !== undefined && supportsFolderReplacement());
 }
 
 /**

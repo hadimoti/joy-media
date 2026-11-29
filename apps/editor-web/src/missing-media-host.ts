@@ -6,7 +6,7 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
-import { folderMediaPreview, restoreFolderMedia } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia, importFolderReplacement, MAX_FOLDER_REPLACEMENT_BYTES } from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -18,6 +18,7 @@ import {
   matchReplacementFiles,
   requiresFolderRecovery,
   canExactRelink,
+  canDifferentFile,
   type BatchMatchResult,
   type MissingMediaEntry,
 } from './missing-media.js';
@@ -66,6 +67,10 @@ export interface MissingMediaSession {
 /** Why a recovery did not change the project. Nothing is written to the project in any of these. */
 export type UseDifferentFileRefusal =
   | 'folder-recovery-unavailable'
+  | 'folder-replacement-too-large'
+  | 'folder-replacement-same-original'
+  | 'folder-replacement-unconfirmed'
+  | 'folder-replacement-kept'
   | 'empty-file'
   | 'no-file'
   | 'unresolved-import'
@@ -203,10 +208,10 @@ async function fetchShippedFile(url: string): Promise<Blob> {
   return response.blob();
 }
 
-function randomId(): string {
+function randomId(folderOwned: boolean): string {
   const bytes = new Uint8Array(8);
   crypto.getRandomValues(bytes);
-  return `replacement-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+  return `${folderOwned ? 'folder-replacement' : 'replacement'}-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /** What a recovery checks again after each wait: the same host generation, project and entry. */
@@ -509,7 +514,9 @@ export function createMissingMediaHost(
     fence: RecoveryFence = fenceFor(entry),
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
-    if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
+    const folder = requiresFolderRecovery(entry);
+    if (!canDifferentFile(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
+    if (folder && file.size > MAX_FOLDER_REPLACEMENT_BYTES) return { ok: false, reason: 'folder-replacement-too-large' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (
       usesFor(entry.assetId).length === 0 &&
@@ -534,56 +541,68 @@ export function createMissingMediaHost(
     const conflicts = kindConflicts(entry.record.kind, usesFor(entry.assetId));
     if (conflicts.length > 0)
       return { ok: false, reason: 'kind-conflict', uses: conflicts.map(useLabel) };
-    const replacementId = randomId();
+    const replacementId = randomId(folder);
     let record: AssetRecordV1;
     try {
       record = await buildReplacementAsset(entry.record, replacementId, file);
+      // Different source bytes must not inherit the old source's dimensions, duration or animation.
+      if (folder) record = { ...record, descriptor: { mimeType: record.descriptor!.mimeType } };
     } catch {
       return { ok: false, reason: 'read-failed' };
     }
     // Fence 1: after hashing. Nothing has been written yet.
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
-    let store: RelinkCache;
-    try {
-      store = await cache();
-    } catch {
-      return { ok: false, reason: 'write-failed' };
-    }
-    const descriptor = {
-      assetId: replacementId,
-      sha256: record.sha256!,
-      bytes: record.bytes!,
-      mimeType: assetMediaMimeType(entry.record.kind, [
-        file.type,
-        entry.record.descriptor?.mimeType,
-      ]),
-    };
-    if (store.putIfAbsent !== undefined) {
-      // Under the cross-window lock; a failed write removes its own partial file.
-      if (store.hasSharedLock?.() === false) return { ok: false, reason: 'no-shared-lock' };
-      let written: boolean;
-      try {
-        written = await store.putIfAbsent(descriptor, file);
-      } catch {
-        return { ok: false, reason: 'write-failed' };
-      }
-      if (!written)
-        return {
-          ok: false,
-          reason: store.hasSharedLock?.() === false ? 'no-shared-lock' : 'cache-occupied',
-        };
+    let store: RelinkCache | undefined;
+    if (folder) {
+      if (record.sha256 === entry.record.sha256) return { ok: false, reason: 'folder-replacement-same-original' };
+      const result = await importFolderReplacement(session.visualProject.id, entry.assetId,
+        entry.folderExactRestoreRevision!, record, file, () => stillCurrent(fence, entry));
+      if (result === 'stale') return { ok: false, reason: 'stale' };
+      if (result === 'unconfirmed') return { ok: false, reason: 'folder-replacement-unconfirmed' };
+      if (result !== 'imported') return { ok: false, reason: 'write-failed' };
     } else {
       try {
-        await store.put(descriptor, file);
+        store = await cache();
       } catch {
-        await rollBack(store, replacementId);
         return { ok: false, reason: 'write-failed' };
       }
+      const descriptor = {
+        assetId: replacementId,
+        sha256: record.sha256!,
+        bytes: record.bytes!,
+        mimeType: assetMediaMimeType(entry.record.kind, [
+          file.type,
+          entry.record.descriptor?.mimeType,
+        ]),
+      };
+      if (store.putIfAbsent !== undefined) {
+        // Under the cross-window lock; a failed write removes its own partial file.
+        if (store.hasSharedLock?.() === false) return { ok: false, reason: 'no-shared-lock' };
+        let written: boolean;
+        try {
+          written = await store.putIfAbsent(descriptor, file);
+        } catch {
+          return { ok: false, reason: 'write-failed' };
+        }
+        if (!written)
+          return {
+            ok: false,
+            reason: store.hasSharedLock?.() === false ? 'no-shared-lock' : 'cache-occupied',
+          };
+      } else {
+        try {
+          await store.put(descriptor, file);
+        } catch {
+          await rollBack(store, replacementId);
+          return { ok: false, reason: 'write-failed' };
+        }
+      }
     }
-    // Fence 2: after the write. The new file exists only under its new id; remove it again.
+    // The folder retains verified owned bytes even if the edit is abandoned; history may
+    // refer to these later. Never delete durable originals as a renderer-side rollback.
     if (!stillCurrent(fence, entry)) {
-      await rollBack(store, replacementId);
-      return { ok: false, reason: 'stale' };
+      if (store !== undefined) await rollBack(store, replacementId);
+      return { ok: false, reason: folder ? 'folder-replacement-kept' : 'stale' };
     }
     const repointed = repointableUseLabels(
       session.timelineProject,
@@ -639,7 +658,8 @@ export function createMissingMediaHost(
     } catch (error) {
       // The edit was not applied. This call created the file under a new id no document names,
       // so removing it cannot take bytes from any project.
-      await rollBack(store, replacementId);
+      if (store !== undefined) await rollBack(store, replacementId);
+      if (folder) return { ok: false, reason: 'folder-replacement-kept' };
       throw error;
     }
     return {

@@ -154,7 +154,8 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(51);
+    expect(MEDIA_CHANNELS).toHaveLength(52);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-replacement');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
@@ -1912,6 +1913,28 @@ describe('desktop.media channels', () => {
       expect(restoreOriginal).toHaveBeenCalledWith('p1', {
         assetId: '_voice', expectedRevision: 'r1', dataBase64: 'AQID',
       });
+    } finally { db.close(); }
+  });
+
+  it('routes only a verified folder replacement receipt and refuses renderer paths', async () => {
+    const sha256 = createHash('sha256').update(Buffer.from('replacement')).digest('hex');
+    const dataBase64 = Buffer.from('replacement').toString('base64');
+    const replacementId = 'folder-replacement-0123456789abcdef';
+    const payload = { version: 1, projectId: 'p1', assetId: 'old', expectedRevision: 'r1',
+      replacementId, sha256, bytes: 11, mimeType: 'audio/wav', dataBase64 };
+    const result = { kind: 'imported', revision: 'r1', replacementId, sha256, bytes: 11 };
+    const importReplacement = vi.fn(async () => result);
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), importReplacement,
+    } });
+    const invoke = handlers['desktop.media.project.folder.import-replacement'];
+    try {
+      expect(await invoke(payload)).toEqual({ ok: true, data: result });
+      expect(await invoke({ ...payload, path: 'foreign' })).toMatchObject({ ok: false });
+      expect(await invoke({ ...payload, replacementId: 'old' })).toMatchObject({ ok: false });
+      expect(importReplacement).toHaveBeenCalledOnce();
+      importReplacement.mockResolvedValueOnce({ ...result, revision: 'other' });
+      expect(await invoke(payload)).toEqual({ ok: true, data: { kind: 'unavailable' } });
     } finally { db.close(); }
   });
 
