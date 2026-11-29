@@ -1,11 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_VIEW_MODE, dockLayoutKey, verticalDockLayout } from './dock-layout.js';
+import { collapseJoyCodeGroup, DEFAULT_VIEW_MODE, dockLayoutKey, legacySeedDockLayout, verticalDockLayout } from './dock-layout.js';
 import {
+  compactWorkspaceKeys,
+  enterCompactWorkspace,
   firstRunWorkspaceLayout,
+  isCompactWorkspace,
+  joyCodeWidthKey,
+  leaveCompactWorkspace,
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
   resetWorkspaceStorage,
+  restoreWorkspaceResetSnapshot,
+  WORKSPACE_RESET_SNAPSHOT_KEY,
   workspacePresetLayoutKey,
   workspacePresetLayout,
 } from './workspace-presets.js';
@@ -140,7 +147,7 @@ describe('workspace presets', () => {
 });
 
 describe('first-run layout', () => {
-  it('leaves Joy Code out of the dock on the very first run', () => {
+  it('shows Joy Code on the very first run', () => {
     const cases = [
       ['vertical', 'monitor-col'],
       ['widescreen', 'monitor-row'],
@@ -148,7 +155,7 @@ describe('first-run layout', () => {
     for (const [mode, monitorGroup] of cases) {
       const layout = firstRunWorkspaceLayout('edit', mode);
 
-      expect(leafIds(layout)).not.toContain('agent-col');
+      expect(leafIds(layout)).toContain('agent-col');
       // Every panel stays registered, so "Open Joy Code" can still bring it back.
       expect(Object.keys((layout as { panels: Record<string, unknown> }).panels).sort()).toEqual(
         [...PANEL_IDS].sort(),
@@ -174,14 +181,14 @@ describe('first-run layout', () => {
     expect(storage.getItem(dockLayoutKey('vertical'))).toBe(saved);
   });
 
-  it('uses the collapsed first-run layout when nothing is saved', () => {
+  it('uses the full-height first-run layout when nothing is saved', () => {
     const storage = memoryStorage();
 
     const plan = planWorkspaceLayout(storage, 'edit', 'vertical');
 
     expect(plan.restored).toBe(false);
     expect(plan.key).toBe(dockLayoutKey('vertical'));
-    expect(leafIds(plan.layout)).not.toContain('agent-col');
+    expect(leafIds(plan.layout)).toContain('agent-col');
   });
 
   it('drops a saved layout it cannot read and falls back to the first run', () => {
@@ -191,7 +198,8 @@ describe('first-run layout', () => {
 
     expect(plan.restored).toBe(false);
     expect(storage.getItem(dockLayoutKey('vertical'))).toBeNull();
-    expect(leafIds(plan.layout)).not.toContain('agent-col');
+    expect(storage.getItem(`${dockLayoutKey('vertical')}.unreadable`)).toBe('{not json');
+    expect(leafIds(plan.layout)).toContain('agent-col');
   });
 
   it('gives a fresh profile the preview-first Edit layout (T-D12)', () => {
@@ -204,7 +212,7 @@ describe('first-run layout', () => {
     expect(plan.key).toBe(dockLayoutKey('widescreen'));
     // The widescreen seed puts the monitor in the top row, centre of the screen.
     expect(leafIds(plan.layout)).toContain('monitor-row');
-    expect(leafIds(plan.layout)).not.toContain('agent-col');
+    expect(leafIds(plan.layout)).toContain('agent-col');
   });
 
   it('restores a stored layout from the old default exactly as it was saved (T-D12)', () => {
@@ -225,23 +233,22 @@ describe('first-run layout', () => {
     expect(storage.getItem(dockLayoutKey('vertical'))).toBe(oldLayout);
   });
 
-  it('the preview-first Edit layout puts the monitor top-centre and large (T-D12 round 2)', () => {
-    const layout = planWorkspaceLayout(memoryStorage(), 'edit', 'widescreen').layout as {
-      grid: { root: { data: { size: number; data: { id?: string } & unknown }[] } };
-    };
-    const [topRow, bottomRow] = layout.grid.root.data as unknown as [
-      { size: number; data: { size: number; data: { id: string } }[] },
-      { size: number },
-    ];
-    // The top row is 550 of 1000: the picture is the first thing on screen.
-    expect(topRow.size).toBe(550);
-    expect(bottomRow.size).toBe(450);
-    // Browser, monitor, context across the top; the monitor is the middle and the largest.
-    const row = topRow.data as unknown as { size: number; data: { id: string } }[];
-    expect(row.map((cell) => cell.data.id)).toEqual(['browser', 'monitor-row', 'context']);
-    expect(row[1]!.size).toBeGreaterThan(row[0]!.size);
-    expect(row[1]!.size).toBeGreaterThan(row[2]!.size);
-  });
+  it.each(['edit', 'enhance', 'audio-captions', 'automate', 'custom'] as const)(
+    'places the rail at the full-height physical right in %s',
+    (preset) => {
+      for (const mode of ['vertical', 'widescreen'] as const) {
+        const layout = firstRunWorkspaceLayout(preset, mode) as {
+          grid: { orientation: string; root: { data: { type: string; data: { id?: string } }[] } };
+        };
+        expect(layout.grid.orientation).toBe('HORIZONTAL');
+        const rail = layout.grid.root.data.at(-1);
+        expect(rail?.type).toBe('leaf');
+        expect(rail?.data.id).toBe('agent-col');
+        expect(leafViews(layout, 'agent-col')).toEqual(['agent']);
+        expect(leafIds(layout)).toContain('timeline-row');
+      }
+    },
+  );
 
   it('a stored widescreen layout also loads unchanged (T-D12)', () => {
     const savedWidescreen = JSON.stringify(firstRunWorkspaceLayout('edit', 'widescreen'));
@@ -251,6 +258,180 @@ describe('first-run layout', () => {
 
     expect(plan.restored).toBe(true);
     expect(storage.getItem(dockLayoutKey('widescreen'))).toBe(savedWidescreen);
+  });
+});
+
+describe('compact workspace recovery', () => {
+  it.each([
+    ['edit', 'media'],
+    ['enhance', 'effects'],
+    ['audio-captions', 'audio'],
+    ['automate', 'workflows'],
+    ['custom', 'media'],
+  ] as const)('keeps essential areas and grouped tools in %s across both modes', (preset, activeTool) => {
+    for (const mode of ['vertical', 'widescreen'] as const) {
+      const storage = memoryStorage();
+      enterCompactWorkspace(storage, preset, mode, firstRunWorkspaceLayout(preset, mode), true);
+      const layout = planWorkspaceLayout(storage, preset, mode).layout as {
+        grid: { orientation: string; root: { data: { type: string; data: unknown }[] } };
+      };
+      expect(layout.grid.orientation).toBe('HORIZONTAL');
+      const rail = layout.grid.root.data.at(-1);
+      expect(rail?.type).toBe('leaf');
+      expect(rail?.data).toMatchObject({ id: 'agent-col', views: ['agent'] });
+      expect(leafIds(layout)).toContain('timeline-row');
+      expect(leafViews(layout, 'context')).toEqual(expect.arrayContaining([
+        'media', 'effects', 'inspector', 'scene3d', 'audio', 'jobs',
+      ]));
+      expect(leafActiveView(layout, 'context')).toBe(activeTool);
+      if (preset === 'automate') expect(leafViews(layout, 'context')).toContain('workflows');
+      expect(leafIds(layout)).toContain(mode === 'vertical' ? 'monitor-col' : 'monitor-row');
+    }
+  });
+
+  it('restores a custom floating layout and keeps compact changes separately across restart', () => {
+    const storage = memoryStorage();
+    const custom = {
+      ...(verticalDockLayout() as Record<string, unknown>),
+      floatingGroups: [{ data: { id: 'personal-float', views: ['jobs'] } }],
+      customMarker: 'retained',
+    };
+    enterCompactWorkspace(storage, 'custom', 'vertical', custom, true);
+    expect(isCompactWorkspace(storage, 'custom', 'vertical')).toBe(true);
+    const keys = compactWorkspaceKeys('vertical', 'custom');
+    expect(storage.getItem(keys.backup)).not.toBeNull();
+    const compact = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>;
+    compact.compactMarker = 'changed';
+    expect(leaveCompactWorkspace(storage, 'custom', 'vertical', compact)).toBe(true);
+    expect(isCompactWorkspace(storage, 'custom', 'vertical')).toBe(false);
+    const restored = planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>;
+    expect(restored.customMarker).toBe('retained');
+    expect(restored.floatingGroups).toEqual(custom.floatingGroups);
+    enterCompactWorkspace(storage, 'custom', 'vertical', restored, true);
+    expect((planWorkspaceLayout(storage, 'custom', 'vertical').layout as Record<string, unknown>).compactMarker).toBe('changed');
+  });
+
+  it('retains separate remembered widths for hidden full and compact rails', () => {
+    const storage = memoryStorage();
+    const fullWidth = joyCodeWidthKey('vertical', 'edit');
+    const compactWidth = joyCodeWidthKey('vertical', 'edit', true);
+    storage.setItem(fullWidth, '340');
+    enterCompactWorkspace(storage, 'edit', 'vertical', collapseJoyCodeGroup(verticalDockLayout()), false);
+    storage.setItem(compactWidth, '200');
+    expect(leaveCompactWorkspace(storage, 'edit', 'vertical', collapseJoyCodeGroup(verticalDockLayout()))).toBe(true);
+    expect(storage.getItem(fullWidth)).toBe('340');
+    expect(storage.getItem(compactWidth)).toBe('200');
+  });
+
+  it('preserves an initially hidden Joy Code panel and keeps modes independent', () => {
+    const storage = memoryStorage();
+    const hidden = collapseJoyCodeGroup(verticalDockLayout());
+    enterCompactWorkspace(storage, 'edit', 'vertical', hidden, false);
+    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain('agent-col');
+    expect(isCompactWorkspace(storage, 'edit', 'widescreen')).toBe(false);
+    expect(leaveCompactWorkspace(storage, 'edit', 'vertical', hidden)).toBe(true);
+    expect(leafIds(planWorkspaceLayout(storage, 'edit', 'vertical').layout)).not.toContain('agent-col');
+  });
+});
+
+describe('installed HOST factory fixtures', () => {
+  it('migrates eight recognized non-Custom factory workspaces, retaining exact raw bytes and visibility', async () => {
+    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+      captures: { preset: 'edit' | 'enhance' | 'audio-captions' | 'automate' | 'custom';
+        mode: 'vertical' | 'widescreen'; layout_key: string; layout_raw: string; capture_set?: string }[];
+    };
+    expect(fixture.captures).toHaveLength(20);
+    const ambiguous: string[] = [];
+    for (const sample of fixture.captures) {
+      const storage = memoryStorage({ [sample.layout_key]: sample.layout_raw });
+      const plan = planWorkspaceLayout(storage, sample.preset, sample.mode);
+      expect(plan.restored).toBe(true);
+      if (sample.preset === 'custom') {
+        expect(storage.getItem(`${sample.layout_key}.pre-ui01`)).toBeNull();
+        expect(plan.layout).toEqual(JSON.parse(sample.layout_raw));
+      } else if (storage.getItem(`${sample.layout_key}.pre-ui01`) === null) {
+        expect(sample.capture_set).toBe('1360-final');
+        ambiguous.push(`${sample.preset}/${sample.mode}`);
+        expect(plan.layout).toEqual(JSON.parse(sample.layout_raw));
+      } else {
+        expect(storage.getItem(`${sample.layout_key}.pre-ui01`)).toBe(sample.layout_raw);
+        expect(leafIds(plan.layout).includes('agent-col')).toBe(sample.preset === 'automate');
+        expect((plan.layout as { grid: { orientation: string } }).grid.orientation).toBe('HORIZONTAL');
+      }
+      expect(storage.getItem(sample.layout_key)).toBe(sample.layout_raw);
+    }
+    expect(ambiguous.sort()).toEqual([
+      'audio-captions/vertical', 'edit/vertical', 'enhance/vertical',
+    ]);
+  });
+
+  it('retains modified sash, active tab, metadata, and floating layouts as user-owned', async () => {
+    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+      captures: { preset: string; mode: string; layout_key: string; layout_raw: string }[];
+    };
+    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'widescreen')!;
+    const baseline = JSON.parse(sample.layout_raw);
+    const variants: unknown[] = [];
+    const sash = structuredClone(baseline);
+    sash.grid.root.data[0].data[0].size += 1;
+    sash.grid.root.data[0].data[1].size -= 1;
+    variants.push(sash);
+    const active = structuredClone(baseline);
+    active.grid.root.data[0].data[0].data.activeView = 'effects';
+    variants.push(active);
+    const metadata = structuredClone(baseline);
+    metadata.panels.media.title = 'My panel';
+    variants.push(metadata);
+    const floating = structuredClone(baseline);
+    floating.floatingGroups = [];
+    variants.push(floating);
+    for (const variant of variants) {
+      const raw = JSON.stringify(variant);
+      const storage = memoryStorage({ [sample.layout_key]: raw });
+      planWorkspaceLayout(storage, 'edit', 'widescreen');
+      expect(storage.getItem(`${sample.layout_key}.pre-ui01`)).toBeNull();
+      expect(storage.getItem(sample.layout_key)).toBe(raw);
+    }
+  });
+});
+
+describe('legacy factory migration', () => {
+  it.each(['vertical', 'widescreen'] as const)('preserves an unproven raw %s seed as user-owned', (mode) => {
+    const old = JSON.stringify(collapseJoyCodeGroup(legacySeedDockLayout(mode)));
+    const key = workspacePresetLayoutKey(mode, 'edit');
+    const storage = memoryStorage({ [key]: old });
+    const plan = planWorkspaceLayout(storage, 'edit', mode);
+    expect(plan.restored).toBe(true);
+    expect(storage.getItem(key)).toBe(old);
+    expect(storage.getItem(`${key}.pre-ui01`)).toBeNull();
+  });
+
+  it('does not remove the original when a migration backup is refused', async () => {
+    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+      captures: { preset: string; mode: string; layout_key: string; layout_raw: string }[];
+    };
+    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'widescreen')!;
+    const storage = memoryStorage({ [sample.layout_key]: sample.layout_raw });
+    const originalSet = storage.setItem;
+    storage.setItem = (name, value) => {
+      if (name.endsWith('.pre-ui01')) throw new Error('backup denied');
+      originalSet(name, value);
+    };
+    expect(() => planWorkspaceLayout(storage, 'edit', 'widescreen')).toThrow('backup denied');
+    expect(storage.getItem(sample.layout_key)).toBe(sample.layout_raw);
+  });
+
+  it('keeps a modified legacy layout byte-for-byte and does not call it factory', () => {
+    const old = legacySeedDockLayout('vertical') as { activeGroup: string };
+    old.activeGroup = 'browser';
+    const raw = JSON.stringify(old);
+    const key = workspacePresetLayoutKey('vertical', 'edit');
+    const storage = memoryStorage({ [key]: raw });
+    const plan = planWorkspaceLayout(storage, 'edit', 'vertical');
+    expect(plan.restored).toBe(true);
+    expect(storage.getItem(key)).toBe(raw);
+    expect(storage.getItem(`${key}.pre-ui01`)).toBeNull();
+    expect((plan.layout as { activeGroup: string }).activeGroup).toBe('browser');
   });
 });
 
@@ -349,7 +530,7 @@ describe('workspace preset layout persistence', () => {
     ).toBe('saved automate widescreen');
   });
 
-  it('keeps the collapsed first-run Edit layout after visiting Automate', () => {
+  it('keeps the first-run Edit layout after visiting Automate', () => {
     const storage = memoryStorage();
     const firstEdit = planWorkspaceLayout(storage, 'edit', 'vertical');
     expect(firstEdit.key).toBe(workspacePresetLayoutKey('vertical', 'edit'));
@@ -364,7 +545,7 @@ describe('workspace preset layout persistence', () => {
     const editAfterAutomate = planWorkspaceLayout(storage, 'edit', 'vertical');
 
     expect(editAfterAutomate.restored).toBe(true);
-    expect(leafIds(editAfterAutomate.layout)).not.toContain('agent-col');
+    expect(leafIds(editAfterAutomate.layout)).toContain('agent-col');
   });
 
   it('never changes a saved Edit layout while Automate is active', () => {
@@ -411,7 +592,7 @@ describe('workspace preset layout persistence', () => {
 
     const editAfterAutomate = planWorkspaceLayout(storage, 'edit', 'vertical');
     expect(editAfterAutomate.restored).toBe(true);
-    expect(leafIds(editAfterAutomate.layout)).not.toContain('agent-col');
+    expect(leafIds(editAfterAutomate.layout)).toContain('agent-col');
     expect(storage.getItem(editKey)).toBe(savedEdit);
   });
 
@@ -437,6 +618,33 @@ describe('workspace preset layout persistence', () => {
     );
   });
 
+  it('keeps the last successful reset snapshot when a later reset is refused', () => {
+    const key = workspacePresetLayoutKey('vertical', 'edit');
+    const storage = memoryStorage({
+      [EDITOR_UI_PREFERENCES_KEY]: JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES),
+      [key]: 'original geometry',
+    });
+    resetWorkspaceStorage(storage);
+    const previousSnapshot = storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY);
+    expect(previousSnapshot).not.toBeNull();
+    storage.setItem(key, 'new geometry');
+    const beforeRefusal = storage.entries();
+    const originalSet = storage.setItem;
+    let refuse = true;
+    storage.setItem = (name, value) => {
+      if (refuse && name === EDITOR_UI_PREFERENCES_KEY) throw new Error('stale');
+      originalSet(name, value);
+    };
+
+    expect(() => resetWorkspaceStorage(storage)).toThrow('stale');
+    expect(storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY)).toBe(previousSnapshot);
+    expect(storage.entries()).toEqual(beforeRefusal);
+    expect(storage.getItem(key)).toBe('new geometry');
+    refuse = false;
+    expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+    expect(storage.getItem(key)).toBe('original geometry');
+  });
+
   it('persists real preference defaults and resets every saved workspace layout and legacy view key', () => {
     const modes = ['vertical', 'widescreen'] as const;
     const presets = ['edit', 'enhance', 'audio-captions', 'automate', 'custom'] as const;
@@ -458,9 +666,12 @@ describe('workspace preset layout persistence', () => {
       mode: DEFAULT_EDITOR_UI_PREFERENCES.viewMode,
       preset: DEFAULT_EDITOR_UI_PREFERENCES.workspacePreset,
     });
-    expect(storage.entries()).toEqual([
-      [EDITOR_UI_PREFERENCES_KEY, JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES)],
-      ['joy-media.unrelated.v1', 'preserve me'],
-    ]);
+    expect(storage.getItem(EDITOR_UI_PREFERENCES_KEY)).toBe(JSON.stringify(DEFAULT_EDITOR_UI_PREFERENCES));
+    expect(storage.getItem('joy-media.unrelated.v1')).toBe('preserve me');
+    expect(storage.getItem(WORKSPACE_RESET_SNAPSHOT_KEY)).not.toBeNull();
+    expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+    for (const [key, value] of Object.entries(initial)) {
+      expect(storage.getItem(key)).toBe(value);
+    }
   });
 });

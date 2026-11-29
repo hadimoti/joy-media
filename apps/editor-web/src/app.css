@@ -16,8 +16,8 @@ textarea:focus:not(:focus-visible) {
   /* UI polish 1 (12 Nov 2026, Fable 5.2 review): a quiet blue-graphite family instead of neutral
      grays, an off-black app background, softer panel corners and wider gaps so the picture and the
      timeline stand out. The accent stays the same. */
-  --joy-bg-app: #0c0c0e;
-  --joy-bg-panel: #1a1b1e;
+  --joy-bg-app: #151619;
+  --joy-bg-panel: #202226;
   --joy-bg-chrome: #222327;
   --joy-bg-elevated: #2a2b30;
   --joy-bg-raised: #303137;
@@ -41,11 +41,11 @@ textarea:focus:not(:focus-visible) {
      the app uses one of the three roles: primary for what the user must read,
      secondary for supporting copy and control labels, faint for metadata and
      hints. On the panel background, primary is 14.9:1 and secondary 7.9:1. */
-  --joy-text: #e9e9ed;
-  --joy-text-secondary: #a9abb4;
+  --joy-text: #f4f3ef;
+  --joy-text-secondary: #bec2c9;
   --joy-text-faint: #8b8d97;
   --joy-text-disabled: rgba(255, 255, 255, 0.28);
-  --joy-accent: #f4b72f;
+  --joy-accent: #ffd568;
   --joy-accent-hover: #ffc94f;
   /* The only permitted amber wash: drag-over fills, active-tab underline. */
   --joy-accent-dim: rgb(244 183 47 / 22%);

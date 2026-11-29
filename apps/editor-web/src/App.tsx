@@ -175,31 +175,6 @@ function isOwnerVisibleDockviewPanel(api: IDockviewPanelProps['api']): boolean {
 }
 
 /**
- * Where a panel lands when it is opened on demand.
- *
- * Joy Code is collapsed on the first run, so opening it has to put it back
- * where it belongs: a column of its own, the way the seed layout had it. The
- * neighbour depends on the view mode (the Inspector group in the vertical
- * layout, the timeline row in the widescreen one). A layout without that
- * neighbour keeps the default placement.
- */
-function joyCodeDockPosition(
-  api: DockviewApi,
-  panelId: string,
-  mode: EditorViewMode,
-): {
-  readonly position?: {
-    readonly referencePanel: string;
-    readonly direction: 'right';
-  };
-} {
-  if (panelId !== 'agent') return {};
-  const reference = mode === 'widescreen' ? 'timeline' : 'inspector';
-  if (api.getPanel(reference) === undefined) return {};
-  return { position: { referencePanel: reference, direction: 'right' } };
-}
-
-/**
  * A panel that was closed with its tab button comes back in the group it was seeded in, at its old place in the
  * tab row, not in whichever group happens to have focus.
  */
@@ -536,7 +511,7 @@ import { PluginsPanel } from './PluginsPanel.js';
 import { LibraryPanel } from './LibraryPanel.js';
 import { buildContentTemplateTransaction } from './content-template-transaction.js';
 import { createEditorPluginHost } from './plugin-host.js';
-import { createDesktopProfileStorage } from './desktop-profile-storage.js';
+import { guardBrowserStorage } from './app-storage-boundary.js';
 import { createAgentCommandBus } from './agent-command-bus.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
 import {
@@ -570,18 +545,26 @@ import { WorkspaceSwitcher } from './WorkspaceSwitcher.js';
 import { usePopup, usePopupManager, usePopupsClosedWhile } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 import {
+  enterCompactWorkspace,
   firstRunWorkspaceLayout,
+  isCompactWorkspace,
+  leaveCompactWorkspace,
+  joyCodeWidthKey,
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
   resetWorkspaceStorage,
+  restoreWorkspaceResetSnapshot,
 } from './workspace-presets.js';
 import {
+  dockFocusCycleDirection,
+  dockLayoutForReuse,
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
   DOCK_PANEL_MINIMUM_WIDTH,
   SUPERSEDED_DOCK_LAYOUT_KEYS,
   type EditorViewMode,
   migrateLegacyDockLayout,
+  nextVisibleDockPanel,
   saveViewMode,
 } from './dock-layout.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
@@ -958,32 +941,6 @@ interface ProjectJoyAgentRunLifecycle {
   readonly store: JoyAgentRunStore;
 }
 
-function guardBrowserStorage(
-  writer: ProjectWriterHandle,
-  flush: { readonly current: StorageFlushNotifier | undefined },
-): GuardedBrowserStorage {
-  writer.assertActive();
-  const guarded = writer.guardStorage(
-    createDesktopProfileStorage(window.localStorage, window.joyDesktop),
-  );
-  if (guarded.removeItem === undefined)
-    throw new Error('The browser writer storage boundary does not support removal.');
-  return {
-    getItem: (key) => guarded.getItem(key),
-    setItem: (key, value) => {
-      guarded.setItem(key, value);
-      flush.current?.markDirty();
-    },
-    removeItem: (key) => {
-      guarded.removeItem!(key);
-      flush.current?.markDirty();
-    },
-    get length() {
-      return guarded.length ?? 0;
-    },
-    ...(guarded.key === undefined ? {} : { key: (index: number) => guarded.key!(index) }),
-  };
-}
 
 function createProjectJoyAgentRunLifecycle(
   storage: GuardedBrowserStorage,
@@ -2233,6 +2190,11 @@ function EditorWorkspace({
     });
   }
   const dockviewApiRef = useRef<DockviewApi | null>(null);
+  const [compactWorkspaceActive, setCompactWorkspaceActive] = useState(false);
+  const [joyCodeVisible, setJoyCodeVisible] = useState(false);
+  const joyCodeLauncherRef = useRef<HTMLElement | null>(null);
+  const joyCodeToggleRef = useRef<HTMLButtonElement | null>(null);
+  const applyingDockLayoutRef = useRef(false);
   const dockviewComponentsRef = useRef<{ readonly 'editor-panel': typeof Panel } | null>(null);
   const scheduler = useRef(new PlaybackScheduler());
   const playbackDiagnostics = useRef(new PlaybackDiagnosticsSession());
@@ -4892,6 +4854,10 @@ function EditorWorkspace({
     if (api === null) return;
     let panel = api.getPanel(dockPanelId);
     if (panel === undefined) {
+      if (dockPanelId === 'agent' && document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body) {
+        joyCodeLauncherRef.current = document.activeElement;
+      }
       api.addPanel({
         id: dockPanelId,
         component: 'editor-panel',
@@ -4899,19 +4865,19 @@ function EditorWorkspace({
         minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
         minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
         ...(dockPanelId === 'agent'
-          ? joyCodeDockPosition(api, dockPanelId, viewModeRef.current)
+          ? {
+              position: { direction: 'right' as const },
+              initialWidth: Number(storage.getItem(joyCodeWidthKey(
+                viewModeRef.current, workspacePresetRef.current,
+                isCompactWorkspace(storage, workspacePresetRef.current, viewModeRef.current),
+              ))) || 300,
+            }
           : seededTabPosition(api, dockPanelId)),
       });
       panel = api.getPanel(dockPanelId);
-      // Joy Code opens as wide as the Inspector column above it, not as a half of the timeline.
-      if (dockPanelId === 'agent' && panel !== undefined) {
-        const inspectorWidth = api.getPanel('inspector')?.group.api.width;
-        if (inspectorWidth !== undefined && inspectorWidth > 0)
-          panel.group.api.setSize({ width: inspectorWidth });
-      }
     }
     panel?.api.setActive();
-  }, []);
+  }, [storage]);
 
   const dualLensProjection = useMemo(
     () =>
@@ -5124,33 +5090,63 @@ function EditorWorkspace({
 
   const applyDockLayout = useCallback(
     (api: DockviewApi, mode: EditorViewMode, preset = workspacePresetRef.current) => {
-      // A saved layout always wins; the first-run layout (Joy Code collapsed)
-      // applies only when nothing is saved for this workspace yet.
+      // Restore a saved layout or use the current factory layout for a new workspace.
       const plan = planWorkspaceLayout(storage, preset, mode);
-      let restoredSavedLayout = plan.restored;
+      const focused = document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('.workspace') !== null ? document.activeElement : null;
+      const input = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement
+        ? focused : null;
+      const selection = input === null ? null : {
+        start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection,
+        value: input.value,
+      };
+      applyingDockLayoutRef.current = true;
       try {
-        api.fromJSON(plan.layout as never, { reuseExistingPanels: false });
-      } catch (error) {
-        if (plan.restored) {
-          // A saved layout the editor cannot read: drop it and use the default.
-          storage.removeItem(plan.key);
-          restoredSavedLayout = false;
-          try {
-            api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
-              reuseExistingPanels: false,
-            });
-          } catch (fallbackError) {
-            console.warn('default dock layout rejected, falling back to a stack', fallbackError);
+        let restoredSavedLayout = plan.restored;
+        try {
+          const destination = dockLayoutForReuse(plan.layout);
+          if (destination === undefined) throw new Error('Invalid saved dock layout');
+          api.fromJSON(destination as never, { reuseExistingPanels: true });
+        } catch (error) {
+          if (plan.restored) {
+            // Preserve the original bytes before using a fresh layout.
+            const original = storage.getItem(plan.key);
+            const recoveryKey = `${plan.key}.unreadable`;
+            if (original !== null && storage.getItem(recoveryKey) === null) {
+              storage.setItem(recoveryKey, original);
+            }
+            storage.removeItem(plan.key);
+            restoredSavedLayout = false;
+            try {
+              api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
+                reuseExistingPanels: false,
+              });
+            } catch (fallbackError) {
+              console.warn('default dock layout rejected, falling back to a stack', fallbackError);
+            }
+          } else {
+            console.warn('default dock layout rejected, falling back to a stack', error);
           }
-        } else {
-          console.warn('default dock layout rejected, falling back to a stack', error);
         }
+        // A missing panel in a saved layout can be an intentional Close panel
+        // action. Repair the first-run seed, but keep saved closures durable.
+        if (!restoredSavedLayout) ensureDockPanels(api);
+        persistWorkspacePresetLayout(storage, preset, mode, api.toJSON());
+        setJoyCodeVisible(api.getPanel('agent') !== undefined);
+        setCompactWorkspaceActive(isCompactWorkspace(storage, preset, mode));
+        if (focused !== null) requestAnimationFrame(() => {
+          if (!focused.isConnected || focused.getClientRects().length === 0 ||
+              (document.activeElement !== document.body && document.activeElement !== null)) return;
+          focused.focus({ preventScroll: true });
+          if (input !== null && selection !== null && input.value === selection.value &&
+              selection.start !== null && selection.end !== null) {
+            try { input.setSelectionRange(selection.start, selection.end, selection.direction ?? undefined); }
+            catch { /* Input types without text selections keep their normal focus. */ }
+          }
+        });
+      } finally {
+        applyingDockLayoutRef.current = false;
       }
-      // A missing panel in a saved layout can be an intentional Close panel
-      // action. Repair the first-run seed, but keep saved closures durable.
-      if (!restoredSavedLayout) ensureDockPanels(api);
-      api.getPanel('monitor')?.api.setActive();
-      persistWorkspacePresetLayout(storage, preset, mode, api.toJSON());
     },
     [ensureDockPanels, storage],
   );
@@ -5199,6 +5195,44 @@ function EditorWorkspace({
     viewModeRef.current = target.mode;
     const api = dockviewApiRef.current;
     if (api !== null) applyDockLayout(api, target.mode, target.preset);
+  }, [applyDockLayout, storage]);
+
+  const toggleCompactWorkspace = useCallback(() => {
+    const api = dockviewApiRef.current;
+    if (api === null) return;
+    const preset = workspacePresetRef.current;
+    const mode = viewModeRef.current;
+    if (isCompactWorkspace(storage, preset, mode)) {
+      if (!leaveCompactWorkspace(storage, preset, mode, api.toJSON())) return;
+      applyDockLayout(api, mode, preset);
+    } else {
+      enterCompactWorkspace(storage, preset, mode, api.toJSON(), api.getPanel('agent') !== undefined);
+      applyDockLayout(api, mode, preset);
+    }
+  }, [applyDockLayout, storage]);
+
+  const toggleJoyCode = useCallback((trigger: HTMLElement) => {
+    const api = dockviewApiRef.current;
+    if (api === null) return;
+    const panel = api.getPanel('agent');
+    if (panel === undefined) {
+      joyCodeLauncherRef.current = trigger;
+      activatePanel('agent');
+    } else {
+      api.removePanel(panel);
+      trigger.focus();
+    }
+  }, [activatePanel]);
+
+  const restorePreviousWorkspace = useCallback(() => {
+    if (!restoreWorkspaceResetSnapshot(storage)) return;
+    const previous = loadEditorUiPreferences(storage);
+    workspacePresetRef.current = previous.workspacePreset;
+    viewModeRef.current = previous.viewMode;
+    setWorkspacePreset(previous.workspacePreset);
+    setViewMode(previous.viewMode);
+    const api = dockviewApiRef.current;
+    if (api !== null) applyDockLayout(api, previous.viewMode, previous.workspacePreset);
   }, [applyDockLayout, storage]);
 
   const switchEditorView = useCallback(() => {
@@ -7081,6 +7115,32 @@ function EditorWorkspace({
       root.focus({ preventScroll: true });
     }, 80);
   }, []);
+  const cyclePanelFocus = useCallback((reverse: boolean): boolean => {
+    const api = dockviewApiRef.current;
+    if (api === null) return false;
+    const visible = api.groups.flatMap((group) => {
+      const panel = group.activePanel;
+      return group.api.getWindow() === window && panel?.api.isVisible ? [panel.id] : [];
+    });
+    const next = nextVisibleDockPanel(visible, api.activePanel?.id, reverse);
+    if (next === undefined) return false;
+    api.getPanel(next)?.api.setActive();
+    focusPanelContent(next);
+    return true;
+  }, [focusPanelContent]);
+
+  useEffect(() => {
+    const onFocusCycle = (event: KeyboardEvent) => {
+      const target = event.target;
+      const withinModal = target instanceof Element &&
+        target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
+      const direction = dockFocusCycleDirection(event, withinModal);
+      if (direction !== 0 && cyclePanelFocus(direction < 0)) event.preventDefault();
+    };
+    window.addEventListener('keydown', onFocusCycle);
+    return () => window.removeEventListener('keydown', onFocusCycle);
+  }, [cyclePanelFocus]);
+
   const showAgentTarget = useCallback(
     (target: JoyAgentTarget) => {
       const routed =
@@ -7258,6 +7318,15 @@ function EditorWorkspace({
       applyDockLayout(event.api, mode, preset);
 
       const persistDockLayout = () => {
+        if (applyingDockLayoutRef.current) return;
+        const rail = event.api.getPanel('agent');
+        const width = rail?.group.api.width;
+        if (width !== undefined && Number.isFinite(width) && width > 0) {
+          storage.setItem(joyCodeWidthKey(
+            viewModeRef.current, workspacePresetRef.current,
+            isCompactWorkspace(storage, workspacePresetRef.current, viewModeRef.current),
+          ), String(width));
+        }
         persistWorkspacePresetLayout(
           storage,
           workspacePresetRef.current,
@@ -7266,6 +7335,21 @@ function EditorWorkspace({
         );
       };
       event.api.onDidLayoutChange(persistDockLayout);
+      event.api.onDidAddPanel((panel) => {
+        if (panel.id === 'agent') setJoyCodeVisible(true);
+      });
+      event.api.onDidRemovePanel((panel) => {
+        if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
+        setJoyCodeVisible(false);
+        const launcher = joyCodeLauncherRef.current?.isConnected
+          ? joyCodeLauncherRef.current : joyCodeToggleRef.current;
+        requestAnimationFrame(() => {
+          if (launcher?.isConnected &&
+              (document.activeElement === document.body || document.activeElement === null)) {
+            launcher.focus();
+          }
+        });
+      });
     },
     [applyDockLayout, storage],
   );
@@ -9251,6 +9335,45 @@ function EditorWorkspace({
                 onChange={switchWorkspacePreset}
                 onReset={resetWorkspace}
               />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Focus next panel"
+                title="Focus next panel (F6; Shift+F6 for previous)"
+                onClick={() => cyclePanelFocus(false)}
+              >
+                <span aria-hidden="true">⇥</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-pressed={compactWorkspaceActive}
+                aria-label={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
+                onClick={toggleCompactWorkspace}
+                title={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
+              >
+                <span aria-hidden="true">{compactWorkspaceActive ? '−' : '+'}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                ref={joyCodeToggleRef}
+                aria-pressed={joyCodeVisible}
+                aria-label={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
+                title={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
+                onClick={(event) => toggleJoyCode(event.currentTarget)}
+              >
+                <span aria-hidden="true">JC</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={restorePreviousWorkspace}
+                aria-label="Restore layouts from before the last reset"
+                title="Restore layouts from before the last reset"
+              >
+                <span aria-hidden="true">↶</span>
+              </button>
               <button
                 className="icon-button"
                 onClick={toggleKeyboardShortcuts}

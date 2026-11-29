@@ -18,6 +18,8 @@ import {
   writeDesktopProfileSetting,
 } from '@joy-media/project-persistence/desktop';
 import { createDesktopProfileStorage } from './desktop-profile-storage.js';
+import { guardBrowserStorage } from './app-storage-boundary.js';
+import { acquireProjectWriter, type OriginWriterLockManager } from './project-writer.js';
 import { DEMO_PANEL_PLUGIN_ID, createEditorPluginHost } from './plugin-host.js';
 import {
   loadEditorUiPreferences,
@@ -28,6 +30,7 @@ import { commitUserGuideDrag, withMonitorSwitch } from './monitor/monitor-view-o
 import {
   planWorkspaceLayout,
   resetWorkspaceStorage,
+  restoreWorkspaceResetSnapshot,
   workspacePresetLayoutKey,
 } from './workspace-presets.js';
 function fixture(seed: Readonly<Record<string, string | null>> = {}) {
@@ -343,6 +346,44 @@ describe('settings review regressions through the Desktop storage adapter', () =
     expect(readDesktopProfileSettings(f.profile).values[PROFILE_UI_KEY]).toBe(malformed);
     expect(f.hash()).toBe(bytes);
     expect(f.chromium).toEqual(f.original);
+  });
+
+  it('preserves the earlier reset recovery through the actual App and writer guards when the profile becomes stale', async () => {
+    const f = fixture();
+    const lockManager: OriginWriterLockManager = {
+      async request(name, _options, callback) {
+        return callback({ name, mode: 'exclusive' });
+      },
+    };
+    const acquired = await acquireProjectWriter({ storage: f.raw, lockManager });
+    expect(acquired.kind).toBe('owned');
+    if (acquired.kind !== 'owned') return;
+    const storage = guardBrowserStorage(acquired.writer, { current: undefined }, f.storage);
+    try {
+      const key = workspacePresetLayoutKey('vertical', 'edit');
+      storage.setItem(key, 'original geometry');
+      loadEditorUiPreferences(storage);
+      resetWorkspaceStorage(storage);
+      const recovery = f.chromium.get('joy-media.workspace.reset-snapshot.v1');
+      expect(recovery).toBeDefined();
+      storage.setItem(key, 'current geometry');
+      loadEditorUiPreferences(storage);
+      f.apply({ kind: 'guide.add', axis: 'x', position: 44, extent: 1920 });
+      const before = new Map(f.chromium);
+      const bytes = f.hash();
+      expect(() => resetWorkspaceStorage(storage)).toThrow('stale');
+      expect(f.hash()).toBe(bytes);
+      expect(f.chromium).toEqual(before);
+      expect(f.chromium.get('joy-media.workspace.reset-snapshot.v1')).toBe(recovery);
+      expect(storage.getItem(key)).toBe('current geometry');
+      loadEditorUiPreferences(storage);
+      expect(restoreWorkspaceResetSnapshot(storage)).toBe(true);
+      expect(storage.getItem(key)).toBe('original geometry');
+    } finally {
+      await acquired.writer.release();
+    }
+    const cached = storage as typeof storage & { peekItem: (key: string) => string | null };
+    expect(() => cached.peekItem(PROFILE_UI_KEY)).toThrow('no longer active');
   });
 
   it('refuses stale Reset Workspace before removing any saved geometry', () => {

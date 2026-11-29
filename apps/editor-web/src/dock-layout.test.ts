@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  dockFocusCycleDirection,
+  dockLayoutForReuse,
+  nextVisibleDockPanel,
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
   DOCK_PANEL_MINIMUM_WIDTH,
@@ -532,7 +535,7 @@ describe('view modes', () => {
     }
 
     expect(vertical.grid?.orientation).toBe('HORIZONTAL');
-    expect(wide.grid?.orientation).toBe('VERTICAL');
+    expect(wide.grid?.orientation).toBe('HORIZONTAL');
     expect(leafIds(vertical)).toContain('monitor-col');
     expect(leafIds(wide)).toContain('monitor-row');
     expect(leafIds(wide)).not.toContain('monitor-col');
@@ -541,5 +544,56 @@ describe('view modes', () => {
     expect(wide.activeGroup).toBe('monitor-row');
     expect(seedDockLayout('widescreen')).toEqual(wide);
     expect(seedDockLayout('vertical')).toEqual(vertical);
+  });
+});
+
+describe('dock focus cycle', () => {
+  const plain = {
+    key: 'F6', defaultPrevented: false, isComposing: false,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false,
+  };
+  it('cycles visible groups in either direction and wraps without opening hidden panels', () => {
+    const visible = ['media', 'monitor', 'timeline', 'agent'];
+    expect(nextVisibleDockPanel(visible, 'agent', false)).toBe('media');
+    expect(nextVisibleDockPanel(visible, 'media', true)).toBe('agent');
+    expect(nextVisibleDockPanel(visible, 'hidden', false)).toBe('media');
+    expect(nextVisibleDockPanel([], 'media', false)).toBeUndefined();
+    expect(dockFocusCycleDirection(plain, false)).toBe(1);
+    expect(dockFocusCycleDirection({ ...plain, shiftKey: true }, false)).toBe(-1);
+  });
+  it('does not intercept modal, IME, modified, or already handled input', () => {
+    expect(dockFocusCycleDirection(plain, true)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, isComposing: true }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, ctrlKey: true }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, defaultPrevented: true }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, key: 'Tab' }, false)).toBe(0);
+  });
+});
+
+describe('safe Dockview reuse', () => {
+  it('only stages panels referenced by grid, floating and popout views without mutating the layout', () => {
+    const source = {
+      grid: { root: { type: 'branch', data: [
+        { type: 'leaf', data: { id: 'main', views: ['monitor'], activeView: 'monitor' } },
+      ] } },
+      panels: { monitor: { id: 'monitor' }, agent: { id: 'agent' }, jobs: { id: 'jobs' }, extra: { id: 'extra' } },
+      floatingGroups: [{ data: { id: 'float', views: ['agent'], activeView: 'agent' } }],
+      popoutGroups: [{ data: { id: 'pop', views: ['jobs'], activeView: 'jobs' } }],
+    };
+    const destination = dockLayoutForReuse(source) as { panels: Record<string, unknown> };
+    expect(Object.keys(destination.panels)).toEqual(['monitor', 'agent', 'jobs']);
+    expect(source.panels.extra).toEqual({ id: 'extra' });
+  });
+  it('rejects duplicate group identifiers before reuse', () => {
+    expect(dockLayoutForReuse({ grid: { root: { type: 'branch', data: [
+      { type: 'leaf', data: { id: 'g', views: ['a'] } },
+      { type: 'leaf', data: { id: 'g', views: ['b'] } },
+    ] } }, panels: { a: {}, b: {} } })).toBeUndefined();
+  });
+  it('rejects a malformed tree or missing panel before touching Dockview', () => {
+    expect(dockLayoutForReuse({ grid: { root: { type: 'leaf', data: {} } }, panels: {} })).toBeUndefined();
+    expect(dockLayoutForReuse({ grid: { root: { type: 'branch', data: [
+      { type: 'leaf', data: { id: 'g', views: ['missing'] } },
+    ] } }, panels: {} })).toBeUndefined();
   });
 });
