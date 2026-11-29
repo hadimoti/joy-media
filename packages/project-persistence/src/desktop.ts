@@ -23,7 +23,9 @@ export {
   ProjectLifecycleConflictError,
   ProjectLifecycleUnsupportedError,
   readSavedProjectLifecycle,
+  readSavedProjectLifecycleFromDatabase,
   readSavedProjectHead,
+  readSavedProjectHeadFromDatabase,
   readSavedProjectOperationReceipt,
   readSavedProjectPackageImportPreflight,
   listSavedProjectHeads,
@@ -66,3 +68,20 @@ export { resolveNativeProjectOriginal } from './native-project-original.js';
 export type { NativeOriginalResolution } from './native-project-original.js';
 
 export * from './profile-settings-store.js';
+
+export { createProjectFolder, openProjectFolder, inspectProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
+export type { ProjectFolderCreation } from './project-folder-store.js';
+export { importProjectFolderAsset, materializeProjectFolderAsset } from './project-folder-resolver.js';
+export type { MaterializedFolderAsset } from './project-folder-resolver.js';
+export { MAX_FOLDER_ORIGINAL_BYTES } from './project-folder-contract.js';
+export type { FolderErrorCode, FolderResult, ProjectFolderHandle, FolderAsset,
+  FolderAssetSource, FolderAssetQuery } from './project-folder-contract.js';
+
+export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
+export type { ProjectFolderCatalogRecord, ProjectFolderCatalogRegistration } from './project-folder-catalog.js';
+
+export { createFolderProject } from './project-folder-create.js';
+export type { CreateFolderProjectOptions, CreatedFolderProject } from './project-folder-create.js';
+
+export { selectProjectFoldersDirectory } from './project-folder-location.js';
+export type { ProjectFolderLocationInput } from './project-folder-location.js';

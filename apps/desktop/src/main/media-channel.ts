@@ -170,6 +170,18 @@ export interface ProjectHeadPort {
   };
 }
 
+/** Optional asynchronous ports run filesystem-bound folder work off the main thread. */
+export type AsyncProjectHeadPort = {
+  [K in keyof ProjectHeadPort]: NonNullable<ProjectHeadPort[K]> extends (...args: infer A) => infer R
+    ? (...args: A) => Promise<R>
+    : never;
+};
+
+export interface AsyncProjectDocumentPort {
+  get(projectId: string, revisionId?: string): Promise<StoredProjectDocument | undefined>;
+  put(write: ProjectDocumentWrite): Promise<ProjectDocumentWriteResult>;
+}
+
 export interface LocalAssetPort {
   register(asset: LocalAssetRegistration): LocalAssetRegistrationResult;
   get(assetId: string): LocalAsset | undefined;
@@ -186,6 +198,8 @@ export interface MediaChannelDeps {
   readonly workerRunNonce?: () => string | undefined;
   readonly projectDocuments: ProjectDocumentPort;
   readonly projectHeads?: ProjectHeadPort;
+  readonly asyncProjectDocuments?: AsyncProjectDocumentPort;
+  readonly asyncProjectHeads?: AsyncProjectHeadPort;
   readonly assets: LocalAssetPort;
   readonly originals: LocalOriginalWriter;
   /** Main-process drop tickets and streaming imports. Absent means the import route refuses. */
@@ -1557,19 +1571,31 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { revoked: true } };
   };
 
-  const getDocument = (payload: unknown): MediaResult => {
+  const asyncProjectDocuments: AsyncProjectDocumentPort = deps.asyncProjectDocuments ?? {
+    get: async (projectId, revisionId) => deps.projectDocuments.get(projectId, revisionId),
+    put: async write => deps.projectDocuments.put(write),
+  };
+  const asyncProjectHeads: AsyncProjectHeadPort | undefined =
+    deps.asyncProjectHeads ?? (deps.projectHeads === undefined ? undefined :
+      new Proxy(deps.projectHeads, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key);
+          return typeof value === 'function' ? (...args: unknown[]) => Promise.resolve(value.apply(target, args)) : value;
+        },
+      }) as unknown as AsyncProjectHeadPort);
+  const getDocument = async (payload: unknown): Promise<MediaResult> => {
     const request = asDocumentRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid media request' };
-    const stored = deps.projectDocuments.get(request.projectId, request.revisionId);
+    const stored = await asyncProjectDocuments.get(request.projectId, request.revisionId);
     return { ok: true, data: stored ?? null };
   };
 
-  const putDocument = (payload: unknown): MediaResult => {
+  const putDocument = async (payload: unknown): Promise<MediaResult> => {
     const write = asDocumentWrite(payload);
     if (write === undefined) return { ok: false, error: 'Invalid media request' };
     // A conflict or a missing project is an answer, not a failure: the preload only passes a
     // result's data through, so the outcome travels in `data.kind`.
-    const result = deps.projectDocuments.put(write);
+    const result = await asyncProjectDocuments.put(write);
     if (result.kind === 'saved') {
       return {
         ok: true,
@@ -1582,12 +1608,12 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { kind: 'missing' } };
   };
 
-  const getProjectHead = (payload: unknown): MediaResult => {
+  const getProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project head request' };
-    if (deps.projectHeads === undefined) return notAvailable();
+    if (asyncProjectHeads === undefined) return notAvailable();
     try {
-      const head = deps.projectHeads.readHead(request.projectId);
+      const head = await asyncProjectHeads.readHead(request.projectId);
       if (head === undefined) {
         return {
           ok: true,
@@ -1604,27 +1630,27 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const inspectProjectHead = (payload: unknown): MediaResult => {
+  const inspectProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project head request' };
-    if (deps.projectHeads === undefined) return notAvailable();
+    if (asyncProjectHeads === undefined) return notAvailable();
     try {
       return {
         ok: true,
-        data: { ...request, ...deps.projectHeads.inspectHead(request.projectId) },
+        data: { ...request, ...await asyncProjectHeads.inspectHead(request.projectId) },
       };
     } catch {
       return { ok: false, error: 'Project head status could not be read' };
     }
   };
 
-  const putProjectHead = (payload: unknown): MediaResult => {
+  const putProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadWrite(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project head request' };
-    if (deps.projectHeads === undefined) return notAvailable();
+    if (asyncProjectHeads === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
     try {
-      const receipt = deps.projectHeads.commit(commitRequest);
+      const receipt = await asyncProjectHeads.commit(commitRequest);
       return { ok: true, data: { version: 1, kind: 'saved', receipt } };
     } catch (error) {
       if (error instanceof StaleProjectHeadError) {
@@ -1648,13 +1674,13 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const retireApprovedProjectHead = (payload: unknown): MediaResult => {
+  const retireApprovedProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadApprovedWrite(payload);
     if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
-    if (deps.projectHeads?.retireApproved === undefined) return notAvailable();
+    if (asyncProjectHeads?.retireApproved === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
     try {
-      const result = deps.projectHeads.retireApproved(commitRequest);
+      const result = await asyncProjectHeads.retireApproved(commitRequest);
       return result.kind === 'retired'
         ? { ok: true, data: { version: 1, kind: 'retired' } }
         : { ok: true, data: { version: 1, kind: 'saved', receipt: result.receipt } };
@@ -1667,13 +1693,13 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const commitApprovedProjectHead = (payload: unknown): MediaResult => {
+  const commitApprovedProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadApprovedWrite(payload);
     if (request === undefined) return { ok: false, error: 'Invalid approved project head request' };
-    if (deps.projectHeads?.commitWithUndo === undefined) return notAvailable();
+    if (asyncProjectHeads?.commitWithUndo === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
     try {
-      const receipt = deps.projectHeads.commitWithUndo(commitRequest);
+      const receipt = await asyncProjectHeads.commitWithUndo(commitRequest);
       return { ok: true, data: { version: 1, kind: 'saved', receipt } };
     } catch (error) {
       if (error instanceof StaleProjectHeadError) {
@@ -1697,14 +1723,14 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const readApprovedProjectHeadReceipt = (payload: unknown): MediaResult => {
+  const readApprovedProjectHeadReceipt = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadApprovedWrite(payload);
     if (request === undefined)
       return { ok: false, error: 'Invalid approved project head receipt request' };
-    if (deps.projectHeads?.readReceiptForRequest === undefined) return notAvailable();
+    if (asyncProjectHeads?.readReceiptForRequest === undefined) return notAvailable();
     const { version: _version, ...commitRequest } = request;
     try {
-      const result = deps.projectHeads.readReceiptForRequest(commitRequest);
+      const result = await asyncProjectHeads.readReceiptForRequest(commitRequest);
       if (result.kind === 'found')
         return { ok: true, data: { version: 1, kind: 'found', receipt: result.receipt } };
       return { ok: true, data: { version: 1, kind: result.kind } };
@@ -1717,7 +1743,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const purgeProjectHead = (payload: unknown): MediaResult => {
+  const purgeProjectHead = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadRead(payload);
     if (request === undefined || !isPlainObject(payload)) {
       return { ok: false, error: 'Invalid project purge request' };
@@ -1734,9 +1760,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
       (!Number.isSafeInteger(lifecycleGeneration) || (lifecycleGeneration as number) < 0)
     )
       return { ok: false, error: 'Invalid project purge request' };
-    if (deps.projectHeads === undefined) return notAvailable();
+    if (asyncProjectHeads === undefined) return notAvailable();
     try {
-      deps.projectHeads.purgeHead(
+      await asyncProjectHeads.purgeHead(
         request.projectId,
         expectedRevision,
         lifecycleGeneration as number | undefined,
@@ -1757,25 +1783,25 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     }
   };
 
-  const getProjectLifecycle = (payload: unknown): MediaResult => {
+  const getProjectLifecycle = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectHeadRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project lifecycle request' };
-    if (deps.projectHeads?.projectLifecycle === undefined) return notAvailable();
+    if (asyncProjectHeads?.projectLifecycle === undefined) return notAvailable();
     try {
-      const state = deps.projectHeads.projectLifecycle(request.projectId);
+      const state = await asyncProjectHeads.projectLifecycle(request.projectId);
       return { ok: true, data: { version: 1, projectId: request.projectId, ...state } };
     } catch {
       return { ok: false, error: 'Project lifecycle status could not be read' };
     }
   };
 
-  const transitionProjectLifecycle = (payload: unknown): MediaResult => {
+  const transitionProjectLifecycle = async (payload: unknown): Promise<MediaResult> => {
     const request = asProjectLifecycleTransition(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project lifecycle request' };
-    if (deps.projectHeads?.transitionProjectLifecycle === undefined) return notAvailable();
+    if (asyncProjectHeads?.transitionProjectLifecycle === undefined) return notAvailable();
     const { version: _version, ...transition } = request;
     try {
-      const receipt = deps.projectHeads.transitionProjectLifecycle(transition);
+      const receipt = await asyncProjectHeads.transitionProjectLifecycle(transition);
       return { ok: true, data: { version: 1, kind: 'saved', receipt } };
     } catch (error) {
       if (error instanceof StaleProjectHeadError)

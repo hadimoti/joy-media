@@ -123,6 +123,8 @@ export interface CliFlags {
   lut?: string | undefined;
   scope?: string | undefined;
   sqlitePath: string | undefined;
+  projectsRoot?: string | undefined;
+  projectFolder?: string | undefined;
   preset: string | undefined;
   out: string | undefined;
   concurrency: number | undefined;
@@ -231,6 +233,8 @@ export const CLI_OPTIONS = {
   lut: { type: 'string' },
   scope: { type: 'string' },
   'sqlite-path': { type: 'string' },
+  'projects-root': { type: 'string' },
+  'project-folder': { type: 'string' },
   'desktop-profile': { type: 'string' },
   'expected-profile-revision': { type: 'string' },
   'frame-extent': { type: 'string', numeric: true },
@@ -426,6 +430,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
     ],
     options: [
       ['--width <px> --height <px> --fps <n>', 'Canvas settings for create'],
+      ['--projects-root <directory>', 'Parent directory for a new folder project'],
+      ['--project-folder <directory>', 'Open a specific existing folder project'],
       ['--native', 'Create or list projects for the Desktop editor'],
       ['--duration <seconds>', 'Timeline capacity for native create (default 60 seconds)'],
       ['--limit <1-200> --cursor <token>', 'Advance a page of saved Desktop projects'],
@@ -1117,6 +1123,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     lut: str('lut'),
     scope: str('scope'),
     sqlitePath: str('sqlite-path'),
+    projectsRoot: str('projects-root'),
+    projectFolder: str('project-folder'),
     desktopProfile: str('desktop-profile'),
     expectedProfileRevision: str('expected-profile-revision'),
     frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),

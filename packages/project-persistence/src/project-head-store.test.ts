@@ -20,6 +20,8 @@ import {
   ProjectHeadRequestRetiredError,
   ProjectLifecycleConflictError,
   SqliteProjectHeadStore,
+  readSavedProjectHeadFromDatabase,
+  readSavedProjectLifecycleFromDatabase,
   StaleProjectHeadError,
   ProjectLifecycleUnsupportedError,
 } from './project-head-store.js';
@@ -1161,4 +1163,41 @@ describe('native SQLite automatic transaction rollback', () => {
       store.close();
     }
   });
+});
+
+it('borrows a canonical SQLite connection without closing it', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const store = new SqliteProjectHeadStore({ database: db });
+    const receipt = store.commit({
+      projectId: 'borrowed-project',
+      requestKey: 'first',
+      expectedRevision: null,
+      policyDigest: 'policy',
+      operationDigest: 'operation',
+      bundle: bundle(),
+    });
+    expect(store.readHead('borrowed-project')?.revision).toBe(receipt.resultingRevision);
+    store.close();
+    expect(db.prepare('SELECT revision FROM project_heads WHERE project_id = ?').get('borrowed-project'))
+      .toMatchObject({ revision: receipt.resultingRevision });
+  } finally {
+    db.close();
+  }
+});
+
+it('reads head and lifecycle from an existing connection without provisioning or closing it', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    expect(readSavedProjectHeadFromDatabase(db, 'p1')).toBeUndefined();
+    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toEqual({ kind: 'missing', projectId: 'p1' });
+    expect(db.prepare("SELECT count(*) AS count FROM sqlite_schema WHERE type = 'table'").get()).toMatchObject({ count: 0 });
+    const store = new SqliteProjectHeadStore({ database: db });
+    const receipt = store.commit({ projectId: 'p1', requestKey: 'first', expectedRevision: null,
+      policyDigest: 'policy', operationDigest: 'op', bundle: bundle() });
+    expect(readSavedProjectHeadFromDatabase(db, 'p1')?.revision).toBe(receipt.resultingRevision);
+    expect(readSavedProjectLifecycleFromDatabase(db, 'p1')).toMatchObject({ kind: 'found', state: 'active' });
+    store.close();
+    expect(db.prepare('SELECT 1 AS value').get()).toMatchObject({ value: 1 });
+  } finally { db.close(); }
 });

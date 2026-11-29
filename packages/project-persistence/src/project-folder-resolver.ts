@@ -1,0 +1,220 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, createWriteStream, lstatSync, realpathSync } from 'node:fs';
+import { link, unlink, open, mkdtemp, rm } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { folderError, MAX_FOLDER_ORIGINAL_BYTES, type FolderAsset, type FolderAssetQuery,
+  type FolderAssetSource, type FolderResult, type ProjectFolderHandle } from './project-folder-contract.js';
+import { beginFolderOperation, folderAssetsPath, folderDatabase, validateFolderPaths, withProjectFolderOperation } from './project-folder-store.js';
+
+const HASH = /^[a-f0-9]{64}$/u;
+const validText = (value: string): boolean => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !value.includes('\0');
+
+function validateHandle(handle: ProjectFolderHandle, write = false): FolderResult<true> {
+  if (handle.closed) return folderError('closed', 'Project folder is closed');
+  if (write && handle.mode !== 'write') return folderError('read-only', 'Project folder is read-only');
+  try { validateFolderPaths(handle.root); }
+  catch { return folderError('unsafe-path', 'Project folder path changed or is unsafe'); }
+  try {
+    const rows = folderDatabase(handle).prepare('SELECT version, project_id FROM joy_folder_metadata').all() as {version:number;project_id:string}[];
+    if (rows.length !== 1 || rows[0]?.version !== 1) return folderError('damaged', 'Invalid folder metadata');
+    if (rows[0].project_id !== handle.projectId) return folderError('wrong-project', 'Project folder identity changed');
+    return { ok: true, value: true };
+  } catch { return folderError('damaged', 'Project database cannot be read'); }
+}
+
+function readAsset(handle: ProjectFolderHandle, id: string): FolderAsset | undefined {
+  const row = folderDatabase(handle).prepare('SELECT asset_id, kind, display_name, sha256, bytes, relative_path FROM joy_folder_assets WHERE asset_id = ?')
+    .get(id) as {asset_id:string;kind:string;display_name:string;sha256:string;bytes:number;relative_path:string} | undefined;
+  if (!row) return undefined;
+  return {id:row.asset_id, kind:row.kind, displayName:row.display_name, sha256:row.sha256, bytes:row.bytes, relativePath:row.relative_path};
+}
+
+async function digestFile(path: string): Promise<{sha256:string;bytes:number}> {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    const data = chunk as Buffer;
+    bytes += data.length;
+    if (bytes > MAX_FOLDER_ORIGINAL_BYTES) throw new Error('Original exceeds maximum size');
+    hash.update(data);
+  }
+  return { sha256: hash.digest('hex'), bytes };
+}
+
+async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: FolderAssetQuery): Promise<FolderResult<FolderAsset & {path:string}>> {
+  if (!query || !validText(query.id)) return folderError('invalid-input', 'Invalid asset ID');
+  const valid = validateHandle(handle);
+  if (!valid.ok) return valid;
+  let asset: FolderAsset | undefined;
+  try { asset = readAsset(handle, query.id); }
+  catch { return folderError('damaged', 'Asset index cannot be read'); }
+  if (!asset) return folderError('missing', 'Asset is not registered in this project');
+  if (!HASH.test(asset.sha256) || !Number.isSafeInteger(asset.bytes) || asset.bytes < 1 ||
+      asset.bytes > MAX_FOLDER_ORIGINAL_BYTES || asset.relativePath !== `assets/${asset.sha256}.bin`)
+    return folderError('damaged', 'Asset index contains an invalid path or identity');
+  if ((query.kind !== undefined && query.kind !== asset.kind) ||
+      (query.sha256 !== undefined && query.sha256 !== asset.sha256) ||
+      (query.bytes !== undefined && query.bytes !== asset.bytes))
+    return folderError('changed', 'Asset identity differs from the requested asset');
+  const path = join(folderAssetsPath(handle), asset.sha256 + '.bin');
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(path) !== join(realpathSync(folderAssetsPath(handle)), basename(path)))
+      return folderError('unsafe-path', 'Original is a link or outside the project');
+    if (stat.size !== asset.bytes) return folderError('changed', 'Original size differs from its identity');
+    const actual = await digestFile(path);
+    if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256)
+      return folderError('changed', 'Original contents differ from their identity');
+    const live = validateHandle(handle);
+    if (!live.ok) return live;
+    return {ok:true,value:{...asset,path}};
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return folderError('missing', 'Original is missing');
+    return folderError('io', 'Original could not be read');
+  }
+}
+
+async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSource): Promise<FolderResult<FolderAsset>> {
+  if (!source || !validText(source.id) || !validText(source.kind) || !validText(source.displayName) ||
+      !validText(source.path) || (source.expectedSha256 !== undefined && !HASH.test(source.expectedSha256)) ||
+      (source.expectedBytes !== undefined && (!Number.isSafeInteger(source.expectedBytes) || source.expectedBytes < 1 || source.expectedBytes > MAX_FOLDER_ORIGINAL_BYTES)))
+    return folderError('invalid-input', 'Invalid original identity');
+  const valid = validateHandle(handle, true);
+  if (!valid.ok) return valid;
+  let temp = '';
+  try {
+    const info = lstatSync(source.path);
+    if (!info.isFile() || info.isSymbolicLink() || realpathSync(source.path) !== resolve(source.path))
+      return folderError('unsafe-path', 'Source is a link or alias');
+    if (info.size < 1 || info.size > MAX_FOLDER_ORIGINAL_BYTES) return folderError('invalid-input', 'Original size is outside supported limits');
+    temp = join(folderAssetsPath(handle), '.import-' + randomUUID());
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const meter = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+      bytes += chunk.length;
+      if (bytes > MAX_FOLDER_ORIGINAL_BYTES) return callback(new Error('Original exceeds maximum size'));
+      hash.update(chunk);
+      callback(null, chunk);
+    }});
+    await pipeline(createReadStream(source.path), meter, createWriteStream(temp, {flags:'wx'}));
+    const staged=await open(temp,'r+');
+    try { await staged.sync(); } finally { await staged.close(); }
+    const sha256 = hash.digest('hex');
+    if (bytes < 1 || (source.expectedBytes !== undefined && bytes !== source.expectedBytes) ||
+        (source.expectedSha256 !== undefined && sha256 !== source.expectedSha256))
+      return folderError('changed', 'Source contents differ from the expected identity');
+    const live = validateHandle(handle, true);
+    if (!live.ok) return live;
+    const existing = readAsset(handle, source.id);
+    if (existing && (!HASH.test(existing.sha256) || existing.relativePath !== `assets/${existing.sha256}.bin`))
+      return folderError('damaged', 'Asset index has an invalid relative path');
+    if (existing && (existing.kind !== source.kind || existing.sha256 !== sha256 || existing.bytes !== bytes))
+      return folderError('changed', 'Asset ID already belongs to different content');
+    const destination = join(folderAssetsPath(handle), sha256 + '.bin');
+    try { await link(temp, destination); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+      const destInfo = lstatSync(destination);
+      if (!destInfo.isFile() || destInfo.isSymbolicLink() || realpathSync(destination) !== join(realpathSync(folderAssetsPath(handle)), basename(destination)))
+        return folderError('unsafe-path', 'Existing original is not a safe file');
+      const actual = await digestFile(destination);
+      if (actual.bytes !== bytes || actual.sha256 !== sha256) return folderError('changed', 'Existing original is corrupt');
+    }
+    const final = validateHandle(handle, true);
+    if (!final.ok) return final;
+    const asset: FolderAsset = existing ?? {id:source.id, kind:source.kind, displayName:source.displayName,
+      sha256, bytes, relativePath:`assets/${sha256}.bin`};
+    folderDatabase(handle).prepare('INSERT OR IGNORE INTO joy_folder_assets (asset_id,kind,display_name,sha256,bytes,relative_path) VALUES (?,?,?,?,?,?)')
+      .run(asset.id,asset.kind,asset.displayName,asset.sha256,asset.bytes,asset.relativePath);
+    const published = readAsset(handle, source.id);
+    if (!published || published.kind !== asset.kind || published.sha256 !== asset.sha256 || published.bytes !== asset.bytes)
+      return folderError('changed', 'Asset ID was concurrently registered for different content');
+    return {ok:true,value:published};
+  } catch (error) {
+    return folderError((error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'io',
+      'Original import failed; check the source, project access and free space');
+  } finally {
+    if (temp) { try { await unlink(temp); } catch { /* do not mask the primary result */ } }
+  }
+}
+
+/** A service-owned, verified private copy, held until its consumer is finished. */
+export interface MaterializedFolderAsset {
+  readonly asset: FolderAsset;
+  readonly path: string;
+  dispose(): Promise<void>;
+}
+export async function importProjectFolderAsset(handle: ProjectFolderHandle, source: FolderAssetSource): Promise<FolderResult<FolderAsset>> {
+  const operation = await withProjectFolderOperation(handle,handle.projectId,true,()=>importAsset(handle,source));
+  return operation.ok ? operation.value : operation;
+}
+export async function materializeProjectFolderAsset(
+  handle:ProjectFolderHandle, query:FolderAssetQuery, scratchRoot:string,
+):Promise<FolderResult<MaterializedFolderAsset>> {
+  const operation=beginFolderOperation(handle);
+  if (!operation.ok) return operation;
+  let release=true;
+  let directory='';
+  try {
+    if (!scratchRoot || realpathSync(scratchRoot)!==resolve(scratchRoot))
+      return folderError('unsafe-path','Private scratch root is unsafe');
+    const located=await resolveProjectFolderAsset(handle,query);
+    if (!located.ok) return located;
+    const {path:original,...asset}=located.value;
+    const before=lstatSync(original);
+    if (!before.isFile() || before.isSymbolicLink()) return folderError('unsafe-path','Original is unsafe');
+    const input=await open(original,'r');
+    try {
+      const opened=await input.stat();
+      if (!opened.isFile() || opened.dev!==before.dev || opened.ino!==before.ino || opened.size!==asset.bytes)
+        return folderError('changed','Original changed before reading');
+      directory=await mkdtemp(join(resolve(scratchRoot),'joy-verified-'));
+      const target=join(directory,'original.bin');
+      const output=await open(target,'wx',0o600);
+      try {
+        const hash=createHash('sha256'); let bytes=0;
+        const buffer=Buffer.allocUnsafe(1024 * 1024);
+        for (;;) {
+          const read=await input.read(buffer,0,buffer.length,null);
+          if (read.bytesRead===0) break;
+          bytes+=read.bytesRead;
+          if (bytes>asset.bytes) return folderError('changed','Original changed size');
+          hash.update(buffer.subarray(0,read.bytesRead));
+          let offset=0;
+          while (offset<read.bytesRead) {
+            const written=await output.write(buffer,offset,read.bytesRead-offset,null);
+            if (written.bytesWritten===0) throw new Error('Short write');
+            offset+=written.bytesWritten;
+          }
+        }
+        await output.sync();
+        const after=await input.stat();
+        if (bytes!==asset.bytes || hash.digest('hex')!==asset.sha256 || after.size!==opened.size ||
+            after.dev!==opened.dev || after.ino!==opened.ino)
+          return folderError('changed','Original changed while reading');
+      } finally { await output.close(); }
+      const check=await digestFile(target);
+      if (check.bytes!==asset.bytes || check.sha256!==asset.sha256)
+        return folderError('changed','Verified copy did not match original identity');
+      await input.close();
+      const current=beginFolderOperation(handle);
+      if (!current.ok) return current;
+      current.value();
+      const ownedDirectory=directory; directory='';
+      let disposed=false;
+      release=false;
+      return {ok:true,value:{asset,path:target,async dispose(){
+        if (disposed) return;
+        disposed=true;
+        try { await rm(ownedDirectory,{recursive:true,force:true}); }
+        finally { operation.value(); }
+      }}};
+    } finally { await input.close(); }
+  } catch { return folderError('io','Could not create verified media copy'); }
+  finally {
+    if (directory) { try { await rm(directory,{recursive:true,force:true}); } catch {} }
+    if (release) operation.value();
+  }
+}

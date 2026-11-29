@@ -274,13 +274,18 @@ interface VerifiedPackageOriginal extends AssetRecordV1 {
  */
 export class SqliteProjectHeadStore {
   private readonly db: DatabaseSync;
-  private readonly filePath: string;
+  private readonly filePath: string | undefined;
+  private readonly ownsConnection: boolean;
 
-  constructor(filePath: string) {
-    this.filePath = filePath;
-    this.db = new DatabaseSync(filePath);
-    this.db.exec('PRAGMA busy_timeout = 5000');
-    this.db.exec('PRAGMA journal_mode = WAL');
+  /** A borrowed connection remains owned and closed by its folder handle. */
+  constructor(source: string | { readonly database: DatabaseSync }) {
+    this.ownsConnection = typeof source === 'string';
+    this.filePath = typeof source === 'string' ? source : undefined;
+    this.db = typeof source === 'string' ? new DatabaseSync(source) : source.database;
+    if (this.ownsConnection) {
+      this.db.exec('PRAGMA busy_timeout = 5000');
+      this.db.exec('PRAGMA journal_mode = WAL');
+    }
     this.db.exec('PRAGMA foreign_keys = ON');
     this.db.exec(`CREATE TABLE IF NOT EXISTS project_heads (
       project_id TEXT PRIMARY KEY NOT NULL,
@@ -358,6 +363,8 @@ export class SqliteProjectHeadStore {
    * method never stages, moves, deletes, or adds files to the shared Asset Library.
    */
   commitPackageImport(request: ProjectPackageImportRequest): ProjectPackageImportReceipt {
+    const filePath = this.filePath;
+    if (filePath === undefined) throw new Error('Package import requires a path-owned head store');
     const normalized = validateProjectPackageImportRequest(request);
     const existing = this.readReceiptForRequest(normalized.commitRequest);
     if (existing.kind === 'retired') throw new ProjectHeadRequestRetiredError();
@@ -366,7 +373,7 @@ export class SqliteProjectHeadStore {
     }
 
     const receipt = this.#commit(normalized.commitRequest, false, () =>
-      verifyManagedPackageOriginals(this.filePath, normalized.assets),
+      verifyManagedPackageOriginals(filePath, normalized.assets),
     );
     return projectPackageImportReceipt(request, normalized.assetIds, receipt);
   }
@@ -1014,7 +1021,7 @@ export class SqliteProjectHeadStore {
   }
 
   close(): void {
-    this.db.close();
+    if (this.ownsConnection) this.db.close();
   }
 
   #isPurged(projectId: string): boolean {
@@ -1045,6 +1052,14 @@ export class SqliteProjectHeadStore {
   }
 }
 
+/** Read on an already held connection; caller owns transaction and connection. */
+export function readSavedProjectHeadFromDatabase(db: DatabaseSync, projectId: string): ProjectHead | undefined {
+  validateProjectId(projectId);
+  const table = db
+    .prepare("SELECT name FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
+    .get();
+  return table === undefined ? undefined : readProjectHeadRow(db, projectId);
+}
 /** Read an existing database without provisioning a native store in a legacy profile. */
 export function readSavedProjectHead(filePath: string, projectId: string): ProjectHead | undefined {
   validateProjectId(projectId);
@@ -1295,6 +1310,16 @@ export function readSavedProjectLifecycle(
     db.exec('PRAGMA busy_timeout = 5000');
     db.exec('BEGIN');
     transactionStarted = true;
+    return readSavedProjectLifecycleFromDatabase(db, projectId);
+  } finally {
+    if (transactionStarted && db.isTransaction) db.exec('ROLLBACK');
+    db.close();
+  }
+}
+
+/** Read using an already held connection without creating schema or closing it. */
+export function readSavedProjectLifecycleFromDatabase(db: DatabaseSync, projectId: string): SavedProjectLifecycle {
+  validateProjectId(projectId);
     const headTable = db
       .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'project_heads' AND type = 'table'")
       .get();
@@ -1366,11 +1391,8 @@ export function readSavedProjectLifecycle(
       generation: row.generation,
       lifecycleRevision: row.lifecycle_revision,
     };
-  } finally {
-    if (transactionStarted && db.isTransaction) db.exec('ROLLBACK');
-    db.close();
-  }
 }
+
 
 function readProjectHeadRow(db: DatabaseSync, projectId: string): ProjectHead | undefined {
   const row = db

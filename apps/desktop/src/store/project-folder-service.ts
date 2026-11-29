@@ -1,0 +1,178 @@
+import { randomUUID } from 'node:crypto';
+import { Worker } from 'node:worker_threads';
+import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
+  ProjectHeadTrashedError, ProjectHeadPublicationInProgressError, ProjectLifecycleConflictError,
+  InvalidProjectHeadInputError } from '@joy-media/project-persistence/desktop';
+import type { AsyncProjectHeadPort, AsyncProjectDocumentPort, ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel.js';
+import {
+  isProjectFolderWorkerRequest,
+  type ProjectFolderOperation,
+  type ProjectFolderWorkerRequest,
+  type ProjectFolderWorkerResponse,
+} from './project-folder-worker-protocol.js';
+
+/** A failed worker can have completed a write. Callers must reconcile before retrying. */
+export class ProjectFolderWorkerOutcomeUnknownError extends Error {
+  constructor() {
+    super('Project folder operation outcome is unknown');
+    this.name = 'ProjectFolderWorkerOutcomeUnknownError';
+  }
+}
+
+interface Pending {
+  readonly resolve: (value: ProjectFolderWorkerResponse) => void;
+  readonly reject: (error: Error) => void;
+}
+
+/** Owns request correlation and orderly drain; payload validation belongs to the worker. */
+export class ProjectFolderWorkerClient {
+  private readonly pending = new Map<string, Pending>();
+  private closing = false;
+  private failed = false;
+  private drainWaiters: Array<() => void> = [];
+  private shutdownPromise: Promise<void> | undefined;
+
+  constructor(private readonly worker: Worker) {
+    worker.on('message', (message: unknown) => this.receive(message));
+    worker.on('error', () => this.fail());
+    worker.on('exit', () => this.fail());
+  }
+
+  request(projectId: string, operation: ProjectFolderOperation, payload: unknown): Promise<ProjectFolderWorkerResponse> {
+    if (this.closing || this.failed) return Promise.reject(new ProjectFolderWorkerOutcomeUnknownError());
+    const request: ProjectFolderWorkerRequest = {
+      version: 1, requestId: randomUUID(), projectId, operation, payload,
+    };
+    if (!isProjectFolderWorkerRequest(request)) return Promise.reject(new Error('Invalid project folder request'));
+    return new Promise((resolve, reject) => {
+      this.pending.set(request.requestId, { resolve, reject });
+      try {
+        this.worker.postMessage(request);
+      } catch {
+        this.pending.delete(request.requestId);
+        this.notifyDrained();
+        reject(new ProjectFolderWorkerOutcomeUnknownError());
+      }
+    });
+  }
+
+  /** Prevent new work, wait for replies, then stop the owned worker. */
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise !== undefined) return this.shutdownPromise;
+    this.closing = true;
+    this.shutdownPromise = (async () => {
+      if (this.pending.size > 0) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+      await this.worker.terminate();
+    })();
+    return this.shutdownPromise;
+  }
+
+  private receive(message: unknown): void {
+    if (typeof message !== 'object' || message === null || Array.isArray(message)) {
+      this.fail();
+      return;
+    }
+    const response = message as Record<string, unknown>;
+    const requestId = response.requestId;
+    if (response.version !== 1 || typeof requestId !== 'string' ||
+        (response.ok !== true && response.ok !== false) ||
+        (response.ok === false && typeof response.code !== 'string') ||
+        (response.ok === false && response.code === 'stale' &&
+          response.currentRevision !== null && typeof response.currentRevision !== 'string') ||
+        (response.ok === true && !Object.hasOwn(response, 'value'))) {
+      this.fail();
+      return;
+    }
+    const pending = this.pending.get(requestId);
+    if (pending === undefined) {
+      this.fail();
+      return;
+    }
+    this.pending.delete(requestId);
+    pending.resolve(message as ProjectFolderWorkerResponse);
+    this.notifyDrained();
+  }
+
+  private fail(): void {
+    if (this.failed) return;
+    this.failed = true;
+    for (const pending of this.pending.values()) pending.reject(new ProjectFolderWorkerOutcomeUnknownError());
+    this.pending.clear();
+    this.notifyDrained();
+  }
+
+  private notifyDrained(): void {
+    if (this.pending.size !== 0) return;
+    for (const resolve of this.drainWaiters.splice(0)) resolve();
+  }
+}
+
+/** Only trusted main-process configuration is passed to the worker. */
+export function startProjectFolderWorker(config: {
+  readonly catalogPath: string;
+  readonly projectsRoot: string;
+}): ProjectFolderWorkerClient {
+  const worker = new Worker(new URL('./project-folder-worker.js', import.meta.url), { workerData: config });
+  return new ProjectFolderWorkerClient(worker);
+}
+
+/** Route a catalog-bound project only to its worker; fallback is for an unbound legacy ID. */
+export function createProjectFolderPorts(
+  client: ProjectFolderWorkerClient,
+  legacyHeads: ProjectHeadPort,
+  legacyDocuments: ProjectDocumentPort,
+): { readonly heads: AsyncProjectHeadPort; readonly documents: AsyncProjectDocumentPort } {
+  const run = async <T>(
+    projectId: string, operation: ProjectFolderOperation, payload: unknown, fallback: () => T,
+  ): Promise<T> => {
+    const response = await client.request(projectId, operation, payload);
+    if (!response.ok) {
+      switch (response.code) {
+        case 'stale': throw new StaleProjectHeadError(response.currentRevision ?? null);
+        case 'request-conflict': throw new ProjectHeadRequestConflictError();
+        case 'request-retired': throw new ProjectHeadRequestRetiredError();
+        case 'trashed': throw new ProjectHeadTrashedError();
+        case 'publication-in-progress': throw new ProjectHeadPublicationInProgressError();
+        case 'lifecycle-conflict': throw new ProjectLifecycleConflictError();
+        case 'invalid-input': throw new InvalidProjectHeadInputError('Invalid project request');
+        default: throw new Error('Project folder operation failed');
+      }
+    }
+    const value = response.value;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid worker response');
+    const result = value as { kind?: unknown; value?: unknown };
+    if (result.kind === 'unbound') return fallback();
+    if (result.kind !== 'bound') throw new Error('Invalid worker response');
+    return result.value as T;
+  };
+  const heads: AsyncProjectHeadPort = {
+    readHead: projectId => run(projectId, 'head.read', {}, () => legacyHeads.readHead(projectId)),
+    inspectHead: projectId => run(projectId, 'head.inspect', {}, () => legacyHeads.inspectHead(projectId)),
+    commit: request => run(request.projectId, 'head.commit', request, () => legacyHeads.commit(request)),
+    purgeHead: (projectId, expectedRevision, expectedLifecycleGeneration) =>
+      run(projectId, 'head.purge', { expectedRevision, expectedLifecycleGeneration },
+        () => legacyHeads.purgeHead(projectId, expectedRevision, expectedLifecycleGeneration)),
+    ...(legacyHeads.commitWithUndo === undefined ? {} : {
+      commitWithUndo: request => run(request.projectId, 'head.commit-with-undo', request, () => legacyHeads.commitWithUndo!(request)),
+    }),
+    ...(legacyHeads.retireApproved === undefined ? {} : {
+      retireApproved: request => run(request.projectId, 'head.retire', request, () => legacyHeads.retireApproved!(request)),
+    }),
+    ...(legacyHeads.readReceiptForRequest === undefined ? {} : {
+      readReceiptForRequest: request => run(request.projectId, 'head.receipt', request, () => legacyHeads.readReceiptForRequest!(request)),
+    }),
+    ...(legacyHeads.projectLifecycle === undefined ? {} : {
+      projectLifecycle: projectId => run(projectId, 'lifecycle.read', {}, () => legacyHeads.projectLifecycle!(projectId)),
+    }),
+    ...(legacyHeads.transitionProjectLifecycle === undefined ? {} : {
+      transitionProjectLifecycle: request => run(request.projectId, 'lifecycle.transition', request,
+        () => legacyHeads.transitionProjectLifecycle!(request)),
+    }),
+  };
+  const documents: AsyncProjectDocumentPort = {
+    get: (projectId, revisionId) => run(projectId, 'document.read', { revisionId },
+      () => legacyDocuments.get(projectId, revisionId)),
+    put: write => run(write.projectId, 'document.write', write, () => legacyDocuments.put(write)),
+  };
+  return { heads, documents };
+}

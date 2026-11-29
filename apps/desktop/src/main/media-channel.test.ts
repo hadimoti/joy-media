@@ -49,6 +49,8 @@ function setup(
       | 'workerStatus'
       | 'workerRunNonce'
       | 'nativeRestoreDatabasePath'
+      | 'asyncProjectDocuments'
+      | 'asyncProjectHeads'
     >
   > = {},
   filePath = ':memory:',
@@ -1853,22 +1855,45 @@ describe('desktop.media channels', () => {
     }
   });
 
-  it('stores a project document, refuses a stale base, and reports a missing project', () => {
+  it('awaits asynchronous project ports and preserves their IPC results', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const get = vi.fn(async (projectId: string) => {
+      await blocked;
+      return { projectId, revisionId: 'rev-async', document: DOCUMENT };
+    });
+    const asyncProjectDocuments: NonNullable<MediaChannelDeps['asyncProjectDocuments']> = {
+      get,
+      put: async () => ({ kind: 'missing' }),
+    };
+    const { handlers, db } = setup(undefined, undefined, { asyncProjectDocuments });
+    try {
+      const pending = handlers['desktop.media.project.document.get']({ projectId: 'proj-1' });
+      expect(get).toHaveBeenCalledWith('proj-1', undefined);
+      release();
+      await expect(pending).resolves.toEqual({
+        ok: true,
+        data: { projectId: 'proj-1', revisionId: 'rev-async', document: DOCUMENT },
+      });
+    } finally { db.close(); }
+  });
+
+  it('stores a project document, refuses a stale base, and reports a missing project', async () => {
     const { handlers } = setup();
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: 'proj-1',
         baseRevisionId: '',
         revisionId: 'rev-1',
         document: DOCUMENT,
       }),
     ).toEqual({ ok: true, data: { kind: 'saved', projectId: 'proj-1', revisionId: 'rev-1' } });
-    expect(handlers['desktop.media.project.document.get']({ projectId: 'proj-1' })).toEqual({
+    expect(await handlers['desktop.media.project.document.get']({ projectId: 'proj-1' })).toEqual({
       ok: true,
       data: { projectId: 'proj-1', revisionId: 'rev-1', document: DOCUMENT },
     });
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: 'proj-1',
         baseRevisionId: 'rev-0',
         revisionId: 'rev-2',
@@ -1876,7 +1901,7 @@ describe('desktop.media channels', () => {
       }),
     ).toEqual({ ok: true, data: { kind: 'conflict', revisionId: 'rev-1' } });
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: 'proj-2',
         baseRevisionId: 'rev-1',
         revisionId: 'rev-2',
@@ -1885,7 +1910,7 @@ describe('desktop.media channels', () => {
     ).toEqual({ ok: true, data: { kind: 'missing' } });
   });
 
-  it('reads and CAS-writes a complete project head through the persistent main handler', () => {
+  it('reads and CAS-writes a complete project head through the persistent main handler', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-head-handler-'));
     tempDirs.push(directory);
     const filePath = join(directory, 'profile.sqlite3');
@@ -1899,9 +1924,9 @@ describe('desktop.media channels', () => {
     const unicodeRequestKey = '🔑'.repeat(128);
 
     expect(
-      first.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+      await first.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'missing', projectId: maxProjectId } });
-    const invalidFirstWrite = first.handlers['desktop.media.project.head.put']({
+    const invalidFirstWrite = await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId: maxProjectId,
       requestKey: 'head-request-1',
@@ -1915,7 +1940,7 @@ describe('desktop.media channels', () => {
       data: { version: 1, kind: 'stale', currentRevision: null },
     });
 
-    const saved = first.handlers['desktop.media.project.head.put']({
+    const saved = await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId: maxProjectId,
       requestKey: unicodeRequestKey,
@@ -1929,7 +1954,7 @@ describe('desktop.media channels', () => {
 
     const reopened = setup(undefined, undefined, {}, filePath);
     expect(
-      reopened.handlers['desktop.media.project.head.get']({
+      await reopened.handlers['desktop.media.project.head.get']({
         version: 1,
         projectId: maxProjectId,
       }),
@@ -1943,7 +1968,7 @@ describe('desktop.media channels', () => {
         bundle: projectBundle,
       },
     });
-    const stale = reopened.handlers['desktop.media.project.head.put']({
+    const stale = await reopened.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId: maxProjectId,
       requestKey: 'head-request-2',
@@ -1966,7 +1991,7 @@ describe('desktop.media channels', () => {
       operationDigest: 'lifecycle-trash',
     });
     expect(
-      reopened.handlers['desktop.media.project.lifecycle.get']({
+      await reopened.handlers['desktop.media.project.lifecycle.get']({
         version: 1,
         projectId: maxProjectId,
       }),
@@ -1983,7 +2008,7 @@ describe('desktop.media channels', () => {
       },
     });
     expect(
-      reopened.handlers['desktop.media.project.head.put']({
+      await reopened.handlers['desktop.media.project.head.put']({
         version: 1,
         projectId: maxProjectId,
         requestKey: 'autosave-after-trash',
@@ -1994,7 +2019,7 @@ describe('desktop.media channels', () => {
       }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'trashed' } });
     expect(
-      reopened.handlers['desktop.media.project.lifecycle.transition']({
+      await reopened.handlers['desktop.media.project.lifecycle.transition']({
         version: 1,
         action: 'restore',
         projectId: maxProjectId,
@@ -2010,7 +2035,7 @@ describe('desktop.media channels', () => {
     });
     const purge = reopened.handlers['desktop.media.project.head.purge'];
     const inspect = reopened.handlers['desktop.media.project.head.inspect'];
-    expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
+    expect(await inspect({ version: 1, projectId: maxProjectId })).toEqual({
       ok: true,
       data: {
         version: 1,
@@ -2019,8 +2044,8 @@ describe('desktop.media channels', () => {
         revision: saved.data.receipt.resultingRevision,
       },
     });
-    expect(purge({ version: 1, projectId: maxProjectId })).toMatchObject({ ok: false });
-    expect(purge({ version: 1, projectId: maxProjectId, expectedRevision: null })).toEqual({
+    expect(await purge({ version: 1, projectId: maxProjectId })).toMatchObject({ ok: false });
+    expect(await purge({ version: 1, projectId: maxProjectId, expectedRevision: null })).toEqual({
       ok: true,
       data: {
         version: 1,
@@ -2030,7 +2055,7 @@ describe('desktop.media channels', () => {
       },
     });
     expect(
-      purge({
+      await purge({
         version: 1,
         projectId: maxProjectId,
         expectedRevision: saved.data.receipt.resultingRevision,
@@ -2049,19 +2074,19 @@ describe('desktop.media channels', () => {
       operationDigest: 'trash-before-purge',
     });
     expect(
-      purge({
+      await purge({
         version: 1,
         projectId: maxProjectId,
         expectedRevision: saved.data.receipt.resultingRevision,
         expectedLifecycleGeneration: 3,
       }),
     ).toMatchObject({ ok: true, data: { version: 1, projectId: maxProjectId, kind: 'purged' } });
-    expect(inspect({ version: 1, projectId: maxProjectId })).toEqual({
+    expect(await inspect({ version: 1, projectId: maxProjectId })).toEqual({
       ok: true,
       data: { version: 1, projectId: maxProjectId, kind: 'purged' },
     });
     expect(
-      reopened.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
+      await reopened.handlers['desktop.media.project.head.get']({ version: 1, projectId: maxProjectId }),
     ).toEqual({
       ok: true,
       data: { version: 1, projectId: maxProjectId, kind: 'missing' },
@@ -2202,7 +2227,7 @@ describe('desktop.media channels', () => {
     }
   });
 
-  it('commits only reviewed existing heads and reads exact receipt identity without writing', () => {
+  it('commits only reviewed existing heads and reads exact receipt identity without writing', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-approved-head-'));
     tempDirs.push(directory);
     const filePath = join(directory, 'profile.sqlite3');
@@ -2214,7 +2239,7 @@ describe('desktop.media channels', () => {
       visual: { ...createLegacyAnimationFixture(), id: 'visual-approved' },
       lookInstances: { id: 'looks-approved', schemaVersion: 1, instances: {} },
     } satisfies ProjectDocumentBundle;
-    const initial = first.handlers['desktop.media.project.head.put']({
+    const initial = await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId,
       requestKey: 'initial-head',
@@ -2238,7 +2263,7 @@ describe('desktop.media channels', () => {
       bundle: approvedBundle,
     };
 
-    const committed = approvedHandlers['desktop.media.project.head.commit-approved']!(approved);
+    const committed = await approvedHandlers['desktop.media.project.head.commit-approved']!(approved);
     expect(committed).toMatchObject({
       ok: true,
       data: { version: 1, kind: 'saved', receipt: { projectId, baseRevision } },
@@ -2250,10 +2275,10 @@ describe('desktop.media channels', () => {
       first.db.projectHeads.readUndoHead(projectId, receipt.resultingRevision)?.bundle,
     ).toEqual(originalBundle);
 
-    expect(approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
+    expect(await approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
       committed,
     );
-    expect(approvedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
+    expect(await approvedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
       ok: true,
       data: {
         version: 1,
@@ -2262,7 +2287,7 @@ describe('desktop.media channels', () => {
       },
     });
     expect(
-      approvedHandlers['desktop.media.project.head.receipt']!({
+      await approvedHandlers['desktop.media.project.head.receipt']!({
         ...approved,
         bundle: originalBundle,
       }),
@@ -2271,7 +2296,7 @@ describe('desktop.media channels', () => {
       data: { version: 1, kind: 'request-conflict' },
     });
     expect(
-      approvedHandlers['desktop.media.project.head.commit-approved']!({
+      await approvedHandlers['desktop.media.project.head.commit-approved']!({
         ...approved,
         bundle: originalBundle,
       }),
@@ -2279,7 +2304,7 @@ describe('desktop.media channels', () => {
 
     const beforeMissingReceiptRead = first.db.projectHeads.readHead(projectId)!;
     expect(
-      approvedHandlers['desktop.media.project.head.receipt']!({
+      await approvedHandlers['desktop.media.project.head.receipt']!({
         ...approved,
         requestKey: 'unknown-key',
       }),
@@ -2291,7 +2316,7 @@ describe('desktop.media channels', () => {
     expect(first.db.projectHeads.readReceipt(projectId, 'unknown-key')).toBeUndefined();
 
     expect(
-      approvedHandlers['desktop.media.project.head.commit-approved']!({
+      await approvedHandlers['desktop.media.project.head.commit-approved']!({
         ...approved,
         requestKey: 'stale-approved-edit',
         operationDigest: 'stale-op',
@@ -2301,13 +2326,13 @@ describe('desktop.media channels', () => {
       data: { version: 1, kind: 'stale', currentRevision: receipt.resultingRevision },
     });
     expect(
-      approvedHandlers['desktop.media.project.head.commit-approved']!({
+      await approvedHandlers['desktop.media.project.head.commit-approved']!({
         ...approved,
         expectedRevision: null,
       }),
     ).toMatchObject({ ok: false });
     expect(
-      approvedHandlers['desktop.media.project.head.commit-approved']!({
+      await approvedHandlers['desktop.media.project.head.commit-approved']!({
         ...approved,
         unexpected: true,
       }),
@@ -2317,7 +2342,7 @@ describe('desktop.media channels', () => {
       ...approvedBundle,
       visual: { ...approvedBundle.visual, title: 'Later edit' },
     };
-    const later = first.handlers['desktop.media.project.head.put']({
+    const later = await first.handlers['desktop.media.project.head.put']({
       version: 1,
       projectId,
       requestKey: 'later-edit',
@@ -2328,7 +2353,7 @@ describe('desktop.media channels', () => {
     });
     expect(later).toMatchObject({ ok: true, data: { kind: 'saved' } });
     const headAfterLaterEdit = first.db.projectHeads.readHead(projectId);
-    expect(approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
+    expect(await approvedHandlers['desktop.media.project.head.commit-approved']!(approved)).toEqual(
       committed,
     );
     expect(first.db.projectHeads.readHead(projectId)).toEqual(headAfterLaterEdit);
@@ -2339,7 +2364,7 @@ describe('desktop.media channels', () => {
       string,
       (payload: unknown) => unknown
     >;
-    expect(reopenedApprovedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
+    expect(await reopenedApprovedHandlers['desktop.media.project.head.receipt']!(approved)).toEqual({
       ok: true,
       data: {
         version: 1,
@@ -2351,7 +2376,7 @@ describe('desktop.media channels', () => {
     reopened.db.close();
   });
 
-  it('retires an unresolved approved request and reports a prior commit instead of retiring it', () => {
+  it('retires an unresolved approved request and reports a prior commit instead of retiring it', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'joy-media-approved-retirement-'));
     tempDirs.push(directory);
     const filePath = join(directory, 'profile.sqlite3');
@@ -2363,7 +2388,7 @@ describe('desktop.media channels', () => {
       visual: { ...createLegacyAnimationFixture(), id: 'visual-retirement' },
       lookInstances: { id: 'looks-retirement', schemaVersion: 1, instances: {} },
     } satisfies ProjectDocumentBundle;
-    const initial = handlers['desktop.media.project.head.put']!({
+    const initial = await handlers['desktop.media.project.head.put']!({
       version: 1,
       projectId,
       requestKey: 'seed',
@@ -2382,23 +2407,23 @@ describe('desktop.media channels', () => {
       bundle: { ...initialBundle, visual: { ...initialBundle.visual, title: 'Approved' } },
     };
 
-    expect(handlers['desktop.media.project.head.retire-approved']!(pending)).toEqual({
+    expect(await handlers['desktop.media.project.head.retire-approved']!(pending)).toEqual({
       ok: true,
       data: { version: 1, kind: 'retired' },
     });
-    expect(handlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+    expect(await handlers['desktop.media.project.head.receipt']!(pending)).toEqual({
       ok: true,
       data: { version: 1, kind: 'retired' },
     });
-    expect(handlers['desktop.media.project.head.commit-approved']!(pending)).toEqual({
+    expect(await handlers['desktop.media.project.head.commit-approved']!(pending)).toEqual({
       ok: true,
       data: { version: 1, kind: 'request-conflict' },
     });
     expect(
-      handlers['desktop.media.project.head.receipt']!({ ...pending, operationDigest: 'changed' }),
+      await handlers['desktop.media.project.head.receipt']!({ ...pending, operationDigest: 'changed' }),
     ).toEqual({ ok: true, data: { version: 1, kind: 'request-conflict' } });
     expect(
-      handlers['desktop.media.project.head.retire-approved']!({
+      await handlers['desktop.media.project.head.retire-approved']!({
         ...pending,
         expectedRevision: null,
       }),
@@ -2409,11 +2434,11 @@ describe('desktop.media channels', () => {
       requestKey: 'already-committed',
       operationDigest: 'committed-op',
     };
-    expect(handlers['desktop.media.project.head.commit-approved']!(committed)).toMatchObject({
+    expect(await handlers['desktop.media.project.head.commit-approved']!(committed)).toMatchObject({
       ok: true,
       data: { kind: 'saved' },
     });
-    expect(handlers['desktop.media.project.head.retire-approved']!(committed)).toMatchObject({
+    expect(await handlers['desktop.media.project.head.retire-approved']!(committed)).toMatchObject({
       ok: true,
       data: { version: 1, kind: 'saved' },
     });
@@ -2421,7 +2446,7 @@ describe('desktop.media channels', () => {
 
     const reopened = setup(undefined, undefined, {}, filePath);
     const reopenedHandlers = reopened.handlers as Record<string, (payload: unknown) => unknown>;
-    expect(reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+    expect(await reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
       ok: true,
       data: { version: 1, kind: 'retired' },
     });
@@ -2429,34 +2454,34 @@ describe('desktop.media channels', () => {
       projectId,
       reopened.db.projectHeads.readHead(projectId)!.revision,
     );
-    expect(reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
+    expect(await reopenedHandlers['desktop.media.project.head.receipt']!(pending)).toEqual({
       ok: true,
       data: { version: 1, kind: 'missing' },
     });
     reopened.db.close();
   });
 
-  it('reads nothing for an unknown project or for an older revision', () => {
+  it('reads nothing for an unknown project or for an older revision', async () => {
     const { handlers } = setup();
-    handlers['desktop.media.project.document.put']({
+    await handlers['desktop.media.project.document.put']({
       projectId: 'proj-1',
       baseRevisionId: '',
       revisionId: 'rev-1',
       document: DOCUMENT,
     });
-    expect(handlers['desktop.media.project.document.get']({ projectId: 'missing' })).toEqual({
+    expect(await handlers['desktop.media.project.document.get']({ projectId: 'missing' })).toEqual({
       ok: true,
       data: null,
     });
     expect(
-      handlers['desktop.media.project.document.get']({ projectId: 'proj-1', revisionId: 'rev-0' }),
+      await handlers['desktop.media.project.document.get']({ projectId: 'proj-1', revisionId: 'rev-0' }),
     ).toEqual({ ok: true, data: null });
   });
 
-  it('refuses a document write with a bad project ID or a document that is not an object', () => {
+  it('refuses a document write with a bad project ID or a document that is not an object', async () => {
     const { handlers } = setup();
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: '../escape',
         baseRevisionId: '',
         revisionId: 'rev-1',
@@ -2464,7 +2489,7 @@ describe('desktop.media channels', () => {
       }),
     ).toEqual({ ok: false, error: 'Invalid media request' });
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: 'proj-1',
         baseRevisionId: '',
         revisionId: 'rev-1',
@@ -2473,10 +2498,10 @@ describe('desktop.media channels', () => {
     ).toEqual({ ok: false, error: 'Invalid media request' });
   });
 
-  it('refuses a Look Instances document over the same size cap as the document', () => {
+  it('refuses a Look Instances document over the same size cap as the document', async () => {
     const { handlers } = setup();
     expect(
-      handlers['desktop.media.project.document.put']({
+      await handlers['desktop.media.project.document.put']({
         projectId: 'proj-1',
         baseRevisionId: '',
         revisionId: 'rev-1',
