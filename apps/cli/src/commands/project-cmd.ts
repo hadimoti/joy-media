@@ -65,6 +65,7 @@ import {
   withExclusiveLock,
   writeFileAtomic,
 } from '../utils/project-loader.js';
+import { tryDuplicateFolderProject } from './project-folder-duplicate.js';
 import { packFolderProjectPackage, packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
 import {
   inspectProjectPackageFile,
@@ -115,17 +116,17 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     // Never silently ignore an explicit folder destination or selector while
     // the shared creation and independent-open paths are being connected.
     const folderImport = sub === 'package' && args[1] === 'unpack' && flags.projectsRoot !== undefined;
-    if (flags.projectsRoot !== undefined && sub !== 'create' && !folderImport)
-      throw usageFailure('--projects-root is only valid for project create or package unpack.');
+    if (flags.projectsRoot !== undefined && sub !== 'create' && sub !== 'duplicate' && !folderImport)
+      throw usageFailure('--projects-root is only valid for project create, duplicate or package unpack.');
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
-    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' &&
+    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'duplicate' &&
         !(sub === 'package' && args[1] === 'pack'))
-      throw usageFailure('--project-folder is only valid for project open, show or package pack.');
+      throw usageFailure('--project-folder is only valid for project open, show, duplicate or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
     const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
-      : ['duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
+      : ['trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
       : undefined;
     if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
       throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This operation is not yet available for folder projects.');
@@ -147,7 +148,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       case 'rename':
         return await runRenameFolderAware(args, flags, json);
       case 'duplicate':
-        return runDuplicateNative(args, flags, json);
+        return await runDuplicateNative(args, flags, json);
       case 'trash':
       case 'restore':
         return runProjectLifecycleTransition(args, flags, json, sub);
@@ -523,13 +524,13 @@ function runProjectLifecycleTransition(
   }
 }
 
-function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): number {
+async function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   const sourceProjectId = args[1];
   const title = args.slice(2).join(' ').trim();
   const expectedSourceRevision = flags.expectedRevision;
   const requestKey = flags.idempotencyKey;
   const usage =
-    'Usage: joy-media project duplicate <source-catalog-id> <title...> --expected-revision <revision> --idempotency-key <key> --apply [--sqlite-path <path>] [--format=json].';
+    'Usage: joy-media project duplicate <source-catalog-id> <title...> --expected-revision <revision> --idempotency-key <key> --apply [--sqlite-path <path>] [--project-folder <directory>] [--projects-root <directory>] [--format=json].';
   if (
     args.length < 3 ||
     sourceProjectId === undefined ||
@@ -550,10 +551,22 @@ function runDuplicateNative(args: string[], flags: CliFlags, json: boolean): num
     );
 
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
+  const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
+  const folderResult = await tryDuplicateFolderProject({
+    catalogPath: databasePath, sourceProjectId, expectedSourceRevision, projectId: duplicatedProjectId,
+    requestKey, title, explicitFolder: flags.projectFolder, projectsRoot: flags.projectsRoot,
+    native: flags.native, signal: flags.machine?.signal,
+  });
+  if (folderResult !== undefined) {
+    const response = duplicateResponse(sourceProjectId, expectedSourceRevision, duplicatedProjectId,
+      title, folderResult.resultingRevision, folderResult.replayed);
+    if (json) emitJson(response);
+    else logSuccess(`Duplicated saved folder project as ${c(title, 'bold')} (${duplicatedProjectId}).`);
+    return 0;
+  }
   if (!existsSync(databasePath))
     throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
 
-  const duplicatedProjectId = deterministicDuplicateProjectId(sourceProjectId, requestKey);
   const policyDigest = 'native-project-duplicate-v1';
   const operationDigest = createHash('sha256')
     .update(

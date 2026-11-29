@@ -408,7 +408,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       [
         'duplicate <source-catalog-id> <title...>',
-        'Duplicate a saved native project with revision and approval',
+        'Duplicate a saved project with revision and approval; folder originals limited to 128 MiB',
       ],
       ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
       ['restore <catalog-id>', 'Restore a trashed native project'],
@@ -1392,13 +1392,13 @@ async function dispatchParsed(
     );
     return 2;
   }
-  if (flags.projectsRoot !== undefined && !(command === 'project' && (subArgs[0] === 'create' ||
+  if (flags.projectsRoot !== undefined && !(command === 'project' && (subArgs[0] === 'create' || subArgs[0] === 'duplicate' ||
       (subArgs[0] === 'package' && subArgs[1] === 'unpack')))) {
-    reportUsageError(command, '--projects-root is only valid for project create or package unpack.', flags.json);
+    reportUsageError(command, '--projects-root is only valid for project create, duplicate or package unpack.', flags.json);
     return 2;
   }
   if (flags.projectFolder !== undefined && !(
-    (command === 'project' && (['open', 'show'].includes(subArgs[0] ?? '') ||
+    (command === 'project' && (['open', 'show', 'duplicate'].includes(subArgs[0] ?? '') ||
       (subArgs[0] === 'package' && subArgs[1] === 'pack'))) ||
     (command === 'assets' && subArgs[0] === 'inspect') ||
     (command === 'render' && subArgs[0] === 'encode') ||
