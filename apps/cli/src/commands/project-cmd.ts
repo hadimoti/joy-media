@@ -65,7 +65,7 @@ import {
   withExclusiveLock,
   writeFileAtomic,
 } from '../utils/project-loader.js';
-import { packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
+import { packFolderProjectPackage, packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
 import {
   inspectProjectPackageFile,
   ProjectPackageInspectionError,
@@ -116,11 +116,12 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     // the shared creation and independent-open paths are being connected.
     if (flags.projectsRoot !== undefined && sub !== 'create')
       throw usageFailure('--projects-root is only valid when creating a project.');
-    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show')
-      throw usageFailure('--project-folder is only valid for project open or show.');
+    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' &&
+        !(sub === 'package' && args[1] === 'pack'))
+      throw usageFailure('--project-folder is only valid for project open, show or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
-    const folderTarget = sub === 'package' ? (args[1] === 'pack' ? args[2] : flags.project)
+    const folderTarget = sub === 'package' ? (args[1] === 'pack' ? undefined : flags.project)
       : ['duplicate', 'trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
       : undefined;
     if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
@@ -135,7 +136,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       case 'export':
         return runExport(args, flags, json);
       case 'package':
-        return runPackage(args, flags, json);
+        return await runPackage(args, flags, json);
       case 'import':
         return runImport(args, flags, json);
       case 'open':
@@ -164,9 +165,9 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
   }
 }
 
-function runPackage(args: string[], flags: CliFlags, json: boolean): number {
+async function runPackage(args: string[], flags: CliFlags, json: boolean): Promise<number> {
   const usage =
-    'Usage: joy-media project package pack <catalog-id> --output <new-file.joyproject.json> [--expected-revision <revision>] [--sqlite-path <path>]';
+    'Usage: joy-media project package pack <catalog-id> --output <new-file.joyproject.json> [--expected-revision <revision>] [--sqlite-path <path>] [--project-folder <directory>]';
   if (args[1] === 'inspect') {
     if (
       args.length !== 3 ||
@@ -215,12 +216,13 @@ function runPackage(args: string[], flags: CliFlags, json: boolean): number {
         'The positional catalog ID must match --project.',
       );
     }
-    const result = packSavedProjectPackage(
-      flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }),
-      args[2]!,
-      flags.output,
-      flags.expectedRevision,
+    const databasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    const folder = await openSelectedFolder(
+      folderProfile(flags.sqlitePath).catalogPath, args[2]!, flags.projectFolder, 'read-only',
     );
+    const result = folder
+      ? await packFolderProjectPackage(folder, flags.output, flags.expectedRevision)
+      : packSavedProjectPackage(databasePath, args[2]!, flags.output, flags.expectedRevision);
     if (json) emitJson(result);
     else {
       logSuccess(`Created editable project package at ${c(result.outputPath, 'bold')}.`);
