@@ -491,7 +491,7 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
-    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close') &&
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview') &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
@@ -499,6 +499,7 @@ if (renderArgument !== undefined) {
       isApprovedProjectHeadChannel(request?.channel ?? '') ||
       request?.channel === 'desktop.media.project.folder.create' ||
       request?.channel === 'desktop.media.project.folder.close' ||
+      request?.channel === 'desktop.media.project.folder.preview' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
         (request.channel.startsWith('desktop.media.project.head.') ||

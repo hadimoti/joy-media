@@ -78,6 +78,7 @@ export type ReplacementVerdict =
   | {
       readonly ok: false;
       readonly reason:
+        | 'folder-recovery-unavailable'
         | 'missing-integrity'
         | 'unresolved-import'
         | 'size-mismatch'
@@ -134,6 +135,7 @@ export const RELINK_REFUSAL_MESSAGES: Readonly<
 > = {
   'unresolved-import':
     'This imported media has no verified original identity. Use “Use different file” to choose a replacement.',
+  'folder-recovery-unavailable': 'Restoring a saved folder original is not supported by this preview route. Nothing was stored.',
   'missing-integrity':
     'This media has no recorded checksum, so the replacement cannot be verified.',
   'size-mismatch':

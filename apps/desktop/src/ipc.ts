@@ -67,6 +67,7 @@ export const IPC_CHANNELS = [
   'desktop.media.project.original.restore.abort',
   'desktop.media.project.folder.create',
   'desktop.media.project.folder.close',
+  'desktop.media.project.folder.preview',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',

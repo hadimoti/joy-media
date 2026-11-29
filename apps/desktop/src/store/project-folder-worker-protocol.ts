@@ -6,6 +6,7 @@
 export const PROJECT_FOLDER_OPERATIONS = [
   'create',
   'head.read',
+  'media.preview',
   'head.inspect',
   'head.commit',
   'head.commit-with-undo',

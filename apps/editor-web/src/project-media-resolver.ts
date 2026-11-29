@@ -3,6 +3,7 @@ import type { BrowserAsset, BrowserControlPlaneClient } from './control-plane-cl
 import type { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
 import { isDesktopHost, resolveDesktopAssetUrl } from './desktop-client.js';
 import { MediaUnavailableError } from './media-unavailable-error.js';
+import { folderMediaPreview } from './folder-media-preview.js';
 import {
   catalogIntegrityClaim,
   integrityClaims,
@@ -147,7 +148,7 @@ export class ProjectMediaResolver {
     this.#epoch += 1;
     beforeRevoke?.();
     for (const source of this.#sources.values()) {
-      if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
+      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
     }
     this.#sources.clear();
     this.#observationSources.clear();
@@ -160,6 +161,17 @@ export class ProjectMediaResolver {
     this.#assertResolvedIdentity(assetId);
     const own = this.#options.project?.assets[assetId];
     const claims = integrityClaims(own, descriptor);
+    const project = this.#options.project;
+    if (own !== undefined && project !== undefined && typeof project.id === 'string') {
+      const folder = await folderMediaPreview(project.id, own, claims, 'read');
+      this.#assertEpoch(epoch);
+      this.#assertResolvedIdentity(assetId);
+      if (folder.kind === 'ready')
+        return this.#remember(assetId, { url: URL.createObjectURL(folder.blob),
+          mimeType: folder.blob.type, source: 'desktop' }, epoch);
+      if (folder.kind !== 'unbound' && folder.kind !== 'not-declared')
+        throw new MediaUnavailableError('The saved folder original is unavailable for local preview.');
+    }
     const local = await this.#options.originalCache.get(assetId);
     this.#assertEpoch(epoch);
     this.#assertResolvedIdentity(assetId);
@@ -267,16 +279,16 @@ export class ProjectMediaResolver {
     try {
       this.#assertResolvedIdentity(assetId);
     } catch (error) {
-      if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
+      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
       throw error;
     }
     if (epoch !== this.#epoch) {
-      if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
+      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
       this.#assertEpoch(epoch);
     }
     const existing = this.#sources.get(assetId);
     if (existing !== undefined) {
-      if (source.source === 'opfs') revokeDetachedObjectUrl(source.url);
+      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
       return existing;
     }
     this.#sources.set(assetId, source);

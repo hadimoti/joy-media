@@ -33,7 +33,9 @@ export interface MissingMediaEntry {
    * `catalog-unchecked`: the media catalog did not answer within the list's wait, so whether it
    * agrees with the record is unknown; the entry is listed as unverified rather than hidden.
    */
-  readonly reason?: 'catalog-unchecked' | 'unresolved-import';
+  readonly reason?: 'catalog-unchecked' | 'unresolved-import' | 'folder-unavailable';
+  /** A folder-owned row must not offer legacy cache-only recovery. */
+  readonly folderRecoveryUnavailable?: true;
   /** Every place that uses the id and that recovery re-points (see asset-uses). */
   readonly uses?: readonly string[];
   /** Uses that cannot show an asset of the record's kind; recovery is refused while any exist. */
@@ -62,6 +64,11 @@ export interface BatchMatchResult {
   readonly unmatchedFileNames: readonly string[];
   /** Missing assets that no chosen file matched. */
   readonly unresolvedAssetIds: readonly string[];
+}
+
+/** This preview increment reads saved originals; it does not restore or replace them. */
+export function requiresFolderRecovery(entry: MissingMediaEntry): boolean {
+  return entry.folderRecoveryUnavailable === true || entry.reason === 'folder-unavailable';
 }
 
 /**
@@ -98,6 +105,8 @@ export async function deriveMissingMedia(
      * still be one the catalog contradicts: it is listed as unverified, never hidden.
      */
     readonly catalogUnchecked?: boolean;
+    readonly folderProbe?: (asset: AssetRecordV1, claims: readonly IntegrityClaim[]) =>
+      Promise<'available' | 'unavailable' | 'unbound' | 'not-declared' | 'ready'>;
   } = {},
 ): Promise<readonly MissingMediaEntry[]> {
   const candidates = Object.entries(assets).filter(
@@ -107,15 +116,13 @@ export async function deriveMissingMedia(
   const unresolved = candidates.map(([assetId, record]) =>
     isUnresolvedImportedOriginal(assetId, record),
   );
-  if (!isCacheReadable(cache))
+  const cacheReadable = isCacheReadable(cache);
+  if (!cacheReadable && options.folderProbe === undefined)
     return candidates.flatMap(([assetId, record], index): MissingMediaEntry[] =>
       unresolved[index]
         ? [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }]
         : [],
     );
-  const cached = await Promise.all(
-    candidates.map(([assetId], index) => (unresolved[index] ? undefined : cache.get(assetId))),
-  );
   const claims = await Promise.all(
     candidates.map(([assetId, record], index) =>
       unresolved[index]
@@ -123,6 +130,13 @@ export async function deriveMissingMedia(
         : claimsFor(assetId, record).catch(() => integrityClaims(record, undefined)),
     ),
   );
+  const folder = await Promise.all(candidates.map(([, asset], index) =>
+    unresolved[index] || options.folderProbe === undefined ? undefined :
+      options.folderProbe(asset, claims[index]!).catch(() => 'unavailable' as const)));
+  const cached = await Promise.all(candidates.map(([assetId], index) =>
+    !cacheReadable || unresolved[index] ||
+      (folder[index] !== undefined && folder[index] !== 'unbound' && folder[index] !== 'not-declared')
+        ? undefined : cache.get(assetId)));
   // The same two checks, in the same order, as ProjectMediaResolver: a proven cached original,
   // else the shipped file the record names.
   const served = await Promise.all(
@@ -137,6 +151,13 @@ export async function deriveMissingMedia(
   return candidates.flatMap(([assetId, record], index): MissingMediaEntry[] => {
     if (unresolved[index])
       return [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }];
+    if (folder[index] === 'available')
+      return options.catalogUnchecked === true
+        ? [{ assetId, record, state: 'unverified', reason: 'catalog-unchecked', folderRecoveryUnavailable: true }]
+        : [];
+    if (folder[index] === 'unavailable' || folder[index] === 'ready')
+      return [{ assetId, record, state: 'unverified', reason: 'folder-unavailable', folderRecoveryUnavailable: true }];
+    if (!cacheReadable) return [];
     if (served[index])
       return options.catalogUnchecked === true
         ? [{ assetId, record, state: 'unverified', reason: 'catalog-unchecked' }]

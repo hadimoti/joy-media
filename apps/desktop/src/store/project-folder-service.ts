@@ -238,6 +238,13 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       if (!response.ok) return { kind: 'error', code: response.code };
       return response.value;
     },
+    async preview(projectId: string, request: { assetId: string; mode: 'probe' | 'read' }): Promise<unknown> {
+      const response = await client.request(projectId, 'media.preview', request);
+      if (!response.ok) return { kind: 'unavailable' };
+      const result = response.value as { kind?: unknown; value?: unknown } | undefined;
+      if (result?.kind === 'unbound') return { kind: 'unbound' };
+      return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
+    },
     async close(projectId: string): Promise<unknown> {
       const response = await client.request(projectId, 'close', {});
       if (!response.ok) return { kind: 'error', code: response.code };

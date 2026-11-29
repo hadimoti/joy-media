@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from './icons.js';
-import type { MissingMediaEntry } from './missing-media.js';
+import { requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
 import { RELINK_REFUSAL_MESSAGES } from './media-relink.js';
 import type {
   MissingMediaHost,
@@ -144,7 +144,7 @@ export function MissingMediaSection({
   }, [projectId, host]);
 
   const relinkOne = async (entry: MissingMediaEntry, file: File | undefined) => {
-    if (file === undefined) return; // Cancelling the picker has no side effects.
+    if (file === undefined || requiresFolderRecovery(entry)) return; // No unsupported recovery.
     const verdict = await host.relink(entry, file);
     if (verdict.ok) {
       setWarnings((previous) => omit(previous, entry.assetId));
@@ -171,6 +171,7 @@ export function MissingMediaSection({
     name: string,
     run: () => Promise<UseDifferentFileOutcome>,
   ) => {
+    if (requiresFolderRecovery(entry)) return;
     let outcome: UseDifferentFileOutcome;
     try {
       outcome = await run();
@@ -203,6 +204,7 @@ export function MissingMediaSection({
     let relinked = 0;
     let outdated = 0;
     for (const match of result.matches) {
+      if (requiresFolderRecovery(match.entry)) continue;
       try {
         const verdict = await host.relink(match.entry, match.file);
         if (verdict.ok) relinked += 1;
@@ -292,7 +294,7 @@ export function MissingMediaSection({
             <div className="missing-media-dialog-head">
               <span className="missing-media-title">Missing media ({entries.length})</span>
               <div className="missing-media-dialog-actions">
-                {entries.length > 1 && (
+                {entries.filter(entry => !requiresFolderRecovery(entry)).length > 1 && (
                   <label className="asset-import-btn">
                     Match files…
                     <input
@@ -345,7 +347,9 @@ export function MissingMediaSection({
                             ? 'The imported original cannot be verified; choose a different file to replace it.'
                             : entry.reason === 'catalog-unchecked'
                               ? CATALOG_UNCHECKED_TEXT
-                              : STATE_TEXT[entry.state]}
+                              : entry.reason === 'folder-unavailable'
+                                ? 'The saved folder original is missing, could not be verified, or exceeds the 32 MiB preview limit.'
+                                : STATE_TEXT[entry.state]}
                         </span>
                       )}
                       {entry.kindConflicts !== undefined && (
@@ -358,6 +362,9 @@ export function MissingMediaSection({
                           {`Recovery will not re-point: ${entry.unsupportedUses.join(', ')} (they keep naming the original).`}
                         </span>
                       )}
+                      {requiresFolderRecovery(entry) ? (
+                        <span className="missing-media-state">Folder recovery is not available in this preview route.</span>
+                      ) : (
                       <label className="missing-media-relink">
                         Relink
                         <input
@@ -381,8 +388,9 @@ export function MissingMediaSection({
                           }}
                         />
                       </label>
+                      )}
                     </div>
-                    {(warnings[entry.assetId] !== undefined ||
+                    {!requiresFolderRecovery(entry) && (warnings[entry.assetId] !== undefined ||
                       entry.state === 'unverified' ||
                       entry.state === 'undeclared') && (
                       <div className="missing-media-warning" role="alert">
@@ -403,6 +411,7 @@ export function MissingMediaSection({
                           </button>
                         )}
                         {entry.state === 'unverified' &&
+                          entry.reason !== 'folder-unavailable' &&
                           !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
                             <button
                               type="button"
@@ -464,6 +473,8 @@ function refusalText(
   uses: readonly string[] = [],
 ): string {
   switch (reason) {
+    case 'folder-recovery-unavailable':
+      return 'Restoring a saved folder original is not supported by this preview route. Nothing was changed.';
     case 'empty-file':
       return 'The chosen file is empty and was not used.';
     case 'no-file':

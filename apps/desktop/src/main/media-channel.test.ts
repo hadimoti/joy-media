@@ -154,7 +154,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(49);
+    expect(MEDIA_CHANNELS).toHaveLength(50);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
@@ -1878,6 +1878,24 @@ describe('desktop.media channels', () => {
       expect(create).toHaveBeenCalledOnce();
       expect(await handlers['desktop.media.project.folder.close']({ version: 1, projectId: 'p1' }))
         .toEqual({ ok: true, data: { version: 1, kind: 'closed', projectId: 'p1' } });
+    } finally { db.close(); }
+  });
+
+  it('returns a bounded versioned saved-folder media preview through the native port', async () => {
+    const data = new Uint8Array([1, 2, 3]);
+    const identity = { bytes: data.length, sha256: createHash('sha256').update(data).digest('hex'), mimeType: 'audio/wav' };
+    const preview = vi.fn(async (_projectId: string, request: { assetId: string; mode: 'probe' | 'read' }) =>
+      request.mode === 'probe' ? { kind: 'available', ...identity } : { kind: 'ready', ...identity, data });
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), preview,
+    } });
+    const payload = { version: 1, projectId: 'p1', assetId: 'a1', mode: 'probe' };
+    try {
+      expect(await handlers['desktop.media.project.folder.preview'](payload))
+        .toEqual({ ok: true, data: { kind: 'available', ...identity } });
+      expect(await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }))
+        .toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
+      expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
     } finally { db.close(); }
   });
 

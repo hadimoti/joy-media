@@ -6,6 +6,7 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
+import { folderMediaPreview } from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -15,6 +16,7 @@ import {
 import {
   deriveMissingMedia,
   matchReplacementFiles,
+  requiresFolderRecovery,
   type BatchMatchResult,
   type MissingMediaEntry,
 } from './missing-media.js';
@@ -62,6 +64,7 @@ export interface MissingMediaSession {
 
 /** Why a recovery did not change the project. Nothing is written to the project in any of these. */
 export type UseDifferentFileRefusal =
+  | 'folder-recovery-unavailable'
   | 'empty-file'
   | 'no-file'
   | 'unresolved-import'
@@ -429,6 +432,8 @@ export function createMissingMediaHost(
     const declared = (
       await deriveMissingMedia(assets, store, claims.claimsFor, {
         catalogUnchecked: claims.catalogUnchecked,
+        folderProbe: async (asset, integrity) =>
+          (await folderMediaPreview(visual.id, asset, integrity, 'probe')).kind,
       })
     ).map((entry) =>
       copying && entry.state === undefined && SHIPPED_SAMPLES.has(entry.assetId)
@@ -501,6 +506,7 @@ export function createMissingMediaHost(
     fence: RecoveryFence = fenceFor(entry),
   ): Promise<UseDifferentFileOutcome> => {
     if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+    if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
     if (!stillCurrent(fence, entry)) return { ok: false, reason: 'stale' };
     if (
       usesFor(entry.assetId).length === 0 &&
@@ -648,6 +654,7 @@ export function createMissingMediaHost(
     async relink(entry, file) {
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
       const stillWanted = relinkFenceFor(entry);
       if (options.restoreNative !== undefined) {
         let checked: ReplacementVerdict;
@@ -685,6 +692,7 @@ export function createMissingMediaHost(
 
     async useShippedSample(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
       const fence = fenceFor(entry);
       const sample = SHIPPED_SAMPLES.get(entry.assetId);
       if (sample === undefined) return { ok: false, reason: 'no-file' };
@@ -713,6 +721,7 @@ export function createMissingMediaHost(
 
     async useCachedFile(entry) {
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
+      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
       if (isUnresolvedImportedOriginal(entry.assetId, entry.record))
         return { ok: false, reason: 'unresolved-import' };
       const fence = fenceFor(entry);
@@ -727,7 +736,11 @@ export function createMissingMediaHost(
     },
 
     async matchFiles(files) {
-      return matchReplacementFiles(await list(), files);
+      const entries = await list();
+      const match = await matchReplacementFiles(entries.filter(entry => !requiresFolderRecovery(entry)), files);
+      return { ...match, unresolvedAssetIds: [
+        ...match.unresolvedAssetIds, ...entries.filter(requiresFolderRecovery).map(entry => entry.assetId),
+      ] };
     },
 
     isEntryCurrent,

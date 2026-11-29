@@ -966,7 +966,7 @@ function safeIsAllowedIpcRequest(
   try {
     if (
       (isJoyCodeSessionChannel(request.channel) || isApprovedProjectHeadChannel(request.channel) ||
-        request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close') &&
+        request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview') &&
       request.origin !== 'joy-media-app://renderer'
     )
       return false;

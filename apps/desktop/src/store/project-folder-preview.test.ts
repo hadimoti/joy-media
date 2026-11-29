@@ -1,0 +1,83 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { createFolderProject, SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
+import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
+
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+function inventory(root: string) {
+  const found: Record<string, string> = {};
+  function walk(dir: string) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) walk(path);
+      else if (e.isFile()) found[relative(root, path)] = sha(readFileSync(path));
+    }
+  }
+  walk(root); return found;
+}
+
+describe('saved folder media preview', () => {
+  it('reads and probes verified originals without modifying the saved folder or falling back to legacy', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-preview-test-')); roots.push(root);
+    const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);
+    const catalogPath = join(root, 'profile.sqlite3'), projectId = 'folder-preview-fixture';
+    const original = Buffer.from('verified synthetic audio bytes');
+    const asset = { id: '_voice', kind: 'audio' as const, displayName: 'preview.wav',
+      bytes: original.length, sha256: sha(original), descriptor: { mimeType: 'audio/wav' } };
+    const absent = { ...asset, id: 'absent-original' };
+    const unresolved = { id: 'unresolved-import-preview', kind: 'audio' as const, displayName: 'offline.wav',
+      originalIdentity: { state: 'unresolved-import' as const } };
+    const empty = createEmptyEditorProject({ projectId, title: 'Preview fixture',
+      now: '2026-11-29T00:00:00Z', width: 640, height: 360, fps: 30 });
+    const created = await createFolderProject({ catalogPath, projectsRoot, title: empty.visual.title,
+      commit: { projectId, requestKey: 'seed-preview', expectedRevision: null,
+        policyDigest: 'test', operationDigest: 'test', bundle: { timeline: empty.timeline,
+          visual: { ...empty.visual, assets: { [asset.id]: asset, [absent.id]: absent, [unresolved.id]: unresolved } },
+          lookInstances: emptyLookInstancesDocument(projectId) } },
+      originals: [{ assetId: asset.id, bytes: original }],
+    });
+    if (!created.ok) throw new Error(created.message);
+    const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    const folder = catalog.list()[0]!.root; catalog.close();
+    const before = inventory(folder);
+    const worker = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+    let count = 0;
+    const call = (id: string, assetId: string, mode: string) => worker.dispatch({
+      version: 1, requestId: 'preview-' + (++count), projectId: id, operation: 'media.preview',
+      payload: { assetId, mode },
+    });
+    try {
+      const identity = { sha256: asset.sha256, bytes: asset.bytes, mimeType: 'audio/wav' };
+      expect(await call(projectId, asset.id, 'probe')).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'available', ...identity } },
+      });
+      expect(await call(projectId, asset.id, 'read')).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'ready', ...identity, data: new Uint8Array(original) } },
+      });
+      for (const id of [absent.id, unresolved.id]) {
+        expect(await call(projectId, id, 'read')).toMatchObject({
+          ok: true, value: { kind: 'bound', value: { kind: 'unavailable' } },
+        });
+      }
+      expect(await call(projectId, 'unsaved-draft', 'read')).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'not-declared' } },
+      });
+      expect(await call('legacy-project', asset.id, 'read')).toMatchObject({
+        ok: true, value: { kind: 'unbound' },
+      });
+      expect(await call(projectId, asset.id, 'unsupported')).toMatchObject({ ok: false, code: 'invalid-input' });
+      expect(existsSync(join(folder, 'assets', asset.sha256 + '.bin'))).toBe(true);
+      expect(inventory(folder)).toEqual(before);
+    } finally {
+      await worker.dispatch({ version: 1, requestId: 'preview-shutdown', projectId: 'worker-control',
+        operation: 'shutdown', payload: {} });
+    }
+    expect(inventory(folder)).toEqual(before);
+  });
+});

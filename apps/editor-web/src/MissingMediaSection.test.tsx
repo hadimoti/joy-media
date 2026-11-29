@@ -194,6 +194,31 @@ describe('MissingMediaSection review dialog', () => {
       dialog.querySelector('input[aria-label="Use a different file for Missing"]'),
     ).not.toBeNull();
   });
+  it('explains an unavailable folder preview without claiming a stored file exists', async () => {
+    const entry: MissingMediaEntry = { ...entriesOf(1)[0]!, state: 'unverified', reason: 'folder-unavailable' };
+    const mounted = await mount(hostWith([entry]));
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
+    expect(dialog.textContent).toContain('The saved folder original is missing, could not be verified, or exceeds the 32 MiB preview limit.');
+    expect(dialog.textContent).not.toContain('A stored file exists');
+    expect(dialog.textContent).toContain('Folder recovery is not available in this preview route.');
+    expect(dialog.querySelector('input[aria-label^="Relink "]')).toBeNull();
+    expect(dialog.querySelector('input[aria-label^="Use a different file"]')).toBeNull();
+    expect(buttonNamed(dialog, 'Use stored file')).toBeUndefined();
+  });
+
+  it('does not offer batch or cache recovery for a catalog-unchecked folder row', async () => {
+    const entries = entriesOf(2).map(entry => ({ ...entry, state: 'unverified' as const,
+      reason: 'catalog-unchecked' as const, folderRecoveryUnavailable: true as const }));
+    const mounted = await mount(hostWith(entries));
+    await act(async () => buttonNamed(mounted, 'Review')?.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Missing media"]')!;
+    expect(dialog.textContent).toContain('catalog did not answer');
+    expect(dialog.querySelector('input[aria-label^="Relink "]')).toBeNull();
+    expect(dialog.querySelector('input[aria-label="Match files to missing media"]')).toBeNull();
+    expect(dialog.querySelector('input[aria-label^="Use a different file"]')).toBeNull();
+  });
+
   it('lists one tidy row per file and has exactly one gold button', async () => {
     const mounted = await mount(hostWith(entriesOf(12)));
     const review = buttonNamed(mounted, 'Review');
