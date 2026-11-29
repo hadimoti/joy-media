@@ -56,6 +56,7 @@ export interface LocalJobApiOptions {
   readonly orchestrator: JobOrchestrator;
   /** Nonce of the currently supervised child; stale hellos cannot replace its capabilities. */
   readonly currentWorkerRunNonce?: () => string | undefined;
+  readonly onCurrentWorkerHello?: () => void;
   /** Where accepted derivatives are written. Created on first use. */
   readonly derivativeDirectory: string;
   /** Size in bytes of a registered local file, checked before any read. */
@@ -93,7 +94,7 @@ export interface LocalJobApi {
   readonly url: string;
   /** Environment the supervisor gives the Worker. The token never goes in argv. */
   readonly workerEnv: Readonly<Record<string, string>>;
-  close(): Promise<void>;
+  close(options?: { force?: boolean }): Promise<void>;
 }
 
 export async function startLocalJobApi(options: LocalJobApiOptions): Promise<LocalJobApi> {
@@ -146,12 +147,20 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
         (typeof runNonce !== 'string' || !WORKER_RUN_NONCE_PATTERN.test(runNonce))
       )
         throw new JobProtocolError(422, 'invalid run nonce');
+      const currentNonce = options.currentWorkerRunNonce?.();
       orchestrator.hello(
         workerId,
         capabilities as string[],
         runNonce as string | undefined,
-        options.currentWorkerRunNonce?.(),
+        currentNonce,
       );
+      if (currentNonce !== undefined && runNonce === currentNonce) {
+        try {
+          options.onCurrentWorkerHello?.();
+        } catch {
+          /* Diagnostics cannot disrupt the API. */
+        }
+      }
       sendData(response, null);
       return;
     }
@@ -602,17 +611,23 @@ export async function startLocalJobApi(options: LocalJobApiOptions): Promise<Loc
   }, 1_000);
   sweeper.unref();
 
+  let closePromise: Promise<void> | undefined;
   return {
     url,
     workerEnv: {
       JOY_MEDIA_API_URL: url,
       JOY_MEDIA_WORKER_LOCAL_TOKEN: token,
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: (closeOptions) => {
+      if (!closePromise) {
         clearInterval(sweeper);
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+        closePromise = new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+      if (closeOptions?.force) server.closeAllConnections();
+      return closePromise;
+    },
   };
 }
 

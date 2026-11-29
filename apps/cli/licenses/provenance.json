@@ -1,0 +1,33 @@
+{
+  "description": "Version-pinned supplemental notices; license closure remains subject to independent review.",
+  "notices": [
+    {
+      "package": "@ai-sdk/provider-utils",
+      "version": "5.0.36",
+      "license": "Apache-2.0",
+      "file": "provider-utils-5.0.36-APACHE-2.0.txt",
+      "sha256": "b4f9adb7c568904834d0dd6cc98d16c390d21ca32fc17ae7a267715269bd5529",
+      "commit": "8a09c78c039e2c092468eaeff97faaabf3b77366",
+      "url": "https://raw.githubusercontent.com/vercel/ai/8a09c78c039e2c092468eaeff97faaabf3b77366/LICENSE"
+    },
+    {
+      "package": "@pixi/colord",
+      "version": "2.9.6",
+      "license": "MIT",
+      "file": "pixi-colord-2.9.6-MIT.txt",
+      "sha256": "7613d4594ee8b6163926af3435dae61c9e3d5a27cd137bd76a543ba40002d8fc",
+      "commit": "5344fbf77b736f81cd33c21050021bc09bc9dd1d",
+      "url": "https://raw.githubusercontent.com/omgovich/colord/5344fbf77b736f81cd33c21050021bc09bc9dd1d/LICENSE.md"
+    },
+    {
+      "package": "@ai-sdk/provider-utils",
+      "version": "5.0.36",
+      "scope": "vendored zod3-to-json-schema, version unknown",
+      "license": "ISC",
+      "file": "provider-utils-5.0.36-zod3-ISC.txt",
+      "sha256": "6dd0d97acd4d13f4608a0f530f0487e0ff20812888bd1803aecfaaa17ff0f849",
+      "commit": "8a09c78c039e2c092468eaeff97faaabf3b77366",
+      "url": "https://raw.githubusercontent.com/vercel/ai/8a09c78c039e2c092468eaeff97faaabf3b77366/packages/provider-utils/src/to-json-schema/zod3-to-json-schema/LICENSE"
+    }
+  ]
+}

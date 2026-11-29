@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { createWorkerSupervisor } from './worker-supervisor.js';
+import { existsSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import type * as NodeFs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHostHealth, createWorkerSupervisor } from './worker-supervisor.js';
 import type { SupervisedChild } from './worker-supervisor.js';
+
+vi.mock('node:fs', async (original) => {
+  const actual = await original<typeof NodeFs>();
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync), openSync: vi.fn(actual.openSync) };
+});
 
 function fakeChild(): {
   child: SupervisedChild;
@@ -29,6 +38,154 @@ function fakeChild(): {
 }
 
 describe('createWorkerSupervisor', () => {
+  it.skipIf(process.platform !== 'linux' || !process.env.JOY_TEST_FIFO_ROOT)(
+    'refuses a supplied FIFO history without opening or replacing it',
+    async () => {
+      const root = process.env.JOY_TEST_FIFO_ROOT!;
+      const file = join(root, 'diagnostics', 'host-health-v1.json');
+      expect(lstatSync(file).isFIFO()).toBe(true);
+      const health = createHostHealth(root, '1.2.3', async () => true);
+      await health.ready;
+      health.record('renderer-gone');
+      expect(lstatSync(file).isFIFO()).toBe(true);
+    },
+  );
+  it('persists separate renderer and verified Worker recovery evidence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      const health = createHostHealth(dir, '1.2.3', async () => true);
+      await health.ready;
+      health.record('worker-interrupted');
+      health.record('worker-restart-scheduled');
+      health.record('worker-spawned');
+      health.record('worker-hello');
+      health.record('renderer-gone');
+      health.record('renderer-loaded');
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'diagnostics', 'host-health-v1.json'), 'utf8'),
+      );
+      expect(saved.worker).toMatchObject({ failures: 1, restartSchedules: 1, reconnected: true });
+      expect(saved.renderer).toMatchObject({ failures: 1, loadedAfterFailure: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('does not claim reconnect for a late hello before a replacement spawn', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      const health = createHostHealth(dir, '1.2.3', async () => true);
+      await health.ready;
+      health.record('worker-interrupted');
+      health.record('worker-hello');
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'diagnostics', 'host-health-v1.json'), 'utf8'),
+      );
+      expect(saved.worker.reconnected).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('keeps a previous failure but resets recovery claims on a new app run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      const first = createHostHealth(dir, '1.2.3', async () => true);
+      await first.ready;
+      first.record('renderer-gone');
+      first.record('renderer-loaded');
+      const next = createHostHealth(dir, '1.2.3', async () => true);
+      await next.ready;
+      next.record('renderer-loaded');
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'diagnostics', 'host-health-v1.json'), 'utf8'),
+      );
+      expect(saved.renderer).toMatchObject({ failures: 1, loadedAfterFailure: false });
+      expect(saved.renderer.lastFailureAt).toMatch(/^\d{4}-/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('publishes a timestamped new-run snapshot with previous failures marked historical', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      const first = createHostHealth(dir, '1.2.3', async () => true);
+      await first.ready;
+      first.record('worker-interrupted');
+      first.record('worker-spawned');
+      first.record('worker-hello');
+      first.record('renderer-gone');
+      first.record('renderer-loaded');
+      const second = createHostHealth(dir, '1.2.3', async () => true);
+      await second.ready;
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'diagnostics', 'host-health-v1.json'), 'utf8'),
+      );
+      expect(saved).toMatchObject({
+        app: { id: 'joy-media-desktop', version: '1.2.3' },
+        observation: 'last-sample-not-live',
+        worker: { state: 'unknown', failures: 1, reconnected: false },
+        renderer: { state: 'starting', failures: 1, loadedAfterFailure: false },
+      });
+      expect(saved.sampledAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('buffers early events without filesystem access until locality is established', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      let resolveLocal!: (local: boolean) => void;
+      const locality = new Promise<boolean>((resolve) => {
+        resolveLocal = resolve;
+      });
+      const health = createHostHealth(dir, '1.2.3', () => locality);
+      vi.mocked(lstatSync).mockClear();
+      vi.mocked(openSync).mockClear();
+      health.record('worker-interrupted');
+      health.record('worker-spawned');
+      health.record('worker-hello');
+      expect(existsSync(join(dir, 'diagnostics'))).toBe(false);
+      expect(lstatSync).not.toHaveBeenCalled();
+      expect(openSync).not.toHaveBeenCalled();
+      resolveLocal(true);
+      await health.ready;
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'diagnostics', 'host-health-v1.json'), 'utf8'),
+      );
+      expect(saved.worker).toMatchObject({ failures: 1, state: 'connected', reconnected: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('does not persist when locality is unknown or remote', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'joy-health-'));
+    try {
+      const health = createHostHealth(dir, '1.2.3', async () => false);
+      vi.mocked(lstatSync).mockClear();
+      vi.mocked(openSync).mockClear();
+      health.record('renderer-gone');
+      await health.ready;
+      expect(existsSync(join(dir, 'diagnostics'))).toBe(false);
+      expect(lstatSync).not.toHaveBeenCalled();
+      expect(openSync).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('records one interruption and restart for duplicate error and exit signals', () => {
+    const child = new EventEmitter() as EventEmitter & SupervisedChild;
+    child.kill = () => true;
+    const events: string[] = [];
+    const supervisor = createWorkerSupervisor({
+      spawn: () => child,
+      command: 'node',
+      scheduleRestart: () => undefined,
+      onDiagnostic: (event: string) => events.push(event),
+    });
+    supervisor.start();
+    child.emit('error', new Error('CANARY_CREDENTIAL'));
+    child.emit('exit', 1, null);
+    expect(events).toEqual(['spawned', 'interrupted', 'restart-scheduled']);
+  });
   it('does not start another worker when a live worker reports an error', () => {
     const child = Object.assign(new EventEmitter(), { pid: 123 }) as EventEmitter & SupervisedChild;
     child.kill = () => true;

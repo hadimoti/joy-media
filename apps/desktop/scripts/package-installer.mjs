@@ -2,9 +2,15 @@ import { cp, mkdir, open, rm, writeFile, stat } from 'node:fs/promises';
 import { existsSync, createReadStream, readFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { setExecutableIcon, setExecutableVersionInfo } from './set-exe-icon.mjs';
 import { prepareBuildOutputDirectory } from './build-output-directory.mjs';
+import {
+  hostInventory,
+  inventoryFiles,
+  validateCliSbom,
+  assertStagedFiles,
+} from './host-inventory.mjs';
 
 const preserveBuildOutputs = process.env.JOY_MEDIA_PRESERVE_BUILD_OUTPUTS === '1';
 
@@ -19,6 +25,24 @@ const releasesDir = resolve(desktopDistDir, 'releases');
 const desktopPackage = JSON.parse(readFileSync(resolve(desktopRoot, 'package.json'), 'utf8'));
 const version = desktopPackage.version;
 
+// Freeze provenance before staging; generated build outputs are ignored by Git, not untracked source.
+function gitValue(...args) {
+  const result = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error('Cannot inspect builder source');
+  return result.stdout.trim();
+}
+function sourceIdentity() {
+  if (gitValue('status', '--porcelain', '--untracked-files=all') !== '')
+    throw new Error('Builder source has tracked or untracked changes');
+  return {
+    sourceCommit: gitValue('rev-parse', 'HEAD'),
+    sourceTree: gitValue('rev-parse', 'HEAD^{tree}'),
+    lockSha256: createHash('sha256')
+      .update(readFileSync(resolve(repoRoot, 'pnpm-lock.yaml')))
+      .digest('hex'),
+  };
+}
+const builderSource = sourceIdentity();
 // Find electron prebuilt binaries
 const electronDistDir = resolve(desktopRoot, 'node_modules', 'electron', 'dist');
 if (!existsSync(electronDistDir)) {
@@ -35,6 +59,28 @@ async function computeSha256(filePath) {
   });
 }
 
+const builderNodeSha256 = await computeSha256(process.execPath);
+const electronInputSha256 = await computeSha256(resolve(electronDistDir, 'electron.exe'));
+// Build the exact CLI and validate its generated or explicitly supplied evidence before staging.
+const cliRoot = resolve(repoRoot, 'apps', 'cli');
+const generatedCliSbom = resolve(
+  cliRoot,
+  'dist',
+  `joy-media-cli-sbom-${randomBytes(12).toString('hex')}`,
+);
+const cliBuildResult = spawnSync(process.execPath, [resolve(cliRoot, 'scripts', 'bundle.mjs')], {
+  cwd: cliRoot,
+  stdio: 'inherit',
+  env: { ...process.env, JOY_MEDIA_CLI_SBOM_OUTPUT: generatedCliSbom },
+});
+if (cliBuildResult.status !== 0)
+  throw new Error(`Failed to bundle CLI: status ${cliBuildResult.status}`);
+const builtCliPath = resolve(cliRoot, 'dist', 'joy-media-bundle.mjs');
+const builtCliSha256 = await computeSha256(builtCliPath);
+const cliSbomDir = process.env.JOY_MEDIA_CLI_SBOM_DIR || generatedCliSbom;
+const cliSbomFiles = await inventoryFiles(cliSbomDir);
+const cliSbom = JSON.parse(readFileSync(resolve(cliSbomDir, 'cli-sbom.json'), 'utf8'));
+validateCliSbom(cliSbom, builtCliSha256, cliSbomFiles);
 console.log('=== Building JOY Media Windows Installer & Portable Package ===');
 
 // 1. Stage renderer & assemble unpacked via package-release.mjs --unpacked
@@ -97,28 +143,30 @@ const workerExe = resolve(workerBinDir, 'joy-worker.exe');
 if (!existsSync(workerExe)) {
   throw new Error(`${workerExe} not found. Run 'pnpm worker:exe' before packaging the installer.`);
 }
+const workerInputSha256 = await computeSha256(workerExe);
 const destWorkerExe = resolve(appResourcesDir, 'worker', 'joy-worker.exe');
 await cp(workerExe, destWorkerExe);
 console.log('Embedded standalone joy-worker.exe into resources/app/worker/');
 const workerSha256 = await computeSha256(destWorkerExe);
+if (workerSha256 !== workerInputSha256 || (await computeSha256(workerExe)) !== workerInputSha256)
+  throw new Error('Worker input changed while staging');
 
 // Stage bundled @joy-media/cli into resources/app/cli/
-console.log('Building and staging bundled @joy-media/cli...');
-const cliRoot = resolve(repoRoot, 'apps', 'cli');
-const cliBuildResult = spawnSync(process.execPath, [resolve(cliRoot, 'scripts', 'bundle.mjs')], {
-  cwd: cliRoot,
-  stdio: 'inherit',
-  env: process.env,
-});
-if (cliBuildResult.status !== 0) {
-  throw new Error(`Failed to bundle CLI: status ${cliBuildResult.status}`);
-}
-
+console.log('Staging bundled @joy-media/cli...');
 const cliDestDir = resolve(appResourcesDir, 'cli');
 await mkdir(cliDestDir, { recursive: true });
 const bundledCliPath = resolve(cliDestDir, 'joy-media-bundle.mjs');
-await cp(resolve(cliRoot, 'dist', 'joy-media-bundle.mjs'), bundledCliPath);
-console.log('Embedded bundled CLI into resources/app/cli/joy-media-bundle.mjs');
+await cp(builtCliPath, bundledCliPath);
+if ((await computeSha256(bundledCliPath)) !== builtCliSha256)
+  throw new Error('Staged CLI differs from reviewed bundle');
+await cp(cliSbomDir, resolve(cliDestDir, 'sbom'), {
+  recursive: true,
+  errorOnExist: true,
+  force: false,
+});
+const copiedCliSbom = await inventoryFiles(resolve(cliDestDir, 'sbom'));
+if (JSON.stringify(cliSbomFiles) !== JSON.stringify(copiedCliSbom))
+  throw new Error('CLI dependency evidence changed during staging');
 
 // The GUI Electron binary has no reliable interactive console in Node mode.
 // Ship the same x64 Node distribution used to build the release, with its license.
@@ -281,6 +329,47 @@ await writeFile(resolve(standaloneDir, 'Setup-JoyMedia.ps1'), setupPs1, 'utf8');
 await writeFile(resolve(standaloneDir, 'install.cmd'), installCmd, 'utf8');
 await writeFile(resolve(standaloneDir, 'uninstall.cmd'), uninstallCmd, 'utf8');
 
+if (JSON.stringify(sourceIdentity()) !== JSON.stringify(builderSource))
+  throw new Error('Builder source changed during packaging');
+const electronProbe = spawnSync(
+  resolve(electronDistDir, 'electron.exe'),
+  [
+    '-p',
+    'JSON.stringify({electron:process.versions.electron,chrome:process.versions.chrome,node:process.versions.node,platform:process.platform,arch:process.arch})',
+  ],
+  {
+    encoding: 'utf8',
+    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ELECTRON_RUN_AS_NODE: '1' },
+    timeout: 15000,
+  },
+);
+if (electronProbe.status !== 0) throw new Error('Unable to inspect Electron runtime identity');
+const electronIdentity = JSON.parse(electronProbe.stdout);
+if (
+  electronIdentity.electron !== desktopPackage.devDependencies.electron ||
+  electronIdentity.platform !== 'win32' ||
+  electronIdentity.arch !== 'x64'
+)
+  throw new Error('Electron runtime identity does not match pinned Windows x64 runtime');
+// Additive staged-byte inventory; legacy release-manifest roles remain unchanged.
+const hostMetadata = await hostInventory(standaloneDir, {
+  platform: 'windows-x64',
+  productVersion: version,
+  nodeVersion: process.version,
+  electronVersion: electronIdentity,
+  provenance: {
+    ...builderSource,
+    builderNodeSha256,
+    electronInputSha256,
+    workerInputSha256,
+    verification: 'clean source checked before and after staging; input identity observed',
+  },
+});
+await writeFile(
+  resolve(standaloneDir, 'host-capabilities.json'),
+  `${JSON.stringify(hostMetadata, null, 2)}\n`,
+  'utf8',
+);
 // 4. Create Distributable Releases Directory and Package
 console.log('4. Creating distributable zip release...');
 await prepareBuildOutputDirectory(releasesDir, preserveBuildOutputs);
@@ -329,18 +418,41 @@ await cp(
   resolve(standaloneDir, 'resources', 'app', 'cli', 'joy-media-bundle.mjs'),
   resolve(releasesDir, 'joy-media-bundle.mjs'),
 );
-await cp(workerExe, resolve(releasesDir, 'joy-worker.exe'));
+await cp(destWorkerExe, resolve(releasesDir, 'joy-worker.exe'));
 
+if (
+  (await computeSha256(process.execPath)) !== builderNodeSha256 ||
+  (await computeSha256(resolve(electronDistDir, 'electron.exe'))) !== electronInputSha256 ||
+  (await computeSha256(targetExe)) !== exeSha256 ||
+  JSON.stringify(sourceIdentity()) !== JSON.stringify(builderSource) ||
+  (await computeSha256(destWorkerExe)) !== workerSha256 ||
+  (await computeSha256(resolve(releasesDir, 'joy-worker.exe'))) !== workerSha256 ||
+  (await computeSha256(bundledCliPath)) !== builtCliSha256 ||
+  (await computeSha256(resolve(releasesDir, 'joy-media-bundle.mjs'))) !== builtCliSha256 ||
+  (await computeSha256(resolve(releasesDir, 'joy-media.exe'))) !== exeSha256 ||
+  (await computeSha256(cliNode)) !== (await computeSha256(process.execPath))
+)
+  throw new Error('Windows source or staged output changed before finalization');
+const finalWindowsFiles = await inventoryFiles(standaloneDir, ['host-capabilities.json']);
+if (finalWindowsFiles.length !== hostMetadata.files.length)
+  throw new Error('Windows staged file set changed before finalization');
+assertStagedFiles(hostMetadata.files, finalWindowsFiles);
+if (
+  (await computeSha256(resolve(standaloneDir, 'host-capabilities.json'))) !==
+  createHash('sha256')
+    .update(JSON.stringify(hostMetadata, null, 2) + '\n')
+    .digest('hex')
+)
+  throw new Error('Windows host metadata changed before finalization');
+if ((await computeSha256(releaseZipPath)) !== zipSha256)
+  throw new Error('Windows archive changed before finalization');
 const releaseManifest = {
   name: 'joy-media',
   version,
   platform: 'windows-x64',
   releaseChannel: 'private-release',
   builtAt: new Date().toISOString(),
-  targetCommit: spawnSync('git', ['rev-parse', 'HEAD'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  }).stdout.trim(),
+  targetCommit: builderSource.sourceCommit,
   artifacts: [
     {
       fileName: releaseZipName,

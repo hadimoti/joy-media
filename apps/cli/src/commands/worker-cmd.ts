@@ -206,6 +206,7 @@ function workerStatus(flags: CliFlags): number {
 
   if (flags.json) {
     printJson({
+      scope: 'legacy-environment-and-model-file-inventory',
       gpu: { detected: gpu.name !== undefined, ...gpu },
       environments,
       models,
@@ -214,7 +215,9 @@ function workerStatus(flags: CliFlags): number {
   }
 
   printBanner();
-  logLine(`  ${c('Local AI Worker & Hardware Diagnostics:', 'bold')}\n`);
+  logLine(
+    `  ${c('Legacy AI environment and model-file inventory (not Desktop Worker status):', 'bold')}\n`,
+  );
   const gpuLabel = gpu.name ?? `Unknown (${gpu.reason ?? 'not detected'})`;
   logStep('Primary GPU', c(gpuLabel, gpuLabel.includes('NVIDIA') ? 'green' : 'yellow'));
 

@@ -24,6 +24,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return {
     ...actual,
     existsSync: vi.fn(actual.existsSync),
+    mkdirSync: vi.fn(actual.mkdirSync),
     lstatSync: vi.fn(actual.lstatSync),
     readdirSync: vi.fn(actual.readdirSync),
   };
@@ -142,6 +143,18 @@ describe('explicit local check', () => {
     expect(output()).toContain('2 file(s) found');
   });
 
+  it('reports an unreadable model folder as unknown instead of aborting JSON output', async () => {
+    const models = join(home, 'JOY', 'models');
+    mkdirSync(models, { recursive: true });
+    const output = captureOutput();
+    vi.mocked(readdirSync).mockImplementation(() => {
+      throw new Error('unreadable');
+    });
+    expect(await onWindows(() => handleDoctorLocalCommand({ json: true }))).toBe(0);
+    const report = JSON.parse(output().slice(output().indexOf('{')));
+    expect(report.checks).toContainEqual({ id: 'model-files', status: 'unknown' });
+  });
+
   it('does not read the provider settings through a junction', async () => {
     const target = join(home, 'elsewhere');
     mkdirSync(target, { recursive: true });
@@ -164,3 +177,29 @@ describe('explicit local check', () => {
     expect(output()).toContain('link created between the check and the read');
   });
 });
+
+it.skipIf(process.platform !== 'win32')(
+  'does not provision a redirected APPDATA database before classification',
+  async () => {
+    const previous = process.env.APPDATA;
+    delete process.env.JOY_MEDIA_HOME;
+    process.env.APPDATA = '\\\\canary.invalid\\share';
+    const actual = await vi.importActual<typeof nodeFs>('node:fs');
+    vi.mocked(mkdirSync).mockImplementation(((path: nodeFs.PathLike, options?: unknown) => {
+      if (String(path).includes('canary.invalid')) throw new Error('blocked remote filesystem');
+      return actual.mkdirSync(path, options as never);
+    }) as typeof mkdirSync);
+    const output = captureOutput();
+    try {
+      expect(await handleDoctorLocalCommand({ json: true })).toBe(0);
+      const report = JSON.parse(output().slice(output().indexOf('{')));
+      expect(report.checks).toContainEqual({ id: 'database', status: 'unknown' });
+      expect(
+        vi.mocked(mkdirSync).mock.calls.some(([path]) => String(path).includes('canary.invalid')),
+      ).toBe(false);
+    } finally {
+      if (previous === undefined) delete process.env.APPDATA;
+      else process.env.APPDATA = previous;
+    }
+  },
+);

@@ -166,13 +166,14 @@ Windows setup script then compiles the C# installer and embeds that ZIP.
 
 ```powershell
 pnpm --filter @joy-media/desktop package:installer
-.\apps\desktop\installer\build-installer.ps1 -Version 1.1.3
+.\apps\desktop\installer\build-installer.ps1 -Version 1.1.4
 ```
 
+The CLI bundle build emits a fresh `apps/cli/dist/joy-media-cli-sbom-*` directory from the same esbuild output graph and hashes the exact bundle and discovered license files. The normal Windows packager validates and stages that generated evidence before assembling the portable package. `JOY_MEDIA_CLI_SBOM_DIR` optionally selects a separately reviewed evidence directory; it must match the newly built bundle and all listed license hashes and is checked before package staging. Missing licenses, unclassified inputs, external imports and license closure remain explicitly unresolved until reviewed. Preserve mode refuses to replace an existing bundle.
 Find these artifacts in `apps/desktop/dist/releases/`.
 
 - `joy-media-setup.exe` is the native Windows x64 installer.
-- `joy-media-windows-x64-v1.1.3.zip` is the portable archive.
+- `joy-media-windows-x64-v1.1.4.zip` is the portable archive.
 - `SHA256SUMS.txt` records the release file checksums.
 
 ---

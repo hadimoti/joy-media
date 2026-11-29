@@ -10,3 +10,6 @@
 
 # Fixture manifests verify exact bytes, including caption line endings.
 /packages/test-fixtures/media/** -text
+
+# Supplemental notices are SHA-256 pinned to exact upstream bytes.
+/apps/cli/licenses/*.txt -text

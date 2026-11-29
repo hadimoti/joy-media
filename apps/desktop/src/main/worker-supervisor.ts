@@ -1,4 +1,5 @@
 import type { WorkerConnection, WorkerStatus } from '../worker-status.js';
+export { createHostHealth } from './host-health.js';
 
 /** Minimal shape of `node:child_process`'s `ChildProcess` this module depends on. */
 export interface SupervisedChild {
@@ -15,6 +16,7 @@ export type SpawnFn = (
 ) => SupervisedChild;
 
 export interface WorkerSupervisorOptions {
+  readonly onDiagnostic?: (event: 'spawned' | 'interrupted' | 'restart-scheduled') => void;
   readonly spawn: SpawnFn;
   readonly command: string;
   readonly args?: readonly string[];
@@ -71,7 +73,16 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
     now = () => new Date().toISOString(),
     workerId = () => crypto.randomUUID(),
     runNonce = () => crypto.randomUUID(),
+    onDiagnostic,
   } = options;
+
+  const record = (event: 'spawned' | 'interrupted' | 'restart-scheduled'): void => {
+    try {
+      onDiagnostic?.(event);
+    } catch {
+      /* Diagnostics cannot disrupt supervision. */
+    }
+  };
 
   let child: SupervisedChild | undefined;
   let connection: WorkerConnection = 'unknown';
@@ -98,6 +109,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       ...(childEnv === undefined ? {} : { env: childEnv }),
     });
     child = proc;
+    record('spawned');
     spawnedAtMs = Date.parse(now());
     function onChildError(error: Error): void {
       if (child !== proc) return;
@@ -135,6 +147,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       connection = 'offline';
       return;
     }
+    record('interrupted');
     // A run that lasted long enough was healthy, so its crash starts a new budget.
     if (Date.parse(now()) - spawnedAtMs >= stableRunMs) restarts = 0;
     lastError = reason;
@@ -143,6 +156,7 @@ export function createWorkerSupervisor(options: WorkerSupervisorOptions): Worker
       return;
     }
     restarts += 1;
+    record('restart-scheduled');
     connection = 'starting';
     const attempt = { cancelled: false };
     pendingRestart = attempt;

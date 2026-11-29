@@ -57,6 +57,8 @@ import { handleProfileCommand } from './commands/profile-command.js';
 import { handleMonitorFrameCommand } from './commands/monitor-frame.js';
 
 export interface CliFlags {
+  bundle?: string | undefined;
+  desktopData?: string | undefined;
   /** Token-level duplicates for transition plans whose kind is known only after loading. */
   repeatedOptions?: readonly string[];
   desktopProfile?: string | undefined;
@@ -161,6 +163,8 @@ export const CLI_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean', short: 'v' },
   json: { type: 'boolean' },
+  bundle: { type: 'string' },
+  'desktop-data': { type: 'string' },
   format: { type: 'string' },
   'non-interactive': { type: 'boolean' },
   'request-id': { type: 'string' },
@@ -612,8 +616,15 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
   },
   doctor: {
     summary: 'System health check & diagnostics',
-    usage: 'joy-media doctor [--json]',
-    options: [['--json', 'One JSON document: { ok, summary, checks[], dataLocation }']],
+    usage: 'joy-media doctor [--json] [--bundle <freshpath> [--desktop-data <userData>]]',
+    options: [
+      ['--json', 'One JSON document of core checks'],
+      [
+        '--bundle <freshpath>',
+        'Write an offline, shareable diagnostic bundle to a new local file (requires --json)',
+      ],
+      ['--desktop-data <userData>', 'Include local Desktop observations in the bundle'],
+    ],
     notes: [
       'Exit code 1 when a check fails; warnings (optional features missing) exit 0.',
       'Data location: the project database in use and whether it comes from JOY_MEDIA_HOME, --sqlite-path or the default.',
@@ -1043,6 +1054,8 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
   const str = (key: string): string | undefined =>
     typeof v[key] === 'string' ? (v[key] as string) : undefined;
   return {
+    bundle: str('bundle'),
+    desktopData: str('desktop-data'),
     expectedRevision: str('expected-revision'),
     expectedPackageDigest: str('expected-package-digest'),
     expectedGeneration: parseIntFlag('expected-generation', v['expected-generation'], {
@@ -1438,7 +1451,7 @@ async function dispatchParsed(
       case 'doctor':
         return await handleDoctorCommand(subArgs, flags);
       case 'doctor-local':
-        return await handleDoctorLocalCommand();
+        return await handleDoctorLocalCommand(flags);
       case 'help': {
         const target = subArgs[0];
         if (flags.json) {

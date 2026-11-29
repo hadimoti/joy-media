@@ -8,6 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<Record<string, unknown>>();
+  return { ...actual, spawnSync: vi.fn(() => ({ status: 1, stdout: '', stderr: '' })) };
+});
+
 vi.mock('node:sqlite', () => ({
   DatabaseSync: class {
     constructor() {

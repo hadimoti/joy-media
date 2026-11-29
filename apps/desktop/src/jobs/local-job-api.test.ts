@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { get as httpGet, request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
+import { once } from 'node:events';
 import {
   existsSync,
   mkdtempSync,
@@ -38,6 +40,27 @@ describe('local job API', () => {
   let derivativeDirectory: string;
   let orchestrator: JobOrchestrator;
 
+  it('force closes an owned stalled HTTP connection', async () => {
+    const address = new URL(api.url);
+    const socket = connect(Number(address.port), address.hostname);
+    await once(socket, 'connect');
+    const socketClosed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    socket.on('error', () => undefined);
+    socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 999\r\n');
+    try {
+      await Promise.race([
+        api.close({ force: true }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('close timed out')), 1000),
+        ),
+      ]);
+      await socketClosed;
+      expect(socket.destroyed).toBe(true);
+    } finally {
+      socket.destroy();
+    }
+  });
+
   let reportedSourceSize: number;
   let sourceContent: Buffer;
   let mutateSourceChunk: boolean;
@@ -49,6 +72,7 @@ describe('local job API', () => {
   let aiReply: LocalAiResult;
   let holdAi: ((request: LocalAiRequest) => Promise<void>) | undefined;
   let currentWorkerRunNonce: string | undefined;
+  let verifiedHellos: number;
 
   beforeEach(async () => {
     dir = mkdtempSync(join(tmpdir(), 'joy-job-api-'));
@@ -65,10 +89,14 @@ describe('local job API', () => {
     aiReply = { ok: true, text: '{"choices":[]}' };
     holdAi = undefined;
     currentWorkerRunNonce = undefined;
+    verifiedHellos = 0;
     orchestrator = createJobOrchestrator({ store: database.jobDispatch });
     api = await startLocalJobApi({
       orchestrator,
       currentWorkerRunNonce: () => currentWorkerRunNonce,
+      onCurrentWorkerHello: () => {
+        verifiedHellos += 1;
+      },
       derivativeDirectory,
       sourceSize: async () => {
         await holdSize?.();
@@ -242,6 +270,23 @@ describe('local job API', () => {
     });
     expect(response.status).toBe(200);
     expect(database.jobDispatch.presence()).toMatchObject({ runNonce });
+  });
+
+  it('records only a hello matching the currently supervised run', async () => {
+    currentWorkerRunNonce = '123e4567-e89b-42d3-a456-426614174000';
+    await postJson(`/v1/workers/${WORKER}/hello`, { capabilities: [], assetIds: [] });
+    await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: [],
+      assetIds: [],
+      runNonce: '223e4567-e89b-42d3-a456-426614174000',
+    });
+    expect(verifiedHellos).toBe(0);
+    await postJson(`/v1/workers/${WORKER}/hello`, {
+      capabilities: [],
+      assetIds: [],
+      runNonce: currentWorkerRunNonce,
+    });
+    expect(verifiedHellos).toBe(1);
   });
 
   it('rejects malformed run nonce values while accepting legacy hello bodies without one', async () => {

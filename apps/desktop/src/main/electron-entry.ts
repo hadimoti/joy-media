@@ -27,7 +27,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync } from 
 import { spawn } from 'node:child_process';
 import { parseProjectDeepLink } from '../deep-link.js';
 import { createFileRegistry } from './file-registry.js';
-import { createWorkerSupervisor } from './worker-supervisor.js';
+import { createHostHealth, createWorkerSupervisor } from './worker-supervisor.js';
 import { resolveWorkerEntry } from './worker-entry.js';
 import { HEADLESS_RENDER_ARGUMENT, startHeadlessRender } from './headless-render.js';
 import { installGpuEncodeFallback } from './gpu-encode-fallback.js';
@@ -253,10 +253,17 @@ if (renderArgument !== undefined) {
   let shuttingDown = false;
   let quitting = false;
   const workerEntry = resolveWorkerEntry({ mainDirname: __dirname, execPath: process.execPath });
+  const userData = app.getPath('userData');
+  const hostHealth = createHostHealth(userData, app.getVersion(), async () => {
+    if (process.platform !== 'win32') return true;
+    const type = await classifyDriveOfDirectory(userData);
+    return type === 'fixed' || type === 'removable';
+  });
   const workerSupervisor = createWorkerSupervisor({
     spawn: (command, args, options) => spawn(command, args, options),
     command: workerEntry.command,
     args: workerEntry.args,
+    onDiagnostic: (event) => hostHealth.record(`worker-${event}`),
     env: (runNonce) =>
       localJobApi === undefined
         ? undefined
@@ -564,6 +571,7 @@ if (renderArgument !== undefined) {
       localJobApiStart = startLocalJobApi({
         orchestrator: jobOrchestrator,
         currentWorkerRunNonce: () => workerSupervisor.currentRunNonce(),
+        onCurrentWorkerHello: () => hostHealth.record('worker-hello'),
         derivativeDirectory: join(paths.mediaRoot, 'derivatives'),
         sourceSize: async (refId) => statSync(resolveSourcePath(refId)).size,
         openSource: (refId) => createReadStream(resolveSourcePath(refId)),
@@ -573,6 +581,7 @@ if (renderArgument !== undefined) {
       localJobApi = await localJobApiStart;
     } catch (error) {
       // Without the local API the Worker cannot connect. The rest of the app still opens.
+      hostHealth.record('worker-unavailable');
       console.error('local job API did not start', error);
     }
     if (shuttingDown) return;
@@ -707,6 +716,8 @@ if (renderArgument !== undefined) {
       ...windowIconOption(),
     });
     mainWindow = win;
+    win.webContents.on('render-process-gone', () => hostHealth.record('renderer-gone'));
+    win.webContents.on('did-finish-load', () => hostHealth.record('renderer-loaded'));
     // Alt+F4 and the taskbar close button skip the window control, so every close flushes too.
     win.on('close', () => storageFlush.flushNow());
     cancelWhenPageGoes(agentRequests, win);

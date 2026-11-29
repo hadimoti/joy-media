@@ -28,7 +28,7 @@ interface DoctorJson {
   }>;
 }
 
-const CHECK_IDS = ['node', 'sqlite', 'gpu', 'edge'];
+const CHECK_IDS = ['node', 'sqlite', 'gpu', 'edge', 'packaged-renderer', 'ffmpeg-ffprobe'];
 
 let sb: Sandbox;
 beforeEach(() => {
