@@ -9,6 +9,7 @@ import {
   linuxCliLauncher,
   linuxWorkerLauncher,
   reserveFreshOutput,
+  copyIntoReservedOutput,
   validateLinuxElf,
   assertStagedFiles,
   validateCliSbom,
@@ -165,7 +166,7 @@ if (
 )
   throw new Error('Prebuilt app version does not match source');
 await reserveFreshOutput(args.output);
-await cp(args.electron, args.output, { recursive: true, errorOnExist: true, force: false });
+await copyIntoReservedOutput(args.electron, args.output);
 await rename(resolve(args.output, 'electron'), resolve(args.output, 'joy-render-host'));
 await rm(resolve(args.output, 'resources/default_app.asar'), { force: true });
 await cp(args.app, resolve(args.output, 'resources/app'), {

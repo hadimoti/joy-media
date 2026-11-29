@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import {
   inventoryFiles,
   validateLinuxElf,
   reserveFreshOutput,
+  copyIntoReservedOutput,
   linuxCliLauncher,
   hostInventory,
   assertStagedFiles,
@@ -23,6 +24,22 @@ function temporaryRoot() {
 }
 
 describe('host packaging inventory', () => {
+  it('copies entries into a fresh reserved directory and refuses a collision', async () => {
+    const root = temporaryRoot();
+    const source = join(root, 'electron');
+    const output = join(root, 'output');
+    mkdirSync(join(source, 'resources'), { recursive: true });
+    writeFileSync(join(source, 'electron'), 'executable');
+    writeFileSync(join(source, 'resources', 'notice'), 'notice');
+    await reserveFreshOutput(output);
+    await copyIntoReservedOutput(source, output);
+    expect(readFileSync(join(output, 'electron'), 'utf8')).toBe('executable');
+    expect(readFileSync(join(output, 'resources', 'notice'), 'utf8')).toBe('notice');
+    writeFileSync(join(source, 'electron'), 'changed');
+    await expect(copyIntoReservedOutput(source, output)).rejects.toThrow();
+    expect(readFileSync(join(output, 'electron'), 'utf8')).toBe('executable');
+    expect(readFileSync(join(output, 'resources', 'notice'), 'utf8')).toBe('notice');
+  });
   it('records relative file names and detects changed bytes', async () => {
     const root = temporaryRoot();
     mkdirSync(join(root, 'bin'));

@@ -169,6 +169,23 @@ export async function reserveFreshOutput(output) {
   await mkdir(resolve(output));
 }
 
+// reserveFreshOutput has already created the destination itself. Copy each
+// top-level entry exclusively so an existing entry is never replaced.
+export async function copyIntoReservedOutput(source, output) {
+  const { cp, lstat, readdir } = await import('node:fs/promises');
+  const { resolve } = await import('node:path');
+  const destination = await lstat(output);
+  if (!destination.isDirectory() || destination.isSymbolicLink())
+    throw new Error('Reserved output must be a real directory');
+  for (const name of await readdir(source)) {
+    await cp(resolve(source, name), resolve(output, name), {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+    });
+  }
+}
+
 export function linuxCliLauncher() {
   return '#!/bin/sh\nset -eu\nbasedir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\nunset ELECTRON_RUN_AS_NODE\nexec "$basedir/joy-cli-node" "$basedir/../resources/app/cli/joy-media-bundle.mjs" "$@"\n';
 }
