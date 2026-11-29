@@ -90,6 +90,7 @@ describe('CLI folder project open', () => {
       title: 'نمونه',
       source: 'folder',
       path: handle.root,
+      tracks: [{ id: 'track-0', family: 'visual' }, { id: 'track-1', family: 'audio' }],
     });
     output.mockClear();
     expect(await runCli(['project', 'list', '--sqlite-path', profile, '--json'])).toBe(0);

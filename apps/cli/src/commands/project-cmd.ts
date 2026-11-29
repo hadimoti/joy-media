@@ -32,6 +32,7 @@ import {
   emptyLookInstancesDocument,
   type JoyProjectV1,
 } from '@joy-media/project-schema';
+import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import type { CliFlags } from '../cli.js';
 import { FlagValidationError, NUMERIC_RANGES } from '../utils/flags.js';
 import { folderProfile, listFolderLocations, locateFolderProject, openLocatedFolder, openSelectedFolder } from '../utils/project-folder-route.js';
@@ -55,6 +56,7 @@ import {
   latestRevision,
   listProjects,
   loadProject,
+  locateProject,
   readProjectJson,
   reportFailure,
   sameProjectFilePath,
@@ -1304,6 +1306,7 @@ async function runShow(args: string[], flags: CliFlags, json: boolean): Promise<
   id = folder?.projectId ?? id;
   if (id === undefined) throw usageFailure('A project ID or folder is required.');
   let res;
+  let canonicalTimeline: ProjectDocumentBundle['timeline'] | undefined;
   if (folder) {
     try {
       const result = await withProjectFolderOperation(folder, id, false, db =>
@@ -1313,15 +1316,123 @@ async function runShow(args: string[], flags: CliFlags, json: boolean): Promise<
         throw new CommandFailure('PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'), result.message);
       if (result.value.kind !== 'found')
         throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
+      if (result.value.state === 'unsupported')
+        throw new CommandFailure(
+          'PROJECT_LIFECYCLE_UNSUPPORTED',
+          'The saved project lifecycle schema is newer than this CLI supports.',
+        );
       if (result.value.state !== 'active')
         throw new CommandFailure('PROJECT_TRASHED', 'Restore or repair this project before opening it.');
+      canonicalTimeline = result.value.head.bundle.timeline;
       res = { project: result.value.head.bundle.visual, revision: result.value.head.revision, source: 'folder', path: folder.root };
     } finally {
       await folder.close();
     }
-  } else res = loadProject(id, flags.sqlitePath);
-  const root = res.project.compositions[res.project.rootCompositionId];
-  const tracks = root?.tracks ?? [];
+  } else {
+    // Use the same native-head precedence as `project open` before falling back
+    // to legacy SQLite snapshots or an explicitly selected JSON project file.
+    // A native project may have been created by package unpack, not by the
+    // legacy snapshot writer, so the old loader alone cannot show it.
+    const legacyDatabasePath = flags.sqlitePath ?? getDefaultSqlitePath({ provision: false });
+    const databasePath = resolve(legacyDatabasePath);
+    let native: ReturnType<typeof readSavedProjectLifecycle> | undefined;
+    if (
+      locateProject(id, databasePath).source !== 'file' &&
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u.test(id)
+    ) {
+      try {
+        native = readSavedProjectLifecycle(databasePath, id);
+      } catch {
+        throw new CommandFailure(
+          'PROJECT_HEAD_UNREADABLE',
+          'The saved native project could not be read.',
+        );
+      }
+    }
+    if (native?.kind === 'purged')
+      throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved project matches that catalog ID.');
+    if (native?.kind === 'found') {
+      if (native.state === 'unsupported')
+        throw new CommandFailure(
+          'PROJECT_LIFECYCLE_UNSUPPORTED',
+          'The saved project lifecycle schema is newer than this CLI supports.',
+        );
+      if (native.state !== 'active')
+        throw new CommandFailure('PROJECT_TRASHED', 'Restore this saved project before showing it.');
+      canonicalTimeline = native.head.bundle.timeline;
+      res = {
+        project: native.head.bundle.visual,
+        revision: native.head.revision,
+        source: 'native',
+        path: databasePath,
+      };
+    } else {
+      res = loadProject(id, legacyDatabasePath);
+    }
+  }
+  // Saved heads have separate editable and visual documents. Editable timing
+  // wins for corresponding clips, not for every matching ID: independent
+  // documents can reuse an ID for a different clip kind, track or source.
+  // Populated visual-only rows remain visible; empty visual placeholders are
+  // not additional editable tracks. Legacy documents retain their own rows.
+  const visualRoot = res.project.compositions[res.project.rootCompositionId];
+  const root = canonicalTimeline === undefined
+    ? visualRoot
+    : canonicalTimeline.compositions[canonicalTimeline.rootCompositionId];
+  const summarizeTrack = (track: NonNullable<typeof root>['tracks'][number]) => ({
+    id: track.id,
+    name: track.name ?? track.id,
+    family: track.family ?? 'visual',
+    order: track.order,
+    clips: track.clips.map((clip) => ({
+      id: clip.id,
+      assetId: 'assetId' in clip ? clip.assetId : null,
+      startUs: clip.startUs,
+      durationUs: clip.durationUs,
+      endUs: clip.startUs + clip.durationUs,
+      sourceInUs: 'sourceInUs' in clip ? clip.sourceInUs : null,
+    })),
+  });
+  const tracks = (root?.tracks ?? []).map(summarizeTrack);
+  if (canonicalTimeline !== undefined) {
+    type SummaryClip = NonNullable<typeof root>['tracks'][number]['clips'][number];
+    const mirrorKey = (compositionId: string, trackId: string, clip: SummaryClip): string =>
+      JSON.stringify([compositionId, trackId, clip.id, clip.kind,
+        clip.kind === 'video' ? clip.assetId
+          : clip.kind === 'composition' ? clip.compositionId : clip.captionDocumentId]);
+    const editableMirrors = new Map<string, number>();
+    // Consume only matching editable occurrences. Distinct visual-only clips
+    // never suppress one another, even when their IDs happen to coincide.
+    if (root !== undefined) {
+      for (const track of root.tracks) {
+        for (const clip of track.clips) {
+          const key = mirrorKey(root.id, track.id, clip);
+          editableMirrors.set(key, (editableMirrors.get(key) ?? 0) + 1);
+        }
+      }
+    }
+    const tracksById = new Map(tracks.map((track) => [track.id, track]));
+    for (const visualTrack of visualRoot?.tracks ?? []) {
+      const summary = summarizeTrack(visualTrack);
+      const extraClips = summary.clips.filter((_, index) => {
+        const clip = visualTrack.clips[index]!;
+        const key = mirrorKey(visualRoot!.id, visualTrack.id, clip);
+        const remaining = editableMirrors.get(key) ?? 0;
+        if (remaining === 0) return true;
+        editableMirrors.set(key, remaining - 1);
+        return false;
+      });
+      if (extraClips.length === 0) continue;
+      const editableTrack = tracksById.get(summary.id);
+      if (editableTrack) {
+        editableTrack.clips.push(...extraClips);
+      } else {
+        const extraTrack = { ...summary, clips: extraClips };
+        tracks.push(extraTrack);
+        tracksById.set(extraTrack.id, extraTrack);
+      }
+    }
+  }
 
   if (json) {
     emitJson({
@@ -1335,20 +1446,7 @@ async function runShow(args: string[], flags: CliFlags, json: boolean): Promise<
       frameRate: root ? root.frameRate.num / root.frameRate.den : null,
       durationUs: root?.durationUs ?? 0,
       assetCount: Object.keys(res.project.assets ?? {}).length,
-      tracks: tracks.map((track) => ({
-        id: track.id,
-        name: track.name ?? track.id,
-        family: track.family ?? 'visual',
-        order: track.order,
-        clips: track.clips.map((clip) => ({
-          id: clip.id,
-          assetId: 'assetId' in clip ? clip.assetId : null,
-          startUs: clip.startUs,
-          durationUs: clip.durationUs,
-          endUs: clip.startUs + clip.durationUs,
-          sourceInUs: 'sourceInUs' in clip ? clip.sourceInUs : null,
-        })),
-      })),
+      tracks,
     });
     return 0;
   }
