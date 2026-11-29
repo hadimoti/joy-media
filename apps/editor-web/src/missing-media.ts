@@ -13,6 +13,7 @@ import {
   shippedSampleFor,
   type IntegrityClaim,
 } from './media-identity.js';
+import type { FolderProbe } from './folder-media-preview.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
 
 /**
@@ -36,6 +37,8 @@ export interface MissingMediaEntry {
   readonly reason?: 'catalog-unchecked' | 'unresolved-import' | 'folder-unavailable';
   /** A folder-owned row must not offer legacy cache-only recovery. */
   readonly folderRecoveryUnavailable?: true;
+  /** Exact restoration was offered for this verified saved revision, not for replacement bytes. */
+  readonly folderExactRestoreRevision?: string;
   /** Every place that uses the id and that recovery re-points (see asset-uses). */
   readonly uses?: readonly string[];
   /** Uses that cannot show an asset of the record's kind; recovery is refused while any exist. */
@@ -66,9 +69,12 @@ export interface BatchMatchResult {
   readonly unresolvedAssetIds: readonly string[];
 }
 
-/** This preview increment reads saved originals; it does not restore or replace them. */
+/** Folder-owned recovery never uses legacy cache-only actions. */
 export function requiresFolderRecovery(entry: MissingMediaEntry): boolean {
   return entry.folderRecoveryUnavailable === true || entry.reason === 'folder-unavailable';
+}
+export function canExactRelink(entry: MissingMediaEntry): boolean {
+  return !requiresFolderRecovery(entry) || entry.folderExactRestoreRevision !== undefined;
 }
 
 /**
@@ -106,7 +112,7 @@ export async function deriveMissingMedia(
      */
     readonly catalogUnchecked?: boolean;
     readonly folderProbe?: (asset: AssetRecordV1, claims: readonly IntegrityClaim[]) =>
-      Promise<'available' | 'unavailable' | 'unbound' | 'not-declared' | 'ready'>;
+      Promise<FolderProbe>;
   } = {},
 ): Promise<readonly MissingMediaEntry[]> {
   const candidates = Object.entries(assets).filter(
@@ -151,6 +157,11 @@ export async function deriveMissingMedia(
   return candidates.flatMap(([assetId, record], index): MissingMediaEntry[] => {
     if (unresolved[index])
       return [{ assetId, record, state: 'unverified', reason: 'unresolved-import' }];
+    const probed = folder[index];
+    if (typeof probed === 'object' && probed.kind === 'missing')
+      return [{ assetId, record, state: 'unverified', reason: 'folder-unavailable',
+        folderRecoveryUnavailable: true,
+        ...(options.catalogUnchecked === true ? {} : { folderExactRestoreRevision: probed.revision }) }];
     if (folder[index] === 'available')
       return options.catalogUnchecked === true
         ? [{ assetId, record, state: 'unverified', reason: 'catalog-unchecked', folderRecoveryUnavailable: true }]

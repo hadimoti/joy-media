@@ -75,6 +75,7 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.media.project.folder.create',
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
+  'desktop.media.project.folder.restore-original',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',

@@ -17,7 +17,7 @@ const identity = { sha256, bytes: bytes.length, mimeType: 'audio/wav' };
 const claims = integrityClaims(asset, undefined);
 const channel = 'desktop.media.project.folder.preview';
 function bridge(invoke: ReturnType<typeof vi.fn>, origin = 'joy-media-app://renderer') {
-  vi.stubGlobal('window', { location: { origin }, joyDesktop: { channels: [channel], invoke } });
+  vi.stubGlobal('window', { location: { origin }, joyDesktop: { channels: [channel, 'desktop.media.project.folder.restore-original'], invoke } });
 }
 function resolver(get = vi.fn(async () => undefined as Blob | undefined)) {
   return new ProjectMediaResolver({
@@ -99,6 +99,55 @@ describe('folder preview consumers', () => {
     expect(await withoutLibraryServedEntries(entries, { isDesktop: () => true, fetchFile })).toEqual(entries);
     expect(fetchFile).not.toHaveBeenCalled();
     expect(cache.get).not.toHaveBeenCalled();
+  });
+
+  it('offers exact restoration for a verified missing saved original, never uses the legacy cache', async () => {
+    const empty = createEmptyEditorProject({ projectId: 'native-project-id', title: 'Restore',
+      now: '2026-11-29T00:00:00Z', width: 320, height: 180, fps: 30 });
+    const timeline = { ...empty.timeline, compositions: { root: { ...empty.timeline.compositions.root!,
+      tracks: empty.timeline.compositions.root!.tracks.map(track => track.family === 'audio' ? {
+        ...track, clips: [{ id: 'fixture-clip', kind: 'video' as const, assetId: asset.id,
+          startUs: 0, durationUs: 1000000, sourceInUs: 0 }],
+      } : track) } } };
+    const session = { timelineProject: timeline, visualProject: { ...empty.visual, assets: { [asset.id]: asset } },
+      historyEntries: [], historyCursorSequence: 0, dispatchCompound: vi.fn() };
+    const get = vi.fn(async () => undefined), put = vi.fn(async () => {});
+    const restoreNative = vi.fn(async () => ({ ok: true as const }));
+    const onExactRelink = vi.fn();
+    let restored = false;
+    const restoreChannel = 'desktop.media.project.folder.restore-original';
+    const invoke = vi.fn(async (name: string, payload: unknown) => {
+      if (name === restoreChannel) {
+        expect(payload).toEqual({ version: 1, projectId: 'native-project-id', assetId: asset.id,
+          expectedRevision: 'revision-1', dataBase64: Buffer.from(bytes).toString('base64') });
+        restored = true;
+        return { kind: 'restored', revision: 'revision-1' };
+      }
+      return restored ? { kind: 'available', ...identity } : { kind: 'missing', revision: 'revision-1', ...identity };
+    });
+    bridge(invoke);
+    const host = createMissingMediaHost(session, async () => ({ get, put }), undefined, { restoreNative, onExactRelink });
+    const entries = await host.list();
+    expect(entries).toHaveLength(1);
+    const entry = entries[0]!;
+    expect(entry).toMatchObject({ folderRecoveryUnavailable: true, folderExactRestoreRevision: 'revision-1' });
+    expect(await host.relink(entry, new Blob([new Uint8Array(bytes.length)]))).toEqual({ ok: false, reason: 'hash-mismatch' });
+    expect(restored).toBe(false);
+    const file = new Blob([bytes], { type: 'audio/wav' });
+    expect(await host.useDifferentFile(entry, file)).toEqual({ ok: false, reason: 'folder-recovery-unavailable' });
+    expect(await host.relink(entry, file)).toEqual({ ok: true });
+    expect(restored).toBe(true); expect(await host.list()).toEqual([]);
+    expect(onExactRelink).toHaveBeenCalledOnce(); expect(restoreNative).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled(); expect(session.dispatchCompound).not.toHaveBeenCalled();
+  });
+
+  it('keeps exact folder restore unavailable if the catalog is unchecked', async () => {
+    const cache = { get: vi.fn(async () => undefined), put: vi.fn(async () => {}) };
+    const entries = await deriveMissingMedia({ [asset.id]: asset }, cache, undefined, {
+      catalogUnchecked: true, folderProbe: async () => ({ kind: 'missing', revision: 'revision-1' }),
+    });
+    expect(entries).toMatchObject([{ folderRecoveryUnavailable: true, reason: 'folder-unavailable' }]);
+    expect(entries[0]!.folderExactRestoreRevision).toBeUndefined();
   });
 
   it('refuses unsupported folder recovery before native restore, cache writes or document changes', async () => {

@@ -245,6 +245,12 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       if (result?.kind === 'unbound') return { kind: 'unbound' };
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
     },
+    async restoreOriginal(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown> {
+      const response = await client.request(projectId, 'media.restore-original', request);
+      if (!response.ok) return { kind: 'unavailable' };
+      const result = response.value as { kind?: unknown; value?: unknown } | undefined;
+      return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
+    },
     async close(projectId: string): Promise<unknown> {
       const response = await client.request(projectId, 'close', {});
       if (!response.ok) return { kind: 'error', code: response.code };

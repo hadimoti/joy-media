@@ -52,7 +52,7 @@ import type {
   StoredProjectDocument,
 } from '../store/project-documents.js';
 import type { DroppedMediaImportService } from './dropped-media-import.js';
-import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest } from '../store/project-folder-preview.js';
+import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest } from '../store/project-folder-preview.js';
 import {
   MAX_LOCAL_ORIGINAL_BYTES,
   MAX_ORIGINAL_CHUNK_BYTES,
@@ -102,6 +102,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.create',
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
+  'desktop.media.project.folder.restore-original',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
   'desktop.media.project.head.get',
@@ -208,6 +209,7 @@ export interface MediaChannelDeps {
     create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
     preview?(projectId: string, request: { assetId: string; mode: 'probe' | 'read' }): Promise<unknown>;
+    restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
   readonly originals: LocalOriginalWriter;
@@ -1636,6 +1638,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
           typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType))
         return unavailable;
       const identity = { sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
+      if (request.mode === 'probe' && value.kind === 'missing' &&
+          asProjectHeadOpaque(value.revision, 256) !== undefined)
+        return { ok: true, data: { kind: 'missing', ...identity, revision: value.revision } };
       if (request.mode === 'probe' && value.kind === 'available')
         return { ok: true, data: { kind: 'available', ...identity } };
       if (request.mode === 'read' && value.kind === 'ready' && value.data instanceof Uint8Array &&
@@ -1643,6 +1648,24 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: true, data: { kind: 'ready', ...identity, data: value.data } };
       return unavailable;
     } catch { return unavailable; }
+  };
+
+  const restoreFolderProjectOriginal = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.restoreOriginal === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','assetId','expectedRevision','dataBase64']) ||
+        payload.version !== 1) return { ok: false, error: 'Invalid folder restore request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    const request = parseFolderRestoreRequest({ assetId: payload.assetId,
+      expectedRevision: payload.expectedRevision, dataBase64: payload.dataBase64 });
+    if (projectId === undefined || request === undefined) return { ok: false, error: 'Invalid folder restore request' };
+    try {
+      const value = await deps.folderProjects.restoreOriginal(projectId, request);
+      if (isPlainObject(value) && value.kind === 'restored' && value.revision === request.expectedRevision)
+        return { ok: true, data: { kind: 'restored', revision: value.revision } };
+      if (isPlainObject(value) && value.kind === 'stale')
+        return { ok: true, data: { kind: 'stale' } };
+    } catch { /* failure to receive a verified receipt is not proof of rollback */ }
+    return { ok: true, data: { kind: 'unavailable' } };
   };
 
   const closeFolderProject = async (payload: unknown): Promise<MediaResult> => {
@@ -1940,6 +1963,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.create': createFolderProject,
     'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.folder.preview': previewFolderProject,
+    'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,
     'desktop.media.project.head.get': getProjectHead,

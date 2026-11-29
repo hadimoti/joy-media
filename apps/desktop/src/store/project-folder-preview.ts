@@ -1,16 +1,26 @@
 import { createHash } from 'node:crypto';
-import { open, realpath } from 'node:fs/promises';
+import { mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  materializeProjectFolderAsset, readSavedProjectLifecycleFromDatabase,
+  importProjectFolderAsset, materializeProjectFolderAsset, readSavedProjectLifecycleFromDatabase,
   type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
 import { isUnresolvedImportAssetId } from '@joy-media/project-schema';
 
 /** Bounded preview transfer; large originals require the separate streaming route. */
 export const MAX_FOLDER_PREVIEW_BYTES = 32 * 1024 * 1024;
+// The existing JSON-sized worker envelope stays below 32 MiB with this base64 budget.
+export const MAX_FOLDER_RESTORE_BYTES = 16 * 1024 * 1024;
+export interface FolderRestoreRequest {
+  readonly assetId: string;
+  readonly expectedRevision: string;
+  readonly dataBase64: string;
+}
+export type FolderRestoreResult =
+  | { readonly kind: 'unavailable' | 'stale' }
+  | { readonly kind: 'restored'; readonly revision: string };
 // Match the existing folder asset ID contract; IDs are opaque DB keys, not paths.
 const HASH = /^[a-f0-9]{64}$/u;
 export interface FolderPreviewRequest {
@@ -21,6 +31,7 @@ type Identity = { readonly sha256: string; readonly bytes: number; readonly mime
 export type FolderPreviewResult =
   | { readonly kind: 'unbound' | 'not-declared' | 'unavailable' }
   | ({ readonly kind: 'available' } & Identity)
+  | ({ readonly kind: 'missing'; readonly revision: string } & Identity)
   | ({ readonly kind: 'ready'; readonly data: Uint8Array } & Identity);
 const unavailable = { kind: 'unavailable' } as const;
 
@@ -61,7 +72,12 @@ export async function readFolderPreview(
   const materialized = await materializeProjectFolderAsset(handle, {
     id: asset.id, kind: asset.kind, sha256: identity.sha256, bytes: identity.bytes,
   }, scratch);
-  if (!materialized.ok) return unavailable;
+  if (!materialized.ok) {
+    if (request.mode === 'probe' && materialized.code === 'missing' &&
+        identity.bytes <= MAX_FOLDER_RESTORE_BYTES)
+      return { kind: 'missing', revision: state.head.revision, ...identity };
+    return unavailable;
+  }
   try {
     if (materialized.value.asset.sha256 !== identity.sha256 ||
         materialized.value.asset.bytes !== identity.bytes) return unavailable;
@@ -89,4 +105,64 @@ export async function readFolderPreview(
     return request.mode === 'probe' ? { kind: 'available', ...identity } :
       { kind: 'ready', ...identity, data: new Uint8Array(data) };
   } finally { await materialized.value.dispose(); }
+}
+
+
+export function parseFolderRestoreRequest(value: unknown): FolderRestoreRequest | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+  const p = value as Record<string, unknown>;
+  if (Object.keys(p).length !== 3 ||
+      parseFolderPreviewRequest({ assetId: p.assetId, mode: 'probe' }) === undefined ||
+      typeof p.expectedRevision !== 'string' || p.expectedRevision.length < 1 ||
+      p.expectedRevision.length > 256 || p.expectedRevision.includes('\0') ||
+      typeof p.dataBase64 !== 'string' || p.dataBase64.length < 4 ||
+      p.dataBase64.length > Math.ceil(MAX_FOLDER_RESTORE_BYTES / 3) * 4) return undefined;
+  return { assetId: p.assetId as string, expectedRevision: p.expectedRevision, dataBase64: p.dataBase64 };
+}
+
+/** Restore only the exact recorded original through the existing folder import service.
+ * The operation never accepts a path from the renderer or changes the saved revision.
+ */
+export async function restoreFolderOriginal(
+  handle: ProjectFolderHandle, db: DatabaseSync, request: FolderRestoreRequest,
+): Promise<FolderRestoreResult> {
+  const state = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+  if (state.kind !== 'found' || state.state !== 'active') return unavailable;
+  if (state.head.revision !== request.expectedRevision) return { kind: 'stale' };
+  const assets = state.head.bundle.visual.assets;
+  if (!Object.hasOwn(assets, request.assetId)) return unavailable;
+  const asset = assets[request.assetId]!;
+  if (asset.id !== request.assetId || asset.originalIdentity?.state === 'unresolved-import' ||
+      isUnresolvedImportAssetId(asset.id) || !['audio','video','image'].includes(asset.kind) ||
+      typeof asset.sha256 !== 'string' || !HASH.test(asset.sha256) ||
+      typeof asset.bytes !== 'number' || !Number.isSafeInteger(asset.bytes) ||
+      asset.bytes < 1 || asset.bytes > MAX_FOLDER_RESTORE_BYTES) return unavailable;
+  const bytes = Buffer.from(request.dataBase64, 'base64');
+  if (bytes.byteLength !== asset.bytes || bytes.toString('base64') !== request.dataBase64 ||
+      createHash('sha256').update(bytes).digest('hex') !== asset.sha256) return unavailable;
+  const existing = await readFolderPreview(handle, db, { assetId: asset.id, mode: 'probe' });
+  if (existing.kind === 'available') return { kind: 'restored', revision: state.head.revision };
+  if (existing.kind !== 'missing' || existing.revision !== request.expectedRevision) return unavailable;
+  const scratch = await realpath(tmpdir());
+  const root = await realpath(handle.root);
+  const relation = relative(root, scratch);
+  if (!isAbsolute(relation) && relation !== '..' && !relation.startsWith('..' + sep)) return unavailable;
+  const directory = await mkdtemp(join(scratch, 'joy-folder-exact-original-'));
+  try {
+    const path = join(directory, 'original.bin');
+    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+    const current = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+    if (current.kind !== 'found' || current.state !== 'active' ||
+        current.head.revision !== request.expectedRevision) return { kind: 'stale' };
+    const restored = await importProjectFolderAsset(handle, {
+      id: asset.id, kind: asset.kind, displayName: asset.displayName, path,
+      expectedSha256: asset.sha256, expectedBytes: asset.bytes,
+    });
+    if (!restored.ok) return unavailable;
+    const proof = await readFolderPreview(handle, db, { assetId: asset.id, mode: 'probe' });
+    const final = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+    return proof.kind === 'available' && final.kind === 'found' && final.state === 'active' &&
+      final.head.revision === request.expectedRevision
+      ? { kind: 'restored', revision: request.expectedRevision } : unavailable;
+  } finally { await rm(directory, { recursive: true, force: true }); }
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CloseIcon } from './icons.js';
-import { requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
+import { canExactRelink, requiresFolderRecovery, type MissingMediaEntry } from './missing-media.js';
 import { RELINK_REFUSAL_MESSAGES } from './media-relink.js';
 import type {
   MissingMediaHost,
@@ -144,24 +144,28 @@ export function MissingMediaSection({
   }, [projectId, host]);
 
   const relinkOne = async (entry: MissingMediaEntry, file: File | undefined) => {
-    if (file === undefined || requiresFolderRecovery(entry)) return; // No unsupported recovery.
+    if (file === undefined || !canExactRelink(entry)) return; // No unsupported recovery.
     const verdict = await host.relink(entry, file);
     if (verdict.ok) {
       setWarnings((previous) => omit(previous, entry.assetId));
-      setMessage(`Relinked ${entry.record.displayName}.`);
+      setMessage(requiresFolderRecovery(entry) ? `Restored original ${entry.record.displayName}.` : `Relinked ${entry.record.displayName}.`);
       await reload();
       onChanged?.();
       return;
     }
-    setWarnings((previous) => ({
-      ...previous,
-      [entry.assetId]: `${RELINK_REFUSAL_MESSAGES[verdict.reason]} The original is unchanged.`,
-    }));
+    const keptOrUnconfirmed =
+      verdict.reason === 'stale-kept' || verdict.reason === 'folder-restore-unconfirmed';
+    const warning = keptOrUnconfirmed
+      ? RELINK_REFUSAL_MESSAGES[verdict.reason]
+      : `${RELINK_REFUSAL_MESSAGES[verdict.reason]} The original is unchanged.`;
+    setWarnings((previous) => ({ ...previous, [entry.assetId]: warning }));
+    // A refresh may remove a restored row. Retain the outcome in the status line.
+    if (keptOrUnconfirmed) setMessage(warning);
     // A row that no longer matches the project is listed again from the current documents.
     if (
       verdict.reason === 'stale-entry' ||
       verdict.reason === 'stale' ||
-      verdict.reason === 'stale-kept'
+      verdict.reason === 'stale-kept' || verdict.reason === 'folder-restore-unconfirmed'
     )
       await reload();
   };
@@ -203,17 +207,16 @@ export function MissingMediaSection({
     const unmatchedFileNames = [...result.unmatchedFileNames];
     let relinked = 0;
     let outdated = 0;
+    let kept = 0;
+    let unconfirmed = 0;
     for (const match of result.matches) {
-      if (requiresFolderRecovery(match.entry)) continue;
+      if (!canExactRelink(match.entry)) continue;
       try {
         const verdict = await host.relink(match.entry, match.file);
         if (verdict.ok) relinked += 1;
-        else if (
-          verdict.reason === 'stale-entry' ||
-          verdict.reason === 'stale' ||
-          verdict.reason === 'stale-kept'
-        )
-          outdated += 1;
+        else if (verdict.reason === 'stale-kept') kept += 1;
+        else if (verdict.reason === 'folder-restore-unconfirmed') unconfirmed += 1;
+        else if (verdict.reason === 'stale-entry' || verdict.reason === 'stale') outdated += 1;
       } catch {
         // A file can become unreadable after batch matching; keep later files moving.
         unmatchedFileNames.push(match.fileName);
@@ -224,6 +227,10 @@ export function MissingMediaSection({
       parts.push(
         `${outdated} not relinked because the project changed while matching; check those again.`,
       );
+    if (kept > 0)
+      parts.push(`${kept} stored and kept, but the project changed while restoring; check those again.`);
+    if (unconfirmed > 0)
+      parts.push(`${unconfirmed} folder restoration(s) could not be confirmed. Refresh the missing-media list and retry the same original if needed.`);
     if (unmatchedFileNames.length > 0)
       parts.push(`No missing media matches: ${unmatchedFileNames.join(', ')}.`);
     setMessage(parts.join(' '));
@@ -294,7 +301,7 @@ export function MissingMediaSection({
             <div className="missing-media-dialog-head">
               <span className="missing-media-title">Missing media ({entries.length})</span>
               <div className="missing-media-dialog-actions">
-                {entries.filter(entry => !requiresFolderRecovery(entry)).length > 1 && (
+                {entries.filter(canExactRelink).length > 1 && (
                   <label className="asset-import-btn">
                     Match files…
                     <input
@@ -348,7 +355,9 @@ export function MissingMediaSection({
                             : entry.reason === 'catalog-unchecked'
                               ? CATALOG_UNCHECKED_TEXT
                               : entry.reason === 'folder-unavailable'
-                                ? 'The saved folder original is missing, could not be verified, or exceeds the 32 MiB preview limit.'
+                                ? entry.folderExactRestoreRevision !== undefined
+                                  ? 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
+                                  : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
                                 : STATE_TEXT[entry.state]}
                         </span>
                       )}
@@ -362,11 +371,11 @@ export function MissingMediaSection({
                           {`Recovery will not re-point: ${entry.unsupportedUses.join(', ')} (they keep naming the original).`}
                         </span>
                       )}
-                      {requiresFolderRecovery(entry) ? (
+                      {!canExactRelink(entry) ? (
                         <span className="missing-media-state">Folder recovery is not available in this preview route.</span>
                       ) : (
                       <label className="missing-media-relink">
-                        Relink
+                        {requiresFolderRecovery(entry) ? 'Restore exact original' : 'Relink'}
                         <input
                           type="file"
                           className="sr-only"
@@ -390,14 +399,14 @@ export function MissingMediaSection({
                       </label>
                       )}
                     </div>
-                    {!requiresFolderRecovery(entry) && (warnings[entry.assetId] !== undefined ||
-                      entry.state === 'unverified' ||
-                      entry.state === 'undeclared') && (
+                    {(warnings[entry.assetId] !== undefined ||
+                      (!requiresFolderRecovery(entry) && (entry.state === 'unverified' ||
+                      entry.state === 'undeclared'))) && (
                       <div className="missing-media-warning" role="alert">
                         {warnings[entry.assetId] !== undefined && (
                           <span>{warnings[entry.assetId]}</span>
                         )}
-                        {SHIPPED_SAMPLES.has(entry.assetId) && (
+                        {!requiresFolderRecovery(entry) && SHIPPED_SAMPLES.has(entry.assetId) && (
                           <button
                             type="button"
                             className="missing-media-relink"
@@ -410,7 +419,7 @@ export function MissingMediaSection({
                             Use shipped sample
                           </button>
                         )}
-                        {entry.state === 'unverified' &&
+                        {!requiresFolderRecovery(entry) && entry.state === 'unverified' &&
                           entry.reason !== 'folder-unavailable' &&
                           !isUnresolvedImportedOriginal(entry.assetId, entry.record) && (
                             <button
@@ -425,6 +434,7 @@ export function MissingMediaSection({
                               Use stored file
                             </button>
                           )}
+                        {!requiresFolderRecovery(entry) && (
                         <label className="missing-media-relink">
                           Use different file
                           <input
@@ -445,6 +455,7 @@ export function MissingMediaSection({
                             }}
                           />
                         </label>
+                        )}
                       </div>
                     )}
                   </li>

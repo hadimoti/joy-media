@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
-import { createFolderProject, SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
+import { createFolderProject, openProjectFolder, readSavedProjectHeadFromDatabase, SqliteProjectFolderCatalog, withProjectFolderOperation } from '@joy-media/project-persistence/desktop';
 import { createProjectFolderWorkerRuntime } from './project-folder-worker.js';
 
 const roots: string[] = [];
@@ -23,6 +23,70 @@ function inventory(root: string) {
 }
 
 describe('saved folder media preview', () => {
+  it('restores the exact absent original, with unchanged saved head and idempotent replay', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-restore-test-')); roots.push(root);
+    const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);
+    const catalogPath = join(root, 'profile.sqlite3'), projectId = 'folder-restore-fixture';
+    const original = Buffer.from('exact recorded missing original');
+    const other = Buffer.from('separate retained original');
+    const asset = { id: '_missing-voice', kind: 'audio' as const, displayName: 'voice.wav',
+      bytes: original.length, sha256: sha(original), descriptor: { mimeType: 'audio/wav' } };
+    const kept = { ...asset, id: 'kept', bytes: other.length, sha256: sha(other) };
+    const empty = createEmptyEditorProject({ projectId, title: 'Restore fixture',
+      now: '2026-11-29T00:00:00Z', width: 640, height: 360, fps: 30 });
+    const bundle = { timeline: empty.timeline, visual: { ...empty.visual, assets: { [asset.id]: asset, [kept.id]: kept } },
+      lookInstances: emptyLookInstancesDocument(projectId) };
+    const created = await createFolderProject({ catalogPath, projectsRoot, title: empty.visual.title,
+      commit: { projectId, requestKey: 'seed-restore', expectedRevision: null, policyDigest: 'test', operationDigest: 'test', bundle },
+      originals: [{ assetId: kept.id, bytes: other }],
+    });
+    if (!created.ok) throw new Error(created.message);
+    const revision = created.value.revision;
+    const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    const record = catalog.list()[0]!; catalog.close();
+    const folder = record.root;
+    const before = inventory(folder);
+    const worker = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+    let count = 0;
+    const call = (operation: string, payload: unknown) => worker.dispatch({
+      version: 1, requestId: 'restore-' + (++count), projectId, operation, payload,
+    });
+    const restore = { assetId: asset.id, expectedRevision: revision, dataBase64: original.toString('base64') };
+    const expected = { ok: true, value: { kind: 'bound', value: { kind: 'restored', revision } } };
+    try {
+      expect(await call('media.preview', { assetId: asset.id, mode: 'probe' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'missing', revision, bytes: original.length, sha256: asset.sha256 } },
+      });
+      expect(await call('media.restore-original', { ...restore, expectedRevision: 'previous' }))
+        .toMatchObject({ ok: true, value: { kind: 'bound', value: { kind: 'stale' } } });
+      expect(await call('media.restore-original', { ...restore, dataBase64: Buffer.alloc(original.length).toString('base64') }))
+        .toMatchObject({ ok: true, value: { kind: 'bound', value: { kind: 'unavailable' } } });
+      expect(existsSync(join(folder, 'assets', asset.sha256 + '.bin'))).toBe(false);
+      expect(readFileSync(join(folder, 'assets', kept.sha256 + '.bin'))).toEqual(other);
+      expect(await call('media.restore-original', restore)).toMatchObject(expected);
+      expect(await call('media.preview', { assetId: asset.id, mode: 'read' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'ready', data: new Uint8Array(original) } },
+      });
+      expect(await call('close', {})).toMatchObject({ ok: true, value: { kind: 'closed' } });
+      const after = inventory(folder);
+      expect(await call('media.restore-original', restore)).toMatchObject(expected);
+      expect(await call('close', {})).toMatchObject({ ok: true, value: { kind: 'closed' } });
+      expect(inventory(folder)).toEqual(after);
+    } finally {
+      await worker.dispatch({ version: 1, requestId: 'restore-shutdown', projectId: 'worker-control', operation: 'shutdown', payload: {} });
+    }
+    const reopened = await openProjectFolder(folder, projectId, 'read-only', undefined, record.binding);
+    if (!reopened.ok) throw new Error(reopened.message);
+    try {
+      expect(await withProjectFolderOperation(reopened.value, projectId, false, db =>
+        readSavedProjectHeadFromDatabase(db, projectId))).toMatchObject({ ok: true, value: { revision, bundle } });
+    } finally { await reopened.value.close(); }
+    expect(readFileSync(join(folder, 'assets', asset.sha256 + '.bin'))).toEqual(original);
+    expect(readFileSync(join(folder, 'assets', kept.sha256 + '.bin'))).toEqual(other);
+    expect(Object.keys(inventory(folder)).filter(p => p.endsWith('.bin'))).toHaveLength(2);
+    expect(Object.keys(before).filter(p => p.endsWith('.bin'))).toHaveLength(1);
+  });
+
   it('reads and probes verified originals without modifying the saved folder or falling back to legacy', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-preview-test-')); roots.push(root);
     const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);

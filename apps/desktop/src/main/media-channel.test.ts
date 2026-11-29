@@ -154,7 +154,7 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(50);
+    expect(MEDIA_CHANNELS).toHaveLength(51);
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.status');
@@ -1896,6 +1896,22 @@ describe('desktop.media channels', () => {
       expect(await handlers['desktop.media.project.folder.preview']({ ...payload, mode: 'read' }))
         .toEqual({ ok: true, data: { kind: 'ready', ...identity, data } });
       expect(preview).toHaveBeenCalledWith('p1', { assetId: 'a1', mode: 'read' });
+    } finally { db.close(); }
+  });
+
+  it('routes a bounded exact folder-original restore to the project port', async () => {
+    const restoreOriginal = vi.fn(async (_id: string, request: { expectedRevision: string }) =>
+      ({ kind: 'restored', revision: request.expectedRevision }));
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), restoreOriginal,
+    } });
+    const payload = { version: 1, projectId: 'p1', assetId: '_voice', expectedRevision: 'r1', dataBase64: 'AQID' };
+    try {
+      expect(await handlers['desktop.media.project.folder.restore-original'](payload))
+        .toEqual({ ok: true, data: { kind: 'restored', revision: 'r1' } });
+      expect(restoreOriginal).toHaveBeenCalledWith('p1', {
+        assetId: '_voice', expectedRevision: 'r1', dataBase64: 'AQID',
+      });
     } finally { db.close(); }
   });
 

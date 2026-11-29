@@ -6,7 +6,7 @@ import type {
 } from '@joy-media/project-schema';
 import type { ArtifactStore, CommandTransaction } from '@joy-media/commands';
 import { withoutLibraryServedEntries } from './library-media-available.js';
-import { folderMediaPreview } from './folder-media-preview.js';
+import { folderMediaPreview, restoreFolderMedia } from './folder-media-preview.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import {
   integrityClaims,
@@ -17,6 +17,7 @@ import {
   deriveMissingMedia,
   matchReplacementFiles,
   requiresFolderRecovery,
+  canExactRelink,
   type BatchMatchResult,
   type MissingMediaEntry,
 } from './missing-media.js';
@@ -432,8 +433,10 @@ export function createMissingMediaHost(
     const declared = (
       await deriveMissingMedia(assets, store, claims.claimsFor, {
         catalogUnchecked: claims.catalogUnchecked,
-        folderProbe: async (asset, integrity) =>
-          (await folderMediaPreview(visual.id, asset, integrity, 'probe')).kind,
+        folderProbe: async (asset, integrity) => {
+          const result = await folderMediaPreview(visual.id, asset, integrity, 'probe');
+          return result.kind === 'missing' ? result : result.kind;
+        },
       })
     ).map((entry) =>
       copying && entry.state === undefined && SHIPPED_SAMPLES.has(entry.assetId)
@@ -654,8 +657,24 @@ export function createMissingMediaHost(
     async relink(entry, file) {
       // A row listed before the project changed is refused before anything is read or written.
       if (!isEntryCurrent(entry)) return { ok: false, reason: 'stale-entry' };
-      if (requiresFolderRecovery(entry)) return { ok: false, reason: 'folder-recovery-unavailable' };
       const stillWanted = relinkFenceFor(entry);
+      if (requiresFolderRecovery(entry)) {
+        if (!canExactRelink(entry) || entry.folderExactRestoreRevision === undefined)
+          return { ok: false, reason: 'folder-recovery-unavailable' };
+        let checked: ReplacementVerdict;
+        try { checked = await verifyReplacementMedia(entry.record, file); }
+        catch { return { ok: false, reason: 'read-failed' }; }
+        if (!checked.ok) return checked;
+        if (!stillWanted()) return { ok: false, reason: 'stale' };
+        const result = await restoreFolderMedia(session.visualProject.id, entry.assetId,
+          entry.folderExactRestoreRevision, file, stillWanted);
+        if (result === 'stale') return { ok: false, reason: 'stale' };
+        if (result === 'unconfirmed') return { ok: false, reason: 'folder-restore-unconfirmed' };
+        if (result !== 'restored') return { ok: false, reason: 'folder-recovery-unavailable' };
+        if (!stillWanted()) return { ok: false, reason: 'stale-kept' };
+        options.onExactRelink?.();
+        return { ok: true };
+      }
       if (options.restoreNative !== undefined) {
         let checked: ReplacementVerdict;
         try {
@@ -737,9 +756,9 @@ export function createMissingMediaHost(
 
     async matchFiles(files) {
       const entries = await list();
-      const match = await matchReplacementFiles(entries.filter(entry => !requiresFolderRecovery(entry)), files);
+      const match = await matchReplacementFiles(entries.filter(canExactRelink), files);
       return { ...match, unresolvedAssetIds: [
-        ...match.unresolvedAssetIds, ...entries.filter(requiresFolderRecovery).map(entry => entry.assetId),
+        ...match.unresolvedAssetIds, ...entries.filter(entry => !canExactRelink(entry)).map(entry => entry.assetId),
       ] };
     },
 
