@@ -1,4 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { localMediaResponse } from '../main/local-media-response.js';
+import { FOLDER_PREVIEW_TOKEN, FOLDER_PREVIEW_MAX_STREAMS, type FolderPreviewIdentity } from './project-folder-preview-snapshots.js';
+import { MAX_FOLDER_PREVIEW_BYTES } from './project-folder-preview.js';
+import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { Worker } from 'node:worker_threads';
 import { StaleProjectHeadError, ProjectHeadRequestConflictError, ProjectHeadRequestRetiredError,
   ProjectHeadTrashedError, ProjectHeadPublicationInProgressError, ProjectLifecycleConflictError,
@@ -21,6 +29,7 @@ export class ProjectFolderWorkerOutcomeUnknownError extends Error {
 }
 
 interface Pending {
+  readonly operation: ProjectFolderOperation;
   readonly resolve: (value: ProjectFolderWorkerResponse) => void;
   readonly reject: (error: Error) => void;
 }
@@ -33,7 +42,8 @@ export class ProjectFolderWorkerClient {
   private drainWaiters: Array<() => void> = [];
   private shutdownPromise: Promise<void> | undefined;
 
-  constructor(private readonly worker: Worker, private readonly shutdownTimeoutMs = 10_000) {
+  constructor(private readonly worker: Worker, private readonly shutdownTimeoutMs = 10_000,
+    private readonly disposePreviewScratch?: () => Promise<void>) {
     worker.on('message', (message: unknown) => this.receive(message));
     worker.on('error', () => this.fail());
     worker.on('exit', () => this.fail());
@@ -50,7 +60,7 @@ export class ProjectFolderWorkerClient {
     };
     if (!isProjectFolderWorkerRequest(request)) return Promise.reject(new Error('Invalid project folder request'));
     return new Promise((resolve, reject) => {
-      this.pending.set(request.requestId, { resolve, reject });
+      this.pending.set(request.requestId, { operation, resolve, reject });
       try {
         this.worker.postMessage(request);
       } catch {
@@ -65,6 +75,12 @@ export class ProjectFolderWorkerClient {
   shutdown(): Promise<void> {
     if (this.shutdownPromise !== undefined) return this.shutdownPromise;
     this.closing = true;
+    // Trusted parent control message bypasses the per-project work queue.
+    // It cancels only read-only preview preparation, not saved-head writes.
+    if ([...this.pending.values()].some(p => p.operation === 'media.preview')) {
+      try { this.worker.postMessage({ kind: 'cancel-preview-preparation' }); }
+      catch { /* ordinary drain/termination and scratch cleanup still run */ }
+    }
     this.shutdownPromise = (async () => {
       let primary: unknown;
       const bounded = async <T>(work: Promise<T>): Promise<T> => {
@@ -89,8 +105,13 @@ export class ProjectFolderWorkerClient {
         primary = error;
         this.fail();
       } finally {
-        try { await bounded(this.worker.terminate()); }
-        catch (error) {
+        // The main process owns the isolated scratch root and can clean it even
+        // if preparation outlives the normal worker drain deadline. Never remove
+        // it until termination is confirmed.
+        try {
+          await bounded(this.worker.terminate());
+          await this.disposePreviewScratch?.();
+        } catch (error) {
           primary = primary === undefined ? error : new AggregateError([primary, error], 'Folder worker shutdown failed');
         }
       }
@@ -156,8 +177,15 @@ export function startProjectFolderWorker(config: {
   readonly catalogPath: string;
   readonly projectsRoot: string;
 }): ProjectFolderWorkerClient {
-  const worker = new Worker(new URL('./project-folder-worker.js', import.meta.url), { workerData: config });
-  return new ProjectFolderWorkerClient(worker);
+  const previewScratchRoot = mkdtempSync(join(realpathSync(tmpdir()), 'joy-folder-preview-run-'));
+  try {
+    const worker = new Worker(new URL('./project-folder-worker.js', import.meta.url),
+      { workerData: { ...config, previewScratchRoot } });
+    return new ProjectFolderWorkerClient(worker, 10_000, () => rm(previewScratchRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+  } catch (error) {
+    rmSync(previewScratchRoot, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** Route a catalog-bound project only to its worker; fallback is for an unbound legacy ID. */
@@ -232,18 +260,175 @@ export function createProjectFolderPorts(
 
 /** Main-process create and close; caller supplies no filesystem paths. */
 export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
+  // URLs name logical capabilities for this renderer lifetime. At most eight
+  // private worker snapshots are resident; an idle one can be discarded and
+  // recreated on demand without invalidating its consumer's saved URL.
+  type Stream = FolderPreviewIdentity & {
+    projectId: string; assetId: string; controller: AbortController;
+    readers: Set<Promise<void>>; workerToken?: string; touched: number;
+  };
+  const streams = new Map<string, Stream>();
+  const epochs = new Map<string, number>();
+  const closingProjects = new Set<string>();
+  const drain = async (stream: Stream) => {
+    stream.controller.abort();
+    await Promise.all(stream.readers);
+  };
+  let stopped = false;
+  let rendererEpoch = 0;
+  let clock = 0;
+  // Only admission/access/release use this application-level queue. A quit
+  // does not wait here for a large verification; worker shutdown owns its
+  // deadline and disposes its private scratch after termination.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = queue.then(work);
+    queue = result.catch(() => undefined);
+    return result;
+  };
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const releaseWorker = async (projectId: string, token: string): Promise<boolean> => {
+    try {
+      const response = await client.request(projectId, 'media.preview.release', { token });
+      return response.ok && object(response.value) && response.value.kind === 'released';
+    } catch { return false; }
+  };
+  const ensureRoom = async (): Promise<boolean> => {
+    const residents = [...streams].filter(([, stream]) => stream.workerToken !== undefined);
+    if (residents.length < FOLDER_PREVIEW_MAX_STREAMS) return true;
+    // Prefer revoked readers whose earlier cleanup was unconfirmed; otherwise
+    // evict the least recently used idle snapshot, not an active response.
+    const idle = residents.filter(([, stream]) => stream.readers.size === 0)
+      .sort(([, a], [, b]) => Number(b.controller.signal.aborted) - Number(a.controller.signal.aborted) || a.touched - b.touched);
+    for (const [token, stream] of idle) {
+      if (!await releaseWorker(stream.projectId, stream.workerToken!)) continue;
+      delete stream.workerToken;
+      if (stream.controller.signal.aborted) streams.delete(token);
+      return true;
+    }
+    return false;
+  };
+  const unpack = (response: ProjectFolderWorkerResponse): unknown => {
+    if (!response.ok || !object(response.value)) return { kind: 'unavailable' };
+    if (response.value.kind === 'unbound') return { kind: 'unbound' };
+    return response.value.kind === 'bound' ? response.value.value : { kind: 'unavailable' };
+  };
+  const verified = (value: unknown): value is Record<string, unknown> & FolderPreviewIdentity & { kind: 'stream'; token: string } =>
+    object(value) && value.kind === 'stream' && typeof value.token === 'string' && FOLDER_PREVIEW_TOKEN.test(value.token) &&
+    typeof value.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(value.sha256) &&
+    typeof value.bytes === 'number' && Number.isSafeInteger(value.bytes) &&
+    value.bytes > MAX_FOLDER_PREVIEW_BYTES && value.bytes <= MAX_FOLDER_ORIGINAL_BYTES &&
+    typeof value.mimeType === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType);
+  const release = async (projectId: string, token: string): Promise<unknown> => {
+    const stream = streams.get(token);
+    if (stream === undefined) return { kind: 'released' };
+    if (stream.projectId !== projectId) return { kind: 'pending' };
+    // Synchronous abort prevents further reads even if preparation is queued.
+    stream.controller.abort();
+    return serialize(async () => {
+      await drain(stream);
+      if (stream.workerToken !== undefined && !await releaseWorker(projectId, stream.workerToken))
+        return { kind: 'pending' };
+      streams.delete(token);
+      return { kind: 'released' };
+    });
+  };
+  const invalidateProject = async (projectId: string) => {
+    epochs.set(projectId, (epochs.get(projectId) ?? 0) + 1);
+    const owned = [...streams].filter(([, stream]) => stream.projectId === projectId);
+    await Promise.all(owned.map(([, stream]) => drain(stream)));
+  };
   return {
+    async servePreview(request: Request): Promise<Response> {
+      const unavailable = () => new Response(null, { status: 404 });
+      try {
+        const url = new URL(request.url);
+        const match = /^\/_joy-folder-preview\/([a-f0-9]{48})$/u.exec(url.pathname);
+        if (stopped || url.protocol !== 'joy-media-app:' || url.hostname !== 'renderer' ||
+            url.username || url.password || url.port || url.search || url.hash || !match) return unavailable();
+        const token = match[1]!;
+        const stream = streams.get(token);
+        if (stream === undefined || stream.controller.signal.aborted) return unavailable();
+        if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
+        return await serialize(async () => {
+          const valid = () => !stopped && streams.get(token) === stream && !stream.controller.signal.aborted && !request.signal.aborted;
+          if (!valid()) return unavailable();
+          if (stream.workerToken === undefined) {
+            if (!await ensureRoom() || !valid()) return unavailable();
+            const value = unpack(await client.request(stream.projectId, 'media.preview', { assetId: stream.assetId, mode: 'stream' }));
+            if (!verified(value)) return unavailable();
+            if (!valid() || value.sha256 !== stream.sha256 || value.bytes !== stream.bytes || value.mimeType !== stream.mimeType) {
+              await releaseWorker(stream.projectId, value.token);
+              return unavailable();
+            }
+            stream.workerToken = value.token;
+          }
+          const workerToken = stream.workerToken;
+          const reply = await client.request(stream.projectId, 'media.preview.access', { token: workerToken });
+          const value = unpack(reply);
+          if (!valid() || !object(value) || value.kind !== 'stream-access' || value.token !== workerToken ||
+              value.sha256 !== stream.sha256 || value.bytes !== stream.bytes || value.mimeType !== stream.mimeType ||
+              typeof value.path !== 'string' || !isAbsolute(value.path)) return unavailable();
+          if (stream.readers.size >= 8) return new Response(null, { status: 429 });
+          stream.touched = ++clock;
+          return localMediaResponse(value.path, stream.mimeType, request.method, request.headers.get('range'),
+            { expectedBytes: stream.bytes, signal: AbortSignal.any([stream.controller.signal, request.signal]),
+              onReader: closed => {
+                stream.readers.add(closed);
+                void closed.then(() => stream.readers.delete(closed));
+              } });
+        });
+      } catch { return unavailable(); }
+    },
+    releasePreview: release,
+    /** Revoke the previous renderer lifetime, including replies not yet delivered. */
+    async revokePreviewStreams(): Promise<void> {
+      rendererEpoch++;
+      const owned = [...streams];
+      await Promise.all(owned.map(([token, stream]) => release(stream.projectId, token)));
+    },
+    async stopPreviewStreams(): Promise<void> {
+      stopped = true;
+      rendererEpoch++;
+      await Promise.all([...streams.values()].map(drain));
+      streams.clear();
+    },
     async create(title: string, request: Parameters<ProjectHeadPort['commit']>[0]): Promise<unknown> {
       const response = await client.request(request.projectId, 'create', { title, commit: request });
       if (!response.ok) return { kind: 'error', code: response.code };
       return response.value;
     },
     async preview(projectId: string, request: import('./project-folder-preview.js').FolderPreviewRequest): Promise<unknown> {
-      const response = await client.request(projectId, 'media.preview', request);
-      if (!response.ok) return { kind: 'unavailable' };
-      const result = response.value as { kind?: unknown; value?: unknown } | undefined;
-      if (result?.kind === 'unbound') return { kind: 'unbound' };
-      return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
+      const epoch = epochs.get(projectId) ?? 0;
+      const renderer = rendererEpoch;
+      const valid = () => !stopped && !closingProjects.has(projectId) && renderer === rendererEpoch &&
+        (epochs.get(projectId) ?? 0) === epoch;
+      if (!valid()) return { kind: 'unavailable' };
+      if (request.mode !== 'stream') return unpack(await client.request(projectId, 'media.preview', request));
+      return serialize(async () => {
+        if (!valid()) return { kind: 'unavailable' };
+        if (streams.size >= 10_000 || !await ensureRoom()) {
+          // A full native preview cache cannot change the storage disposition
+          // of another asset. Probe the trusted route without admitting a
+          // resident snapshot, and preserve only explicit fallback outcomes.
+          if (!valid()) return { kind: 'unavailable' };
+          const disposition = unpack(await client.request(projectId, 'media.preview', { assetId: request.assetId, mode: 'probe-stream' }));
+          return valid() && object(disposition) && (disposition.kind === 'unbound' || disposition.kind === 'not-declared')
+            ? { kind: disposition.kind } : { kind: 'unavailable' };
+        }
+        if (!valid()) return { kind: 'unavailable' };
+        const value = unpack(await client.request(projectId, 'media.preview', request));
+        if (!verified(value)) return value;
+        if (!valid()) {
+          await releaseWorker(projectId, value.token);
+          return { kind: 'unavailable' };
+        }
+        const token = randomBytes(24).toString('hex');
+        streams.set(token, { projectId, assetId: request.assetId, sha256: value.sha256, bytes: value.bytes,
+          mimeType: value.mimeType, workerToken: value.token, touched: ++clock, controller: new AbortController(), readers: new Set() });
+        return { kind: 'stream', token, sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
+      });
     },
     async restoreOriginal(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown> {
       const response = await client.request(projectId, 'media.restore-original', request);
@@ -258,9 +443,17 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       return result?.kind === 'bound' ? result.value : { kind: 'unavailable' };
     },
     async close(projectId: string): Promise<unknown> {
-      const response = await client.request(projectId, 'close', {});
-      if (!response.ok) return { kind: 'error', code: response.code };
-      return response.value;
+      if (closingProjects.has(projectId)) return { kind: 'pending' };
+      closingProjects.add(projectId);
+      try {
+        await invalidateProject(projectId);
+        return await serialize(async () => {
+          const response = await client.request(projectId, 'close', {});
+          if (!response.ok) return { kind: 'error', code: response.code };
+          for (const [token, stream] of streams) if (stream.projectId === projectId) streams.delete(token);
+          return response.value;
+        });
+      } finally { closingProjects.delete(projectId); }
     },
   };
 }

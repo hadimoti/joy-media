@@ -214,7 +214,7 @@ const testDownloadDirectory = process.argv.includes(DESKTOP_TEST_MODE_FLAG)
 protocol.registerSchemesAsPrivileged([
   {
     scheme: PACKAGED_RENDERER_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
   },
   {
     scheme: 'joy-asset',
@@ -491,7 +491,7 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
-    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
@@ -500,6 +500,7 @@ if (renderArgument !== undefined) {
       request?.channel === 'desktop.media.project.folder.create' ||
       request?.channel === 'desktop.media.project.folder.close' ||
       request?.channel === 'desktop.media.project.folder.preview' ||
+      request?.channel === 'desktop.media.project.folder.preview.release' ||
       request?.channel === 'desktop.media.project.folder.restore-original' ||
       request?.channel === 'desktop.media.project.folder.import-replacement' ||
       (!isDev &&
@@ -543,6 +544,7 @@ if (renderArgument !== undefined) {
       shuttingDown = true;
       generationJobs.stop();
       await localJobApiStart?.catch(() => undefined);
+      await folderControl.stopPreviewStreams();
       const results = await Promise.allSettled([workerSupervisor.stopAndWait(), folderWorker.shutdown()]);
       const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failures.length > 0) throw new AggregateError(failures.map(result => result.reason), 'Worker shutdown failed');
@@ -626,6 +628,7 @@ if (renderArgument !== undefined) {
     if (!isDev) {
       protocol.handle(PACKAGED_RENDERER_SCHEME, (request) => {
         const url = new URL(request.url);
+        if (url.pathname.startsWith('/_joy-folder-preview/')) return folderControl.servePreview(request);
         const rendererRoot = join(__dirname, '..', '..', 'renderer');
         const filePath = join(rendererRoot, url.pathname === '/' ? 'index.html' : url.pathname);
         if (
@@ -748,6 +751,11 @@ if (renderArgument !== undefined) {
     // Alt+F4 and the taskbar close button skip the window control, so every close flushes too.
     win.on('close', () => storageFlush.flushNow());
     cancelWhenPageGoes(agentRequests, win);
+    // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
+    const revokePreviews = () => { if (mainWindow === win) void folderControl.revokePreviewStreams(); };
+    win.webContents.on('did-start-loading', revokePreviews);
+    win.webContents.on('render-process-gone', revokePreviews);
+    win.on('closed', revokePreviews);
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     if (!isDev && !isSmokeMode) showPackagedWindowWhenLoaded(win);
     void win.loadURL(resolveRendererTarget(isDev));

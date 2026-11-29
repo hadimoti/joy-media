@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
-  importProjectFolderAsset, materializeProjectFolderAsset, readSavedProjectLifecycleFromDatabase,
+  importProjectFolderAsset, materializeProjectFolderAsset, readSavedProjectLifecycleFromDatabase, MAX_FOLDER_ORIGINAL_BYTES,
   type ProjectFolderHandle,
 } from '@joy-media/project-persistence/desktop';
 import { isUnresolvedImportAssetId } from '@joy-media/project-schema';
+import { type FolderPreviewSnapshots } from './project-folder-preview-snapshots.js';
 
 /** Bounded preview transfer; large originals require the separate streaming route. */
 export const MAX_FOLDER_PREVIEW_BYTES = 32 * 1024 * 1024;
@@ -34,7 +35,7 @@ export type FolderReplacementResult =
   | { readonly kind: 'imported'; readonly revision: string; readonly replacementId: string; readonly sha256: string; readonly bytes: number };
 export interface FolderPreviewRequest {
   readonly assetId: string;
-  readonly mode: 'probe' | 'read';
+  readonly mode: 'probe' | 'read' | 'probe-stream' | 'stream';
   readonly draft?: { readonly kind: 'audio' | 'video' | 'image'; readonly sha256: string; readonly bytes: number; readonly mimeType: string };
 }
 type Identity = { readonly sha256: string; readonly bytes: number; readonly mimeType: string };
@@ -42,7 +43,8 @@ export type FolderPreviewResult =
   | { readonly kind: 'unbound' | 'not-declared' | 'unavailable' }
   | ({ readonly kind: 'available' } & Identity)
   | ({ readonly kind: 'missing'; readonly revision: string } & Identity)
-  | ({ readonly kind: 'ready'; readonly data: Uint8Array } & Identity);
+  | ({ readonly kind: 'ready'; readonly data: Uint8Array } & Identity)
+  | ({ readonly kind: 'stream'; readonly token: string } & Identity);
 const unavailable = { kind: 'unavailable' } as const;
 
 export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest | undefined {
@@ -50,8 +52,9 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
   const input = value as Record<string, unknown>;
   if (Object.keys(input).length !== (input.draft === undefined ? 2 : 3) || typeof input.assetId !== 'string' ||
       input.assetId.length < 1 || input.assetId.length > 1024 || input.assetId.includes('\0') ||
-      (input.mode !== 'probe' && input.mode !== 'read')) return undefined;
+      (input.mode !== 'probe' && input.mode !== 'read' && input.mode !== 'probe-stream' && input.mode !== 'stream')) return undefined;
   if (input.draft !== undefined) {
+    if (input.mode === 'stream' || input.mode === 'probe-stream') return undefined;
     const d = input.draft as Record<string, unknown> | null;
     if (!/^folder-replacement-[a-f0-9]{16}$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
         Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
@@ -70,9 +73,15 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
  */
 export async function readFolderPreview(
   handle: ProjectFolderHandle, db: DatabaseSync, request: FolderPreviewRequest,
+  snapshots?: FolderPreviewSnapshots,
+  previewScratchRoot?: string,
+  signal?: AbortSignal,
 ): Promise<FolderPreviewResult> {
+  if (signal?.aborted) return unavailable;
   const state = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
   if (state.kind !== 'found' || state.state !== 'active') return unavailable;
+  const streaming = request.mode === 'stream' || request.mode === 'probe-stream';
+  if (streaming && snapshots === undefined) return unavailable;
   const assets = state.head.bundle.visual.assets;
   const declared = Object.hasOwn(assets, request.assetId);
   if (!declared && request.draft === undefined) return { kind: 'not-declared' };
@@ -86,27 +95,41 @@ export async function readFolderPreview(
       isUnresolvedImportAssetId(asset.id) || !['audio', 'video', 'image'].includes(asset.kind) ||
       typeof asset.sha256 !== 'string' || !HASH.test(asset.sha256) ||
       typeof asset.bytes !== 'number' || !Number.isSafeInteger(asset.bytes) ||
-      asset.bytes < 1 || asset.bytes > MAX_FOLDER_PREVIEW_BYTES) return unavailable;
+      asset.bytes < 1 || asset.bytes > (streaming ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
+      (streaming && asset.bytes <= MAX_FOLDER_PREVIEW_BYTES)) return unavailable;
   const mime = asset.descriptor?.mimeType;
   const mimeType = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
     mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
   const identity = { sha256: asset.sha256, bytes: asset.bytes, mimeType };
-  const scratch = await realpath(tmpdir());
+  const scratch = await realpath(previewScratchRoot ?? tmpdir());
   const root = await realpath(handle.root);
   const relation = relative(root, scratch);
   if (!isAbsolute(relation) && relation !== '..' && !relation.startsWith('..' + sep)) return unavailable;
   const materialized = await materializeProjectFolderAsset(handle, {
     id: asset.id, kind: asset.kind, sha256: identity.sha256, bytes: identity.bytes,
-  }, scratch);
+  }, scratch, signal);
   if (!materialized.ok) {
     if (declared && request.mode === 'probe' && materialized.code === 'missing' &&
         identity.bytes <= MAX_FOLDER_RESTORE_BYTES)
       return { kind: 'missing', revision: state.head.revision, ...identity };
     return unavailable;
   }
+  let detachedToken: string | undefined;
   try {
-    if (materialized.value.asset.sha256 !== identity.sha256 ||
+    if (signal?.aborted || materialized.value.asset.sha256 !== identity.sha256 ||
         materialized.value.asset.bytes !== identity.bytes) return unavailable;
+    if (streaming) {
+      const token = request.mode === 'stream'
+        ? await snapshots!.prepare(handle.projectId, asset.id, identity, materialized.value, scratch, signal) : undefined;
+      detachedToken = token;
+      if (request.mode === 'stream' && token === undefined) return unavailable;
+      const current = readSavedProjectLifecycleFromDatabase(db, handle.projectId);
+      if (signal?.aborted || current.kind !== 'found' || current.state !== 'active' || current.head.revision !== state.head.revision) {
+        if (token !== undefined) await snapshots!.release(handle.projectId, token);
+        return unavailable;
+      }
+      return token === undefined ? { kind: 'available', ...identity } : { kind: 'stream', token, ...identity };
+    }
     // Read into an explicitly bounded buffer; this is the private verified copy.
     // Probe uses the same verification as playback without transferring its bytes.
     const file = await open(materialized.value.path, 'r');
@@ -130,7 +153,16 @@ export async function readFolderPreview(
         current.head.revision !== state.head.revision) return unavailable;
     return request.mode === 'probe' ? { kind: 'available', ...identity } :
       { kind: 'ready', ...identity, data: new Uint8Array(data) };
-  } finally { await materialized.value.dispose(); }
+  } catch (error) {
+    if (detachedToken !== undefined) await snapshots!.release(handle.projectId, detachedToken);
+    throw error;
+  } finally {
+    try { await materialized.value.dispose(); }
+    catch (error) {
+      if (detachedToken !== undefined) await snapshots!.release(handle.projectId, detachedToken);
+      throw error;
+    }
+  }
 }
 
 

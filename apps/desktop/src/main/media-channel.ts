@@ -52,6 +52,8 @@ import type {
   StoredProjectDocument,
 } from '../store/project-documents.js';
 import type { DroppedMediaImportService } from './dropped-media-import.js';
+import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
+import { FOLDER_PREVIEW_TOKEN } from '../store/project-folder-preview-snapshots.js';
 import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
 import {
   MAX_LOCAL_ORIGINAL_BYTES,
@@ -102,6 +104,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.create',
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
+  'desktop.media.project.folder.preview.release',
   'desktop.media.project.folder.restore-original',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
@@ -210,6 +213,7 @@ export interface MediaChannelDeps {
     create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
+    releasePreview?(projectId: string, token: string): Promise<unknown>;
     importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
     restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
@@ -1638,20 +1642,37 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: true, data: { kind: value.kind } };
       if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
           typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
-          value.bytes < 1 || value.bytes > MAX_FOLDER_PREVIEW_BYTES ||
+          value.bytes < 1 || value.bytes > (request.mode === 'stream' || request.mode === 'probe-stream' ? MAX_FOLDER_ORIGINAL_BYTES : MAX_FOLDER_PREVIEW_BYTES) ||
           typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType))
         return unavailable;
       const identity = { sha256: value.sha256, bytes: value.bytes, mimeType: value.mimeType };
       if (request.mode === 'probe' && value.kind === 'missing' &&
           asProjectHeadOpaque(value.revision, 256) !== undefined)
         return { ok: true, data: { kind: 'missing', ...identity, revision: value.revision } };
-      if (request.mode === 'probe' && value.kind === 'available')
+      if ((request.mode === 'probe' || request.mode === 'probe-stream') && value.kind === 'available')
         return { ok: true, data: { kind: 'available', ...identity } };
+      if (request.mode === 'stream' && value.kind === 'stream' && typeof value.token === 'string' &&
+          FOLDER_PREVIEW_TOKEN.test(value.token) && identity.bytes > MAX_FOLDER_PREVIEW_BYTES)
+        return { ok: true, data: { kind: 'stream', ...identity, token: value.token } };
       if (request.mode === 'read' && value.kind === 'ready' && value.data instanceof Uint8Array &&
           value.data.byteLength === identity.bytes)
         return { ok: true, data: { kind: 'ready', ...identity, data: value.data } };
       return unavailable;
     } catch { return unavailable; }
+  };
+
+  const releaseFolderProjectPreview = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.releasePreview === undefined) return notAvailable();
+    if (!isPlainObject(payload) || !hasExactKeys(payload, ['version','projectId','token']) ||
+        payload.version !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
+      return { ok: false, error: 'Invalid preview release request' };
+    const projectId = asProjectHeadProjectId(payload.projectId);
+    if (projectId === undefined) return { ok: false, error: 'Invalid preview release request' };
+    try {
+      const value = await deps.folderProjects.releasePreview(projectId, payload.token);
+      if (isPlainObject(value) && value.kind === 'released') return { ok: true, data: { kind: 'released' } };
+    } catch { /* token cannot be used again; worker cleanup may need reconciliation */ }
+    return { ok: true, data: { kind: 'pending' } };
   };
 
   const restoreFolderProjectOriginal = async (payload: unknown): Promise<MediaResult> => {
@@ -1987,6 +2008,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.create': createFolderProject,
     'desktop.media.project.folder.close': closeFolderProject,
     'desktop.media.project.folder.preview': previewFolderProject,
+    'desktop.media.project.folder.preview.release': releaseFolderProjectPreview,
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,

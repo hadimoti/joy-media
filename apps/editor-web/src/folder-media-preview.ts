@@ -3,6 +3,14 @@ import { isUnresolvedImportedOriginal, provenByClaims, type IntegrityClaim } fro
 
 const CHANNEL = 'desktop.media.project.folder.preview';
 const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_STREAM_BYTES = 5 * 1024 ** 3;
+const RELEASE_CHANNEL = 'desktop.media.project.folder.preview.release';
+const STREAM_TOKEN = /^[a-f0-9]{48}$/u;
+export function supportsFolderStreamingPreview(): boolean {
+  return typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' &&
+    window.joyDesktop?.channels?.includes(CHANNEL) === true &&
+    window.joyDesktop.channels.includes(RELEASE_CHANNEL);
+}
 const RESTORE_CHANNEL = 'desktop.media.project.folder.restore-original';
 const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
 const REPLACEMENT_CHANNEL = 'desktop.media.project.folder.import-replacement';
@@ -16,6 +24,7 @@ export type FolderProbe = 'available' | 'unavailable' | 'unbound' | 'not-declare
 type Preview =
   | { readonly kind: 'unbound' | 'not-declared' | 'unavailable' | 'available' }
   | { readonly kind: 'ready'; readonly blob: Blob }
+  | { readonly kind: 'stream'; readonly url: string; readonly mimeType: string; readonly release: () => void }
   | { readonly kind: 'missing'; readonly revision: string };
 const unavailable = { kind: 'unavailable' } as const;
 const record = (x: unknown): x is Record<string, unknown> =>
@@ -44,27 +53,43 @@ export async function folderMediaPreview(
       typeof asset.descriptor?.mimeType === 'string'
       ? { kind: asset.kind, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.descriptor.mimeType }
       : undefined;
-    const value = await bridge.invoke(CHANNEL, { version: 1, projectId, assetId: asset.id, mode,
+    const streaming = supportsFolderStreamingPreview() && typeof asset.bytes === 'number' &&
+      asset.bytes > MAX_BYTES && asset.bytes <= MAX_STREAM_BYTES;
+    const wireMode = streaming ? mode === 'probe' ? 'probe-stream' : 'stream' : mode;
+    const value = await bridge.invoke(CHANNEL, { version: 1, projectId, assetId: asset.id, mode: wireMode,
       ...(draft === undefined ? {} : { draft }) });
     if (!record(value)) return unavailable;
     // An unbound project (including a package imported into a legacy project) still has
     // its ordinary verified resolver. A folder-bound owned draft must never use that fallback.
     if (value.kind === 'unbound') return { kind: 'unbound' };
     if (value.kind === 'not-declared') return folderOwned ? unavailable : { kind: 'not-declared' };
-    if ((value.kind !== (mode === 'probe' ? 'available' : 'ready') && !(mode === 'probe' && value.kind === 'missing')) ||
+    let released = false;
+    const token = value.kind === 'stream' && typeof value.token === 'string' && STREAM_TOKEN.test(value.token)
+      ? value.token : undefined;
+    const release = () => {
+      if (released || token === undefined) return;
+      released = true;
+      try { void Promise.resolve(bridge.invoke(RELEASE_CHANNEL, { version: 1, projectId, token })).catch(() => undefined); }
+      catch { /* close/shutdown remains responsible for any unreleased snapshot */ }
+    };
+    if ((value.kind !== (mode === 'probe' ? 'available' : streaming ? 'stream' : 'ready') && !(mode === 'probe' && value.kind === 'missing')) ||
         typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(value.sha256) ||
         typeof value.bytes !== 'number' || !Number.isSafeInteger(value.bytes) ||
-        value.bytes < 1 || value.bytes > MAX_BYTES ||
+        value.bytes < 1 || value.bytes > (streaming ? MAX_STREAM_BYTES : MAX_BYTES) ||
         typeof value.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]+$/iu.test(value.mimeType) ||
         asset.sha256 !== value.sha256 || asset.bytes !== value.bytes ||
         claims.some(c => c.malformed || (c.sha256 !== undefined && c.sha256 !== value.sha256) ||
-          (c.bytes !== undefined && c.bytes !== value.bytes))) return unavailable;
+          (c.bytes !== undefined && c.bytes !== value.bytes))) { release(); return unavailable; }
     if (mode === 'probe') {
       if (value.kind === 'missing') return bridge.channels.includes(RESTORE_CHANNEL) &&
         value.bytes <= MAX_RESTORE_BYTES && typeof value.revision === 'string' &&
         value.revision.length > 0 && value.revision.length <= 256
         ? { kind: 'missing', revision: value.revision } : unavailable;
       return { kind: 'available' };
+    }
+    if (streaming) {
+      if (token === undefined || value.bytes <= MAX_BYTES) { release(); return unavailable; }
+      return { kind: 'stream', url: 'joy-media-app://renderer/_joy-folder-preview/' + token, mimeType: value.mimeType, release };
     }
     if (!(value.data instanceof Uint8Array) || value.data.byteLength !== value.bytes) return unavailable;
     const blob = new Blob([new Uint8Array(value.data)], { type: value.mimeType });

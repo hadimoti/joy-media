@@ -29,6 +29,61 @@ function resolver(get = vi.fn(async () => undefined as Blob | undefined)) {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('folder preview consumers', () => {
+  it('resolves a large folder original as a fixed native URL without legacy cache and releases it on clear', async () => {
+    const large = { ...asset, bytes: 33 * 1024 * 1024 };
+    const token = 'a'.repeat(48);
+    const release = 'desktop.media.project.folder.preview.release';
+    const invoke = vi.fn(async (name: string) => name === release ? { kind: 'released' } :
+      { kind: 'stream', token, sha256, bytes: large.bytes, mimeType: 'audio/wav' });
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' }, joyDesktop: { channels: [channel, release], invoke } });
+    const get = vi.fn(async () => undefined);
+    const instance = new ProjectMediaResolver({ projectId: 'cloud', controlPlaneReady: false,
+      project: { id: 'native-project-id', assets: { [large.id]: large } } as unknown as JoyProjectV1,
+      client: { assets: vi.fn(async () => []) }, originalCache: { get } });
+    expect(await instance.resolve(large.id)).toEqual({ source: 'desktop', mimeType: 'audio/wav',
+      url: 'joy-media-app://renderer/_joy-folder-preview/' + token });
+    expect(invoke).toHaveBeenCalledWith(channel, { version: 1, projectId: 'native-project-id', assetId: large.id, mode: 'stream' });
+    expect(get).not.toHaveBeenCalled();
+    instance.clear();
+    expect(invoke).toHaveBeenCalledWith(release, { version: 1, projectId: 'native-project-id', token });
+    instance.clear();
+    expect(invoke.mock.calls.filter(call => call[0] === release)).toHaveLength(1);
+  });
+
+  it('releases a late stream after clear even if the bridge throws synchronously', async () => {
+    const large = { ...asset, bytes: 33 * 1024 * 1024 };
+    const token = 'd'.repeat(48), release = 'desktop.media.project.folder.preview.release';
+    let complete!: (value: unknown) => void;
+    const invoke = vi.fn((name: string) => {
+      if (name === release) throw new Error('bridge closed');
+      return new Promise(resolve => { complete = resolve; });
+    });
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' },
+      joyDesktop: { channels: [channel, release], invoke } });
+    const get = vi.fn(async () => undefined);
+    const instance = new ProjectMediaResolver({ projectId: 'cloud', controlPlaneReady: false,
+      project: { id: 'native-project-id', assets: { [large.id]: large } } as unknown as JoyProjectV1,
+      client: { assets: vi.fn(async () => []) }, originalCache: { get } });
+    const pending = instance.resolve(large.id);
+    const refused = expect(pending).rejects.toThrow('invalidated');
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    instance.clear();
+    complete({ kind: 'stream', token, sha256, bytes: large.bytes, mimeType: 'audio/wav' });
+    await refused;
+    expect(invoke).toHaveBeenCalledWith(release, { version: 1, projectId: 'native-project-id', token });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('releases a large token if the asset identity is not verified', async () => {
+    const large = { ...asset, bytes: 33 * 1024 * 1024 };
+    const token = 'c'.repeat(48), release = 'desktop.media.project.folder.preview.release';
+    const invoke = vi.fn(async (name: string) => name === release ? { kind: 'released' } :
+      { kind: 'stream', token, sha256: '0'.repeat(64), bytes: large.bytes, mimeType: 'audio/wav' });
+    vi.stubGlobal('window', { location: { origin: 'joy-media-app://renderer' }, joyDesktop: { channels: [channel, release], invoke } });
+    expect(await folderMediaPreview('native-project-id', large, integrityClaims(large, undefined), 'read')).toEqual({ kind: 'unavailable' });
+    expect(invoke).toHaveBeenCalledWith(release, { version: 1, projectId: 'native-project-id', token });
+  });
+
   it('uses the actual saved project scope, verifies the blob and revokes its URL on clear', async () => {
     const invoke = vi.fn(async () => ({ kind: 'ready', ...identity, data: bytes }));
     bridge(invoke);

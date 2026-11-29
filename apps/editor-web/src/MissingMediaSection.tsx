@@ -10,6 +10,7 @@ import type {
 } from './missing-media-host.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
 import { isUnresolvedImportedOriginal } from './media-identity.js';
+import { supportsFolderStreamingPreview } from './folder-media-preview.js';
 
 /** Why a row is listed, when it is more than a file that is not stored here. */
 const STATE_TEXT: Readonly<Record<NonNullable<MissingMediaEntry['state']>, string>> = {
@@ -357,7 +358,9 @@ export function MissingMediaSection({
                               : entry.reason === 'folder-unavailable'
                                 ? entry.folderExactRestoreRevision !== undefined
                                   ? canDifferentFile(entry) ? 'The saved original is missing. Restore it or choose a different file as a separate project-owned asset (up to 16 MiB).' : 'The saved original is missing. Select the exact original file to restore it; different-file replacement is not available.'
-                                  : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).'
+                                  : (supportsFolderStreamingPreview()
+                                    ? 'The saved folder original is missing, could not be verified, or exceeds the supported limits (5 GiB streamed preview, 16 MiB exact restore).'
+                                    : 'The saved folder original is missing, could not be verified, or exceeds the supported limits (32 MiB preview, 16 MiB exact restore).')
                                 : STATE_TEXT[entry.state]}
                         </span>
                       )}

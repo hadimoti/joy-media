@@ -35,6 +35,8 @@ import {
 
 import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest, restoreFolderOriginal, parseFolderReplacementRequest, importFolderReplacement } from './project-folder-preview.js';
 
+import { FolderPreviewSnapshots, FOLDER_PREVIEW_TOKEN } from './project-folder-preview-snapshots.js';
+
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
 
@@ -109,12 +111,15 @@ export async function closeProjectFolderSessions(
 interface WorkerConfiguration {
   readonly catalogPath: string;
   readonly projectsRoot: string;
+  readonly previewScratchRoot?: string;
 }
 
 /** Only the main process may supply configuration; renderer messages never supply paths. */
 export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   const catalog = new SqliteProjectFolderCatalog(config.catalogPath);
   const sessions = new Map<string, FolderSession>();
+  const snapshots = new FolderPreviewSnapshots();
+  const previewCancellation = new AbortController();
 
   const getSession = async (projectId: string, write: boolean): Promise<FolderSession | undefined> => {
     const existing = sessions.get(projectId);
@@ -190,10 +195,52 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
 
   const dispatch = createProjectFolderWorkerDispatcher({
     'head.read': request => inSession(request, false, (_session, database) => readSavedProjectHeadFromDatabase(database, request.projectId)),
-    'media.preview': request => {
+    'media.preview': async request => {
       const preview = parseFolderPreviewRequest(request.payload);
       if (preview === undefined) throw new InvalidProjectHeadInputError('Invalid folder preview');
-      return inSession(request, false, (session, database) => readFolderPreview(session.handle, database, preview));
+      let token: string | undefined;
+      try {
+        return await inSession(request, false, async (session, database) => {
+          const result = await readFolderPreview(session.handle, database, preview, snapshots, config.previewScratchRoot, previewCancellation.signal);
+          if (result.kind === 'stream') token = result.token;
+          return result;
+        });
+      } catch (error) {
+        if (token !== undefined) await snapshots.release(request.projectId, token);
+        throw error;
+      }
+    },
+    'media.preview.access': request => {
+      const payload = request.payload as { token?: unknown } | null;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
+        throw new InvalidProjectHeadInputError('Invalid preview token');
+      const token = payload.token;
+      if (snapshots.lookup(request.projectId, token) === undefined)
+        return Promise.resolve({ kind: 'unavailable' });
+      return inSession(request, false, (_session, database) => {
+        const snapshot = snapshots.lookup(request.projectId, token);
+        const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
+        if (snapshot === undefined || state.kind !== 'found' || state.state !== 'active') return { kind: 'unavailable' };
+        const assets = state.head.bundle.visual.assets;
+        const asset = Object.hasOwn(assets, snapshot.assetId) ? assets[snapshot.assetId] : undefined;
+        if (!asset || asset.id !== snapshot.assetId || asset.sha256 !== snapshot.sha256 ||
+            asset.bytes !== snapshot.bytes || asset.originalIdentity?.state === 'unresolved-import' ||
+            !['audio','video','image'].includes(asset.kind)) return { kind: 'unavailable' };
+        const mime = asset.descriptor?.mimeType;
+        const currentMime = typeof mime === 'string' && /^[a-z]+\/[a-z0-9.+-]+$/iu.test(mime) &&
+          mime.toLowerCase().startsWith(asset.kind + '/') ? mime : 'application/octet-stream';
+        if (currentMime !== snapshot.mimeType) return { kind: 'unavailable' };
+        return { kind: 'stream-access', token, path: snapshot.path, sha256: snapshot.sha256,
+          bytes: snapshot.bytes, mimeType: snapshot.mimeType };
+      });
+    },
+    'media.preview.release': async request => {
+      const payload = request.payload as { token?: unknown } | null;
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+          Object.keys(payload).length !== 1 || typeof payload.token !== 'string' || !FOLDER_PREVIEW_TOKEN.test(payload.token))
+        throw new InvalidProjectHeadInputError('Invalid preview token');
+      return { kind: await snapshots.release(request.projectId, payload.token) ? 'released' : 'pending' };
     },
     'media.restore-original': request => {
       const restore = parseFolderRestoreRequest(request.payload);
@@ -259,15 +306,22 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         .put(value as ProjectDocumentWrite);
     }),
     'shutdown': async () => {
+      const cleaned = await snapshots.releaseAll();
       await closeProjectFolderSessions(sessions, () => catalog.close());
+      if (!cleaned) throw new ProjectFolderServiceError('io');
       return { kind: 'closed' };
     },
     'close': async request => {
+      const cleaned = await snapshots.releaseProject(request.projectId);
       const session = sessions.get(request.projectId);
-      if (session === undefined) return { kind: 'closed' };
-      session.heads?.close();
-      await session.handle.close();
-      sessions.delete(request.projectId);
+      if (session !== undefined) {
+        let headClosed = true;
+        try { session.heads?.close(); } catch { headClosed = false; }
+        await session.handle.close();
+        sessions.delete(request.projectId);
+        if (!headClosed) throw new ProjectFolderServiceError('io');
+      }
+      if (!cleaned) throw new ProjectFolderServiceError('io');
       return { kind: 'closed' };
     },
     'create': async request => {
@@ -301,7 +355,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       if (!result.ok) return { kind: 'error', code: result.code, message: result.message, ...(result.recovery === undefined ? {} : { recovery: result.recovery }), ...cleanup };
       return { kind: 'created', ...result.value, ...cleanup };
     },  });
-  return { dispatch };
+  return { dispatch, cancelPreviewPreparation: () => previewCancellation.abort() };
 }
 
 if (!isMainThread && parentPort !== null) {
@@ -310,6 +364,11 @@ if (!isMainThread && parentPort !== null) {
     throw new Error('Invalid worker configuration');
   const runtime = createProjectFolderWorkerRuntime(config);
   parentPort.on('message', (message: unknown) => {
+    if (typeof message === 'object' && message !== null && !Array.isArray(message) &&
+        Object.keys(message).length === 1 && (message as { kind?: unknown }).kind === 'cancel-preview-preparation') {
+      runtime.cancelPreviewPreparation();
+      return;
+    }
     void runtime.dispatch(message).then(response => {
       if (response !== undefined) parentPort!.postMessage(response);
     });

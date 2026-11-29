@@ -29,10 +29,10 @@ function readAsset(handle: ProjectFolderHandle, id: string): FolderAsset | undef
   return {id:row.asset_id, kind:row.kind, displayName:row.display_name, sha256:row.sha256, bytes:row.bytes, relativePath:row.relative_path};
 }
 
-async function digestFile(path: string): Promise<{sha256:string;bytes:number}> {
+async function digestFile(path: string, signal?: AbortSignal): Promise<{sha256:string;bytes:number}> {
   const hash = createHash('sha256');
   let bytes = 0;
-  for await (const chunk of createReadStream(path)) {
+  for await (const chunk of createReadStream(path, signal === undefined ? {} : { signal })) {
     const data = chunk as Buffer;
     bytes += data.length;
     if (bytes > MAX_FOLDER_ORIGINAL_BYTES) throw new Error('Original exceeds maximum size');
@@ -41,7 +41,7 @@ async function digestFile(path: string): Promise<{sha256:string;bytes:number}> {
   return { sha256: hash.digest('hex'), bytes };
 }
 
-async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: FolderAssetQuery): Promise<FolderResult<FolderAsset & {path:string}>> {
+async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: FolderAssetQuery, signal?: AbortSignal): Promise<FolderResult<FolderAsset & {path:string}>> {
   if (!query || !validText(query.id)) return folderError('invalid-input', 'Invalid asset ID');
   const valid = validateHandle(handle);
   if (!valid.ok) return valid;
@@ -62,7 +62,7 @@ async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: Fol
     if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(path) !== join(realpathSync(folderAssetsPath(handle)), basename(path)))
       return folderError('unsafe-path', 'Original is a link or outside the project');
     if (stat.size !== asset.bytes) return folderError('changed', 'Original size differs from its identity');
-    const actual = await digestFile(path);
+    const actual = await digestFile(path, signal);
     if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256)
       return folderError('changed', 'Original contents differ from their identity');
     const live = validateHandle(handle);
@@ -174,7 +174,7 @@ export async function importProjectFolderAsset(handle: ProjectFolderHandle, sour
   return operation.ok ? operation.value : operation;
 }
 export async function materializeProjectFolderAsset(
-  handle:ProjectFolderHandle, query:FolderAssetQuery, scratchRoot:string,
+  handle:ProjectFolderHandle, query:FolderAssetQuery, scratchRoot:string, signal?:AbortSignal,
 ):Promise<FolderResult<MaterializedFolderAsset>> {
   const operation=beginFolderOperation(handle);
   if (!operation.ok) return operation;
@@ -183,8 +183,10 @@ export async function materializeProjectFolderAsset(
   try {
     if (!scratchRoot || realpathSync(scratchRoot)!==resolve(scratchRoot))
       return folderError('unsafe-path','Private scratch root is unsafe');
-    const located=await resolveProjectFolderAsset(handle,query);
+    signal?.throwIfAborted();
+    const located=await resolveProjectFolderAsset(handle,query,signal);
     if (!located.ok) return located;
+    signal?.throwIfAborted();
     const {path:original,...asset}=located.value;
     const before=lstatSync(original);
     if (!before.isFile() || before.isSymbolicLink()) return folderError('unsafe-path','Original is unsafe');
@@ -200,6 +202,7 @@ export async function materializeProjectFolderAsset(
         const hash=createHash('sha256'); let bytes=0;
         const buffer=Buffer.allocUnsafe(1024 * 1024);
         for (;;) {
+          signal?.throwIfAborted();
           const read=await input.read(buffer,0,buffer.length,null);
           if (read.bytesRead===0) break;
           bytes+=read.bytesRead;
@@ -207,18 +210,22 @@ export async function materializeProjectFolderAsset(
           hash.update(buffer.subarray(0,read.bytesRead));
           let offset=0;
           while (offset<read.bytesRead) {
+            signal?.throwIfAborted();
             const written=await output.write(buffer,offset,read.bytesRead-offset,null);
             if (written.bytesWritten===0) throw new Error('Short write');
             offset+=written.bytesWritten;
           }
         }
+        signal?.throwIfAborted();
         await output.sync();
+        signal?.throwIfAborted();
         const after=await input.stat();
         if (bytes!==asset.bytes || hash.digest('hex')!==asset.sha256 || after.size!==opened.size ||
             after.dev!==opened.dev || after.ino!==opened.ino)
           return folderError('changed','Original changed while reading');
       } finally { await output.close(); }
-      const check=await digestFile(target);
+      const check=await digestFile(target,signal);
+      signal?.throwIfAborted();
       if (check.bytes!==asset.bytes || check.sha256!==asset.sha256)
         return folderError('changed','Verified copy did not match original identity');
       await input.close();

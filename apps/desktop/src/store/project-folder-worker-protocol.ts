@@ -7,6 +7,8 @@ export const PROJECT_FOLDER_OPERATIONS = [
   'create',
   'head.read',
   'media.preview',
+  'media.preview.access',
+  'media.preview.release',
   'media.restore-original',
   'media.import-replacement',
   'head.inspect',

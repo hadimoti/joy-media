@@ -23,6 +23,63 @@ function inventory(root: string) {
 }
 
 describe('saved folder media preview', () => {
+  it('streams a saved original above the buffered limit and releases its detached snapshot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-stream-test-')); roots.push(root);
+    const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);
+    const catalogPath = join(root, 'profile.sqlite3'), projectId = 'folder-stream-fixture';
+    const original = Buffer.alloc(33 * 1024 * 1024, 7);
+    const asset = { id: 'large-audio', kind: 'audio' as const, displayName: 'large.wav',
+      bytes: original.length, sha256: sha(original), descriptor: { mimeType: 'audio/wav' } };
+    const empty = createEmptyEditorProject({ projectId, title: 'Streaming fixture',
+      now: '2026-11-29T00:00:00Z', width: 640, height: 360, fps: 30 });
+    const bundle = { timeline: empty.timeline, visual: { ...empty.visual, assets: { [asset.id]: asset } },
+      lookInstances: emptyLookInstancesDocument(projectId) };
+    const created = await createFolderProject({ catalogPath, projectsRoot, title: empty.visual.title,
+      commit: { projectId, requestKey: 'seed-stream', expectedRevision: null, policyDigest: 'test', operationDigest: 'test', bundle },
+      originals: [{ assetId: asset.id, bytes: original }],
+    });
+    if (!created.ok) throw new Error(created.message);
+    const revision = created.value.revision;
+    const worker = createProjectFolderWorkerRuntime({ catalogPath, projectsRoot });
+    let count = 0;
+    const call = (operation: string, payload: unknown, scope = projectId) => worker.dispatch({
+      version: 1, requestId: 'stream-' + (++count), projectId: scope, operation, payload,
+    });
+    try {
+      expect(await call('media.preview', { assetId: asset.id, mode: 'read' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'unavailable' } },
+      });
+      expect(await call('media.preview', { assetId: asset.id, mode: 'probe-stream' })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'available', bytes: asset.bytes, sha256: asset.sha256 } },
+      });
+      const response = await call('media.preview', { assetId: asset.id, mode: 'stream' });
+      expect(response).toMatchObject({ ok: true, value: { kind: 'bound', value: { kind: 'stream',
+        bytes: asset.bytes, sha256: asset.sha256, token: expect.stringMatching(/^[a-f0-9]{48}$/u) } } });
+      const result = (response as { value: { value: { token: string; path?: string; data?: unknown } } }).value.value;
+      expect(result.path).toBeUndefined(); expect(result.data).toBeUndefined();
+      const token = result.token;
+      expect(await call('media.preview.access', { token }, 'other-project')).toMatchObject({ ok: true, value: { kind: 'unavailable' } });
+      const accessed = await call('media.preview.access', { token });
+      expect(accessed).toMatchObject({ ok: true, value: { kind: 'bound', value: { kind: 'stream-access', token } } });
+      const path = (accessed as { value: { value: { path: string } } }).value.value.path;
+      expect(sha(readFileSync(path))).toBe(asset.sha256);
+      expect(await call('head.read', {})).toMatchObject({ ok: true, value: { kind: 'bound', value: { revision, bundle } } });
+      // The detached snapshot holds no folder lease: ordinary save upgrades the read session.
+      const saved = { ...bundle, visual: { ...bundle.visual, title: 'Saved while streaming' } };
+      expect(await call('head.commit', { projectId, requestKey: 'stream-save', expectedRevision: revision,
+        policyDigest: 'test', operationDigest: 'test', bundle: saved })).toMatchObject({ ok: true });
+      expect(await call('media.preview.access', { token })).toMatchObject({
+        ok: true, value: { kind: 'bound', value: { kind: 'stream-access', token } },
+      });
+      expect(await call('media.preview.release', { token })).toMatchObject({ ok: true, value: { kind: 'released' } });
+      expect(existsSync(path)).toBe(false);
+      expect(await call('media.preview.access', { token })).toMatchObject({ ok: true, value: { kind: 'unavailable' } });
+      expect(await call('close', {})).toMatchObject({ ok: true, value: { kind: 'closed' } });
+    } finally {
+      await worker.dispatch({ version: 1, requestId: 'stream-shutdown', projectId: 'worker-control', operation: 'shutdown', payload: {} });
+    }
+  }, 60000);
+
   it('restores the exact absent original, with unchanged saved head and idempotent replay', async () => {
     const root = mkdtempSync(join(tmpdir(), 'joy-folder-restore-test-')); roots.push(root);
     const projectsRoot = join(root, 'projects'); mkdirSync(projectsRoot);

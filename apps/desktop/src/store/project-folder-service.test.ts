@@ -1,9 +1,12 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Worker } from 'node:worker_threads';
 import { ProjectFolderLegacyAdmissionError } from '@joy-media/project-persistence/desktop';
 import { ProjectFolderServiceError } from './project-folder-worker-protocol.js';
 import { describe, expect, it, vi } from 'vitest';
-import { ProjectFolderWorkerClient, ProjectFolderWorkerOutcomeUnknownError, createProjectFolderPorts } from './project-folder-service.js';
+import { ProjectFolderWorkerClient, ProjectFolderWorkerOutcomeUnknownError, createProjectFolderPorts, createProjectFolderControl } from './project-folder-service.js';
 import type { ProjectHeadPort, ProjectDocumentPort } from '../main/media-channel.js';
 
 class FakeWorker extends EventEmitter {
@@ -13,6 +16,130 @@ class FakeWorker extends EventEmitter {
 }
 
 describe('project folder worker client', () => {
+  it('keeps logical preview URLs usable across eviction of idle snapshots', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-stream-control-'));
+    const path = join(root, 'original.bin');
+    const bytes = 33 * 1024 * 1024;
+    writeFileSync(path, Buffer.alloc(bytes, 23));
+    const sha256 = 'b'.repeat(64), mimeType = 'audio/wav';
+    const worker = new FakeWorker();
+    const client = new ProjectFolderWorkerClient(worker.asWorker());
+    const control = createProjectFolderControl(client);
+    const resident = new Map<string, string>();
+    let sequence = 0;
+    let maxResident = 0;
+    worker.postMessage.mockImplementation(message => {
+      const req = message as { requestId: string; operation: string; projectId: string; payload: { token?: string; assetId?: string } };
+      let value: unknown = { kind: 'unavailable' };
+      if (req.operation === 'media.preview') {
+        if (resident.size < 8) {
+          const token = (++sequence).toString(16).padStart(48,'0');
+          resident.set(token, req.payload.assetId!);
+          maxResident = Math.max(maxResident, resident.size);
+          value = { kind: 'bound', value: { kind: 'stream', token, bytes, sha256, mimeType } };
+        }
+      } else if (req.operation === 'media.preview.access' && resident.has(req.payload.token!)) {
+        value = { kind: 'bound', value: { kind: 'stream-access', token: req.payload.token, bytes, sha256, mimeType, path } };
+      } else if (req.operation === 'media.preview.release') {
+        resident.delete(req.payload.token!); value = { kind: 'released' };
+      }
+      worker.emit('message', { version: 1, requestId: req.requestId, ok: true, value });
+    });
+    const tokens: string[] = [];
+    const url = (token: string) => 'joy-media-app://renderer/_joy-folder-preview/' + token;
+    const readRange = async (token: string) => {
+      const response = await control.servePreview(new Request(url(token), { headers: { range: 'bytes=3-5' } }));
+      expect(response.status).toBe(206);
+      expect(response.headers.get('content-range')).toBe('bytes 3-5/' + bytes);
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([23,23,23]));
+    };
+    try {
+      for (let i=0; i<10; i++) {
+        const stream = await control.preview('p1', { assetId: 'asset-'+i, mode: 'stream' }) as { kind: string; token: string };
+        expect(stream).toMatchObject({ kind: 'stream', bytes, sha256, mimeType });
+        expect(stream.token).toMatch(/^[a-f0-9]{48}$/u);
+        tokens.push(stream.token);
+        await readRange(stream.token);
+      }
+      expect(new Set(tokens).size).toBe(10);
+      expect(maxResident).toBe(8);
+      expect([...resident.values()]).not.toContain('asset-0');
+      await readRange(tokens[0]!);
+      expect([...resident.values()]).toContain('asset-0');
+      expect((await control.servePreview(new Request(url(tokens[0]!), { method: 'HEAD' }))).headers.get('content-length')).toBe(String(bytes));
+      expect((await control.servePreview(new Request(url(tokens[0]!)+'?extra=1'))).status).toBe(404);
+      expect(await control.releasePreview('foreign', tokens[0]!)).toEqual({ kind: 'pending' });
+      const active = await control.servePreview(new Request(url(tokens[0]!)));
+      const reader = active.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await reader.cancel();
+      expect(await control.releasePreview('p1', tokens[0]!)).toEqual({ kind: 'released' });
+      expect((await control.servePreview(new Request(url(tokens[0]!)))).status).toBe(404);
+      await control.revokePreviewStreams();
+      expect(resident.size).toBe(0);
+      expect((await control.servePreview(new Request(url(tokens[9]!)))).status).toBe(404);
+      const fresh = await control.preview('p1', { assetId: 'asset-0', mode: 'stream' }) as { token: string };
+      await readRange(fresh.token);
+      await control.revokePreviewStreams();
+    } finally { await control.stopPreviewStreams(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('preserves explicit unbound or not-declared fallback with every resident reader active', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-folder-stream-capacity-'));
+    const path = join(root,'original.bin'), bytes = 33 * 1024 * 1024;
+    writeFileSync(path,Buffer.alloc(bytes,23));
+    const sha256='b'.repeat(64), mimeType='audio/wav';
+    const worker=new FakeWorker(), client=new ProjectFolderWorkerClient(worker.asWorker());
+    const control=createProjectFolderControl(client);
+    let next=0;
+    worker.postMessage.mockImplementation(message => {
+      const req=message as { requestId: string; operation: string; projectId: string; payload: { token?: string; assetId?: string; mode?: string } };
+      let value: unknown={kind:'released'};
+      if(req.operation==='media.preview') {
+        if(req.payload.mode==='probe-stream') {
+          value=req.projectId==='legacy' ? {kind:'unbound'} : {kind:'bound',value:{kind:req.payload.assetId==='unsaved'?'not-declared':'available'}};
+        } else value={kind:'bound',value:{kind:'stream',token:(++next).toString(16).padStart(48,'0'),bytes,sha256,mimeType}};
+      } else if(req.operation==='media.preview.access') value={kind:'bound',value:{kind:'stream-access',token:req.payload.token,bytes,sha256,mimeType,path}};
+      worker.emit('message',{version:1,requestId:req.requestId,ok:true,value});
+    });
+    const readers: ReadableStreamDefaultReader<Uint8Array>[]=[];
+    try {
+      for(let i=0;i<8;i++){
+        const p=await control.preview('p1',{assetId:'asset-'+i,mode:'stream'}) as {token:string};
+        const response=await control.servePreview(new Request('joy-media-app://renderer/_joy-folder-preview/'+p.token));
+        expect(response.status).toBe(200);
+        const reader=response.body!.getReader();readers.push(reader);
+        expect((await reader.read()).done).toBe(false);
+      }
+      expect(await control.preview('legacy',{assetId:'legacy',mode:'stream'})).toEqual({kind:'unbound'});
+      expect(await control.preview('p1',{assetId:'unsaved',mode:'stream'})).toEqual({kind:'not-declared'});
+      expect(await control.preview('p1',{assetId:'ninth',mode:'stream'})).toEqual({kind:'unavailable'});
+      expect(next).toBe(8);
+    } finally {
+      await Promise.allSettled(readers.map(reader=>reader.cancel()));
+      await control.revokePreviewStreams();
+      await control.stopPreviewStreams();
+      rmSync(root,{recursive:true,force:true});
+    }
+  });
+
+  it('sends cooperative preview cancellation before waiting for ordinary shutdown', async () => {
+    const worker=new FakeWorker(), dispose=vi.fn(async()=>{});
+    const client=new ProjectFolderWorkerClient(worker.asWorker(),1000,dispose);
+    const pending=client.request('p1','media.preview',{assetId:'large',mode:'stream'});
+    const sent=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
+    const closing=client.shutdown();
+    expect(worker.postMessage.mock.calls[1]?.[0]).toEqual({kind:'cancel-preview-preparation'});
+    worker.emit('message',{version:1,requestId:sent.requestId,ok:true,value:{kind:'bound',value:{kind:'unavailable'}}});
+    await pending;
+    await vi.waitFor(()=>expect(worker.postMessage).toHaveBeenCalledTimes(3));
+    const shutdown=worker.postMessage.mock.calls[2]?.[0] as {requestId:string;operation:string};
+    expect(shutdown.operation).toBe('shutdown');
+    worker.emit('message',{version:1,requestId:shutdown.requestId,ok:true,value:{kind:'closed'}});
+    await closing;
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it('correlates responses and drains pending work before shutdown', async () => {
     const worker = new FakeWorker();
     const client = new ProjectFolderWorkerClient(worker.asWorker());
@@ -76,6 +203,19 @@ it('uses legacy data only for explicitly unbound IDs, never after worker failure
   expect(closing.operation).toBe('shutdown');
   worker.emit('message', { version: 1, requestId: closing.requestId, ok: true, value: { kind: 'closed' } });
   await shutdown;
+});
+
+it('cleans the main-owned preview scratch after confirmed worker termination', async () => {
+  const worker = new FakeWorker();
+  const dispose = vi.fn(async () => {
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+  const client = new ProjectFolderWorkerClient(worker.asWorker(), 1000, dispose);
+  const closing = client.shutdown();
+  const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+  worker.emit('message', { version: 1, requestId: sent.requestId, ok: true, value: { kind: 'closed' } });
+  await closing;
+  expect(dispose).toHaveBeenCalledOnce();
 });
 
 it('terminates the owned worker when close acknowledgement times out', async () => {

@@ -154,7 +154,8 @@ describe('publicJobError', () => {
 describe('desktop.media channels', () => {
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(52);
+    expect(MEDIA_CHANNELS).toHaveLength(53);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.preview.release');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-replacement');
     expect(MEDIA_CHANNELS).toContain('desktop.media.speech.run');
     expect(MEDIA_CHANNELS).toContain('desktop.media.asset.store-speech-reference');

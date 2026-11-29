@@ -440,7 +440,7 @@ export function createMissingMediaHost(
         catalogUnchecked: claims.catalogUnchecked,
         folderProbe: async (asset, integrity) => {
           const result = await folderMediaPreview(visual.id, asset, integrity, 'probe');
-          return result.kind === 'missing' ? result : result.kind;
+          return result.kind === 'missing' ? result : result.kind === 'stream' ? 'unavailable' : result.kind;
         },
       })
     ).map((entry) =>

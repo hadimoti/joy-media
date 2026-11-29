@@ -61,6 +61,7 @@ function mediaMimeType(asset: BrowserAsset | undefined, blob: Blob): string {
 export class ProjectMediaResolver {
   readonly #options: ProjectMediaResolverOptions;
   readonly #sources = new Map<string, ProjectMediaSource>();
+  readonly #streamReleases = new Map<string, () => void>();
   readonly #observationSources = new Map<string, ProjectMediaObservationSource>();
   readonly #pending = new Map<string, Promise<ProjectMediaSource>>();
   #epoch = 0;
@@ -148,8 +149,11 @@ export class ProjectMediaResolver {
     this.#epoch += 1;
     beforeRevoke?.();
     for (const source of this.#sources.values()) {
-      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
+      const release = this.#streamReleases.get(source.url);
+      if (release !== undefined) release();
+      else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
     }
+    this.#streamReleases.clear();
     this.#sources.clear();
     this.#observationSources.clear();
     this.#pending.clear();
@@ -164,6 +168,8 @@ export class ProjectMediaResolver {
     const project = this.#options.project;
     if (own !== undefined && project !== undefined && typeof project.id === 'string') {
       const folder = await folderMediaPreview(project.id, own, claims, 'read');
+      if (folder.kind === 'stream')
+        return this.#remember(assetId, { url: folder.url, mimeType: folder.mimeType, source: 'desktop' }, epoch, folder.release);
       this.#assertEpoch(epoch);
       this.#assertResolvedIdentity(assetId);
       if (folder.kind === 'ready')
@@ -275,23 +281,19 @@ export class ProjectMediaResolver {
     }
   }
 
-  #remember(assetId: string, source: ProjectMediaSource, epoch: number): ProjectMediaSource {
+  #remember(assetId: string, source: ProjectMediaSource, epoch: number, release?: () => void): ProjectMediaSource {
+    const dispose = () => {
+      if (release !== undefined) release();
+      else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
+    };
     try {
       this.#assertResolvedIdentity(assetId);
-    } catch (error) {
-      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
-      throw error;
-    }
-    if (epoch !== this.#epoch) {
-      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
       this.#assertEpoch(epoch);
-    }
+    } catch (error) { dispose(); throw error; }
     const existing = this.#sources.get(assetId);
-    if (existing !== undefined) {
-      if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
-      return existing;
-    }
+    if (existing !== undefined) { dispose(); return existing; }
     this.#sources.set(assetId, source);
+    if (release !== undefined) this.#streamReleases.set(source.url, release);
     return source;
   }
 

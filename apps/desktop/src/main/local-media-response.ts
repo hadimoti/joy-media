@@ -22,6 +22,7 @@ export function localMediaResponse(
   mimeType: string,
   method: string,
   rangeHeader: string | null,
+  options?: { readonly expectedBytes: number; readonly signal: AbortSignal; readonly onReader?: (closed: Promise<void>) => void },
 ): Response {
   if (method !== 'GET' && method !== 'HEAD') {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } });
@@ -30,11 +31,17 @@ export function localMediaResponse(
   if (file === undefined || !file.isFile()) return new Response(null, { status: 404 });
 
   const size = file.size;
+  if (options !== undefined && (options.signal.aborted || size !== options.expectedBytes))
+    return new Response(null, { status: 404 });
   const headers = new Headers({
     'content-type': mimeType,
     'accept-ranges': 'bytes',
     'cache-control': 'no-store',
   });
+  if (options !== undefined) {
+    headers.set('x-content-type-options', 'nosniff');
+    headers.set('content-security-policy', "default-src 'none'; sandbox");
+  }
   if (method === 'HEAD' || (rangeHeader === null && size === 0)) {
     headers.set('content-length', String(size));
     return new Response(null, { headers });
@@ -50,7 +57,9 @@ export function localMediaResponse(
   const { start, end } = range;
   headers.set('content-length', String(end - start + 1));
   if (rangeHeader !== null) headers.set('content-range', `bytes ${start}-${end}/${size}`);
-  return new Response(Readable.toWeb(createReadStream(filePath, range)) as ReadableStream, {
+  const reader = createReadStream(filePath, { ...range, ...(options === undefined ? {} : { signal: options.signal }) });
+  options?.onReader?.(new Promise<void>(resolve => reader.once('close', resolve)));
+  return new Response(Readable.toWeb(reader) as ReadableStream, {
     status: rangeHeader === null ? 200 : 206,
     headers,
   });
