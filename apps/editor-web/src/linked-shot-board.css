@@ -1,0 +1,94 @@
+/* Opt-in board panel and compact workbench actions; no change to default grid seeds. */
+.linked-shot-board-intro {
+  padding: 0.75rem;
+  min-width: 0;
+}
+.linked-shot-board-intro h2 {
+  font-size: var(--joy-type-md);
+  margin: 0 0 0.5rem;
+}
+.linked-shot-board-intro p {
+  margin: 0 0 0.75rem;
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-sm);
+}
+.linked-shot-board-summary {
+  margin: 0;
+  display: grid;
+  gap: 0.5rem;
+  font-size: var(--joy-type-xs);
+}
+.linked-shot-board-summary div {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr);
+  gap: 0.5rem;
+}
+.linked-shot-board-summary dt {
+  color: var(--joy-text-secondary);
+}
+.linked-shot-board-summary dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.linked-shot-board-cards {
+  list-style: none;
+  margin: 0;
+  padding: 0.75rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 0.5rem;
+}
+.linked-shot-board-cards li {
+  min-width: 0;
+}
+.linked-shot-board-card {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 6rem;
+  padding: 0.65rem;
+  text-align: start;
+  border: 1px solid var(--joy-border-hover);
+  border-radius: var(--radius-md);
+  background: var(--joy-bg-elevated);
+  color: var(--joy-text);
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.linked-shot-board-card span,
+.linked-shot-board-card bdi {
+  font-size: var(--joy-type-xs);
+  color: var(--joy-text-secondary);
+}
+.linked-shot-board-card[data-selected='true'] {
+  border-color: var(--joy-accent);
+  box-shadow: inset 0 0 0 1px var(--joy-accent);
+}
+.linked-shot-board-card:hover {
+  background: var(--joy-bg-hover);
+}
+.linked-shot-board-card:focus-visible {
+  outline: 2px solid var(--joy-accent);
+  outline-offset: 2px;
+}
+.linked-shot-board-card .linked-shot-board-current {
+  color: var(--joy-accent);
+}
+.workspace-switcher-menu {
+  max-height: calc(100dvh - 4rem);
+  overflow: auto;
+}
+.workspace-switcher-menu .workspace-switcher-section {
+  padding: 0.5rem 0.55rem 0.25rem;
+  border-top: 1px solid var(--joy-border);
+  color: var(--joy-text-secondary);
+  font-size: var(--joy-type-xs);
+}
+
+.linked-shot-board-card:disabled {
+  cursor: default;
+  opacity: 0.65;
+}

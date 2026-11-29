@@ -35,6 +35,19 @@ export interface JoyAgentTarget {
   readonly entity?: { readonly kind: JoyAgentEntityKind; readonly id: string };
 }
 
+/** Canonical target identity for Follow dispatch and deferred replay. */
+export function agentTargetIdentity(target: JoyAgentTarget | undefined): string {
+  return target === undefined
+    ? ''
+    : JSON.stringify([
+        target.panelId,
+        target.sectionId ?? null,
+        target.entity?.kind ?? null,
+        target.entity?.id ?? null,
+        target.capability ?? null,
+      ]);
+}
+
 export interface JoyAgentMeasuredProgress {
   readonly current: number;
   readonly total: number;

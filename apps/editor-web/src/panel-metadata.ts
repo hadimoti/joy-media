@@ -54,6 +54,7 @@ export const PANEL_METADATA: readonly PanelMetadata[] = [
   panel('color', 'enhance', 'Open Color', ['enhance'], true),
   panel('camera', 'enhance', 'Open Camera', ['enhance']),
   panel('templates', 'media', 'Open Library', ['edit', 'enhance'], true),
+  panel('shot-board', 'edit', 'Open Linked Shot Board', []),
   panel('agent', 'automation', 'Open Joy Code', ['automate']),
   panel('workflows', 'automation', 'Open Workflows', ['automate']),
   panel('jobs', 'automation', 'Open Jobs', ['automate']),

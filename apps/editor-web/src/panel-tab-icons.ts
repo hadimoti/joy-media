@@ -18,6 +18,7 @@ import {
   SpeakerOnIcon,
   TextTabIcon,
   TimelineClassicIcon,
+  ScenesIcon,
   WorkflowPathIcon,
 } from './icons.js';
 import type { PanelId } from './workspace.js';
@@ -46,6 +47,7 @@ export const PANEL_LABELS: Readonly<Record<PanelId, string>> = {
   workflows: 'Workflows',
   plugins: 'Plugins',
   templates: 'Library',
+  'shot-board': 'Linked Shot Board',
 };
 
 /**
@@ -82,6 +84,7 @@ export const PANEL_TAB_SVG_ICONS: Readonly<Partial<Record<PanelId, ComponentType
   workflows: WorkflowPathIcon,
   plugins: PlugIcon,
   templates: LibraryIcon,
+  'shot-board': ScenesIcon,
 };
 
 export function panelLabel(panelId: string): string {

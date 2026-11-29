@@ -345,7 +345,7 @@ function TimelineClip({
   readonly onMove: (clipId: string, newStartUs: number, targetTrackId?: string) => boolean;
   readonly onTrim: (clipId: string, edge: 'start' | 'end', timeUs: number) => boolean;
   readonly onContextMenu: (clipId: string, clientX: number, clientY: number) => void;
-  readonly onOpenComposition?: (compositionId: string) => void;
+  readonly onOpenComposition?: (compositionId: string, clipId: string) => void;
   readonly onSplitHover: (atUs: number | undefined) => void;
   readonly onSplitAt: (atUs: number) => void;
   readonly snapClipStartUs: (clipId: string, rawStartUs: number) => number;
@@ -486,7 +486,7 @@ function TimelineClip({
     const now = Date.now();
     if (now - lastCompoundOpenAtRef.current < 500) return;
     lastCompoundOpenAtRef.current = now;
-    onOpenComposition?.(clip.compositionId);
+    onOpenComposition?.(clip.compositionId, clip.id);
   };
 
   const displayStartUs =
@@ -1002,16 +1002,6 @@ function pointerTimelineDropRect(target: EditorPointerDropTarget): DOMRect {
   return (lane ?? target.element).getBoundingClientRect();
 }
 
-function parentCompositionFor(project: SpikeProject, compositionId: string): string | undefined {
-  return Object.values(project.compositions).find((composition) =>
-    composition.tracks.some((track) =>
-      track.clips.some(
-        (clip) => clip.kind === 'composition' && clip.compositionId === compositionId,
-      ),
-    ),
-  )?.id;
-}
-
 export function TimelinePanel({
   project,
   elementKinds = {},
@@ -1055,6 +1045,7 @@ export function TimelinePanel({
   trackFlags: trackFlagsProp,
   onTrackFlagsChange,
   activeCompositionId: activeCompositionIdProp,
+  activeInstancePath: activeInstancePathProp,
   onActiveCompositionChange,
   selectedObject,
   onPropertyDispatch,
@@ -1135,7 +1126,11 @@ export function TimelinePanel({
   /** Optional controlled compound-timeline view. Omit for internal drill-in state. */
   readonly activeCompositionId?: string;
   /** Called after double-clicking a merged clip or using the toolbar Back button. */
-  readonly onActiveCompositionChange?: (compositionId: string) => void;
+  readonly activeInstancePath?: readonly string[];
+  readonly onActiveCompositionChange?: (
+    compositionId: string,
+    instancePath: readonly string[],
+  ) => void;
   /** Selected visual object, provided by the editor when a clip/object is selected. */
   readonly selectedObject?: VisualObjectV1;
   /** Durable visual-object transaction dispatcher for property keyframes. */
@@ -1163,9 +1158,8 @@ export function TimelinePanel({
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(
     project.rootCompositionId,
   );
-  const [compositionPath, setCompositionPath] = useState<readonly string[]>([
-    project.rootCompositionId,
-  ]);
+  const [localInstancePath, setLocalInstancePath] = useState<readonly string[]>([]);
+  const instancePath = activeInstancePathProp ?? localInstancePath;
   const trackFlags = trackFlagsProp ?? localTrackFlags;
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
   const [selectToolActive, setSelectToolActive] = useState(true);
@@ -1257,14 +1251,17 @@ export function TimelinePanel({
     if (activeCompositionIdProp !== undefined) return;
     if (project.compositions[localActiveCompositionId] !== undefined) return;
     setLocalActiveCompositionId(project.rootCompositionId);
-    setCompositionPath([project.rootCompositionId]);
+    setLocalInstancePath([]);
   }, [activeCompositionIdProp, localActiveCompositionId, project]);
 
   const setActiveComposition = useCallback(
-    (compositionId: string) => {
+    (compositionId: string, nextPath: readonly string[]) => {
       if (project.compositions[compositionId] === undefined) return;
-      if (activeCompositionIdProp === undefined) setLocalActiveCompositionId(compositionId);
-      onActiveCompositionChange?.(compositionId);
+      if (activeCompositionIdProp === undefined) {
+        setLocalActiveCompositionId(compositionId);
+        setLocalInstancePath(nextPath);
+      }
+      onActiveCompositionChange?.(compositionId, nextPath);
     },
     [activeCompositionIdProp, onActiveCompositionChange, project.compositions],
   );
@@ -1274,9 +1271,9 @@ export function TimelinePanel({
     // Timeline preview data is root-composition scoped. Bring its concrete
     // overlay into the user's current view instead of claiming readiness from
     // a nested composition that cannot draw the staged geometry.
-    setCompositionPath([project.rootCompositionId]);
+    setLocalInstancePath([]);
     onClearSelection();
-    setActiveComposition(project.rootCompositionId);
+    setActiveComposition(project.rootCompositionId, []);
   }, [
     activeCompositionId,
     agentPreview,
@@ -1286,37 +1283,45 @@ export function TimelinePanel({
   ]);
 
   const openCompoundComposition = useCallback(
-    (compositionId: string) => {
+    (compositionId: string, clipId: string) => {
       if (project.compositions[compositionId] === undefined) return;
+      // Verify the exact occurrence in this parent; a duplicate child ID is not a path.
+      if (
+        !composition.tracks.some((track) =>
+          track.clips.some(
+            (clip) =>
+              clip.id === clipId &&
+              clip.kind === 'composition' &&
+              clip.compositionId === compositionId,
+          ),
+        )
+      )
+        return;
       compoundClickRef.current = undefined;
-      setCompositionPath((path) => {
-        const current = path[path.length - 1];
-        return current === compositionId ? path : [...path, compositionId];
-      });
       onClearSelection();
-      setActiveComposition(compositionId);
+      setActiveComposition(compositionId, [...instancePath, clipId]);
     },
-    [onClearSelection, project.compositions, setActiveComposition],
+    [composition, instancePath, onClearSelection, project.compositions, setActiveComposition],
   );
 
   const closeCompoundComposition = useCallback(() => {
     if (!isCompoundView) return;
-    const indexedParent = compositionPath.length > 1 ? compositionPath.at(-2) : undefined;
-    const parent =
-      indexedParent !== undefined && project.compositions[indexedParent] !== undefined
-        ? indexedParent
-        : (parentCompositionFor(project, activeCompositionId) ?? project.rootCompositionId);
-    setCompositionPath((path) => (path.length > 1 ? path.slice(0, -1) : [parent]));
+    const parentPath = instancePath.slice(0, -1);
+    // Walk the exact prefix from root rather than searching for any parent of a reused child.
+    let parent = project.rootCompositionId;
+    for (const clipId of parentPath) {
+      const clip = project.compositions[parent]?.tracks
+        .flatMap((track) => track.clips)
+        .find((entry) => entry.id === clipId);
+      if (clip?.kind !== 'composition') {
+        parent = project.rootCompositionId;
+        break;
+      }
+      parent = clip.compositionId;
+    }
     onClearSelection();
-    setActiveComposition(parent);
-  }, [
-    activeCompositionId,
-    compositionPath,
-    isCompoundView,
-    onClearSelection,
-    project,
-    setActiveComposition,
-  ]);
+    setActiveComposition(parent, parent === project.rootCompositionId ? [] : parentPath);
+  }, [instancePath, isCompoundView, onClearSelection, project, setActiveComposition]);
   const timelineDurationUs = timelineEffectiveDurationUs(
     composition,
     markers.map((marker) => marker.timeUs),
@@ -1397,7 +1402,7 @@ export function TimelinePanel({
         const now = Date.now();
         const previous = compoundClickRef.current;
         if (previous?.clipId === clipId && now - previous.at < 650) {
-          openCompoundComposition(clickedClip.compositionId);
+          openCompoundComposition(clickedClip.compositionId, clickedClip.id);
           return;
         }
         compoundClickRef.current = { clipId, at: now };
@@ -2866,7 +2871,7 @@ export function TimelinePanel({
             {
               label: 'Open merged timeline',
               icon: LayersIcon,
-              action: () => openCompoundComposition(clip.compositionId),
+              action: () => openCompoundComposition(clip.compositionId, clip.id),
             },
             mergeItem,
           ];

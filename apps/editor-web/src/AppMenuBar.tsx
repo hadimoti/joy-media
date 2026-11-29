@@ -3,8 +3,15 @@ import { APP_MENU_GROUPS, type AppMenuActionId, type AppMenuItem } from './app-m
 import { PANEL_INTENT_LABELS } from './panel-metadata.js';
 import { usePopupManager } from './popup-manager.js';
 import { appMenuPopupId } from './popup-ids.js';
-import { useAgentPresenceSnapshot, type JoyAgentTarget } from './agent-presence.js';
+import {
+  agentTargetIdentity,
+  useAgentPresenceSnapshot,
+  type JoyAgentTarget,
+} from './agent-presence.js';
 import { panelLabel } from './panel-tab-icons.js';
+
+// An action that deliberately focused its destination can retain that focus on dismissal.
+export type AppMenuActionResult = void | 'preserve-focus';
 
 export interface AppMenuBarProps {
   readonly canUndo: boolean;
@@ -14,10 +21,10 @@ export interface AppMenuBarProps {
   readonly supportsSpeed: boolean;
   readonly exporting: boolean;
   readonly followedAgentRunId?: string | undefined;
-  readonly onAction: (id: AppMenuActionId) => void;
+  readonly onAction: (id: AppMenuActionId) => AppMenuActionResult;
   readonly onToggleFollowAgentTarget: () => void;
   readonly onClearFollowAgentTarget: (runId: string) => void;
-  readonly onShowAgentTarget?: (target: JoyAgentTarget) => void;
+  readonly onShowAgentTarget?: (target: JoyAgentTarget, automatic?: boolean) => void;
   readonly onStopAgentRun?: (runId: string) => void;
 }
 
@@ -84,10 +91,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
       : target.sectionId === undefined
         ? panelLabel(target.panelId)
         : `${panelLabel(target.panelId)} · ${target.sectionId}`;
-  const targetKey =
-    target === undefined
-      ? ''
-      : `${target.panelId}:${target.sectionId ?? ''}:${target.entity?.id ?? ''}:${target.capability ?? ''}`;
+  const targetKey = agentTargetIdentity(target);
   targetRef.current = target;
   const { openId, open, toggle, close, registerRoot } = usePopupManager();
   const menuRefs = useRef(new Map<string, HTMLUListElement>());
@@ -98,7 +102,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
   useEffect(() => {
     const currentTarget = targetRef.current;
     if (!followAgentTarget || currentTarget === undefined) return;
-    showTargetRef.current?.(currentTarget);
+    showTargetRef.current?.(currentTarget, true);
   }, [followAgentTarget, targetKey]);
   useEffect(() => {
     if (followedAgentRunId !== undefined && !followAgentTarget) {
@@ -234,6 +238,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
                         aria-checked={item.id === 'agent.follow' ? followAgentTarget : undefined}
                         onClick={() => {
                           if (disabled) return;
+                          let actionResult: AppMenuActionResult = undefined;
                           if (item.id === 'agent.showTarget' && target !== undefined)
                             onShowAgentTarget?.(target);
                           else if (item.id === 'agent.follow') onToggleFollowAgentTarget();
@@ -243,7 +248,8 @@ export function AppMenuBar(props: AppMenuBarProps) {
                             const origin =
                               activity.targets.find((entry) => entry.panelId === 'agent') ??
                               activity.terminalTarget;
-                            if (onShowAgentTarget === undefined) onAction('agent.open');
+                            if (onShowAgentTarget === undefined)
+                              actionResult = onAction('agent.open');
                             else
                               onShowAgentTarget({
                                 panelId: 'agent',
@@ -252,8 +258,8 @@ export function AppMenuBar(props: AppMenuBarProps) {
                                     ? (origin.capability ?? 'edit')
                                     : 'edit',
                               });
-                          } else onAction(item.id);
-                          close(popupId);
+                          } else actionResult = onAction(item.id);
+                          close(popupId, { restoreFocus: actionResult !== 'preserve-focus' });
                           if (item.id === 'agent.follow') {
                             const previousInput = joyCodePreviousInput.current;
                             joyCodePreviousInput.current = null;
