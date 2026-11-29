@@ -5,6 +5,7 @@ import { runCli, formatError, handleUnhandledError } from './cli.js';
 import { logError } from './utils/logger.js';
 import { signalMachineCommand, usesMachineContract } from './machine-command.js';
 import { signalSpeechCommand } from './commands/speech-command.js';
+import { signalLinuxRender } from './commands/render-encode.js';
 
 let exiting = false;
 let versionedOutput = false;
@@ -87,6 +88,10 @@ function installStreamErrorHandlers(): void {
 function installSignalHandlers(): void {
   const onSignal = (sig: NodeJS.Signals): void => {
     const code = SIGNAL_EXIT_CODES[sig] ?? 130;
+    if (signalLinuxRender(sig)) {
+      if (versionedOutput) signalMachineCommand(sig);
+      return;
+    }
     if (versionedOutput) {
       machineSignalsReceived += 1;
       if (machineSignalsReceived > 1) {

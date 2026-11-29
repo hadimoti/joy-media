@@ -61,9 +61,34 @@ class RenderEncodeError extends Error {
   }
 }
 
+let activeLinuxRenderSignal: ((signal: NodeJS.Signals) => void) | undefined;
+
+/** Give an active Linux encode time to stop its renderer and clean its staging. */
+export function signalLinuxRender(signal: NodeJS.Signals): boolean {
+  if (!activeLinuxRenderSignal) return false;
+  activeLinuxRenderSignal(signal);
+  return true;
+}
+
 export async function handleRenderEncodeCommand(args: string[], flags: CliFlags): Promise<number> {
+  const controller =
+    process.platform === 'linux' && !flags.machine ? new AbortController() : undefined;
+  let humanSignal: NodeJS.Signals | undefined;
+  const owner = (signal: NodeJS.Signals) => {
+    if (controller && !controller.signal.aborted) {
+      humanSignal = signal;
+      controller.abort(
+        new RenderEncodeError(
+          'cancelled',
+          'The render was stopped before publication.',
+          signal === 'SIGTERM' ? 143 : 130,
+        ),
+      );
+    }
+  };
+  if (process.platform === 'linux') activeLinuxRenderSignal = owner;
   try {
-    const record = await encodeCommand(args, flags);
+    const record = await encodeCommand(args, flags, controller?.signal);
     if (flags.json) printJson(record);
     else logSuccess(`Encoded and fully decoded ${record.output} (${record.sha256}).`);
     return 0;
@@ -83,12 +108,14 @@ export async function handleRenderEncodeCommand(args: string[], flags: CliFlags)
           : { currentRevision: failure.currentRevision }),
       });
     else logError(failure.message);
-    return failure.exitCode;
+    return failure.code === 'cancelled' && humanSignal === 'SIGTERM' ? 143 : failure.exitCode;
+  } finally {
+    if (activeLinuxRenderSignal === owner) activeLinuxRenderSignal = undefined;
   }
 }
 
-async function encodeCommand(args: string[], flags: CliFlags) {
-  const signal = flags.machine?.signal;
+async function encodeCommand(args: string[], flags: CliFlags, humanSignal?: AbortSignal) {
+  const signal = flags.machine?.signal ?? humanSignal;
   signal?.throwIfAborted();
   const claimPublication = () => {
     signal?.throwIfAborted();
@@ -450,6 +477,16 @@ async function readResult(path: string, exit: number | null): Promise<VerifiedEn
       'native_aac_unavailable',
       'FFmpeg is required on PATH for Linux AAC export. Install FFmpeg and ffprobe and retry.',
     );
+  if (
+    result !== null &&
+    typeof result === 'object' &&
+    'code' in result &&
+    result.code === 'renderer_cleanup_unconfirmed'
+  )
+    throw new RenderEncodeError(
+      'renderer_cleanup_unconfirmed',
+      'The renderer did not confirm that its local processes stopped.',
+    );
   const message =
     result !== null &&
     typeof result === 'object' &&
@@ -480,36 +517,78 @@ export async function runHeadlessRenderer(
   delete env['ELECTRON_RUN_AS_NODE'];
   const child = spawn(
     runtime.executable,
-    [...runtime.args, '--joy-media-render-request=' + requestPath],
+    [
+      ...runtime.args,
+      '--joy-media-render-request=' + requestPath,
+      ...(process.platform === 'linux' ? ['--joy-media-parent-pipe'] : []),
+    ],
     {
       env,
       shell: false,
       windowsHide: true,
-      stdio: 'ignore',
+      detached: process.platform === 'linux',
+      stdio: process.platform === 'linux' ? ['pipe', 'ignore', 'ignore'] : 'ignore',
     },
   );
-  const interrupt = () => {
-    stopped = true;
-    child.kill();
-  };
   let stopped = false;
+  let forced = false;
+  let forceTimer: ReturnType<typeof setTimeout> | undefined;
+  child.stdin?.on('error', () => undefined);
+  const interrupt = () => {
+    if (stopped) return;
+    stopped = true;
+    if (process.platform === 'linux' && child.stdin) {
+      child.stdin.end();
+      forceTimer = setTimeout(() => {
+        forced = true;
+        child.kill('SIGKILL');
+      }, 10_000);
+    } else child.kill();
+  };
   const timer = setTimeout(interrupt, 5 * 60_000);
   if (signal === undefined) {
     process.on('SIGINT', interrupt);
     process.on('SIGTERM', interrupt);
   } else {
     signal.addEventListener('abort', interrupt, { once: true });
+    if (signal.aborted) interrupt();
   }
   try {
     const status = await new Promise<number | null>((resolve, reject) => {
       child.once('error', reject);
       child.once('close', resolve);
     });
+    if (stopped && process.platform === 'linux') {
+      let confirmed = false;
+      if (!forced) {
+        try {
+          const receiptPath = join(dirname(requestPath), 'result.json');
+          if ((await outputState(receiptPath)) !== 'file' || (await lstat(receiptPath)).size > 8192)
+            throw new Error('Invalid shutdown receipt.');
+          const receipt: unknown = JSON.parse(await readFile(receiptPath, 'utf8'));
+          confirmed =
+            typeof receipt === 'object' &&
+            receipt !== null &&
+            'version' in receipt &&
+            receipt.version === 1 &&
+            'localProcessesStopped' in receipt &&
+            receipt.localProcessesStopped === true;
+        } catch {
+          // A missing or unreadable receipt cannot confirm child cleanup.
+        }
+      }
+      if (!confirmed)
+        throw new RenderEncodeError(
+          'renderer_cleanup_unconfirmed',
+          'The renderer did not confirm that its local processes stopped.',
+        );
+    }
     if (stopped)
       throw new RenderEncodeError('cancelled', 'The render was stopped before publication.', 130);
     return status;
   } finally {
     clearTimeout(timer);
+    if (forceTimer) clearTimeout(forceTimer);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', interrupt);
     signal?.removeEventListener('abort', interrupt);

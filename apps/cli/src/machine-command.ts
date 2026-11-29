@@ -192,6 +192,12 @@ const FAILURE_DETAILS: Readonly<Record<string, MachineError>> = {
     remediation:
       'Inspect the destination before retrying with a new path; do not use an unverified output.',
   },
+  renderer_cleanup_unconfirmed: {
+    code: 'RENDERER_CLEANUP_UNCONFIRMED',
+    message: 'The renderer did not confirm that its local processes stopped.',
+    retryable: false,
+    remediation: 'Inspect local process and temporary work state before retrying.',
+  },
   cleanup_unverified: {
     code: 'CLEANUP_UNVERIFIED',
     message:
@@ -896,7 +902,12 @@ export async function runMachineCommand(
         ),
     );
     if (exitCode !== 0) {
-      if (controller.signal.aborted) throw controller.signal.reason;
+      const failed = record(result);
+      if (
+        controller.signal.aborted &&
+        !(failed?.kind === 'error' && failed.code === 'renderer_cleanup_unconfirmed')
+      )
+        throw controller.signal.reason;
       const detail = errorDetail(result, exitCode);
       return fail(
         new MachineFailure(

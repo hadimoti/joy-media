@@ -347,11 +347,32 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   let nativeTask: Promise<void> | undefined;
   let nativeReady = false;
   let nativeMissing = false;
+  let nativeCleanupUnconfirmed = false;
   const settle = async (data: object, code: number) => {
     if (completed) return;
     completed = true;
     nativeController?.abort();
-    await nativeTask?.catch(() => undefined);
+    const cleanupError = await nativeTask?.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const groupStuck =
+      cleanupError instanceof Error &&
+      cleanupError.message === 'Native AAC encoder process group did not terminate.';
+    const stoppedWithUnexpectedError =
+      'code' in data &&
+      data.code === 'renderer_stopped' &&
+      cleanupError !== undefined &&
+      !(
+        cleanupError instanceof Error &&
+        cleanupError.message === 'The native AAC export was stopped.'
+      );
+    if (nativeCleanupUnconfirmed || groupStuck || stoppedWithUnexpectedError) {
+      data = { version: 1, kind: 'error', code: 'renderer_cleanup_unconfirmed' };
+      code = 1;
+    } else if (process.platform === 'linux') {
+      data = { ...data, localProcessesStopped: true };
+    }
     await writeFile(receiptPath, JSON.stringify(data), { flag: 'wx' }).catch(() => undefined);
     app.exit(code);
   };
@@ -359,10 +380,14 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
     settle({ version: 1, kind: 'error', code, message }, 1);
   if (process.platform === 'linux') {
     const stop = () => {
-      void fail('The offscreen renderer was stopped.');
+      void fail('The offscreen renderer was stopped.', 'renderer_stopped');
     };
     process.on('SIGINT', stop);
     process.on('SIGTERM', stop);
+    if (process.argv.includes('--joy-media-parent-pipe')) {
+      process.stdin.once('end', stop);
+      process.stdin.resume();
+    }
   }
 
   void app
@@ -678,6 +703,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           await nativeTask;
         } catch (error) {
           nativeMissing = error instanceof Error && error.message === NATIVE_AAC_UNAVAILABLE;
+          nativeCleanupUnconfirmed =
+            error instanceof Error &&
+            error.message === 'Native AAC encoder process group did not terminate.';
           throw error;
         } finally {
           nativeTask = undefined;
@@ -834,20 +862,24 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         const missingNativeEncoder =
           process.platform === 'linux' && request.kind === 'render' && nativeMissing;
         void fail(
-          missingNativeEncoder
-            ? NATIVE_AAC_UNAVAILABLE
-            : typeof message === 'string'
-              ? publicMessage(new Error(message))
-              : 'The offscreen renderer failed.',
-          missingNativeEncoder
-            ? 'native_aac_unavailable'
-            : request.kind === 'verify-export'
-              ? 'decode_failed'
-              : request.kind === 'probe-video'
-                ? 'probe_failed'
-                : request.kind === 'sample-frame'
-                  ? 'frame_failed'
-                  : 'renderer_failed',
+          nativeCleanupUnconfirmed
+            ? 'The renderer did not confirm that its local processes stopped.'
+            : missingNativeEncoder
+              ? NATIVE_AAC_UNAVAILABLE
+              : typeof message === 'string'
+                ? publicMessage(new Error(message))
+                : 'The offscreen renderer failed.',
+          nativeCleanupUnconfirmed
+            ? 'renderer_cleanup_unconfirmed'
+            : missingNativeEncoder
+              ? 'native_aac_unavailable'
+              : request.kind === 'verify-export'
+                ? 'decode_failed'
+                : request.kind === 'probe-video'
+                  ? 'probe_failed'
+                  : request.kind === 'sample-frame'
+                    ? 'frame_failed'
+                    : 'renderer_failed',
         );
       });
       await window.loadURL(RENDER_PAGE);
