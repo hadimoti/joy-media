@@ -6,6 +6,7 @@ import {
   enterCompactWorkspace,
   firstRunWorkspaceLayout,
   isCompactWorkspace,
+  matchesSerializedLegacyFactory,
   joyCodeWidthKey,
   leaveCompactWorkspace,
   planWorkspaceLayout,
@@ -335,12 +336,12 @@ describe('compact workspace recovery', () => {
 });
 
 describe('installed HOST factory fixtures', () => {
-  it('migrates eight recognized non-Custom factory workspaces, retaining exact raw bytes and visibility', async () => {
+  it('migrates recognized installed factory layouts and characterized resize histories, retaining exact raw bytes and visibility', async () => {
     const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
       captures: { preset: 'edit' | 'enhance' | 'audio-captions' | 'automate' | 'custom';
         mode: 'vertical' | 'widescreen'; layout_key: string; layout_raw: string; capture_set?: string }[];
     };
-    expect(fixture.captures).toHaveLength(20);
+    expect(fixture.captures).toHaveLength(21);
     const ambiguous: string[] = [];
     for (const sample of fixture.captures) {
       const storage = memoryStorage({ [sample.layout_key]: sample.layout_raw });
@@ -360,9 +361,84 @@ describe('installed HOST factory fixtures', () => {
       }
       expect(storage.getItem(sample.layout_key)).toBe(sample.layout_raw);
     }
-    expect(ambiguous.sort()).toEqual([
-      'audio-captions/vertical', 'edit/vertical', 'enhance/vertical',
-    ]);
+    expect(ambiguous.sort()).toEqual([]);
+  });
+
+  it('migrates the real 1518 x 774 Automate reopen and preserves a different manual sash', async () => {
+    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+      captures: { capture_set?: string; layout_key: string; layout_raw: string }[];
+    };
+    const captured = fixture.captures.find((row) => row.capture_set === 'reopen-1518')!;
+    const storage = memoryStorage({ [captured.layout_key]: captured.layout_raw });
+    const migrated = planWorkspaceLayout(storage, 'automate', 'widescreen');
+    expect(storage.getItem(captured.layout_key + '.pre-ui01')).toBe(captured.layout_raw);
+    expect((migrated.layout as { grid: { root: { data: unknown[] } } }).grid.root.data.at(-1)).toMatchObject({
+      type: 'leaf', data: { id: 'agent-col', views: ['agent'] },
+    });
+    // Sol's exact unobserved-size collision: direct replay gives 420/343,
+    // a 1px manual sash change gives 419/344, the other broad replay result.
+    // No observed origin-to-target signature permits the latter migration.
+    const collision = JSON.parse(captured.layout_raw);
+    collision.grid.height = 763;
+    collision.grid.root.data[0].size = 419;
+    collision.grid.root.data[1].size = 344;
+    const collisionRaw = JSON.stringify(collision);
+    const collisionStorage = memoryStorage({ [captured.layout_key]: collisionRaw });
+    const collisionPlan = planWorkspaceLayout(collisionStorage, 'automate', 'widescreen');
+    expect(collisionStorage.getItem(captured.layout_key + '.pre-ui01')).toBeNull();
+    expect(collisionPlan.layout).toEqual(collision);
+    expect(collisionStorage.getItem(captured.layout_key)).toBe(collisionRaw);
+
+    const manual = JSON.parse(captured.layout_raw);
+
+    manual.grid.root.data[0].data[0].size += 17;
+    manual.grid.root.data[0].data[1].size -= 17;
+    const manualRaw = JSON.stringify(manual);
+    const manualStorage = memoryStorage({ [captured.layout_key]: manualRaw });
+    const preserved = planWorkspaceLayout(manualStorage, 'automate', 'widescreen');
+    expect(manualStorage.getItem(captured.layout_key + '.pre-ui01')).toBeNull();
+    expect(preserved.layout).toEqual(manual);
+    expect(manualStorage.getItem(captured.layout_key)).toBe(manualRaw);
+  });
+
+  it('does not classify an exact minimum-size sash as an unconstrained factory layout', async () => {
+    const fixture = JSON.parse(await readFile(new URL('./__fixtures__/ui01-host-workspaces.json', import.meta.url), 'utf8')) as {
+      captures: { preset: string; mode: string; capture_set?: string; layout_raw: string }[];
+    };
+    const sample = fixture.captures.find((row) => row.preset === 'edit' && row.mode === 'vertical' && !row.capture_set)!;
+    const seed = collapseJoyCodeGroup(legacySeedDockLayout('vertical'));
+    const scaleWidth = (width: number, main: number, monitor: number, browser: number, context: number) => {
+      const x = JSON.parse(sample.layout_raw);
+      x.grid.width = width;
+      x.grid.height = 1000;
+      x.grid.root.size = 1000;
+      const [left, right] = x.grid.root.data;
+      left.size = main;
+      right.size = monitor;
+      left.data[0].size = 524;
+      left.data[1].size = 476;
+      left.data[0].data[0].size = browser;
+      left.data[0].data[1].size = context;
+      return x;
+    };
+    expect(matchesSerializedLegacyFactory(scaleWidth(282, 218, 64, 109, 109), seed, 'edit', 'vertical')).toBe(false);
+    expect(matchesSerializedLegacyFactory(scaleWidth(284, 219, 65, 109, 110), seed, 'edit', 'vertical')).toBe(true);
+
+    // Synthetic proportions exercise the otherwise unreachable 72px vertical
+    // boundary at the minimum eligible overall grid height.
+    const splitSeed = JSON.parse(JSON.stringify(seed));
+    splitSeed.grid.root.data[0].data[0].size = 1;
+    splitSeed.grid.root.data[0].data[1].size = 2;
+    const scaleHeight = (height: number, top: number, bottom: number) => {
+      const x = JSON.parse(sample.layout_raw);
+      x.grid.height = height;
+      x.grid.root.size = height;
+      x.grid.root.data[0].data[0].size = top;
+      x.grid.root.data[0].data[1].size = bottom;
+      return x;
+    };
+    expect(matchesSerializedLegacyFactory(scaleHeight(216, 72, 144), splitSeed, 'edit', 'vertical')).toBe(false);
+    expect(matchesSerializedLegacyFactory(scaleHeight(219, 73, 146), splitSeed, 'edit', 'vertical')).toBe(true);
   });
 
   it('retains modified sash, active tab, metadata, and floating layouts as user-owned', async () => {
