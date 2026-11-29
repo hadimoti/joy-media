@@ -439,6 +439,17 @@ async function readResult(path: string, exit: number | null): Promise<VerifiedEn
     );
   const result: unknown = JSON.parse(await readFile(path, 'utf8'));
   if (exit === 0 && isVerifiedEncode(result)) return result;
+  if (
+    process.platform === 'linux' &&
+    result !== null &&
+    typeof result === 'object' &&
+    'code' in result &&
+    result.code === 'native_aac_unavailable'
+  )
+    throw new RenderEncodeError(
+      'native_aac_unavailable',
+      'FFmpeg is required on PATH for Linux AAC export. Install FFmpeg and ffprobe and retry.',
+    );
   const message =
     result !== null &&
     typeof result === 'object' &&

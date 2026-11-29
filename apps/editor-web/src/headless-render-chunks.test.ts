@@ -1,8 +1,39 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { appendArrayBufferInChunks, appendBlobInChunks } from './headless-render-chunks.js';
+import {
+  appendArrayBufferInChunks,
+  appendBlobInChunks,
+  appendInterleavedPcm,
+  shouldUseNativeAacFallback,
+} from './headless-render-chunks.js';
 
 describe('appendArrayBufferInChunks', () => {
+  it('selects the fallback only for an enabled native route with unsupported AAC', () => {
+    const aac = {
+      ok: false,
+      reason: 'This browser cannot encode AAC audio, so it cannot export MP4 with audio.',
+    };
+    expect(shouldUseNativeAacFallback(aac, true)).toBe(true);
+    expect(shouldUseNativeAacFallback(aac, false)).toBe(false);
+    expect(shouldUseNativeAacFallback({ ok: false, reason: 'video unavailable' }, true)).toBe(
+      false,
+    );
+    expect(shouldUseNativeAacFallback({ ok: true }, true)).toBe(false);
+  });
+  it('streams ordered little-endian interleaved stereo PCM and refuses mismatched channels', async () => {
+    const chunks: Buffer[] = [];
+    await appendInterleavedPcm(
+      [Float32Array.from([0.25, -0.5]), Float32Array.from([0.75, -1])],
+      async (bytes) => {
+        chunks.push(Buffer.from(bytes));
+      },
+    );
+    const pcm = Buffer.concat(chunks);
+    expect([0, 4, 8, 12].map((offset) => pcm.readFloatLE(offset))).toEqual([0.25, 0.75, -0.5, -1]);
+    await expect(
+      appendInterleavedPcm([new Float32Array(1), new Float32Array(2)], async () => {}),
+    ).rejects.toThrow();
+  });
   it('shares the bounded ordered protocol with Blob exports', async () => {
     const bytes = Uint8Array.from({ length: 1024 * 1024 + 13 }, (_, index) => index % 239);
     const appended: Uint8Array[] = [];

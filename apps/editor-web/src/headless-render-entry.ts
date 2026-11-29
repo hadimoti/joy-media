@@ -3,10 +3,19 @@ import './content-fonts-css.js';
 import type { ProjectDocumentBundle } from '@joy-media/project-persistence';
 import { renderHeadlessMp4, verifyExistingMp4 } from './headless-mp4-render.js';
 import { renderHeadlessFrame } from './headless-frame-render.js';
-import { appendArrayBufferInChunks, appendBlobInChunks } from './headless-render-chunks.js';
+import {
+  appendArrayBufferInChunks,
+  appendBlobInChunks,
+  appendInterleavedPcm,
+} from './headless-render-chunks.js';
 
 type HeadlessRequest =
-  | { readonly kind: 'render'; readonly bundle: ProjectDocumentBundle; readonly preset: string }
+  | {
+      readonly kind: 'render';
+      readonly bundle: ProjectDocumentBundle;
+      readonly preset: string;
+      readonly nativeAac: boolean;
+    }
   | {
       readonly kind: 'sample-frame';
       readonly bundle: ProjectDocumentBundle;
@@ -24,6 +33,9 @@ type HeadlessRequest =
 interface HeadlessRenderBridge {
   request(): Promise<HeadlessRequest>;
   append(bytes: ArrayBuffer): Promise<void>;
+  beginNativeAac(info: { sampleRate: number; bitrate: number; frames: number }): Promise<void>;
+  appendNativeAudio(bytes: ArrayBuffer): Promise<void>;
+  finishNativeAac(): Promise<void>;
   finish(verification: unknown): Promise<void>;
   fail(message: string): Promise<void>;
 }
@@ -86,15 +98,46 @@ async function run(transport: HeadlessRenderBridge): Promise<void> {
       await transport.finish({ width, height, bytes: blob.size, sha256 });
       return;
     }
+    let nativeUsed = false;
     const { blob, verification } = await renderHeadlessMp4({
       ...request,
+      ...(request.nativeAac
+        ? {
+            prepareNativeAac: async (
+              audio: { sampleRate: number; bitrate: number },
+              durationUs: number,
+            ) => {
+              nativeUsed = true;
+              const frames = Math.round((durationUs * audio.sampleRate) / 1_000_000);
+              await transport.beginNativeAac({
+                sampleRate: audio.sampleRate,
+                bitrate: audio.bitrate,
+                frames,
+              });
+            },
+            nativeAacMux: async (
+              video: Blob,
+              channels: readonly Float32Array[],
+              audio: { sampleRate: number; bitrate: number },
+              durationUs: number,
+            ) => {
+              const frames = Math.round((durationUs * audio.sampleRate) / 1_000_000);
+              await appendBlobInChunks(video, transport.append);
+              await appendInterleavedPcm(channels, transport.appendNativeAudio, frames);
+              await transport.finishNativeAac();
+              const response = await fetch('/headless-native-final.mp4');
+              if (!response.ok) throw new Error('The native AAC output is unavailable.');
+              return response.blob();
+            },
+          }
+        : {}),
       loadAsset: async (id, signal) => {
         const response = await fetch('/headless-asset/' + encodeURIComponent(id), { signal });
         return response.ok ? response.blob() : undefined;
       },
       signal: new AbortController().signal,
     });
-    await appendBlobInChunks(blob, transport.append);
+    if (!nativeUsed) await appendBlobInChunks(blob, transport.append);
     await transport.finish(verification);
   } catch (error) {
     await transport.fail(error instanceof Error ? error.message : 'The offscreen renderer failed.');

@@ -21,6 +21,7 @@ import {
 import { isExportPresetId, resolveExportSettings } from './export-presets.js';
 import { createIsolatedCompositionCapture } from './media-observation/isolated-composition-capture.js';
 import { createOfflineAacTrack } from './offline-aac-track.js';
+import { shouldUseNativeAacFallback } from './headless-render-chunks.js';
 import { detectOfflineMp4Capability, exportOfflineMp4 } from './offline-mp4-export.js';
 import { readTimelineElementKindMap, timelineElementKindForClip } from './timeline-element-kind.js';
 import { flattenRootTimelineVideoClips } from './timeline-nested-playback.js';
@@ -31,6 +32,16 @@ interface HeadlessRenderInput {
   readonly preset: string;
   readonly loadAsset: (id: string, signal: AbortSignal) => Promise<Blob | undefined>;
   readonly signal: AbortSignal;
+  readonly prepareNativeAac?: (
+    audio: { sampleRate: number; bitrate: number },
+    durationUs: number,
+  ) => Promise<void>;
+  readonly nativeAacMux?: (
+    video: Blob,
+    channels: readonly Float32Array[],
+    audio: { sampleRate: number; bitrate: number },
+    durationUs: number,
+  ) => Promise<Blob>;
 }
 
 const SECOND_US = 1_000_000;
@@ -43,6 +54,8 @@ export async function renderHeadlessMp4({
   preset,
   loadAsset,
   signal,
+  nativeAacMux,
+  prepareNativeAac,
 }: HeadlessRenderInput) {
   const { timeline, visual } = bundle;
   const root = visual.compositions[visual.rootCompositionId];
@@ -84,7 +97,7 @@ export async function renderHeadlessMp4({
     throw new Error(`The offscreen renderer supports programs up to ${MAX_SECONDS} seconds.`);
   const frameCount = Math.max(1, Math.round((durationUs / SECOND_US) * settings.frameRate));
   const manifest = { ...settings, durationUs };
-  const capability = await detectOfflineMp4Capability({
+  const capabilityInput = {
     width: settings.width,
     height: settings.height,
     frameRate: settings.frameRate,
@@ -94,9 +107,20 @@ export async function renderHeadlessMp4({
     audioChannels: settings.audio.channels,
     audioBitrate: settings.audio.bitrate,
     allowSoftwareFallback: true,
-  });
+  };
+  let capability = await detectOfflineMp4Capability(capabilityInput);
+  let useNativeAac = false;
+  if (shouldUseNativeAacFallback(capability, nativeAacMux !== undefined)) {
+    capability = await detectOfflineMp4Capability({ ...capabilityInput, needsAudio: false });
+    useNativeAac = capability.ok;
+  }
   signal.throwIfAborted();
   if (!capability.ok) throw new Error('The local H.264/AAC encoder is unavailable.');
+  if (useNativeAac) {
+    if (!prepareNativeAac) throw new Error('The native AAC route is unavailable.');
+    await prepareNativeAac(settings.audio, durationUs);
+    signal.throwIfAborted();
+  }
 
   const assetLoader = (id: string) => loadAsset(id, signal);
   const capture = createIsolatedCompositionCapture({
@@ -120,12 +144,16 @@ export async function renderHeadlessMp4({
       canvas,
       capability,
       signal,
-      audio: createOfflineAacTrack({
-        channelData,
-        sampleRate: settings.audio.sampleRate,
-        durationUs,
-        bitrate: settings.audio.bitrate,
-      }),
+      ...(useNativeAac
+        ? {}
+        : {
+            audio: createOfflineAacTrack({
+              channelData,
+              sampleRate: settings.audio.sampleRate,
+              durationUs,
+              bitrate: settings.audio.bitrate,
+            }),
+          }),
       paintFrame: async (index) => {
         if (index > 0)
           await capture.paintFrame(
@@ -136,8 +164,11 @@ export async function renderHeadlessMp4({
     });
     if (result.blob === undefined || result.blob.size === 0)
       throw new Error('The encoder produced an empty artifact.');
-    const verification = await decodeCompleteMp4(result.blob, manifest, frameCount, signal);
-    return { blob: result.blob, verification };
+    const blob = useNativeAac
+      ? await nativeAacMux!(result.blob, channelData, settings.audio, durationUs)
+      : result.blob;
+    const verification = await decodeCompleteMp4(blob, manifest, frameCount, signal);
+    return { blob, verification };
   } finally {
     capture.release();
   }

@@ -585,6 +585,14 @@ function errorDetail(value: unknown, code: number): MachineError {
         : {}),
     };
   }
+  if (key.toUpperCase() === 'NATIVE_AAC_UNAVAILABLE') {
+    return {
+      code: 'NATIVE_AAC_UNAVAILABLE',
+      message: 'FFmpeg is required for Linux AAC export.',
+      retryable: false,
+      remediation: 'Install FFmpeg and ffprobe and make both available on PATH.',
+    };
+  }
   if (SPECIFIC_FAILURES.has(key.toUpperCase())) {
     return {
       code: key.toUpperCase(),

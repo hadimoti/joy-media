@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, net, session } from 'electron';
 import { createHash } from 'node:crypto';
+import { muxNativeAac, NATIVE_AAC_UNAVAILABLE } from './native-aac-mux.js';
 import {
   closeSync,
   constants,
@@ -11,7 +12,7 @@ import {
   readSync,
   statSync,
 } from 'node:fs';
-import { appendFile, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, open, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
@@ -342,14 +343,27 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
   const receiptPath = join(directory, 'result.json');
   let head: ReturnType<typeof readSavedProjectHead>;
   let completed = false;
+  let nativeController: AbortController | undefined;
+  let nativeTask: Promise<void> | undefined;
+  let nativeReady = false;
+  let nativeMissing = false;
   const settle = async (data: object, code: number) => {
     if (completed) return;
     completed = true;
+    nativeController?.abort();
+    await nativeTask?.catch(() => undefined);
     await writeFile(receiptPath, JSON.stringify(data), { flag: 'wx' }).catch(() => undefined);
     app.exit(code);
   };
   const fail = (message: string, code = 'renderer_failed') =>
     settle({ version: 1, kind: 'error', code, message }, 1);
+  if (process.platform === 'linux') {
+    const stop = () => {
+      void fail('The offscreen renderer was stopped.');
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  }
 
   void app
     .whenReady()
@@ -469,6 +483,17 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
             : new Response(lookAudioInput, {
                 headers: { 'content-type': 'application/octet-stream' },
               });
+        if (
+          url.pathname === '/headless-native-final.mp4' &&
+          request.kind === 'render' &&
+          nativeReady
+        )
+          return localMediaResponse(
+            outputPath,
+            'video/mp4',
+            input.method,
+            input.headers.get('range'),
+          );
         if (url.pathname.startsWith(ASSET_PREFIX)) {
           const id = decodeURIComponent(url.pathname.slice(ASSET_PREFIX.length));
           let asset = assetResponses.get(id);
@@ -530,7 +555,11 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
 
       let outputBytes = 0;
       let appending = false;
-      const hash = createHash('sha256');
+      let hash = createHash('sha256');
+      let nativeAudioBytes = 0;
+      let nativeInfo: { frames: number; sampleRate: number; bitrate: number } | undefined;
+      let audioAppending = false;
+      let nativeFinishing = false;
       ipcMain.handle('joy.headless-render.request', (event) => {
         trusted(event);
         if (request.kind === 'decode-look-audio')
@@ -547,7 +576,12 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         if (head === undefined) throw new Error('The saved project is unavailable.');
         if (request.kind === 'sample-frame')
           return { kind: 'sample-frame', bundle: head.bundle, timeUs: request.timeUs };
-        return { kind: 'render', bundle: head.bundle, preset: request.preset };
+        return {
+          kind: 'render',
+          bundle: head.bundle,
+          preset: request.preset,
+          nativeAac: process.platform === 'linux',
+        };
       });
       ipcMain.handle('joy.headless-render.append', async (event, bytes: ArrayBuffer) => {
         trusted(event);
@@ -556,7 +590,9 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           bytes.byteLength === 0 ||
           bytes.byteLength > MAX_CHUNK_BYTES ||
           outputBytes + bytes.byteLength > MAX_OUTPUT_BYTES ||
-          appending
+          appending ||
+          nativeFinishing ||
+          nativeReady
         )
           throw new Error('The offscreen renderer returned an invalid output chunk.');
         appending = true;
@@ -568,6 +604,115 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
         } finally {
           appending = false;
         }
+      });
+      ipcMain.handle('joy.headless-render.native-aac.begin', (event, value: unknown) => {
+        trusted(event);
+        if (
+          process.platform !== 'linux' ||
+          request.kind !== 'render' ||
+          nativeInfo ||
+          outputBytes !== 0 ||
+          appending ||
+          !isRecord(value) ||
+          value.sampleRate !== 48000 ||
+          value.bitrate !== 128000 ||
+          !Number.isSafeInteger(value.frames) ||
+          (value.frames as number) < 1 ||
+          (value.frames as number) > 600 * 48000
+        )
+          throw new Error('Invalid native AAC request.');
+        nativeInfo = { sampleRate: 48000, bitrate: 128000, frames: value.frames as number };
+        outputPath = join(directory, 'video-only.mp4');
+      });
+      ipcMain.handle('joy.headless-render.native-aac.append', async (event, bytes: ArrayBuffer) => {
+        trusted(event);
+        if (
+          !nativeInfo ||
+          nativeReady ||
+          nativeFinishing ||
+          nativeTask ||
+          audioAppending ||
+          !(bytes instanceof ArrayBuffer) ||
+          bytes.byteLength === 0 ||
+          bytes.byteLength > MAX_CHUNK_BYTES ||
+          bytes.byteLength % 8 !== 0 ||
+          nativeAudioBytes + bytes.byteLength > nativeInfo.frames * 8
+        )
+          throw new Error('Invalid native AAC audio chunk.');
+        audioAppending = true;
+        try {
+          await appendFile(join(directory, 'audio.f32'), Buffer.from(bytes), {
+            flag: nativeAudioBytes === 0 ? 'wx' : 'a',
+          });
+          nativeAudioBytes += bytes.byteLength;
+        } finally {
+          audioAppending = false;
+        }
+      });
+      ipcMain.handle('joy.headless-render.native-aac.finish', async (event) => {
+        trusted(event);
+        if (
+          !nativeInfo ||
+          nativeReady ||
+          nativeFinishing ||
+          nativeTask ||
+          appending ||
+          audioAppending ||
+          outputBytes === 0 ||
+          nativeAudioBytes !== nativeInfo.frames * 8
+        )
+          throw new Error('Native AAC inputs are incomplete.');
+        nativeFinishing = true;
+        const video = outputPath;
+        const final = join(directory, 'encoded.mp4');
+        nativeController = new AbortController();
+        nativeTask = muxNativeAac(
+          video,
+          join(directory, 'audio.f32'),
+          final,
+          nativeInfo.sampleRate,
+          nativeInfo.bitrate,
+          nativeController.signal,
+        );
+        try {
+          await nativeTask;
+        } catch (error) {
+          nativeMissing = error instanceof Error && error.message === NATIVE_AAC_UNAVAILABLE;
+          throw error;
+        } finally {
+          nativeTask = undefined;
+          nativeController = undefined;
+        }
+        if (completed) throw new Error('The render request is no longer active.');
+        const file = await open(final, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try {
+          const info = await file.stat();
+          if (!info.isFile() || info.nlink !== 1 || info.size < 1 || info.size > MAX_OUTPUT_BYTES)
+            throw new Error('The native AAC output is invalid.');
+          hash = createHash('sha256');
+          let bytes = 0;
+          for await (const chunk of file.createReadStream({ autoClose: false })) {
+            const data = chunk as Buffer;
+            bytes += data.length;
+            if (bytes > MAX_OUTPUT_BYTES) throw new Error('The native AAC output is too large.');
+            hash.update(data);
+          }
+          const after = await file.stat();
+          if (
+            bytes !== info.size ||
+            after.size !== info.size ||
+            after.mtimeMs !== info.mtimeMs ||
+            after.ctimeMs !== info.ctimeMs ||
+            after.ino !== info.ino ||
+            after.dev !== info.dev
+          )
+            throw new Error('The native AAC output changed.');
+          outputBytes = bytes;
+        } finally {
+          await file.close();
+        }
+        outputPath = final;
+        nativeReady = true;
       });
       ipcMain.handle('joy.headless-render.finish', (event, verification: unknown) => {
         trusted(event);
@@ -666,7 +811,8 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
           );
           return;
         }
-        if (outputBytes === 0 || appending) throw new Error('The encoded artifact is incomplete.');
+        if (outputBytes === 0 || appending || audioAppending || (nativeInfo && !nativeReady))
+          throw new Error('The encoded artifact is incomplete.');
         if (head === undefined) throw new Error('The saved project disappeared during encoding.');
         const result = checkedVerification(verification);
         void settle(
@@ -685,17 +831,23 @@ export function startHeadlessRender(requestArgument: string, rendererRoot: strin
       });
       ipcMain.handle('joy.headless-render.fail', (event, message: unknown) => {
         trusted(event);
+        const missingNativeEncoder =
+          process.platform === 'linux' && request.kind === 'render' && nativeMissing;
         void fail(
-          typeof message === 'string'
-            ? publicMessage(new Error(message))
-            : 'The offscreen renderer failed.',
-          request.kind === 'verify-export'
-            ? 'decode_failed'
-            : request.kind === 'probe-video'
-              ? 'probe_failed'
-              : request.kind === 'sample-frame'
-                ? 'frame_failed'
-                : 'renderer_failed',
+          missingNativeEncoder
+            ? NATIVE_AAC_UNAVAILABLE
+            : typeof message === 'string'
+              ? publicMessage(new Error(message))
+              : 'The offscreen renderer failed.',
+          missingNativeEncoder
+            ? 'native_aac_unavailable'
+            : request.kind === 'verify-export'
+              ? 'decode_failed'
+              : request.kind === 'probe-video'
+                ? 'probe_failed'
+                : request.kind === 'sample-frame'
+                  ? 'frame_failed'
+                  : 'renderer_failed',
         );
       });
       await window.loadURL(RENDER_PAGE);
