@@ -304,8 +304,18 @@ export class IndexedDbPackagePendingStore implements PackageStartupStore {
         request.onsuccess = () => {
           try {
             if (!current() || !same(readStored(request.result), previous)) return;
-            if (next === undefined) store.delete('pending');
-            else {
+            if (next === undefined) {
+              const deleted = store.delete('pending');
+              // The supplied retirement fence must still hold before this
+              // transaction can commit, including the delete-success event.
+              deleted.onsuccess = () => {
+                try {
+                  if (!current()) tx.abort();
+                } catch {
+                  tx.abort();
+                }
+              };
+            } else {
               store.put(JSON.stringify(next), 'pending');
               if (next.adopted !== undefined) {
                 store.put(JSON.stringify(next), 'success:' + next.summary.projectId);
@@ -469,7 +479,7 @@ export interface PackageImportOptions {
   readonly verifyAdoption: (
     confirmation: PackageConfirmation,
     adoption: Adoption,
-  ) => Promise<boolean>;
+  ) => Promise<false | (() => boolean)>;
   readonly changed: (pending: PendingPackageImport | undefined) => void;
 }
 
@@ -603,10 +613,30 @@ export async function runNativePackageImport(
       revision: receipt.revision,
     });
     if (!released(ack, request) || !current()) return pending('ACKNOWLEDGEMENT_UNCONFIRMED');
-    if (!proceed() || !(await o.verifyAdoption(receipt, adoption)) || !proceed())
-      return pending('POST_ACK_HEAD_UNCONFIRMED');
-    if (!(await change(staged, undefined))) return pending('PENDING_RETIRE_UNCONFIRMED');
-    return { kind: 'complete', confirmation: receipt };
+    if (!proceed()) return pending('POST_ACK_HEAD_UNCONFIRMED');
+    const verified = await o.verifyAdoption(receipt, adoption);
+    const canRetire = () => proceed() && verified !== false && verified();
+    if (!canRetire()) return pending('POST_ACK_HEAD_UNCONFIRMED');
+    let retired = false;
+    let completed = false;
+    try {
+      // The CAS uses this live synchronous fence inside its transaction.
+      // Recheck again after the committed delete/readback, before activation.
+      retired = await o.store.compareAndSet(staged, undefined, canRetire);
+      if (!retired || (await o.store.read()) !== undefined || !canRetire())
+        return pending('PENDING_RETIRE_UNCONFIRMED');
+      o.changed(undefined);
+      if (!canRetire()) return pending('PENDING_RETIRE_UNCONFIRMED');
+      completed = true;
+      return { kind: 'complete', confirmation: receipt };
+    } finally {
+      // If a conflict arrives after the delete committed, restore only the
+      // same durable adopted record, never replace another pending operation.
+      // On authority loss or unavailable storage the success receipt survives
+      // and no completion/activation is reported.
+      if (retired && !completed && current() && (await o.store.read()) === undefined)
+        await change(undefined, staged);
+    }
   } catch {
     return pending('LOCAL_ADOPTION_OR_ACK_PENDING');
   }
@@ -919,9 +949,10 @@ export async function recoverExactPackageDraftPointer(
   return true;
 }
 
-function readBinding(storage: ProjectWriterStorage, id: string) {
-  const raw = storage.getItem('joy-media.project-head-binding.v1:' + id);
+function parseBinding(raw: string | null, id: string) {
   if (raw === null) return { kind: 'missing' as const };
+  // Match ProjectHeadLifecycle's witness size limit.
+  if (new TextEncoder().encode(raw).byteLength > 1024) return { kind: 'invalid' as const };
   try {
     const v: unknown = JSON.parse(raw);
     if (
@@ -936,6 +967,49 @@ function readBinding(storage: ProjectWriterStorage, id: string) {
     /* preserve malformed storage */
   }
   return { kind: 'invalid' as const };
+}
+function readBinding(storage: ProjectWriterStorage, id: string) {
+  return parseBinding(storage.getItem('joy-media.project-head-binding.v1:' + id), id);
+}
+/** A package replay may create a missing witness, but must never replace a
+ * conflicting local witness (including one appearing across an await). */
+export function createPackageBindingFence(
+  storage: ProjectWriterStorage,
+  id: string,
+  expected: Adoption,
+  current: () => boolean,
+) {
+  const key = 'joy-media.project-head-binding.v1:' + id;
+  const matches = (binding: ReturnType<typeof parseBinding>) =>
+    binding.kind === 'found' &&
+    binding.revision === expected.revision &&
+    binding.bundleDigest === expected.bundleDigest;
+  const assertCompatible = () => {
+    if (!current()) throw new Error('Project package import authority changed.');
+    const binding = readBinding(storage, id);
+    if (binding.kind !== 'missing' && !matches(binding))
+      throw new Error('The local binding differs. Preserve it for manual recovery.');
+    return binding;
+  };
+  const requireExact = () => {
+    if (!matches(assertCompatible())) throw new Error('The verified local binding is missing.');
+  };
+  const guarded: ProjectWriterStorage = {
+    getItem(requested) {
+      if (requested !== key) throw new Error('Unexpected package binding key.');
+      assertCompatible();
+      return storage.getItem(key);
+    },
+    setItem(requested, raw) {
+      if (requested !== key || !matches(parseBinding(raw, id)))
+        throw new Error('Unexpected package binding publication.');
+      // Recheck at the actual synchronous write boundary. Even a matching
+      // existing marker is preserved byte-for-byte rather than canonicalized.
+      if (assertCompatible().kind === 'missing') storage.setItem(key, raw);
+      requireExact();
+    },
+  };
+  return { assertCompatible, requireExact, storage: guarded };
 }
 export function createNativePackageAdoption({
   bridge,
@@ -1058,6 +1132,23 @@ export function createNativePackageAdoption({
     const lifecycleModule = await import('./project-head-lifecycle.js');
     requireCurrent();
     const entry = entryForBundle(confirmation.projectId, head.bundle);
+    const binding = createPackageBindingFence(
+      writer.guardStorage(storage),
+      entry.id,
+      { revision: head.revision, bundleDigest: digest },
+      canProceed,
+    );
+    const requireCompatible = () => {
+      requireCurrent();
+      writer.assertActive();
+      binding.assertCompatible();
+    };
+    const canAdopt = () => {
+      if (!canProceed()) return false;
+      requireCompatible();
+      return true;
+    };
+    requireCompatible();
     const previous = getPackageCatalogProject(storage, entry.id);
     if (
       previous &&
@@ -1076,17 +1167,17 @@ export function createNativePackageAdoption({
         entry,
         head.bundle,
         writer,
-        canProceed,
+        canAdopt,
         !completedRecovery &&
           prior === undefined &&
           previous === undefined &&
           readBinding(storage, entry.id).kind === 'missing',
       ))
     ) {
-      requireCurrent();
+      requireCompatible();
       loaded = adoption.loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
     }
-    requireCurrent();
+    requireCompatible();
     assertPackageCatalogReadable(storage);
     const draft =
       loaded.kind === 'found'
@@ -1113,14 +1204,15 @@ export function createNativePackageAdoption({
     });
     const lifecycle = new lifecycleModule.ProjectHeadLifecycle({
       client,
-      storage,
+      storage: binding.storage,
       policyDigest: 'desktop-editor-authority-v1',
       operationDigest: 'desktop-editor-snapshot-v1',
       canPromoteLegacy: () => false,
     });
     try {
-      const bound = await lifecycle.open(entry, () => draft.bundle, canProceed);
-      requireCurrent();
+      const bound = await lifecycle.open(entry, () => draft.bundle, canAdopt);
+      requireCompatible();
+      binding.requireExact();
       if (
         bound.kind !== 'bound' ||
         bound.localState !== 'matched' ||
@@ -1132,7 +1224,8 @@ export function createNativePackageAdoption({
       lifecycle.cancel();
       await pendingHeads.close().catch(() => undefined);
     }
-    requireCurrent();
+    requireCompatible();
+    binding.requireExact();
     assertPackageCatalogReadable(storage);
     const written = readBinding(storage, entry.id);
     if (
@@ -1156,9 +1249,11 @@ export function createNativePackageAdoption({
     )
       throw new Error('Could not verify the guarded local import adoption.');
     flush();
-    requireCurrent();
+    requireCompatible();
+    binding.requireExact();
     const last = await readCurrentHead(confirmation);
-    requireCurrent();
+    requireCompatible();
+    binding.requireExact();
     if (
       last.bundleDigest !== digest ||
       canonicalPackageJson(last.bundle) !== canonicalPackageJson(head.bundle)
@@ -1170,7 +1265,7 @@ export function createNativePackageAdoption({
   const verify = async (
     confirmation: PackageHeadExpectation,
     prior: Adoption,
-  ): Promise<boolean> => {
+  ): Promise<false | (() => boolean)> => {
     const head = await readCurrentHead(confirmation);
     const digest = head.bundleDigest;
     requireCurrent();
@@ -1184,22 +1279,31 @@ export function createNativePackageAdoption({
       entry.title !== confirmation.title
     )
       return false;
-    const binding = readBinding(storage, entry.id);
-    if (
-      binding.kind !== 'found' ||
-      binding.revision !== prior.revision ||
-      binding.bundleDigest !== prior.bundleDigest
-    )
-      return false;
+    const exactBinding = () => {
+      try {
+        writer.assertActive();
+        if (!canProceed()) return false;
+        const binding = readBinding(storage, entry.id);
+        return (
+          binding.kind === 'found' &&
+          binding.revision === prior.revision &&
+          binding.bundleDigest === prior.bundleDigest
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!exactBinding()) return false;
     const adoption = await import('./native-editor-draft-adoption.js');
     requireCurrent();
+    if (!exactBinding()) return false;
     const draft = adoption.loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
-    return (
-      draft.kind === 'found' &&
+    return draft.kind === 'found' &&
       draft.draft.bundle !== undefined &&
       canonicalPackageJson(draft.draft.bundle) === canonicalPackageJson(head.bundle) &&
-      canProceed()
-    );
+      exactBinding()
+      ? exactBinding
+      : false;
   };
   return { adopt, verify };
 }
@@ -1279,8 +1383,8 @@ export async function reconcileCompletedPackageImports(
       const adoption = createNativePackageAdoption({ ...options, bridge });
       await adoption.adopt(expectation, receipt.adopted, true);
       requireCurrent();
-      if (!(await adoption.verify(expectation, receipt.adopted)))
-        issue('The exact local import recovery could not be verified.');
+      const verified = await adoption.verify(expectation, receipt.adopted);
+      if (!verified || !verified()) issue('The exact local import recovery could not be verified.');
     } catch {
       requireCurrent();
       issue(

@@ -13,7 +13,11 @@ assert(
   'out, exact optional and missing fixture paths required',
 );
 const mode = process.argv[5] ?? 'standard';
-assert(['standard', 'budget', 'partial-catalog'].includes(mode));
+assert(
+  ['standard', 'budget', 'partial-catalog', 'binding-conflict', 'late-binding-conflict'].includes(
+    mode,
+  ),
+);
 const out = path.resolve(process.argv[2]),
   optional = path.resolve(process.argv[3]),
   missing = path.resolve(process.argv[4]);
@@ -667,6 +671,283 @@ async function partialAndCatalogChecks() {
   await close();
 }
 
+async function bindingConflictChecks() {
+  report.bindingRestart = await launch();
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await page.getByPlaceholder('Project name').fill('Binding recovery launcher');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await workspace();
+  // A synthetic interruption of renderer pending-record retirement only.
+  await page.evaluate(() => {
+    const original = window.IDBObjectStore.prototype.delete;
+    window.IDBObjectStore.prototype.delete = function (key) {
+      if (
+        key === 'pending' &&
+        this.name === 'operations' &&
+        this.transaction.db.name === 'joy-media-folder-package-import-v1'
+      )
+        throw new Error('Synthetic renderer pending retirement failure');
+      return original.call(this, key);
+    };
+  });
+  const status = () => page.getByRole('region', { name: 'Project package import status' });
+  await choose(optional);
+  await openImport();
+  await confirm();
+  await status().getByRole('alert').waitFor({ timeout: 60000 });
+  assert.match(await status().getByRole('alert').innerText(), /Import needs reconciliation/);
+  const interrupted = await state();
+  const retained = interrupted.pending.pending;
+  assert(retained?.adopted);
+  const id = retained.summary.projectId;
+  assert.deepEqual(interrupted.pending['success:' + id], retained);
+  const saved = await head(id);
+  assert.equal(saved.kind, 'found');
+  assert.equal(saved.revision, retained.adopted.revision);
+  const key = 'joy-media.project-head-binding.v1:' + id;
+  const correct = await page.evaluate((k) => localStorage.getItem(k), key);
+  assert(correct);
+  const parsed = JSON.parse(correct);
+  assert.equal(parsed.revision, retained.adopted.revision);
+  const folders = fs
+    .readdirSync(projects)
+    .filter((f) => f.endsWith('.joyproj'))
+    .sort();
+  await evidence('acknowledged-import-retirement-interrupted', {
+    state: interrupted,
+    saved,
+    correct,
+    folders,
+  });
+  await back();
+  await close();
+  report.bindingRestart = await launch();
+  const retry = page.getByRole('button', { name: 'Reselect exact project package', exact: true });
+  await retry.waitFor({ timeout: 30000 });
+  const snapshot = () =>
+    page.evaluate((id) => {
+      const rows = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (
+          k === 'joy-media.project-catalog.v1' ||
+          k === 'joy-media.project-head-binding.v1:' + id ||
+          k === 'joy-media.native-editor-draft.v1:pointer:' + encodeURIComponent(id) ||
+          k.startsWith('joy-media.native-editor-draft.v1:data:' + encodeURIComponent(id) + ':')
+        )
+          rows[k] = localStorage.getItem(k);
+      }
+      return rows;
+    }, id);
+  for (const [label, raw] of [
+    ['malformed', '{not json'],
+    ['revision', JSON.stringify({ ...parsed, revision: parsed.revision + '-other' })],
+    ['digest', JSON.stringify({ ...parsed, bundleSha256: '0'.repeat(64) })],
+    ['oversized', correct + ' '.repeat(1100)],
+  ]) {
+    await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), { key, raw });
+    const before = await snapshot();
+    const beforeState = await state();
+    await choose(optional);
+    await retry.click();
+    await confirm(true);
+    // The progress status is present from chooser through completion.
+    await status().getByRole('status').waitFor({ state: 'hidden', timeout: 60000 });
+    const after = await state();
+    assert.deepEqual(after.pending, beforeState.pending, label + ' pending/success records');
+    assert.equal(after.active, beforeState.active);
+    assert.deepEqual(await snapshot(), before, label + ' local bytes');
+    assert.deepEqual(await head(id), saved);
+    assert.deepEqual(
+      fs
+        .readdirSync(projects)
+        .filter((f) => f.endsWith('.joyproj'))
+        .sort(),
+      folders,
+    );
+    assert.match(await status().getByRole('alert').innerText(), /Import needs reconciliation/);
+    await evidence('binding-conflict-' + label + '-preserved', {
+      before,
+      after,
+      raw,
+      saved,
+      folders,
+    });
+  }
+  await page.evaluate(({ key, correct }) => localStorage.setItem(key, correct), { key, correct });
+  await choose(optional);
+  await retry.click();
+  await confirm(true);
+  const recovered = await waitState(
+    (s) => s.active === id && s.pending.pending === undefined,
+    'exact binding replay',
+  );
+  assert.deepEqual(recovered.pending['success:' + id], retained);
+  assert.deepEqual(await head(id), saved);
+  assert.deepEqual(
+    fs
+      .readdirSync(projects)
+      .filter((f) => f.endsWith('.joyproj'))
+      .sort(),
+    folders,
+  );
+  await workspace();
+  await evidence('exact-binding-restored-replay-completes', { recovered, saved, folders });
+  await back();
+  await close();
+}
+
+async function lateBindingConflictChecks() {
+  report.lateBindingLaunch = await launch();
+  await page.getByRole('button', { name: 'New project', exact: true }).click();
+  await page.getByPlaceholder('Project name').fill('Late binding conflict launcher');
+  await page.getByRole('button', { name: 'Create project', exact: true }).click();
+  await workspace();
+  const launcher = (await state()).active;
+  const status = () => page.getByRole('region', { name: 'Project package import status' });
+  for (const timing of ['before-delete', 'delete-success']) {
+    const originalActive = (await state()).active;
+    // Only synthetic renderer metadata is changed. A readwrite get whose
+    // previous value already contains adoption is the final retirement CAS
+    // of this fresh import (its preceding adopted-record write had no adoption).
+    await page.evaluate((timing) => {
+      const proto = window.IDBObjectStore.prototype;
+      const originalGet = proto.get;
+      const originalDelete = proto.delete;
+      const hit = (retained) => {
+        const key = 'joy-media.project-head-binding.v1:' + retained.summary.projectId;
+        const exact = localStorage.getItem(key);
+        if (!exact) throw new Error('Expected exact adopted marker before retirement');
+        const raw = '{late synthetic conflict:' + timing;
+        localStorage.setItem(key, raw);
+        window.__latePackageBinding = { retained, key, exact, raw, timing };
+      };
+      proto.get = function (key) {
+        const request = originalGet.call(this, key);
+        if (
+          timing === 'before-delete' &&
+          key === 'pending' &&
+          this.name === 'operations' &&
+          this.transaction.mode === 'readwrite' &&
+          this.transaction.db.name === 'joy-media-folder-package-import-v1'
+        ) {
+          request.addEventListener(
+            'success',
+            () => {
+              const retained =
+                request.result === undefined ? undefined : JSON.parse(request.result);
+              if (retained?.adopted && !window.__latePackageBinding) hit(retained);
+            },
+            { once: true },
+          );
+        }
+        return request;
+      };
+      proto.delete = function (key) {
+        const targeted =
+          key === 'pending' &&
+          this.name === 'operations' &&
+          this.transaction.db.name === 'joy-media-folder-package-import-v1';
+        if (timing !== 'delete-success' || !targeted) return originalDelete.call(this, key);
+        // The get succeeds before deletion is enqueued; capture the durable
+        // adopted pending record through the prior readwrite get hook.
+        const request = originalDelete.call(this, key);
+        request.addEventListener(
+          'success',
+          () => {
+            if (window.__latePackageRetained && !window.__latePackageBinding)
+              hit(window.__latePackageRetained);
+          },
+          { once: true },
+        );
+        return request;
+      };
+      if (timing === 'delete-success') {
+        proto.get = function (key) {
+          const request = originalGet.call(this, key);
+          if (
+            key === 'pending' &&
+            this.name === 'operations' &&
+            this.transaction.mode === 'readwrite' &&
+            this.transaction.db.name === 'joy-media-folder-package-import-v1'
+          ) {
+            request.addEventListener(
+              'success',
+              () => {
+                const retained =
+                  request.result === undefined ? undefined : JSON.parse(request.result);
+                if (retained?.adopted) window.__latePackageRetained = retained;
+              },
+              { once: true },
+            );
+          }
+          return request;
+        };
+      }
+      window.__restoreLatePackageHooks = () => {
+        proto.get = originalGet;
+        proto.delete = originalDelete;
+      };
+      window.__latePackageBinding = undefined;
+      window.__latePackageRetained = undefined;
+    }, timing);
+    const beforeFolders = fs
+      .readdirSync(projects)
+      .filter((f) => f.endsWith('.joyproj'))
+      .sort();
+    await choose(optional);
+    await openImport();
+    await confirm();
+    await status().getByRole('status').waitFor({ state: 'hidden', timeout: 60000 });
+    const captured = await page.evaluate(() => window.__latePackageBinding);
+    assert(captured, 'late hook must run after adoption');
+    const id = captured.retained.summary.projectId;
+    const after = await state();
+    assert.deepEqual(after.pending.pending, captured.retained, timing + ' pending preserved');
+    assert.deepEqual(after.pending['success:' + id], captured.retained);
+    assert.equal(after.active, originalActive);
+    assert.equal(
+      await page.evaluate((key) => localStorage.getItem(key), captured.key),
+      captured.raw,
+    );
+    const saved = await head(id);
+    assert.equal(saved.kind, 'found');
+    assert.equal(saved.revision, captured.retained.adopted.revision);
+    const folders = fs
+      .readdirSync(projects)
+      .filter((f) => f.endsWith('.joyproj'))
+      .sort();
+    assert.equal(folders.length, beforeFolders.length + 1);
+    assert.match(await status().getByRole('alert').innerText(), /Import needs reconciliation/);
+    await evidence('late-binding-' + timing + '-preserved', { captured, after, saved, folders });
+    await page.evaluate(({ key, exact }) => {
+      window.__restoreLatePackageHooks();
+      localStorage.setItem(key, exact);
+    }, captured);
+    await choose(optional);
+    await page.getByRole('button', { name: 'Reselect exact project package', exact: true }).click();
+    await confirm(true);
+    const recovered = await waitState(
+      (s) => s.active === id && s.pending.pending === undefined,
+      'late conflict exact recovery',
+    );
+    assert.deepEqual(recovered.pending['success:' + id], captured.retained);
+    assert.deepEqual(await head(id), saved);
+    assert.deepEqual(
+      fs
+        .readdirSync(projects)
+        .filter((f) => f.endsWith('.joyproj'))
+        .sort(),
+      folders,
+    );
+    await workspace();
+    await evidence('late-binding-' + timing + '-exact-recovered', { recovered, saved, folders });
+  }
+  assert(launcher);
+  await back();
+  await close();
+}
+
 try {
   report.base = git('rev-parse', 'HEAD');
   assert.equal(report.base, 'f18db511194e2c0294364a5f2b416eb1b5fd1f31');
@@ -678,6 +959,10 @@ try {
     await budgetChecks();
   } else if (mode === 'partial-catalog') {
     await partialAndCatalogChecks();
+  } else if (mode === 'binding-conflict') {
+    await bindingConflictChecks();
+  } else if (mode === 'late-binding-conflict') {
+    await lateBindingConflictChecks();
   } else {
     // Integer-like graph keys are valid. Use a derived, separately pinned input
     // for both a normal import and a retained native publication/replay.

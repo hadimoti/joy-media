@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   NATIVE_PACKAGE_IMPORT_CHANNEL,
+  createPackageBindingFence,
   assertPackageCatalogReadable,
   insertPackageCatalogProject,
   recoverExactPackageDraftPointer,
@@ -110,7 +111,7 @@ function harness(initial?: PendingPackageImport) {
       events.push('adopt');
       return adoption;
     }),
-    verifyAdoption: vi.fn(async () => true),
+    verifyAdoption: vi.fn(async () => () => true),
     changed: vi.fn(),
   };
   return {
@@ -375,7 +376,7 @@ describe('native folder package import consumer', () => {
     const verifyAdoption = vi.fn(async () => {
       expect(h.events).toEqual(['prepare', 'stage', 'apply', 'adopt', 'success', 'acknowledge']);
       expect(h.pending()).toEqual({ ...pendingRecord, adopted: adoption });
-      return true;
+      return () => true;
     });
     expect((await runNativePackageImport({ ...h.options, verifyAdoption })).kind).toBe('complete');
     expect(verifyAdoption).toHaveBeenCalledWith(
@@ -393,13 +394,49 @@ describe('native folder package import consumer', () => {
         if (reason === 'unavailable') throw Error('authoritative read unavailable');
         if (reason === 'revoked') h.revoke();
         if (reason === 'navigation') h.blockNavigation();
-        return reason !== 'changed';
+        return reason === 'changed' ? (false as const) : () => true;
       });
       expect((await runNativePackageImport({ ...h.options, verifyAdoption })).kind).toBe('pending');
       expect(h.pending()).toEqual({ ...pendingRecord, adopted: adoption });
       expect(h.events).not.toContain('clear');
     },
   );
+  it('checks the live verification fence inside the final compare-and-set', async () => {
+    const h = harness();
+    let exact = true;
+    const compare = h.store.compareAndSet;
+    h.store.compareAndSet = vi.fn(async (before, after, current) => {
+      if (before?.adopted && after === undefined) exact = false;
+      return compare(before, after, current);
+    });
+    const result = await runNativePackageImport({
+      ...h.options,
+      verifyAdoption: async () => () => exact,
+    });
+    expect(result.kind).toBe('pending');
+    expect(h.pending()).toEqual({ ...pendingRecord, adopted: adoption });
+    expect(h.events).not.toContain('clear');
+    expect(h.options.changed).not.toHaveBeenCalledWith(undefined);
+  });
+  it('restores the exact adopted pending record if a conflict arrives after committed delete', async () => {
+    const h = harness();
+    let exact = true;
+    const compare = h.store.compareAndSet;
+    h.store.compareAndSet = vi.fn(async (before, after, current) => {
+      const changed = await compare(before, after, current);
+      if (changed && before?.adopted && after === undefined) exact = false;
+      return changed;
+    });
+    const result = await runNativePackageImport({
+      ...h.options,
+      verifyAdoption: async () => () => exact,
+    });
+    expect(result.kind).toBe('pending');
+    expect(h.pending()).toEqual({ ...pendingRecord, adopted: adoption });
+    expect(h.events).toContain('clear');
+    expect(h.events.at(-1)).toBe('success');
+    expect(h.options.changed).not.toHaveBeenCalledWith(undefined);
+  });
   it('refuses a changed creation revision on recovery of an adopted result', async () => {
     const h = harness({ ...pendingRecord, adopted: adoption });
     h.responses.apply = { ...confirmed, revision: 'later-revision', replayed: true };
@@ -589,6 +626,64 @@ async function withRecoveryWriter(
 }
 const exactRows = (storage: PackageRecoveryMemoryStorage) =>
   [...storage.rows.entries()].sort(([a], [b]) => a.localeCompare(b));
+describe('package binding publication fence', () => {
+  const expected = { revision: 'revision-test', bundleDigest: 'a'.repeat(64) };
+  const key = 'joy-media.project-head-binding.v1:destination-1';
+  const marker = {
+    version: 1,
+    projectId: 'destination-1',
+    revision: expected.revision,
+    bundleSha256: expected.bundleDigest,
+  };
+  const raw = JSON.stringify(marker);
+  it.each([
+    '{not json',
+    JSON.stringify({ ...marker, revision: 'revision-other' }),
+    JSON.stringify({ ...marker, bundleSha256: 'b'.repeat(64) }),
+    JSON.stringify({ ...marker, projectId: 'other' }),
+    raw + ' '.repeat(1100),
+  ])('refuses a conflicting marker without changing any bytes', (conflict) => {
+    const storage = new PackageRecoveryMemoryStorage();
+    storage.setItem(key, conflict);
+    storage.setItem('unrelated', 'keep');
+    const before = exactRows(storage);
+    const fence = createPackageBindingFence(storage, 'destination-1', expected, () => true);
+    expect(() => fence.assertCompatible()).toThrow();
+    expect(() => fence.storage.setItem(key, raw)).toThrow();
+    expect(exactRows(storage)).toEqual(before);
+  });
+  it('publishes a missing exact marker and preserves an existing exact marker verbatim', () => {
+    const storage = new PackageRecoveryMemoryStorage();
+    const fence = createPackageBindingFence(storage, 'destination-1', expected, () => true);
+    expect(fence.assertCompatible().kind).toBe('missing');
+    fence.storage.setItem(key, raw);
+    fence.requireExact();
+    const noncanonical = JSON.stringify(marker, null, 2);
+    storage.setItem(key, noncanonical);
+    fence.storage.setItem(key, raw);
+    expect(storage.getItem(key)).toBe(noncanonical);
+  });
+  it('rechecks late conflicts, refuses unrelated keys and invalid proposals', () => {
+    const storage = new PackageRecoveryMemoryStorage();
+    const fence = createPackageBindingFence(storage, 'destination-1', expected, () => true);
+    fence.assertCompatible();
+    expect(() => fence.storage.setItem('unrelated', raw)).toThrow();
+    expect(() => fence.storage.setItem(key, '{}')).toThrow();
+    expect(storage.getItem(key)).toBeNull();
+    storage.setItem(key, 'late conflict');
+    expect(() => fence.storage.setItem(key, raw)).toThrow();
+    expect(storage.getItem(key)).toBe('late conflict');
+  });
+  it('does not publish after authority changes', () => {
+    const storage = new PackageRecoveryMemoryStorage();
+    let current = true;
+    const fence = createPackageBindingFence(storage, 'destination-1', expected, () => current);
+    fence.assertCompatible();
+    current = false;
+    expect(() => fence.storage.setItem(key, raw)).toThrow();
+    expect(storage.getItem(key)).toBeNull();
+  });
+});
 describe('acknowledged package recovery metadata', () => {
   it.each([1, 2])(
     'recovers the pointer for exact surviving generation %i without rewriting any log',
