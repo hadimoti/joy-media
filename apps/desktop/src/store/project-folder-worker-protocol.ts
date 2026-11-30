@@ -5,6 +5,9 @@
  */
 export const PROJECT_FOLDER_OPERATIONS = [
   'create',
+  'package.prepare',
+  'package.verify',
+  'package.publish',
   'head.read',
   'media.preview',
   'media.preview.access',

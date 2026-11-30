@@ -63,12 +63,13 @@ import { resolveDesktopPaths } from '../store/paths.js';
 import { LocalDatabase } from '../store/local-database.js';
 import { SqliteProjectFolderCatalog } from '@joy-media/project-persistence/desktop';
 import { desktopProjectFoldersDirectory } from '../store/project-folder-location.js';
-import { startProjectFolderWorker, createProjectFolderPorts, createProjectFolderControl } from '../store/project-folder-service.js';
+import { startProjectFolderWorker, startProjectFolderPackageWorker, createProjectFolderPorts, createProjectFolderControl } from '../store/project-folder-service.js';
 import { createJobOrchestrator } from '../jobs/job-orchestrator.js';
 import { startLocalJobApi, type LocalJobApi } from '../jobs/local-job-api.js';
 import { localWorkerEnv } from '../jobs/worker-env.js';
 import { createLocalOriginalWriter } from './local-originals.js';
 import { createMediaChannelHandlers } from './media-channel.js';
+import { createNativeFolderPackageImport } from './native-folder-package-import.js';
 import { createDroppedMediaImportService } from './dropped-media-import.js';
 import { readFileHead, resolveLibraryAssetPath } from './library-asset-path.js';
 import { sniffMediaMime } from './media-mime-sniff.js';
@@ -363,6 +364,19 @@ if (renderArgument !== undefined) {
   const folderWorker = startProjectFolderWorker({ catalogPath: paths.databaseFile, projectsRoot });
   const folderPorts = createProjectFolderPorts(folderWorker, localDatabase.projectHeads, localDatabase.projectDocuments);
   const folderControl = createProjectFolderControl(folderWorker);
+  const folderPackageWorker = startProjectFolderPackageWorker({ catalogPath: paths.databaseFile, projectsRoot });
+  const folderPackageImport = createNativeFolderPackageImport({
+    worker: folderPackageWorker,
+    choosePackage: async () => {
+      const win = mainWindow;
+      if (win === undefined || win.isDestroyed()) return undefined;
+      const result = await dialog.showOpenDialog(win, {
+        properties: ['openFile'],
+        filters: [{ name: 'JOY editable project package', extensions: ['json'] }],
+      });
+      return !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : undefined;
+    },
+  });
   const mediaChannel = createMediaChannelHandlers({
     nativeRestoreDatabasePath: paths.databaseFile,
     orchestrator: jobOrchestrator,
@@ -374,6 +388,7 @@ if (renderArgument !== undefined) {
     asyncProjectDocuments: folderPorts.documents,
     asyncProjectHeads: folderPorts.heads,
     folderProjects: folderControl,
+    folderPackageImport,
     assets: localDatabase.localAssets,
     originals,
     library: assetLibrary,
@@ -491,10 +506,12 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
+    const packageImportChannel = request?.channel === 'desktop.media.project.folder.package-import';
+    if (packageImportChannel && !isProfileSettingsMainFrame(event, mainWindow)) return { ok: false, error: 'Blocked IPC request' };
     if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
-    const packagedScopedChannel =
+    const packagedScopedChannel = packageImportChannel ||
       isJoyCodeSessionChannel(request?.channel ?? '') ||
       isApprovedProjectHeadChannel(request?.channel ?? '') ||
       request?.channel === 'desktop.media.project.folder.create' ||
@@ -546,14 +563,14 @@ if (renderArgument !== undefined) {
       shuttingDown = true;
       storageFlush.flushNow();
       droppedMediaImports.cancelFolderImports();
-      await folderControl.waitForRecoveryPublications();
+      await Promise.all([folderControl.waitForRecoveryPublications(), folderPackageImport.stop()]);
     },
     stopWorker: async () => {
       shuttingDown = true;
       generationJobs.stop();
       await localJobApiStart?.catch(() => undefined);
       await folderControl.stopPreviewStreams();
-      const results = await Promise.allSettled([workerSupervisor.stopAndWait(), folderWorker.shutdown()]);
+      const results = await Promise.allSettled([workerSupervisor.stopAndWait(), folderWorker.shutdown(), folderPackageWorker.shutdown()]);
       const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
       if (failures.length > 0) throw new AggregateError(failures.map(result => result.reason), 'Worker shutdown failed');
     },
@@ -760,17 +777,18 @@ if (renderArgument !== undefined) {
     let closeAfterRecovery = false;
     win.on('close', event => {
       storageFlush.flushNow();
-      if (!folderControl.hasRecoveryPublication()) return;
+      const packageStop = folderPackageImport.stop();
+      if (!folderControl.hasRecoveryPublication() && !folderPackageImport.hasPublication()) return;
       event.preventDefault();
       if (closeAfterRecovery) return;
       closeAfterRecovery = true;
-      void folderControl.waitForRecoveryPublications().then(() => {
+      void Promise.all([folderControl.waitForRecoveryPublications(), packageStop]).then(() => {
         if (!win.isDestroyed()) win.close();
       });
     });
     cancelWhenPageGoes(agentRequests, win);
     // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
-    const revokePreviews = () => { if (mainWindow === win) { droppedMediaImports.cancelFolderImports(); void folderControl.revokePreviewStreams(); } };
+    const revokePreviews = () => { if (mainWindow === win) { droppedMediaImports.cancelFolderImports(); folderPackageImport.revoke(); void folderControl.revokePreviewStreams(); } };
     win.webContents.on('did-start-loading', revokePreviews);
     win.webContents.on('render-process-gone', revokePreviews);
     win.on('closed', revokePreviews);

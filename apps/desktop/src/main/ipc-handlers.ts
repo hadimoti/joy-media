@@ -966,7 +966,7 @@ function safeIsAllowedIpcRequest(
   try {
     if (
       (isJoyCodeSessionChannel(request.channel) || isApprovedProjectHeadChannel(request.channel) ||
-        request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview' || request.channel === 'desktop.media.project.folder.preview.release' || request.channel === 'desktop.media.project.folder.restore-original' || request.channel === 'desktop.media.project.folder.recovery' || request.channel === 'desktop.media.project.folder.import-dropped' || request.channel === 'desktop.media.project.folder.import-stream' || request.channel === 'desktop.media.project.folder.replacement-stream' || request.channel === 'desktop.media.project.folder.import-replacement') &&
+        request.channel === 'desktop.media.project.folder.package-import' || request.channel === 'desktop.media.project.folder.create' || request.channel === 'desktop.media.project.folder.close' || request.channel === 'desktop.media.project.folder.preview' || request.channel === 'desktop.media.project.folder.preview.release' || request.channel === 'desktop.media.project.folder.restore-original' || request.channel === 'desktop.media.project.folder.recovery' || request.channel === 'desktop.media.project.folder.import-dropped' || request.channel === 'desktop.media.project.folder.import-stream' || request.channel === 'desktop.media.project.folder.replacement-stream' || request.channel === 'desktop.media.project.folder.import-replacement') &&
       request.origin !== 'joy-media-app://renderer'
     )
       return false;

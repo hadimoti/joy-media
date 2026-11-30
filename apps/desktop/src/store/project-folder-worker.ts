@@ -37,6 +37,7 @@ import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest
 
 import { FolderPreviewSnapshots, FOLDER_PREVIEW_TOKEN } from './project-folder-preview-snapshots.js';
 import { FolderRecoveryUploads, parseFolderRecoveryRequest } from './project-folder-recovery.js';
+import { prepareSelectedFolderPackage, createFolderPackagePublication } from './project-folder-package.js';
 
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
@@ -123,6 +124,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   const recovery = new FolderRecoveryUploads(config.previewScratchRoot);
   const previewCancellation = new AbortController();
 
+
   const getSession = async (projectId: string, write: boolean): Promise<FolderSession | undefined> => {
     const existing = sessions.get(projectId);
     const disposition = catalog.projectDisposition(projectId);
@@ -196,6 +198,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   };
 
   const dispatch = createProjectFolderWorkerDispatcher({
+
     'head.read': request => inSession(request, false, (_session, database) => readSavedProjectHeadFromDatabase(database, request.projectId)),
     'media.preview': async request => {
       const preview = parseFolderPreviewRequest(request.payload);
@@ -331,6 +334,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         .put(value as ProjectDocumentWrite);
     }),
     'shutdown': async () => {
+
       const cleaned = await snapshots.releaseAll();
       const recovered = await recovery.abortAll();
       await closeProjectFolderSessions(sessions, () => catalog.close());
@@ -385,11 +389,29 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
   return { dispatch, cancelPreviewPreparation: () => previewCancellation.abort() };
 }
 
+/** Package-only worker runtime. Synchronous source verification must never
+ * occupy the folder worker responsible for draining admitted media writes. */
+export function createProjectFolderPackageWorkerRuntime(config: WorkerConfiguration) {
+  const packages = createFolderPackagePublication(config);
+  const dispatch = createProjectFolderWorkerDispatcher({
+    'package.prepare': async request => prepareSelectedFolderPackage(request),
+    'package.verify': async request => packages.verify(request),
+    'package.publish': request => packages.publish(request),
+    'shutdown': async () => {
+      packages.clear();
+      return { kind: 'closed' };
+    },
+  });
+  return { dispatch, cancelPreviewPreparation: () => undefined };
+}
+
 if (!isMainThread && parentPort !== null) {
   const config = workerData as WorkerConfiguration;
   if (typeof config?.catalogPath !== 'string' || typeof config?.projectsRoot !== 'string')
     throw new Error('Invalid worker configuration');
-  const runtime = createProjectFolderWorkerRuntime(config);
+  const runtime = workerData.packageOnly === true
+    ? createProjectFolderPackageWorkerRuntime(config)
+    : createProjectFolderWorkerRuntime(config);
   parentPort.on('message', (message: unknown) => {
     if (typeof message === 'object' && message !== null && !Array.isArray(message) &&
         Object.keys(message).length === 1 && (message as { kind?: unknown }).kind === 'cancel-preview-preparation') {

@@ -189,6 +189,18 @@ export function startProjectFolderWorker(config: {
   }
 }
 
+/** Own a separate package-only thread. Its source reads cannot stall recovery
+ * writes in the ordinary folder worker. The controller serializes admitted
+ * package publication against package verification; shutdown is bounded. */
+export function startProjectFolderPackageWorker(config: {
+  readonly catalogPath: string;
+  readonly projectsRoot: string;
+}): ProjectFolderWorkerClient {
+  const worker = new Worker(new URL('./project-folder-worker.js', import.meta.url),
+    { workerData: { ...config, packageOnly: true } });
+  return new ProjectFolderWorkerClient(worker);
+}
+
 /** Route a catalog-bound project only to its worker; fallback is for an unbound legacy ID. */
 export function createProjectFolderPorts(
   client: ProjectFolderWorkerClient,

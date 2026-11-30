@@ -52,6 +52,7 @@ function setup(
       | 'asyncProjectDocuments'
       | 'asyncProjectHeads'
       | 'folderProjects'
+      | 'folderPackageImport'
       | 'droppedMediaImports'
     >
   > = {},
@@ -196,9 +197,29 @@ describe('desktop.media channels', () => {
     }finally{db.close();}
   });
 
+  it('routes native package import exclusively through its explicit service', async () => {
+    const input = { version: 1, action: 'prepare', projectId: 'p1', requestKey: 'r1' };
+    const reply = { version: 1, kind: 'canceled', projectId: 'p1', requestKey: 'r1' };
+    const invoke = vi.fn(async () => reply);
+    const native = setup(undefined, undefined, { folderPackageImport: { invoke } });
+    const unavailable = setup();
+    try {
+      expect(await native.handlers['desktop.media.project.folder.package-import'](input))
+        .toEqual({ ok: true, data: reply });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith(input);
+      expect(await unavailable.handlers['desktop.media.project.folder.package-import'](input))
+        .toMatchObject({ ok: false });
+    } finally {
+      native.db.close();
+      unavailable.db.close();
+    }
+  });
+
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(57);
+    expect(MEDIA_CHANNELS).toHaveLength(58);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.package-import');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-dropped');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.replacement-stream');

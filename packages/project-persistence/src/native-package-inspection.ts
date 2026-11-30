@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { isDeepStrictEqual, MIMEType } from 'node:util';
 import {
   parseProjectPackage,
@@ -67,7 +66,28 @@ export function inspectProjectPackageFile(inputPath: string): ProjectPackageInsp
 
 /** Read, validate and verify an editable package for a later explicit import. */
 export function readVerifiedProjectPackageFile(inputPath: string): VerifiedProjectPackageFile {
-  const bytes = readBoundedPackageFile(inputPath);
+  return readVerifiedSelectedProjectPackageFile(inputPath).verified;
+}
+
+/** The stamp is captured from the very descriptor that supplies the bytes. */
+export interface NativePackageSelectionStamp {
+  readonly canonicalPath: string;
+  readonly dev: string;
+  readonly ino: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+}
+
+export function readVerifiedSelectedProjectPackageFile(
+  inputPath: string,
+  expectedStamp?: NativePackageSelectionStamp,
+): { verified: VerifiedProjectPackageFile; stamp: NativePackageSelectionStamp } {
+  const { bytes, stamp } = readBoundedPackageFile(inputPath, expectedStamp);
+  return { verified: verifyPackageBytes(bytes), stamp };
+}
+
+function verifyPackageBytes(bytes: Buffer): VerifiedProjectPackageFile {
   let pkg: PortableProjectPackageV1;
   try {
     const json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -106,55 +126,83 @@ export function readVerifiedProjectPackageFile(inputPath: string): VerifiedProje
   };
 }
 
-function readBoundedPackageFile(inputPath: string): Buffer {
+function descriptorStamp(canonicalPath: string, info: BigIntStats): NativePackageSelectionStamp {
+  if (!info.isFile()) throw fileChanged();
+  return {
+    canonicalPath,
+    dev: String(info.dev),
+    ino: String(info.ino),
+    size: String(info.size),
+    mtimeNs: String(info.mtimeNs),
+    ctimeNs: String(info.ctimeNs),
+  };
+}
+
+function sameSelection(a: NativePackageSelectionStamp, b: NativePackageSelectionStamp): boolean {
+  return (
+    a.canonicalPath === b.canonicalPath &&
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.size === b.size &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs
+  );
+}
+
+function readBoundedPackageFile(
+  inputPath: string,
+  expectedStamp?: NativePackageSelectionStamp,
+): { bytes: Buffer; stamp: NativePackageSelectionStamp } {
   let fd: number | undefined;
   try {
     const canonicalPath = realpathSync(inputPath);
-    const before = statSync(canonicalPath);
-    if (!before.isFile()) throw fileChanged();
-    if (before.size < 1 || before.size > MAX_PROJECT_PACKAGE_FILE_BYTES)
+    const before = statSync(canonicalPath, { bigint: true });
+    const pathStamp = descriptorStamp(canonicalPath, before);
+    if (before.size < 1n || before.size > BigInt(MAX_PROJECT_PACKAGE_FILE_BYTES))
       throw new ProjectPackageInspectionError(
         'PROJECT_PACKAGE_FILE_LIMIT',
         'The project package exceeds the supported file-size limit.',
       );
     fd = openSync(canonicalPath, constants.O_RDONLY);
-    const opened = fstatSync(fd);
-    if (!sameFile(opened, statSync(canonicalPath)) || opened.size !== before.size)
+    const opened = fstatSync(fd, { bigint: true });
+    const openedStamp = descriptorStamp(canonicalPath, opened);
+    const checkPath = () => {
+      const currentPath = realpathSync(inputPath);
+      return sameSelection(
+        openedStamp,
+        descriptorStamp(currentPath, statSync(currentPath, { bigint: true })),
+      );
+    };
+    if (
+      !sameSelection(pathStamp, openedStamp) ||
+      (expectedStamp !== undefined && !sameSelection(expectedStamp, openedStamp)) ||
+      !checkPath()
+    )
       throw fileChanged();
 
-    const contents = Buffer.allocUnsafe(opened.size);
+    const size = Number(opened.size);
+    const contents = Buffer.allocUnsafe(size);
     let offset = 0;
-    while (offset < opened.size) {
-      const read = readSync(fd, contents, offset, opened.size - offset, offset);
+    while (offset < size) {
+      const read = readSync(fd, contents, offset, size - offset, offset);
       if (read === 0) throw fileChanged();
       offset += read;
     }
     const extra = Buffer.allocUnsafe(1);
-    if (readSync(fd, extra, 0, 1, opened.size) !== 0) throw fileChanged();
-
-    const after = fstatSync(fd);
-    let currentPath: string;
-    let currentPathStats: ReturnType<typeof statSync> | undefined;
-    try {
-      currentPath = realpathSync(inputPath);
-      currentPathStats = statSync(currentPath);
-    } catch {
-      throw fileChanged();
-    }
+    if (readSync(fd, extra, 0, 1, size) !== 0) throw fileChanged();
     if (
-      !samePath(currentPath, canonicalPath) ||
-      !sameFile(after, currentPathStats) ||
-      currentPathStats === undefined ||
-      currentPathStats.size !== after.size ||
-      after.size !== opened.size
-    ) {
+      !sameSelection(
+        openedStamp,
+        descriptorStamp(canonicalPath, fstatSync(fd, { bigint: true })),
+      ) ||
+      !checkPath()
+    )
       throw fileChanged();
-    }
-    return contents;
+    return { bytes: contents, stamp: openedStamp };
   } catch (error) {
     if (error instanceof ProjectPackageInspectionError) throw error;
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
+    if (fd === undefined && (code === 'ENOENT' || code === 'ENOTDIR')) {
       throw new ProjectPackageInspectionError(
         'PROJECT_PACKAGE_FILE_NOT_FOUND',
         'The project package file could not be found.',
@@ -166,7 +214,7 @@ function readBoundedPackageFile(inputPath: string): Buffer {
       try {
         closeSync(fd);
       } catch {
-        // The result has already been read or classified.
+        /* read outcome already classified */
       }
     }
   }
@@ -365,21 +413,6 @@ function isLegacyMimeEnrichment(value: unknown): boolean {
     else if (character === ';' && !quoted) parameterSeparators += 1;
   }
   return !quoted && !escaped && parameterSeparators === [...parsed.params].length;
-}
-
-function sameFile(
-  left: ReturnType<typeof fstatSync>,
-  right: ReturnType<typeof statSync> | undefined,
-): boolean {
-  return right !== undefined && left.dev === right.dev && left.ino === right.ino;
-}
-
-function samePath(left: string, right: string): boolean {
-  const normalize = (value: string) =>
-    resolve(value)
-      .replace(/[\\/]+$/u, '')
-      .toLowerCase();
-  return normalize(left) === normalize(right);
 }
 
 function invalidPackage(): ProjectPackageInspectionError {

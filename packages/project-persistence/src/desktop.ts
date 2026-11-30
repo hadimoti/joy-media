@@ -97,9 +97,21 @@ export {
   ProjectPackageInspectionError,
   inspectProjectPackageFile,
   readVerifiedProjectPackageFile,
+  readVerifiedSelectedProjectPackageFile,
 } from './native-package-inspection.js';
 export type {
   ProjectPackageInspection,
   VerifiedProjectPackageMedia,
   VerifiedProjectPackageFile,
+  NativePackageSelectionStamp,
 } from './native-package-inspection.js';
+
+export {
+  ProjectPackageUnpackError,
+  validatePackageImportOptions,
+  prepareImportPlan,
+  deterministicAssetId,
+  packageImportOperationDigest,
+  prepareFolderProjectPackage,
+} from './native-package-import-plan.js';
+export type { PackageImportIdentityOptions } from './native-package-import-plan.js';
