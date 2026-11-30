@@ -418,6 +418,12 @@ import {
 } from './control-plane-client.js';
 import { ProjectDocumentAutosync } from './project-document-autosync.js';
 import { createStorageFlushNotifier, type StorageFlushNotifier } from './storage-flush.js';
+import type {
+  PackageSummary,
+  PendingPackageImport,
+  PackageStartupStore,
+  PackageRecoveryIssue,
+} from './native-folder-package-import-client.js';
 import {
   assertFolderImportAttachable,
   importDroppedMediaFiles,
@@ -1117,6 +1123,83 @@ function canonicalFolderCreateJson(value: unknown): string {
   return JSON.stringify(ordered(value));
 }
 
+const loadNativePackageClient = () => import('./native-folder-package-import-client.js');
+const supportsNativePackageImport = (bridge: typeof window.joyDesktop) =>
+  bridge?.channels?.includes('desktop.media.project.folder.package-import') === true;
+
+type NativePackageState =
+  | { readonly kind: 'checking' }
+  | { readonly kind: 'unavailable' }
+  | {
+      readonly kind: 'ready';
+      readonly pending?: PendingPackageImport | undefined;
+      readonly recovery?: readonly PackageRecoveryIssue[];
+    };
+
+function NativePackageApprovalDialog({
+  summary,
+  recovery,
+  decide,
+}: {
+  readonly summary: PackageSummary;
+  readonly recovery: boolean;
+  readonly decide: (approved: boolean) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    element.showModal();
+    return () => {
+      if (element.open) element.close();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={recovery ? 'Recover project package import' : 'Import project package'}
+      onCancel={(event) => {
+        event.preventDefault();
+        decide(false);
+      }}
+      style={{
+        maxWidth: 'min(36rem, 90vw)',
+        padding: '1.5rem',
+        border: '1px solid #777',
+        borderRadius: '8px',
+        color: '#f4f3ef',
+        background: '#202226',
+      }}
+    >
+      <h2>{recovery ? 'Recover project package import' : 'Import project package'}</h2>
+      <p dir="auto">{summary.title}</p>
+      <p>
+        {summary.media.embedded} embedded media, {summary.media.missing} missing media;{' '}
+        {summary.media.verifiedBytes.toLocaleString()} verified bytes.
+      </p>
+      <p>
+        {summary.documents.compositions} compositions, {summary.documents.assets} assets,{' '}
+        {summary.documents.lookInstances} Look instances.
+        {summary.documents.graph ? ' Workflow graph included.' : ''}
+        {summary.documents.artifacts ? ' Creative artifacts included.' : ''}
+      </p>
+      <p>
+        {recovery
+          ? 'Continue the exact saved import request. No second project identity will be allocated.'
+          : 'Create an independent project folder with the verified originals?'}
+      </p>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+        <button type="button" autoFocus onClick={() => decide(false)}>
+          Cancel
+        </button>
+        <button type="button" onClick={() => decide(true)}>
+          {recovery ? 'Recover exact import' : 'Import verified package'}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   // The root gate grants this capability before App mounts. Never hand raw
   // localStorage to a project service: after the origin lock is released the
@@ -1130,6 +1213,75 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     storage.getItem(PENDING_FOLDER_CREATE_KEY),
   );
   const [folderCreateNotice, setFolderCreateNotice] = useState<string>();
+  const nativePackageStore = useMemo<PackageStartupStore>(
+    () => ({
+      async read() {
+        const { IndexedDbPackagePendingStore } = await loadNativePackageClient();
+        return new IndexedDbPackagePendingStore().read();
+      },
+      async readCompleted() {
+        const { IndexedDbPackagePendingStore } = await loadNativePackageClient();
+        return new IndexedDbPackagePendingStore().readCompleted();
+      },
+      async compareAndSet(...args) {
+        const { IndexedDbPackagePendingStore } = await loadNativePackageClient();
+        return new IndexedDbPackagePendingStore().compareAndSet(...args);
+      },
+    }),
+    [],
+  );
+  // Check the packaged origin even if a downgrade removed the capability.
+  const nativePackageCheck =
+    supportsNativePackageImport(window.joyDesktop) || window.location.protocol === 'joy-media-app:';
+  const [nativePackageState, setNativePackageState] = useState<NativePackageState>(() =>
+    nativePackageCheck ? { kind: 'checking' } : { kind: 'ready' },
+  );
+  const nativePackageStateRef = useRef(nativePackageState);
+  const publishNativePackageState = useCallback((state: NativePackageState) => {
+    nativePackageStateRef.current = state;
+    setNativePackageState(state);
+  }, []);
+  const nativePackageOwner = useRef<symbol | undefined>(undefined);
+  const nativeCatalogGuard = useRef<(() => void) | undefined>(undefined);
+  const nativePackageBusyRef = useRef(false);
+  const [nativePackageBusy, setNativePackageBusy] = useState(false);
+  const [nativePackageMessage, setNativePackageMessage] = useState<string>();
+  const [nativePackageRecoveryAttempt, setNativePackageRecoveryAttempt] = useState(0);
+  type Approval = { summary: PackageSummary; recovery: boolean; settle: (value: boolean) => void };
+  const nativePackageApprovalRef = useRef<Approval | undefined>(undefined);
+  const [nativePackageApproval, setNativePackageApproval] = useState<Approval>();
+  const decideNativePackage = useCallback((approved: boolean) => {
+    const request = nativePackageApprovalRef.current;
+    nativePackageApprovalRef.current = undefined;
+    setNativePackageApproval(undefined);
+    request?.settle(approved);
+  }, []);
+  const packageBlocksOpen = useCallback((id: string) => {
+    const state = nativePackageStateRef.current;
+    return (
+      state.kind !== 'ready' ||
+      nativePackageBusyRef.current ||
+      state.pending?.summary.projectId === id ||
+      state.recovery?.some((issue) => issue.projectId === id) === true
+    );
+  }, []);
+  const assertPackageAllocationAvailable = useCallback(() => {
+    const state = nativePackageStateRef.current;
+    if (
+      state.kind !== 'ready' ||
+      state.pending !== undefined ||
+      (state.recovery?.length ?? 0) > 0 ||
+      nativePackageBusyRef.current
+    )
+      throw new Error(
+        'Reconcile the pending project package import before starting another project.',
+      );
+    if (nativePackageCheck) {
+      const check = nativeCatalogGuard.current;
+      if (!check) throw new Error('Project catalog recovery is not ready.');
+      check();
+    }
+  }, [nativePackageCheck]);
   const [folderCreateBusy, setFolderCreateBusy] = useState(false);
   const folderCreateInFlight = useRef(false);
   const folderCreateOwner = useRef(false);
@@ -1247,6 +1399,83 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     }
     return id;
   });
+  // The durable pending record is read before any editor can open or allocate.
+  useLayoutEffect(() => {
+    const owner = Symbol('native-package-owner');
+    nativePackageOwner.current = owner;
+    nativeCatalogGuard.current = undefined;
+    nativePackageBusyRef.current = false;
+    setNativePackageBusy(false);
+    setNativePackageApproval(undefined);
+    const owned = () => nativePackageOwner.current === owner;
+    if (nativePackageCheck) {
+      publishNativePackageState({ kind: 'checking' });
+      void nativePackageStore
+        .read()
+        .then(async (pending) => {
+          if (!owned()) return;
+          const bridge = window.joyDesktop;
+          const current = () => {
+            try {
+              writer.assertActive();
+              return owned() && window.joyDesktop === bridge;
+            } catch {
+              return false;
+            }
+          };
+          const { reconcileCompletedPackageImports, assertPackageCatalogReadable } =
+            await loadNativePackageClient();
+          if (!current()) return;
+          nativeCatalogGuard.current = () => assertPackageCatalogReadable(storage);
+          const recovery = await reconcileCompletedPackageImports(nativePackageStore, pending, {
+            bridge,
+            storage,
+            writer,
+            canProceed: current,
+            flush: () => storageFlushRef.current?.flushNow(),
+          });
+          if (!current()) return;
+          const active = loadActiveProjectId(storage);
+          if (
+            active &&
+            (pending?.summary.projectId === active ||
+              recovery.some((issue) => issue.projectId === active))
+          ) {
+            clearActiveProjectId(storage);
+            setActiveProjectId(null);
+          }
+          publishNativePackageState({ kind: 'ready', pending, recovery });
+          setNativePackageMessage(
+            recovery.length > 0
+              ? 'Recover the saved import before starting another project or import.'
+              : pending
+                ? 'Reselect the exact original package to reconcile this import.'
+                : undefined,
+          );
+        })
+        .catch(() => {
+          if (owned()) publishNativePackageState({ kind: 'unavailable' });
+        });
+    } else {
+      publishNativePackageState({ kind: 'ready' });
+    }
+    return () => {
+      if (owned()) {
+        nativePackageOwner.current = undefined;
+        nativeCatalogGuard.current = undefined;
+      }
+      const approval = nativePackageApprovalRef.current;
+      nativePackageApprovalRef.current = undefined;
+      approval?.settle(false);
+    };
+  }, [
+    nativePackageCheck,
+    nativePackageStore,
+    storage,
+    writer,
+    publishNativePackageState,
+    nativePackageRecoveryAttempt,
+  ]);
   const activeEntry = useMemo(
     () => (activeProjectId === null ? undefined : getCatalogProject(storage, activeProjectId)),
     [activeProjectId, storage],
@@ -1262,7 +1491,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       : 'ready';
   });
 
+  const packageReadyForActive =
+    nativePackageState.kind === 'ready' &&
+    nativePackageState.pending?.summary.projectId !== activeProjectId &&
+    !nativePackageState.recovery?.some((issue) => issue.projectId === activeProjectId);
   useEffect(() => {
+    if (!packageReadyForActive) return;
     const bridge = window.joyDesktop;
     const projectId = activeProjectId;
     if (
@@ -1298,11 +1532,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     return () => {
       current = false;
     };
-  }, [activeProjectId, storage]);
+  }, [activeProjectId, storage, packageReadyForActive]);
 
   const openProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
-      if (pendingFolderCreateBlocksOpen(storage, entry.id)) return 'unavailable' as const;
+      if (pendingFolderCreateBlocksOpen(storage, entry.id) || packageBlocksOpen(entry.id))
+        return 'unavailable' as const;
       const bridge = window.joyDesktop;
       if (
         bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
@@ -1318,7 +1553,8 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           return 'unavailable' as const;
       }
       // Recheck after all async validation, immediately before activation.
-      if (pendingFolderCreateBlocksOpen(storage, entry.id)) return 'unavailable' as const;
+      if (pendingFolderCreateBlocksOpen(storage, entry.id) || packageBlocksOpen(entry.id))
+        return 'unavailable' as const;
       if (protectWorkspaceNavigation()) return 'draft-blocked' as const;
       const now = new Date().toISOString();
       upsertCatalogProject(storage, { ...entry, updatedAt: now });
@@ -1326,7 +1562,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       setActiveProjectId(entry.id);
       return 'opened' as const;
     },
-    [storage, protectWorkspaceNavigation],
+    [storage, protectWorkspaceNavigation, packageBlocksOpen],
   );
 
   const openSavedNativeProject = useCallback(
@@ -1334,7 +1570,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       const assertOpenCurrent = () => {
         signal.throwIfAborted();
         writer.assertActive();
-        if (pendingFolderCreateBlocksOpen(storage, projectId))
+        if (pendingFolderCreateBlocksOpen(storage, projectId) || packageBlocksOpen(projectId))
           throw new Error(PENDING_FOLDER_OPEN_MESSAGE);
       };
       assertOpenCurrent();
@@ -1398,7 +1634,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       saveActiveProjectId(storage, entry.id);
       setActiveProjectId(entry.id);
     },
-    [openProject, storage, writer, protectWorkspaceNavigation],
+    [openProject, storage, writer, protectWorkspaceNavigation, packageBlocksOpen],
   );
 
   const importProjectFromFile = useCallback(
@@ -1406,8 +1642,16 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       let nativeImportIdForAbort: string | undefined;
       const attemptedImportedAssetIds = new Set<string>();
       try {
+        assertPackageAllocationAvailable();
+        if (supportsNativePackageImport(window.joyDesktop))
+          throw new Error(
+            'Use the native File menu import. Browser package import is unavailable on this build.',
+          );
         const pkg = parseProjectPackage(JSON.parse(await file.text()));
+        assertPackageAllocationAvailable();
         const bridge = window.joyDesktop;
+        if (supportsNativePackageImport(bridge))
+          throw new Error('Native package import is required. No legacy fallback was used.');
         const sourceId = pkg.source.id.trim();
         let allocateNewId = false;
         if (bridge?.channels?.includes('desktop.media.project.head.inspect')) {
@@ -1534,8 +1778,162 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         });
       }
     },
-    [openProject, storage],
+    [openProject, storage, assertPackageAllocationAvailable],
   );
+
+  const importNativePackage = useCallback(async () => {
+    const bridge = window.joyDesktop;
+    const owner = nativePackageOwner.current;
+    const initial = nativePackageStateRef.current;
+    if (nativePackageBusyRef.current || initial.kind !== 'ready') return;
+    if ((initial.recovery?.length ?? 0) > 0) {
+      setNativePackageMessage('Recover the saved import before starting another import.');
+      return;
+    }
+    if (
+      !owner ||
+      !bridge ||
+      !supportsNativePackageImport(bridge) ||
+      !bridge.channels.includes('desktop.media.project.head.get') ||
+      !bridge.channels.includes('desktop.media.project.head.put')
+    ) {
+      setNativePackageMessage(
+        'Native project package import is unavailable in this build. Preserve any pending request.',
+      );
+      return;
+    }
+    if (folderCreateInFlight.current || storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null) {
+      setNativePackageMessage('Reconcile the pending project creation before importing a package.');
+      return;
+    }
+    const originalActive = loadActiveProjectId(storage);
+    const current = () => {
+      try {
+        writer.assertActive();
+        return nativePackageOwner.current === owner && window.joyDesktop === bridge;
+      } catch {
+        return false;
+      }
+    };
+    const canProceed = () => {
+      try {
+        return (
+          current() &&
+          loadActiveProjectId(storage) === originalActive &&
+          !folderCreateInFlight.current &&
+          storage.getItem(PENDING_FOLDER_CREATE_KEY) === null &&
+          !protectWorkspaceNavigation()
+        );
+      } catch {
+        return false;
+      }
+    };
+    if (!canProceed()) return;
+    const requireCurrent = () => {
+      if (!canProceed()) throw new Error('Project package import authority changed.');
+    };
+    nativePackageBusyRef.current = true;
+    setNativePackageBusy(true);
+    setNativePackageMessage(undefined);
+    try {
+      const {
+        runNativePackageImport,
+        createNativePackageAdoption,
+        packageImportFailureMessage,
+        assertPackageCatalogReadable,
+      } = await loadNativePackageClient();
+      requireCurrent();
+      assertPackageCatalogReadable(storage);
+      const canAdopt = () => {
+        try {
+          assertPackageCatalogReadable(storage);
+          return canProceed();
+        } catch {
+          return false;
+        }
+      };
+      const adoption = createNativePackageAdoption({
+        bridge,
+        storage,
+        writer,
+        canProceed: canAdopt,
+        flush: () => storageFlushRef.current?.flushNow(),
+      });
+      const result = await runNativePackageImport({
+        bridge,
+        store: nativePackageStore,
+        current,
+        canProceed: canAdopt,
+        allocateId: () => crypto.randomUUID(),
+        changed: (pending) => {
+          if (current()) publishNativePackageState({ kind: 'ready', pending });
+        },
+        approve: (summary, recovery) =>
+          new Promise<boolean>((settle) => {
+            if (!canProceed()) {
+              settle(false);
+              return;
+            }
+            const request = { summary, recovery, settle };
+            nativePackageApprovalRef.current = request;
+            setNativePackageApproval(request);
+          }),
+        adopt: (confirmation, prior) => adoption.adopt(confirmation, prior),
+        verifyAdoption: (confirmation, prior) => adoption.verify(confirmation, prior),
+      });
+      if (!current()) return;
+      if (result.kind === 'complete') {
+        const confirmation = result.confirmation;
+        const missing = confirmation.media.missing;
+        let message =
+          'Imported “' +
+          confirmation.title +
+          '”' +
+          (missing
+            ? '; ' + missing + ' media files need relinking.'
+            : ' with all media available.');
+        if (confirmation.cleanupWarning) message += ' Folder staging cleanup needs attention.';
+        if (canProceed()) {
+          saveActiveProjectId(storage, confirmation.projectId);
+          setActiveProjectId(confirmation.projectId);
+        } else {
+          message += ' Available in Projects Library.';
+        }
+        setNativePackageMessage(undefined);
+        setProjectPackageNotice({ message });
+      } else if (result.kind !== 'canceled') {
+        setNativePackageMessage(packageImportFailureMessage(result));
+      }
+    } catch {
+      if (current())
+        setNativePackageMessage(
+          'Project import is unresolved. Preserve the original package for recovery.',
+        );
+    } finally {
+      if (current()) {
+        try {
+          const { assertPackageCatalogReadable } = await loadNativePackageClient();
+          assertPackageCatalogReadable(storage);
+          const pending = await nativePackageStore.read();
+          if (current()) publishNativePackageState({ kind: 'ready', pending });
+        } catch {
+          if (current()) publishNativePackageState({ kind: 'unavailable' });
+        }
+      }
+      if (nativePackageOwner.current === owner) {
+        decideNativePackage(false);
+        nativePackageBusyRef.current = false;
+        setNativePackageBusy(false);
+      }
+    }
+  }, [
+    storage,
+    writer,
+    nativePackageStore,
+    protectWorkspaceNavigation,
+    publishNativePackageState,
+    decideNativePackage,
+  ]);
 
   const finishNativeFolderCreate = useCallback(
     async (raw: string) => {
@@ -1567,6 +1965,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       setFolderCreateBusy(true);
       setFolderCreateNotice(undefined);
       try {
+        const catalog = await loadNativePackageClient();
+        if (!current()) throw new Error('Creation ownership changed. Preserve the exact request.');
+        catalog.assertPackageCatalogReadable(storage);
         // The exact request is staged before IPC. The shell's existing flush
         // request is best effort; this does not assert crash-durable storage.
         storageFlushRef.current?.flushNow();
@@ -1627,7 +2028,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           canvas: { width: canvas.width, height: canvas.height },
           durationUs: 0,
         };
-        const previous = getCatalogProject(storage, entry.id);
+        const previous = catalog.getPackageCatalogProject(storage, entry.id);
         if (
           previous !== undefined &&
           (previous.trashedAt !== undefined ||
@@ -1677,10 +2078,15 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
           lifecycle.cancel();
         }
         if (!current()) throw new Error('Project was created; local adoption is pending.');
-        if (previous === undefined) upsertCatalogProject(storage, entry);
+        catalog.assertPackageCatalogReadable(storage);
+        const latestCard = catalog.getPackageCatalogProject(storage, entry.id);
+        if (previous === undefined && latestCard === undefined)
+          catalog.insertPackageCatalogProject(storage, entry);
+        else if (canonicalFolderCreateJson(latestCard) !== canonicalFolderCreateJson(previous))
+          throw new Error('Project catalog changed; preserve the exact creation request.');
         // Publish the card before retiring the exact pending request. Never
         // activate a project whose receipt or adopted draft is still unresolved.
-        if (getCatalogProject(storage, entry.id) === undefined || !current())
+        if (catalog.getPackageCatalogProject(storage, entry.id) === undefined || !current())
           throw new Error('Project was created; local catalog publication is pending.');
         storage.removeItem(PENDING_FOLDER_CREATE_KEY);
         if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
@@ -1719,9 +2125,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   }, [storage, writer, finishNativeFolderCreate]);
 
   const createProject = useCallback(
-    (title: string, spec: NewProjectSpec) => {
+    async (title: string, spec: NewProjectSpec) => {
       if (protectWorkspaceNavigation()) return;
       writer.assertActive();
+      assertPackageAllocationAvailable();
       if (folderCreateInFlight.current || storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
         throw new Error('Reconcile the existing project creation before starting another.');
       const bridge = window.joyDesktop;
@@ -1737,6 +2144,19 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         throw new Error(
           'Enter a valid project name of 1 to 255 characters without control characters.',
         );
+      if (folderSupported) {
+        const catalog = await loadNativePackageClient();
+        writer.assertActive();
+        assertPackageAllocationAvailable();
+        if (
+          window.joyDesktop !== bridge ||
+          folderCreateInFlight.current ||
+          storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null ||
+          protectWorkspaceNavigation()
+        )
+          throw new Error('Project creation authority changed.');
+        catalog.assertPackageCatalogReadable(storage);
+      }
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
@@ -1784,11 +2204,19 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       saveActiveProjectId(storage, id);
       setActiveProjectId(id);
     },
-    [storage, writer, protectWorkspaceNavigation, finishNativeFolderCreate],
+    [
+      storage,
+      writer,
+      protectWorkspaceNavigation,
+      finishNativeFolderCreate,
+      assertPackageAllocationAvailable,
+    ],
   );
 
   const resolveLibraryDraft = useCallback(
     async (entry: ProjectCatalogEntry) => {
+      if (packageBlocksOpen(entry.id))
+        throw new Error('Reconcile the project package import before editing this project.');
       const lifecycle = await createDesktopProjectLifecycle?.(entry.id);
       if (lifecycle === undefined) return undefined;
       const isWriterCurrent = () => {
@@ -1857,7 +2285,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         if (!keep) lifecycle.cancel();
       }
     },
-    [createDesktopProjectLifecycle, storage, writer],
+    [createDesktopProjectLifecycle, storage, writer, packageBlocksOpen],
   );
   const renameProject = useCallback(
     async (entry: ProjectCatalogEntry, title: string) => {
@@ -1884,9 +2312,14 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   );
   const duplicateProject = useCallback(
     async (entry: ProjectCatalogEntry, title: string) => {
+      assertPackageAllocationAvailable();
       const current = await resolveLibraryDraft(entry);
-      if (current === undefined) return duplicateProjectLifecycle(storage, entry, title);
+      if (current === undefined) {
+        assertPackageAllocationAvailable();
+        return duplicateProjectLifecycle(storage, entry, title);
+      }
       try {
+        assertPackageAllocationAvailable();
         return await duplicateProjectLifecycle(storage, entry, title, {
           sourceBundle: current.bundle,
         });
@@ -1894,10 +2327,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         current.lifecycle.cancel();
       }
     },
-    [resolveLibraryDraft, storage],
+    [resolveLibraryDraft, storage, assertPackageAllocationAvailable],
   );
   const trashProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
+      if (packageBlocksOpen(entry.id))
+        throw new Error('Reconcile the project package import first.');
       const bridge = window.joyDesktop;
       if (
         bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
@@ -1926,10 +2361,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       }
       await trashProjectLifecycle(storage, entry);
     },
-    [storage],
+    [storage, packageBlocksOpen],
   );
   const restoreProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
+      if (packageBlocksOpen(entry.id))
+        throw new Error('Reconcile the project package import first.');
       const bridge = window.joyDesktop;
       if (
         bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
@@ -1965,10 +2402,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       }
       await restoreProjectLifecycle(storage, entry);
     },
-    [storage],
+    [storage, packageBlocksOpen],
   );
   const purgeProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
+      if (packageBlocksOpen(entry.id))
+        throw new Error('Reconcile the project package import first.');
       const bridge = window.joyDesktop;
       if (bridge?.channels?.includes('desktop.media.project.head.get')) {
         const native = await import('./project-head-client.js');
@@ -2042,19 +2481,116 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         throw new Error('Could not remove the adopted Browser draft. Try again.');
       await purgeProjectLifecycle(storage, entry);
     },
-    [storage, writer],
+    [storage, writer, packageBlocksOpen],
   );
 
   const backToLibrary = useCallback(() => {
-    if (protectWorkspaceNavigation()) return;
+    if (nativePackageBusyRef.current || protectWorkspaceNavigation()) return;
     clearActiveProjectId(storage);
     setActiveProjectId(null);
   }, [storage, protectWorkspaceNavigation]);
 
+  const packageUi = (content: ReactNode) => (
+    <>
+      {content}
+      {(nativePackageBusy ||
+        nativePackageMessage !== undefined ||
+        (nativePackageState.kind === 'ready' &&
+          (nativePackageState.pending !== undefined ||
+            (nativePackageState.recovery?.length ?? 0) > 0))) && (
+        <section
+          aria-label="Project package import status"
+          className="project-lifecycle-recovery"
+          style={{
+            position: 'fixed',
+            zIndex: 1000,
+            bottom: '1rem',
+            right: '1rem',
+            maxWidth: 'min(32rem, 90vw)',
+            background: '#202226',
+            color: '#f4f3ef',
+            padding: '1rem',
+            border: '1px solid #777',
+            borderRadius: '8px',
+          }}
+        >
+          <div role={nativePackageBusy ? 'status' : 'alert'}>
+            {nativePackageBusy
+              ? 'Project package import in progress…'
+              : (nativePackageMessage ?? 'A project package import needs reconciliation.')}
+          </div>
+          {nativePackageState.kind === 'ready' &&
+            (nativePackageState.recovery?.length ?? 0) > 0 && (
+              <>
+                {nativePackageState.recovery?.map((issue) => (
+                  <div key={issue.projectId}>
+                    <p dir="auto">{issue.title}</p>
+                    <p>Saved project ID: {issue.projectId}</p>
+                    <p>{issue.reason}</p>
+                  </div>
+                ))}
+                {activeProjectId === null ? (
+                  <button
+                    type="button"
+                    onClick={() => setNativePackageRecoveryAttempt((attempt) => attempt + 1)}
+                  >
+                    Retry saved import recovery
+                  </button>
+                ) : (
+                  <p>Return to Projects Library to retry saved import recovery.</p>
+                )}
+              </>
+            )}
+          {nativePackageState.kind === 'ready' && nativePackageState.pending && (
+            <>
+              <p dir="auto">{nativePackageState.pending.summary.title}</p>
+              <p>Project ID: {nativePackageState.pending.summary.projectId}</p>
+              <button
+                type="button"
+                disabled={
+                  nativePackageBusy ||
+                  (nativePackageState.recovery?.length ?? 0) > 0 ||
+                  !supportsNativePackageImport(window.joyDesktop)
+                }
+                onClick={() => void importNativePackage()}
+              >
+                Reselect exact project package
+              </button>
+            </>
+          )}
+          {!nativePackageBusy &&
+            nativePackageState.kind === 'ready' &&
+            nativePackageState.pending === undefined &&
+            (nativePackageState.recovery?.length ?? 0) === 0 && (
+              <button type="button" onClick={() => setNativePackageMessage(undefined)}>
+                Dismiss
+              </button>
+            )}
+        </section>
+      )}
+      {nativePackageApproval !== undefined && (
+        <NativePackageApprovalDialog
+          summary={nativePackageApproval.summary}
+          recovery={nativePackageApproval.recovery}
+          decide={decideNativePackage}
+        />
+      )}
+    </>
+  );
+  if (nativePackageState.kind !== 'ready') {
+    return nativePackageState.kind === 'checking' ? (
+      <div role="status">Checking project package recovery state…</div>
+    ) : (
+      <div role="alert" className="project-lifecycle-recovery">
+        Project package recovery storage or project catalog is unavailable. Preserve the saved
+        request and restart the editor before opening or creating projects.
+      </div>
+    );
+  }
   if (activeProjectId === null) {
     const pending =
       pendingFolderCreateRaw === null ? undefined : readPendingFolderCreate(pendingFolderCreateRaw);
-    return (
+    return packageUi(
       <ProjectLibrary
         {...(pendingFolderCreateRaw === null
           ? {}
@@ -2070,7 +2606,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
               },
               ...(pending === undefined ? {} : { onRetryFolderCreate: retryFolderCreate }),
             })}
-        folderCreateBusy={folderCreateBusy}
+        folderCreateBusy={folderCreateBusy || nativePackageBusy}
         storage={storage}
         onOpen={openProject}
         {...(createDesktopProjectLifecycle === undefined
@@ -2082,7 +2618,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         onTrash={trashProject}
         onRestore={restoreProject}
         onPurge={purgeProject}
-      />
+      />,
     );
   }
 
@@ -2113,6 +2649,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onBackToLibrary={backToLibrary}
       workspaceNavigationGuard={workspaceNavigationGuard}
       onImportProjectFile={importProjectFromFile}
+      onImportNativePackage={
+        supportsNativePackageImport(window.joyDesktop) ? importNativePackage : undefined
+      }
       projectPackageNotice={projectPackageNotice}
       onProjectPackageNoticeShown={acknowledgeProjectPackageNotice}
       nativeSave={nativeSave}
@@ -2120,9 +2659,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
     />
   );
   if (createDesktopProjectLifecycle === undefined || activeEntry === undefined) {
-    return renderWorkspace();
+    return packageUi(renderWorkspace());
   }
-  return (
+  return packageUi(
     <DesktopProjectOpenGate
       key={activeProjectId}
       entry={activeEntry}
@@ -2133,7 +2672,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       onBack={backToLibrary}
     >
       {renderWorkspace}
-    </DesktopProjectOpenGate>
+    </DesktopProjectOpenGate>,
   );
 }
 
@@ -2212,6 +2751,7 @@ function EditorWorkspace({
   onBackToLibrary,
   workspaceNavigationGuard,
   onImportProjectFile,
+  onImportNativePackage,
   projectPackageNotice,
   onProjectPackageNoticeShown,
   nativeSave,
@@ -2223,6 +2763,7 @@ function EditorWorkspace({
   readonly onBackToLibrary: () => void;
   readonly workspaceNavigationGuard: { current: (() => boolean) | undefined };
   readonly onImportProjectFile: (file: File) => void | Promise<void>;
+  readonly onImportNativePackage?: (() => void | Promise<void>) | undefined;
   readonly projectPackageNotice?: { readonly message: string } | undefined;
   readonly onProjectPackageNoticeShown: (notice: { readonly message: string }) => void;
   readonly nativeSave?: DesktopProjectSaveStatus | undefined;
@@ -8394,7 +8935,8 @@ function EditorWorkspace({
           break;
         case 'file.projectImport':
           if (protectMonitorDraftNavigation()) return 'preserve-focus';
-          projectPackageInputRef.current?.click();
+          if (onImportNativePackage !== undefined) void onImportNativePackage();
+          else projectPackageInputRef.current?.click();
           break;
         case 'file.projectExport':
           void exportEditableProject();
@@ -8521,6 +9063,7 @@ function EditorWorkspace({
       handleExport,
       issueAgentPanelCommand,
       onBackToLibrary,
+      onImportNativePackage,
       protectMonitorDraftNavigation,
       openPopup,
       pasteClipsAtPlayhead,
