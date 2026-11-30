@@ -19,6 +19,7 @@ export const PANEL_IDS = [
   'workflows',
   'plugins',
   'templates',
+  'shot-board',
 ] as const;
 export type PanelId = (typeof PANEL_IDS)[number];
 
@@ -62,6 +63,7 @@ export const DEFAULT_WORKSPACE: WorkspaceLayout = {
     'workflows',
     'plugins',
     'templates',
+    'shot-board',
   ],
 };
 
@@ -74,18 +76,33 @@ export interface WorkspaceStorage {
 /** Layout is a user preference, isolated from the creative project document. */
 export function recoverWorkspaceLayout(value: unknown): WorkspaceLayout {
   if (isLayout(value)) return value;
-  if (isLayoutWithRetiredMotion(value)) {
-    return { version: 2, panels: value.panels.filter((panel) => panel !== 'motion') as PanelId[] };
-  }
-  if (isLegacyLayout(value)) {
-    const panels: PanelId[] = [...value.panels];
-    panels.splice(panels.indexOf('inspector') + 1, 0, 'scene3d');
-    return { version: 2, panels };
-  }
-  if (isLegacyLayoutWithRetiredMotion(value)) {
-    const panels = value.panels.filter((panel) => panel !== 'motion') as PanelId[];
-    panels.splice(panels.indexOf('inspector') + 1, 0, 'scene3d');
-    return { version: 2, panels };
+  // A new opt-in panel is not a reason to reset the owner's prior ordering.
+  // Keep all older catalog entries in order, remove the retired motion ID,
+  // insert the v1 missing scene3d ID, and append only the new board ID.
+  if (value !== null && typeof value === 'object') {
+    const candidate = value as { version?: unknown; panels?: unknown };
+    if ((candidate.version === 1 || candidate.version === 2) && Array.isArray(candidate.panels)) {
+      const panels: unknown[] = candidate.panels;
+      const required = PANEL_IDS.filter(
+        (id) => id !== 'shot-board' && (candidate.version === 2 || id !== 'scene3d'),
+      );
+      if (
+        new Set(panels).size === panels.length &&
+        required.every((id) => panels.includes(id)) &&
+        panels.every(
+          (id) =>
+            id === 'motion' ||
+            id === 'shot-board' ||
+            required.includes(id as (typeof required)[number]),
+        )
+      ) {
+        const recovered = panels.filter((id) => id !== 'motion') as PanelId[];
+        if (candidate.version === 1)
+          recovered.splice(recovered.indexOf('inspector') + 1, 0, 'scene3d');
+        if (!recovered.includes('shot-board')) recovered.push('shot-board');
+        return { version: 2, panels: recovered };
+      }
+    }
   }
   return DEFAULT_WORKSPACE;
 }
@@ -113,61 +130,6 @@ function isLayout(value: unknown): value is WorkspaceLayout {
     new Set(candidate.panels).size === PANEL_IDS.length &&
     candidate.panels.every(
       (panel) => typeof panel === 'string' && PANEL_IDS.includes(panel as PanelId),
-    )
-  );
-}
-
-function isLayoutWithRetiredMotion(
-  value: unknown,
-): value is { readonly version: 2; readonly panels: readonly (PanelId | 'motion')[] } {
-  if (value === null || typeof value !== 'object') return false;
-  const candidate = value as { version?: unknown; panels?: unknown };
-  const priorPanelIds = [...PANEL_IDS, 'motion'];
-  return (
-    candidate.version === 2 &&
-    Array.isArray(candidate.panels) &&
-    candidate.panels.length === priorPanelIds.length &&
-    new Set(candidate.panels).size === priorPanelIds.length &&
-    candidate.panels.every(
-      (panel) => typeof panel === 'string' && priorPanelIds.includes(panel as PanelId | 'motion'),
-    )
-  );
-}
-
-function isLegacyLayout(
-  value: unknown,
-): value is { readonly version: 1; readonly panels: readonly Exclude<PanelId, 'scene3d'>[] } {
-  if (value === null || typeof value !== 'object') return false;
-  const candidate = value as { version?: unknown; panels?: unknown };
-  const legacyPanelIds = PANEL_IDS.filter((panelId) => panelId !== 'scene3d');
-  return (
-    candidate.version === 1 &&
-    Array.isArray(candidate.panels) &&
-    candidate.panels.length === legacyPanelIds.length &&
-    new Set(candidate.panels).size === legacyPanelIds.length &&
-    candidate.panels.every(
-      (panel) =>
-        typeof panel === 'string' && legacyPanelIds.includes(panel as Exclude<PanelId, 'scene3d'>),
-    )
-  );
-}
-
-function isLegacyLayoutWithRetiredMotion(value: unknown): value is {
-  readonly version: 1;
-  readonly panels: readonly (Exclude<PanelId, 'scene3d'> | 'motion')[];
-} {
-  if (value === null || typeof value !== 'object') return false;
-  const candidate = value as { version?: unknown; panels?: unknown };
-  const legacyPanelIds = [...PANEL_IDS.filter((panelId) => panelId !== 'scene3d'), 'motion'];
-  return (
-    candidate.version === 1 &&
-    Array.isArray(candidate.panels) &&
-    candidate.panels.length === legacyPanelIds.length &&
-    new Set(candidate.panels).size === legacyPanelIds.length &&
-    candidate.panels.every(
-      (panel) =>
-        typeof panel === 'string' &&
-        legacyPanelIds.includes(panel as Exclude<PanelId, 'scene3d'> | 'motion'),
     )
   );
 }

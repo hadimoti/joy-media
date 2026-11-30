@@ -13,7 +13,6 @@ import { withVideoFrameNode } from '@joy-media/playback-engine';
 import type { EditorOverlayIR, RenderFrameIR } from '@joy-media/render-ir';
 import {
   textGradientAnchors,
-  textDocumentToString,
   type TextGradientPointV1,
   type VisualObjectV1,
 } from '@joy-media/project-schema';
@@ -144,7 +143,6 @@ import {
 import { buildMediaFitTransaction, mediaFitSelection } from '../media-fit-transform.js';
 import { monitorContextTransformState } from './monitor-context-transform.js';
 import type { CropInsets } from '../media-fit-transform.js';
-import { textObjectWithDraftText } from '../TextPanel.js';
 import { MonitorCropBox } from './MonitorCropBox.js';
 import { MonitorTextInlineEditor } from './MonitorTextInlineEditor.js';
 import {
@@ -287,7 +285,8 @@ function MonitorPanelContent({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [monitorDragOver, setMonitorDragOver] = useState(false);
   const [contextMenu, setContextMenu] = useState<TimelineContextMenuState | undefined>();
-  const [editingTextId, setEditingTextId] = useState<string | undefined>();
+  const textDraft = context.monitorTextDraft;
+  const editingTextId = textDraft?.draft?.object.id;
   const [cropMode, setCropMode] = useState(false);
   const [cropObjectId, setCropObjectId] = useState<string | undefined>();
   const rendererRef = useRef<BrowserPixiRenderer | null>(null);
@@ -542,8 +541,8 @@ function MonitorPanelContent({
             : clipIdToObjectId(previewVisualProject, clipId);
         const object = objectId === undefined ? undefined : visualProject.visualObjects[objectId];
         if (object?.kind !== 'text') return false;
+        if (textDraft?.begin(object) !== true) return true;
         selectClips([clipId]);
-        setEditingTextId(objectId);
         return true;
       },
       hover: (point) => monitorHoverElementAt(point, monitorElementsRef.current, state.selectedIds),
@@ -651,7 +650,7 @@ function MonitorPanelContent({
     toggleSelection,
     transformController,
     visualProject,
-    setEditingTextId,
+    textDraft,
     viewOptions.guides,
   ]);
   const openMonitorContextMenu = (
@@ -1288,33 +1287,6 @@ function MonitorPanelContent({
     setCropMode(false);
     setCropObjectId(undefined);
   }, [cropMode, cropObjectId, state.selectedIds, visualProject]);
-  const commitMonitorText = (text: string) => {
-    if (editingTextId === undefined) return;
-    const project = session.visualProject;
-    const object = project.visualObjects[editingTextId];
-    if (object?.kind !== 'text') return;
-    const currentText =
-      object.textDocument === undefined
-        ? (object.text ?? '')
-        : textDocumentToString(object.textDocument);
-    if (text === currentText) return;
-    try {
-      const updatedObject = textObjectWithDraftText(object, text);
-      session.dispatchCompound('Edit text', {
-        document: {
-          ...project,
-          updatedAt: new Date().toISOString(),
-          visualObjects: { ...project.visualObjects, [object.id]: updatedObject },
-        },
-      });
-      bumpProjectRevision();
-    } catch (reason) {
-      showToast(
-        `Could not edit the title: ${reason instanceof Error ? reason.message : String(reason)}`,
-        'error',
-      );
-    }
-  };
   const commitMonitorCrop = (crop: CropInsets) => {
     if (cropTargetId === undefined) return;
     const object = session.visualProject.visualObjects[cropTargetId];
@@ -1561,25 +1533,28 @@ function MonitorPanelContent({
           clipIdOf={(nodeId) => selectionOutline.clipByNode.get(nodeId)}
         />
         <MonitorTransformBox
-          overlays={editingTextId === undefined && !cropMode ? transformOverlays : []}
-          group={editingTextId === undefined && !cropMode ? transformGroup : undefined}
+          overlays={editingTextOverlay === undefined && !cropMode ? transformOverlays : []}
+          group={editingTextOverlay === undefined && !cropMode ? transformGroup : undefined}
           view={monitorView.view}
           viewportSize={monitorView.viewportSize}
-          interactive={monitorView.tool === 'select' && !spaceHeld && editingTextId === undefined}
+          interactive={
+            monitorView.tool === 'select' && !spaceHeld && editingTextOverlay === undefined
+          }
           startGesture={transformController.startGesture}
           snapTargets={transformSnapTargets}
           onSnapFeedback={setSnapFeedback}
         />
-        {editingTextObject?.kind === 'text' && editingTextOverlay !== undefined && (
-          <MonitorTextInlineEditor
-            key={editingTextObject.id}
-            object={editingTextObject}
-            overlay={editingTextOverlay}
-            view={monitorView.view}
-            onCommit={commitMonitorText}
-            onClose={() => setEditingTextId(undefined)}
-          />
-        )}
+        {textDraft !== undefined &&
+          editingTextObject?.kind === 'text' &&
+          editingTextOverlay !== undefined && (
+            <MonitorTextInlineEditor
+              key={editingTextObject.id}
+              object={editingTextObject}
+              overlay={editingTextOverlay}
+              view={monitorView.view}
+              controller={textDraft}
+            />
+          )}
         {cropMode &&
           cropTargetObject !== undefined &&
           monitorCropAvailable(cropTargetObject, selectedMediaAssetKind) &&

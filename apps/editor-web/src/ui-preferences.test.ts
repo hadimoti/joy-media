@@ -17,6 +17,16 @@ function storage(seed: Record<string, string> = {}) {
 }
 
 describe('editor UI preferences', () => {
+  it('round-trips a shell direction without changing other UI preferences or project bytes', () => {
+    const key = 'joy-media.project-sentinel';
+    const store = storage({ [key]: 'untouched' });
+    const next = { ...DEFAULT_EDITOR_UI_PREFERENCES, shellDirection: 'rtl' as const };
+    saveEditorUiPreferences(store, next);
+    expect(loadEditorUiPreferences(store)).toEqual(next);
+    expect(store.getItem(key)).toBe('untouched');
+    expect(resetEditorUiPreferences(store)).toEqual(DEFAULT_EDITOR_UI_PREFERENCES);
+  });
+
   it('migrates the existing view mode without touching project data', () => {
     const store = storage({ 'joy-media.view-mode.v1': 'widescreen' });
     expect(loadEditorUiPreferences(store)).toMatchObject({

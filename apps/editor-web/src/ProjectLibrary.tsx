@@ -60,6 +60,9 @@ export function ProjectLibrary({
   onOpen,
   onOpenSaved,
   onCreate,
+  pendingFolderCreate,
+  onRetryFolderCreate,
+  folderCreateBusy = false,
   onRename,
   onDuplicate,
   onTrash,
@@ -69,7 +72,14 @@ export function ProjectLibrary({
   readonly storage: BrowserKeyValueStore;
   readonly onOpen: (entry: ProjectCatalogEntry) => void;
   readonly onOpenSaved?: (projectId: string, signal: AbortSignal) => Promise<void>;
-  readonly onCreate: (title: string, spec: NewProjectSpec) => void;
+  readonly onCreate: (title: string, spec: NewProjectSpec) => void | Promise<void>;
+  readonly pendingFolderCreate?: {
+    readonly title: string;
+    readonly projectId: string | undefined;
+    readonly message: string;
+  };
+  readonly onRetryFolderCreate?: () => Promise<void>;
+  readonly folderCreateBusy?: boolean;
   readonly onRename: (
     entry: ProjectCatalogEntry,
     title: string,
@@ -88,6 +98,16 @@ export function ProjectLibrary({
   const [lifecycleRefreshCycle, setLifecycleRefreshCycle] = useState(0);
   const [draftTitle, setDraftTitle] = useState('');
   const [creating, setCreating] = useState(false);
+  const [submittingCreate, setSubmittingCreate] = useState(false);
+  const createSubmittingRef = useRef(false);
+  const createOwner = useRef(false);
+  useEffect(() => {
+    createOwner.current = true;
+    return () => {
+      createOwner.current = false;
+    };
+  }, []);
+  const creationBusy = submittingCreate || folderCreateBusy;
   const [openingSaved, setOpeningSaved] = useState(false);
   const openSavedRequest = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => openSavedRequest.current?.abort(), []);
@@ -333,7 +353,27 @@ export function ProjectLibrary({
     setCustomHeight(String(CUSTOM_DEFAULT_CANVAS.height));
   };
 
+  const runCreate = async (action: () => void | Promise<void>) => {
+    if (createSubmittingRef.current || folderCreateBusy) return;
+    createSubmittingRef.current = true;
+    setSubmittingCreate(true);
+    setCreateError(undefined);
+    try {
+      await action();
+      if (createOwner.current) {
+        resetCreateForm();
+        setTick((tick) => tick + 1);
+      }
+    } catch (error) {
+      if (createOwner.current)
+        setCreateError(error instanceof Error ? error.message : 'Project creation failed.');
+    } finally {
+      createSubmittingRef.current = false;
+      if (createOwner.current) setSubmittingCreate(false);
+    }
+  };
   const submitCreate = () => {
+    if (creationBusy || pendingFolderCreate !== undefined) return;
     const spec = newProjectSpecFor(formatId, customWidth, customHeight);
     if ('error' in spec) {
       setCreateError(spec.error);
@@ -344,11 +384,11 @@ export function ProjectLibrary({
       setCreateError('Enter a project name before creating it.');
       return;
     }
-    onCreate(title, spec);
-    resetCreateForm();
+    void runCreate(() => onCreate(title, spec));
   };
 
   const startCreate = () => {
+    if (creationBusy || pendingFolderCreate !== undefined) return;
     setCreateError(undefined);
     setCreating(true);
   };
@@ -487,7 +527,46 @@ export function ProjectLibrary({
           </div>
         )}
 
-        {!showTrash && creating && (
+        <div
+          data-testid="folder-create-status"
+          role="status"
+          className={
+            !showTrash && pendingFolderCreate !== undefined && creationBusy
+              ? 'project-library-notice'
+              : undefined
+          }
+        >
+          {!showTrash && pendingFolderCreate !== undefined && creationBusy && (
+            <>
+              <strong>Creating project…</strong>
+              <p>{pendingFolderCreate.title}</p>
+            </>
+          )}
+        </div>
+        {!showTrash && pendingFolderCreate !== undefined && !creationBusy && (
+          <div className="project-library-notice is-error" role="alert">
+            <strong>{pendingFolderCreate.title}</strong>
+            <p>{pendingFolderCreate.message}</p>
+            {pendingFolderCreate.projectId !== undefined && (
+              <p>Project ID: {pendingFolderCreate.projectId}</p>
+            )}
+            {createError !== undefined && createError !== pendingFolderCreate.message && (
+              <p>{createError}</p>
+            )}
+            {onRetryFolderCreate !== undefined && (
+              <button
+                type="button"
+                disabled={creationBusy}
+                onClick={() => {
+                  void runCreate(onRetryFolderCreate);
+                }}
+              >
+                Retry pending project creation
+              </button>
+            )}
+          </div>
+        )}
+        {!showTrash && creating && pendingFolderCreate === undefined && (
           <form
             className="project-library-create"
             // Our own messages explain the limits; the browser's bubble would not match the app.
@@ -497,7 +576,7 @@ export function ProjectLibrary({
               submitCreate();
             }}
           >
-            <fieldset className="new-project-formats">
+            <fieldset className="new-project-formats" disabled={creationBusy}>
               <legend>Format</legend>
               <div className="new-project-format-grid">
                 {NEW_PROJECT_FORMATS.map((choice) => {
@@ -552,6 +631,7 @@ export function ProjectLibrary({
                     max={CUSTOM_CANVAS_MAX_SIDE}
                     step={1}
                     value={customWidth}
+                    disabled={creationBusy}
                     aria-invalid={createError !== undefined}
                     onChange={(event) => {
                       setCustomWidth(event.currentTarget.value);
@@ -568,6 +648,7 @@ export function ProjectLibrary({
                     max={CUSTOM_CANVAS_MAX_SIDE}
                     step={1}
                     value={customHeight}
+                    disabled={creationBusy}
                     aria-invalid={createError !== undefined}
                     onChange={(event) => {
                       setCustomHeight(event.currentTarget.value);
@@ -582,6 +663,7 @@ export function ProjectLibrary({
                 <span>Project name</span>
                 <input
                   value={draftTitle}
+                  disabled={creationBusy}
                   placeholder="Project name"
                   aria-invalid={createError !== undefined}
                   aria-describedby={createError !== undefined ? 'project-create-error' : undefined}
@@ -595,6 +677,7 @@ export function ProjectLibrary({
                 type="submit"
                 className="icon-button"
                 aria-label="Create project"
+                disabled={creationBusy}
                 title="Create project"
                 data-guide="Create"
               >
@@ -606,6 +689,7 @@ export function ProjectLibrary({
                 aria-label="Cancel"
                 title="Cancel"
                 data-guide="Cancel"
+                disabled={creationBusy}
                 onClick={resetCreateForm}
               >
                 <CloseIcon />
@@ -638,6 +722,7 @@ export function ProjectLibrary({
                   className="project-library-new-tile"
                   aria-label="New project"
                   data-guide="New project"
+                  disabled={creationBusy || pendingFolderCreate !== undefined}
                   onClick={startCreate}
                 >
                   <PlusIcon />
@@ -650,7 +735,7 @@ export function ProjectLibrary({
                 <button
                   type="button"
                   className="project-library-new-tile"
-                  disabled={openingSaved}
+                  disabled={openingSaved || creationBusy}
                   onClick={() => {
                     void chooseSavedProject();
                   }}
@@ -662,6 +747,10 @@ export function ProjectLibrary({
             )}
             {projects.map((entry) => {
               const busy = busyProjectId === entry.id;
+              const pendingCreation =
+                pendingFolderCreate !== undefined &&
+                (pendingFolderCreate.projectId === undefined ||
+                  pendingFolderCreate.projectId === entry.id);
               const card = projectCardView(entry, now, showTrash);
               return (
                 <li
@@ -674,9 +763,9 @@ export function ProjectLibrary({
                     aria-label={
                       card.meta.length === 0 ? entry.title : `${entry.title}, ${card.meta}`
                     }
-                    disabled={busy}
+                    disabled={busy || creationBusy || pendingCreation}
                     onClick={() => {
-                      if (!showTrash) onOpen(entry);
+                      if (!showTrash && !creationBusy && !pendingCreation) onOpen(entry);
                     }}
                   >
                     <span className="project-library-card-thumb" aria-hidden="true">
@@ -716,7 +805,7 @@ export function ProjectLibrary({
                     title={`Project actions for ${entry.title}`}
                     aria-haspopup="menu"
                     aria-expanded={menuProjectId === entry.id}
-                    disabled={busy}
+                    disabled={busy || pendingCreation}
                     ref={(element) => {
                       if (element === null) triggerRefs.current.delete(entry.id);
                       else triggerRefs.current.set(entry.id, element);

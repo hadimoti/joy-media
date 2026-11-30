@@ -345,7 +345,7 @@ function TimelineClip({
   readonly onMove: (clipId: string, newStartUs: number, targetTrackId?: string) => boolean;
   readonly onTrim: (clipId: string, edge: 'start' | 'end', timeUs: number) => boolean;
   readonly onContextMenu: (clipId: string, clientX: number, clientY: number) => void;
-  readonly onOpenComposition?: (compositionId: string) => void;
+  readonly onOpenComposition?: (compositionId: string, clipId: string) => void;
   readonly onSplitHover: (atUs: number | undefined) => void;
   readonly onSplitAt: (atUs: number) => void;
   readonly snapClipStartUs: (clipId: string, rawStartUs: number) => number;
@@ -486,7 +486,7 @@ function TimelineClip({
     const now = Date.now();
     if (now - lastCompoundOpenAtRef.current < 500) return;
     lastCompoundOpenAtRef.current = now;
-    onOpenComposition?.(clip.compositionId);
+    onOpenComposition?.(clip.compositionId, clip.id);
   };
 
   const displayStartUs =
@@ -1002,14 +1002,13 @@ function pointerTimelineDropRect(target: EditorPointerDropTarget): DOMRect {
   return (lane ?? target.element).getBoundingClientRect();
 }
 
-function parentCompositionFor(project: SpikeProject, compositionId: string): string | undefined {
-  return Object.values(project.compositions).find((composition) =>
-    composition.tracks.some((track) =>
-      track.clips.some(
-        (clip) => clip.kind === 'composition' && clip.compositionId === compositionId,
-      ),
-    ),
-  )?.id;
+/** Explicit owner for one selected picker batch, never a render lifetime. */
+export interface TimelinePickerBatch {
+  readonly current: () => boolean;
+  readonly importFile: (file: File, index: number) => Promise<TimelineMediaAsset>;
+  readonly place: (assets: readonly TimelineMediaAsset[]) => void;
+  readonly cancel: () => void;
+  readonly finish: () => void;
 }
 
 export function TimelinePanel({
@@ -1040,6 +1039,7 @@ export function TimelinePanel({
   onDispatchArtifacts,
   onOpenAssetLibrary,
   onImportMedia,
+  onBeginMediaImport,
   onImportFiles,
   droppedImportProgress,
   onCancelDroppedImport,
@@ -1055,6 +1055,7 @@ export function TimelinePanel({
   trackFlags: trackFlagsProp,
   onTrackFlagsChange,
   activeCompositionId: activeCompositionIdProp,
+  activeInstancePath: activeInstancePathProp,
   onActiveCompositionChange,
   selectedObject,
   onPropertyDispatch,
@@ -1109,6 +1110,7 @@ export function TimelinePanel({
   readonly onDispatchArtifacts?: (transaction: ArtifactTransaction) => void;
   readonly onOpenAssetLibrary?: () => void;
   readonly onImportMedia?: (file: File) => Promise<TimelineMediaAsset>;
+  readonly onBeginMediaImport?: (files: readonly File[]) => TimelinePickerBatch;
   readonly onImportFiles?: (files: readonly File[], target: DroppedFilesTarget) => void;
   readonly droppedImportProgress?: DroppedImportProgressState;
   readonly onCancelDroppedImport?: () => void;
@@ -1135,7 +1137,11 @@ export function TimelinePanel({
   /** Optional controlled compound-timeline view. Omit for internal drill-in state. */
   readonly activeCompositionId?: string;
   /** Called after double-clicking a merged clip or using the toolbar Back button. */
-  readonly onActiveCompositionChange?: (compositionId: string) => void;
+  readonly activeInstancePath?: readonly string[];
+  readonly onActiveCompositionChange?: (
+    compositionId: string,
+    instancePath: readonly string[],
+  ) => void;
   /** Selected visual object, provided by the editor when a clip/object is selected. */
   readonly selectedObject?: VisualObjectV1;
   /** Durable visual-object transaction dispatcher for property keyframes. */
@@ -1163,9 +1169,8 @@ export function TimelinePanel({
   const [localActiveCompositionId, setLocalActiveCompositionId] = useState(
     project.rootCompositionId,
   );
-  const [compositionPath, setCompositionPath] = useState<readonly string[]>([
-    project.rootCompositionId,
-  ]);
+  const [localInstancePath, setLocalInstancePath] = useState<readonly string[]>([]);
+  const instancePath = activeInstancePathProp ?? localInstancePath;
   const trackFlags = trackFlagsProp ?? localTrackFlags;
   const setTrackFlags = onTrackFlagsChange ?? setLocalTrackFlags;
   const [selectToolActive, setSelectToolActive] = useState(true);
@@ -1257,14 +1262,17 @@ export function TimelinePanel({
     if (activeCompositionIdProp !== undefined) return;
     if (project.compositions[localActiveCompositionId] !== undefined) return;
     setLocalActiveCompositionId(project.rootCompositionId);
-    setCompositionPath([project.rootCompositionId]);
+    setLocalInstancePath([]);
   }, [activeCompositionIdProp, localActiveCompositionId, project]);
 
   const setActiveComposition = useCallback(
-    (compositionId: string) => {
+    (compositionId: string, nextPath: readonly string[]) => {
       if (project.compositions[compositionId] === undefined) return;
-      if (activeCompositionIdProp === undefined) setLocalActiveCompositionId(compositionId);
-      onActiveCompositionChange?.(compositionId);
+      if (activeCompositionIdProp === undefined) {
+        setLocalActiveCompositionId(compositionId);
+        setLocalInstancePath(nextPath);
+      }
+      onActiveCompositionChange?.(compositionId, nextPath);
     },
     [activeCompositionIdProp, onActiveCompositionChange, project.compositions],
   );
@@ -1274,9 +1282,9 @@ export function TimelinePanel({
     // Timeline preview data is root-composition scoped. Bring its concrete
     // overlay into the user's current view instead of claiming readiness from
     // a nested composition that cannot draw the staged geometry.
-    setCompositionPath([project.rootCompositionId]);
+    setLocalInstancePath([]);
     onClearSelection();
-    setActiveComposition(project.rootCompositionId);
+    setActiveComposition(project.rootCompositionId, []);
   }, [
     activeCompositionId,
     agentPreview,
@@ -1286,37 +1294,45 @@ export function TimelinePanel({
   ]);
 
   const openCompoundComposition = useCallback(
-    (compositionId: string) => {
+    (compositionId: string, clipId: string) => {
       if (project.compositions[compositionId] === undefined) return;
+      // Verify the exact occurrence in this parent; a duplicate child ID is not a path.
+      if (
+        !composition.tracks.some((track) =>
+          track.clips.some(
+            (clip) =>
+              clip.id === clipId &&
+              clip.kind === 'composition' &&
+              clip.compositionId === compositionId,
+          ),
+        )
+      )
+        return;
       compoundClickRef.current = undefined;
-      setCompositionPath((path) => {
-        const current = path[path.length - 1];
-        return current === compositionId ? path : [...path, compositionId];
-      });
       onClearSelection();
-      setActiveComposition(compositionId);
+      setActiveComposition(compositionId, [...instancePath, clipId]);
     },
-    [onClearSelection, project.compositions, setActiveComposition],
+    [composition, instancePath, onClearSelection, project.compositions, setActiveComposition],
   );
 
   const closeCompoundComposition = useCallback(() => {
     if (!isCompoundView) return;
-    const indexedParent = compositionPath.length > 1 ? compositionPath.at(-2) : undefined;
-    const parent =
-      indexedParent !== undefined && project.compositions[indexedParent] !== undefined
-        ? indexedParent
-        : (parentCompositionFor(project, activeCompositionId) ?? project.rootCompositionId);
-    setCompositionPath((path) => (path.length > 1 ? path.slice(0, -1) : [parent]));
+    const parentPath = instancePath.slice(0, -1);
+    // Walk the exact prefix from root rather than searching for any parent of a reused child.
+    let parent = project.rootCompositionId;
+    for (const clipId of parentPath) {
+      const clip = project.compositions[parent]?.tracks
+        .flatMap((track) => track.clips)
+        .find((entry) => entry.id === clipId);
+      if (clip?.kind !== 'composition') {
+        parent = project.rootCompositionId;
+        break;
+      }
+      parent = clip.compositionId;
+    }
     onClearSelection();
-    setActiveComposition(parent);
-  }, [
-    activeCompositionId,
-    compositionPath,
-    isCompoundView,
-    onClearSelection,
-    project,
-    setActiveComposition,
-  ]);
+    setActiveComposition(parent, parent === project.rootCompositionId ? [] : parentPath);
+  }, [instancePath, isCompoundView, onClearSelection, project, setActiveComposition]);
   const timelineDurationUs = timelineEffectiveDurationUs(
     composition,
     markers.map((marker) => marker.timeUs),
@@ -1397,7 +1413,7 @@ export function TimelinePanel({
         const now = Date.now();
         const previous = compoundClickRef.current;
         if (previous?.clipId === clipId && now - previous.at < 650) {
-          openCompoundComposition(clickedClip.compositionId);
+          openCompoundComposition(clickedClip.compositionId, clickedClip.id);
           return;
         }
         compoundClickRef.current = { clipId, at: now };
@@ -1412,6 +1428,7 @@ export function TimelinePanel({
   const compositionRef = useRef(composition);
   const tracksRef = useRef(tracks);
   const importingRef = useRef(false);
+  const activePickerBatch = useRef<TimelinePickerBatch | null>(null);
   const mountedRef = useRef(true);
   compositionRef.current = composition;
   tracksRef.current = tracks;
@@ -1419,6 +1436,10 @@ export function TimelinePanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      const batch = activePickerBatch.current;
+      activePickerBatch.current = null;
+      batch?.cancel();
+      batch?.finish();
     };
   }, []);
 
@@ -2866,7 +2887,7 @@ export function TimelinePanel({
             {
               label: 'Open merged timeline',
               icon: LayersIcon,
-              action: () => openCompoundComposition(clip.compositionId),
+              action: () => openCompoundComposition(clip.compositionId, clip.id),
             },
             mergeItem,
           ];
@@ -2893,7 +2914,7 @@ export function TimelinePanel({
       showToast?.('A media import is already running.', 'info');
       return;
     }
-    if (onImportMedia === undefined) {
+    if (onBeginMediaImport === undefined && onImportMedia === undefined) {
       onOpenAssetLibrary?.();
       showToast?.('Open the Assets panel to import media in this workspace.', 'info');
       return;
@@ -2904,72 +2925,108 @@ export function TimelinePanel({
     input.accept = 'video/*,audio/*,image/*';
     input.onchange = (event) => {
       const files = Array.from((event.target as HTMLInputElement).files || []);
-      if (files.length === 0) return;
       input.onchange = null;
+      // A cancelled chooser never owns a batch. Reject stale or overlapping
+      // selections before creating one, including after panel unmount.
+      if (files.length === 0 || !mountedRef.current || importingRef.current) return;
       importingRef.current = true;
-      showToast?.(
-        files.length === 1
-          ? `Importing ${files[0]!.name}...`
-          : `Importing ${files.length} files...`,
-        'info',
-      );
       void (async () => {
         const imported: TimelineMediaAsset[] = [];
         const failures: string[] = [];
+        let batch: TimelinePickerBatch | undefined;
+        const wanted = () => mountedRef.current && (batch?.current() ?? true);
         try {
-          for (const file of files) {
+          batch = onBeginMediaImport?.(files);
+          if (batch !== undefined) activePickerBatch.current = batch;
+          if (!wanted()) return;
+          showToast?.(
+            files.length === 1
+              ? 'Importing ' + files[0]!.name + '...'
+              : 'Importing ' + files.length + ' files...',
+            'info',
+          );
+          for (const [index, file] of files.entries()) {
+            if (!wanted()) break;
             try {
-              imported.push(await onImportMedia(file));
+              const asset = await (batch === undefined
+                ? onImportMedia!(file)
+                : batch.importFile(file, index));
+              if (!wanted()) break;
+              imported.push(asset);
             } catch (error) {
-              failures.push(`${file.name}: ${errorMessage(error)}`);
+              failures.push(file.name + ': ' + errorMessage(error));
+              if (!wanted()) break;
             }
           }
-          if (!mountedRef.current) return;
+          if (!wanted()) return;
           if (imported.length > 0) {
-            const lockedTrackIds = new Set(
-              tracksRef.current.filter((track) => track.locked).map((track) => track.id),
-            );
-            const batchToken = Date.now();
-            const clipIds = imported.map(
-              (asset, index) =>
-                `${asset.kind === 'audio' ? 'voice' : 'clip'}-${asset.id}-${batchToken}-${index}`,
-            );
-            const transaction = buildTimelineMediaImportTransaction(
-              compositionRef.current,
-              imported,
-              playheadUs,
-              lockedTrackIds,
-              (_asset, index) => clipIds[index]!,
-            );
-            dispatchMediaPlacements(
-              imported.map((asset, index) => ({ asset, clipId: clipIds[index]! })),
-              transaction,
-            );
+            if (batch !== undefined) {
+              // The App owns fresh destination resolution, final receipt fence,
+              // and the single history transaction for this exact batch.
+              batch.place(imported);
+            } else {
+              const lockedTrackIds = new Set(
+                tracksRef.current.filter((track) => track.locked).map((track) => track.id),
+              );
+              const batchToken = Date.now();
+              const clipIds = imported.map(
+                (asset, index) =>
+                  (asset.kind === 'audio' ? 'voice' : 'clip') +
+                  '-' +
+                  asset.id +
+                  '-' +
+                  batchToken +
+                  '-' +
+                  index,
+              );
+              const transaction = buildTimelineMediaImportTransaction(
+                compositionRef.current,
+                imported,
+                playheadUs,
+                lockedTrackIds,
+                (_asset, index) => clipIds[index]!,
+              );
+              dispatchMediaPlacements(
+                imported.map((asset, index) => ({ asset, clipId: clipIds[index]! })),
+                transaction,
+              );
+            }
           }
+          if (!wanted()) return;
           if (failures.length > 0) {
             showToast?.(
-              `${imported.length} imported; ${failures.length} failed. ${failures[0]}`,
+              imported.length + ' imported; ' + failures.length + ' failed. ' + failures[0],
               'error',
             );
-          } else {
+          } else if (imported.length > 0) {
             showToast?.(
               imported.length === 1
-                ? `${imported[0]!.displayName} backed up and added to the timeline.`
-                : `${imported.length} files backed up and added to the timeline.`,
+                ? imported[0]!.displayName + ' backed up and added to the timeline.'
+                : imported.length + ' files backed up and added to the timeline.',
               'success',
             );
           }
         } catch (error) {
-          if (mountedRef.current) {
-            showToast?.(`Failed to add imported media: ${errorMessage(error)}`, 'error');
-          }
+          if (wanted())
+            showToast?.('Failed to add imported media: ' + errorMessage(error), 'error');
         } finally {
+          // Even all-file failure or a rejected placement releases the exact
+          // operation. An unmounted panel cannot release a newer panel's batch.
+          if (activePickerBatch.current === batch) activePickerBatch.current = null;
+          batch?.finish();
           importingRef.current = false;
         }
       })();
     };
     input.click();
-  }, [dispatchMediaPlacements, onImportMedia, onOpenAssetLibrary, playheadUs, showToast]);
+  }, [
+    dispatchMediaPlacements,
+    onBeginMediaImport,
+    onImportMedia,
+    onOpenAssetLibrary,
+    playheadUs,
+    showToast,
+  ]);
 
   const handleFilesDrop = useCallback(
     (files: readonly File[], position: TimelineEmptyStateFileDropPosition) => {

@@ -1,34 +1,32 @@
 /**
- * Dockview arrangement seeds (DESIGN.md §3).
- *
- * Two named view modes — panel placement only; composition size is unchanged.
- *
- * Vertical — Monitor full-height right for 1080×1920 short-form:
- *
- *   ┌──────────┬──────────┬──────────┬─────────┐
- *   │ Assets   │ Inspector│ Agent    │         │
- *   │ Effects  │ Motion   │          │ Program │
- *   │ …        │ …        │          │ Monitor │
- *   ├──────────┴──────────┴──────────┤         │
- *   │ Timeline · Dual Lens           │         │
- *   └────────────────────────────────┴─────────┘
- *
- * Widescreen — Monitor top-center:
- *
- *   ┌──────────┬─────────────────────┬──────────┐
- *   │ Assets   │ Program Monitor     │ Motion   │
- *   │ …        │                     │ …        │
- *   ├──────────┴──────────┬──────────┴──────────┤
- *   │ Timeline · Dual Lens│ Agent (Joy Code)    │
- *   └─────────────────────┴─────────────────────┘
- *
- * Seeded as JSON rather than sequential `addPanel` splits so proportions
- * survive. Sizes are relative — Dockview rescales them to the real container
- * against `grid.width` / `grid.height`.
+ * Dockview arrangement seeds for vertical and widescreen workspaces.
+ * The dedicated Joy Code rail is the physical rightmost full-height column.
+ * Grid sizes are relative and Dockview rescales them to the container.
  */
 
 import { PANEL_IDS, type PanelId } from './workspace.js';
 import { panelLabel } from './panel-tab-icons.js';
+
+/** F6 cycles editor groups; modal dialogs and modified or IME keys own their input. */
+export function dockFocusCycleDirection(
+  event: { key: string; defaultPrevented: boolean; isComposing: boolean;
+    altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
+  withinModal: boolean,
+): 0 | 1 | -1 {
+  if (event.key !== 'F6' || event.defaultPrevented || event.isComposing ||
+      event.altKey || event.ctrlKey || event.metaKey || withinModal) return 0;
+  return event.shiftKey ? -1 : 1;
+}
+
+/** Select the next visible dock group without opening a closed panel. */
+export function nextVisibleDockPanel(
+  visibleIds: readonly string[], currentId: string | undefined, reverse: boolean,
+): string | undefined {
+  if (visibleIds.length === 0) return undefined;
+  const index = currentId === undefined ? -1 : visibleIds.indexOf(currentId);
+  if (index < 0) return reverse ? visibleIds[visibleIds.length - 1] : visibleIds[0];
+  return visibleIds[(index + (reverse ? -1 : 1) + visibleIds.length) % visibleIds.length];
+}
 
 export type EditorViewMode = 'vertical' | 'widescreen';
 
@@ -70,6 +68,8 @@ const CONTEXT_GROUP = ['inspector', 'scene3d', 'audio', 'jobs'] as const;
 
 export interface ViewModeStorage {
   getItem(key: string): string | null;
+  /** Read an already-observed value without refreshing a guarded revision. */
+  peekItem?(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
 }
@@ -239,11 +239,55 @@ export function migrateDockLayout(layout: unknown): unknown {
   );
 }
 
+/**
+ * Dockview reuse stages every ID in panels but restores only IDs in group
+ * views. Trim a transient copy to referenced IDs so unrelated live panels
+ * cannot be stranded in its temporary group. Reject malformed structures
+ * before Dockview begins moving or clearing any live panels.
+ */
+export function dockLayoutForReuse(layout: unknown): unknown | undefined {
+  if (!isRecord(layout) || !isRecord(layout.grid) || !isRecord(layout.panels)) return undefined;
+  const root = layout.grid.root;
+  if (!isRecord(root) || root.type !== 'branch' || !Array.isArray(root.data)) return undefined;
+  const ids = new Set<string>();
+  const groupIds = new Set<string>();
+  const group = (data: unknown): boolean => {
+    if (!isRecord(data) || typeof data.id !== 'string' || groupIds.has(data.id) ||
+        !Array.isArray(data.views)) return false;
+    groupIds.add(data.id);
+    for (const id of data.views) {
+      if (typeof id !== 'string' || ids.has(id) || !isRecord(layout.panels) ||
+          !isRecord(layout.panels[id])) return false;
+      ids.add(id);
+    }
+    return data.activeView === undefined || (typeof data.activeView === 'string' && data.views.includes(data.activeView));
+  };
+  const node = (value: unknown): boolean => {
+    if (!isRecord(value)) return false;
+    if (value.type === 'leaf') return group(value.data);
+    return value.type === 'branch' && Array.isArray(value.data) && value.data.every(node);
+  };
+  if (!node(root)) return undefined;
+  for (const key of ['floatingGroups', 'popoutGroups']) {
+    const groups = layout[key];
+    if (groups === undefined) continue;
+    if (!Array.isArray(groups) || !groups.every((entry) => isRecord(entry) && group(entry.data)))
+      return undefined;
+  }
+  const panels = Object.fromEntries([...ids].map((id) => [id, (layout.panels as Record<string, unknown>)[id]]));
+  return { ...layout, panels };
+}
+
 export function serializeDockLayout(layout: unknown): string {
   return JSON.stringify(migrateDockLayout(layout));
 }
 
-export function verticalDockLayout(): unknown {
+/** Prior factory layouts are used only for exact, recoverable migration. */
+export function legacySeedDockLayout(mode: EditorViewMode): unknown {
+  return mode === 'widescreen' ? legacyWidescreenDockLayout() : legacyVerticalDockLayout();
+}
+
+function legacyVerticalDockLayout(): unknown {
   return {
     grid: {
       orientation: 'HORIZONTAL',
@@ -299,7 +343,7 @@ export function verticalDockLayout(): unknown {
   };
 }
 
-export function widescreenDockLayout(): unknown {
+function legacyWidescreenDockLayout(): unknown {
   // Seed canvas 2200×1000 — top ~55% / bottom ~45%; top row browser|monitor|context.
   return {
     grid: {
@@ -352,6 +396,77 @@ export function widescreenDockLayout(): unknown {
     },
     panels: panelEntries(),
     activeGroup: 'monitor-row',
+  };
+}
+
+/**
+ * Reduced-column workspace: tool and inspector tabs share a single group,
+ * leaving the monitor, timeline and physical-right agent in their own areas.
+ */
+export function compactDockLayout(
+  mode: EditorViewMode,
+  activeTool: string,
+  includeWorkflows: boolean,
+): unknown {
+  const tools = [...BROWSER_GROUP, ...CONTEXT_GROUP] as string[];
+  if (includeWorkflows) tools.splice(tools.indexOf('jobs'), 0, 'workflows');
+  const monitorGroup = mode === 'vertical' ? 'monitor-col' : 'monitor-row';
+  return {
+    grid: {
+      orientation: 'HORIZONTAL', width: 2200, height: 1000,
+      root: { type: 'branch', size: 1000, data: [
+        { type: 'branch', size: 1700, data: [
+          { type: 'branch', size: 550, data: [
+            { type: 'leaf', size: 500, data: { views: tools, activeView: activeTool, id: 'context' } },
+            { type: 'leaf', size: 1200, data: { views: ['monitor'], activeView: 'monitor', id: monitorGroup } },
+          ] },
+          { type: 'leaf', size: 450, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
+        ] },
+        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
+      ] },
+    },
+    panels: panelEntries(), activeGroup: monitorGroup,
+  };
+}
+
+/** The agent occupies the physical right edge beside the entire editor. */
+export function verticalDockLayout(): unknown {
+  return {
+    grid: {
+      orientation: 'HORIZONTAL', width: 2200, height: 1000,
+      root: { type: 'branch', size: 1000, data: [
+        { type: 'branch', size: 1200, data: [
+          { type: 'branch', size: 524, data: [
+            { type: 'leaf', size: 600, data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' } },
+            { type: 'leaf', size: 600, data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' } },
+          ] },
+          { type: 'leaf', size: 476, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
+        ] },
+        { type: 'leaf', size: 500, data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-col' } },
+        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
+      ] },
+    },
+    panels: panelEntries(), activeGroup: 'monitor-col',
+  };
+}
+
+export function widescreenDockLayout(): unknown {
+  return {
+    grid: {
+      orientation: 'HORIZONTAL', width: 2200, height: 1000,
+      root: { type: 'branch', size: 1000, data: [
+        { type: 'branch', size: 1700, data: [
+          { type: 'branch', size: 550, data: [
+            { type: 'leaf', size: 476, data: { views: [...BROWSER_GROUP], activeView: 'media', id: 'browser' } },
+            { type: 'leaf', size: 748, data: { views: ['monitor'], activeView: 'monitor', id: 'monitor-row' } },
+            { type: 'leaf', size: 476, data: { views: [...CONTEXT_GROUP], activeView: 'inspector', id: 'context' } },
+          ] },
+          { type: 'leaf', size: 450, data: { views: ['timeline', 'flow'], activeView: 'timeline', id: 'timeline-row' } },
+        ] },
+        { type: 'leaf', size: 500, data: { views: ['agent'], activeView: 'agent', id: 'agent-col' } },
+      ] },
+    },
+    panels: panelEntries(), activeGroup: 'monitor-row',
   };
 }
 

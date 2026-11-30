@@ -10,6 +10,7 @@ import {
 import { loadEditorUiPreferences } from './ui-preferences.js';
 
 interface Storage extends BrowserKeyValueStore {
+  peekItem?(key: string): string | null;
   removeItem(key: string): void;
   readonly length?: number;
   key?(index: number): string | null;
@@ -53,6 +54,10 @@ export function createDesktopProfileStorage(
   const isProfileKey = (key: string): key is ProfileStorageKey =>
     PROFILE_STORAGE_KEYS.includes(key as ProfileStorageKey);
   return {
+    peekItem(key) {
+      if (!isProfileKey(key)) return storage.getItem(key);
+      return snapshot.values[key] ?? (key === PROFILE_UI_KEY ? snapshot.uiDefault : null);
+    },
     getItem(key) {
       if (!isProfileKey(key)) return storage.getItem(key);
       snapshot = invoke({ action: 'read' });

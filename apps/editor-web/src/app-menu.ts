@@ -30,6 +30,9 @@ export type AppMenuActionId =
   | 'agent.showTarget'
   | 'agent.follow'
   | 'agent.settings'
+  | 'view.direction.system'
+  | 'view.direction.ltr'
+  | 'view.direction.rtl'
   | 'view.fullscreen'
   | 'window.minimize'
   | 'window.maximize'
@@ -136,6 +139,9 @@ export const APP_MENU_GROUPS: readonly AppMenuGroup[] = [
         shortcut: 'F11',
         separatorAfter: true,
       },
+      { id: 'view.direction.system', label: 'Reading direction: System' },
+      { id: 'view.direction.ltr', label: 'Reading direction: Left to right' },
+      { id: 'view.direction.rtl', label: 'Reading direction: Right to left', separatorAfter: true },
       ...panelViewItems(),
     ],
   },

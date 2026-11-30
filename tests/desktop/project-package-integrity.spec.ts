@@ -1603,7 +1603,17 @@ test.describe('desktop.file-project-package', () => {
 
       const committedText = 'ویرایش Monitor Česko';
       await editor.fill(committedText);
+      const saveText = page.getByRole('button', { name: 'Save text', exact: true });
+      await editor.press('F6');
+      await expect(editor).toBeVisible();
+      await expect(saveText).toBeFocused();
+      expect(await readTitle()).toEqual(initial);
+      await editor.focus();
       await editor.press('Tab');
+      await expect(editor).toBeVisible();
+      await expect(saveText).toBeFocused();
+      expect(await readTitle()).toEqual(initial);
+      await saveText.press('Enter');
       await expect(editor).toBeHidden();
       await expect.poll(async () => (await readTitle()).title?.text).toBe(committedText);
       expect((await readTitle()).revision).not.toBe(initial.revision);

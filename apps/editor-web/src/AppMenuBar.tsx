@@ -3,8 +3,20 @@ import { APP_MENU_GROUPS, type AppMenuActionId, type AppMenuItem } from './app-m
 import { PANEL_INTENT_LABELS } from './panel-metadata.js';
 import { usePopupManager } from './popup-manager.js';
 import { appMenuPopupId } from './popup-ids.js';
-import { useAgentPresenceSnapshot, type JoyAgentTarget } from './agent-presence.js';
+import {
+  agentTargetIdentity,
+  useAgentPresenceSnapshot,
+  type JoyAgentTarget,
+} from './agent-presence.js';
 import { panelLabel } from './panel-tab-icons.js';
+import {
+  horizontalMenuStep,
+  type ShellDirection,
+  type ShellDirectionPreference,
+} from './shell-direction.js';
+
+// An action that deliberately focused its destination can retain that focus on dismissal.
+export type AppMenuActionResult = void | 'preserve-focus';
 
 export interface AppMenuBarProps {
   readonly canUndo: boolean;
@@ -13,11 +25,13 @@ export interface AppMenuBarProps {
   /** True when the selected clip is a video clip, the only kind with a Speed tab. */
   readonly supportsSpeed: boolean;
   readonly exporting: boolean;
+  readonly shellDirection?: ShellDirection;
+  readonly shellDirectionPreference?: ShellDirectionPreference;
   readonly followedAgentRunId?: string | undefined;
-  readonly onAction: (id: AppMenuActionId) => void;
+  readonly onAction: (id: AppMenuActionId) => AppMenuActionResult;
   readonly onToggleFollowAgentTarget: () => void;
   readonly onClearFollowAgentTarget: (runId: string) => void;
-  readonly onShowAgentTarget?: (target: JoyAgentTarget) => void;
+  readonly onShowAgentTarget?: (target: JoyAgentTarget, automatic?: boolean) => void;
   readonly onStopAgentRun?: (runId: string) => void;
 }
 
@@ -84,13 +98,11 @@ export function AppMenuBar(props: AppMenuBarProps) {
       : target.sectionId === undefined
         ? panelLabel(target.panelId)
         : `${panelLabel(target.panelId)} · ${target.sectionId}`;
-  const targetKey =
-    target === undefined
-      ? ''
-      : `${target.panelId}:${target.sectionId ?? ''}:${target.entity?.id ?? ''}:${target.capability ?? ''}`;
+  const targetKey = agentTargetIdentity(target);
   targetRef.current = target;
   const { openId, open, toggle, close, registerRoot } = usePopupManager();
   const menuRefs = useRef(new Map<string, HTMLUListElement>());
+  const triggerRefs = useRef(new Map<string, HTMLButtonElement>());
   const joyCodePreviousInput = useRef<HTMLTextAreaElement | null>(null);
   // The menu a hover just opened. The click that follows on the same title keeps it open instead of closing it.
   const openedByHover = useRef<string | null>(null);
@@ -98,7 +110,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
   useEffect(() => {
     const currentTarget = targetRef.current;
     if (!followAgentTarget || currentTarget === undefined) return;
-    showTargetRef.current?.(currentTarget);
+    showTargetRef.current?.(currentTarget, true);
   }, [followAgentTarget, targetKey]);
   useEffect(() => {
     if (followedAgentRunId !== undefined && !followAgentTarget) {
@@ -112,9 +124,18 @@ export function AppMenuBar(props: AppMenuBarProps) {
   useEffect(() => {
     if (openGroupId === null) return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey
+      )
+        return;
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
       const menu = menuRefs.current.get(openGroupId);
-      if (menu === undefined) return;
+      if (menu === undefined || !(event.target instanceof Node) || !menu.contains(event.target))
+        return;
       const buttons = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
       if (buttons.length === 0) return;
       event.preventDefault();
@@ -128,17 +149,59 @@ export function AppMenuBar(props: AppMenuBarProps) {
       buttons[next]?.focus();
     };
     window.addEventListener('keydown', onKeyDown);
-    window.setTimeout(() => {
-      menuRefs.current
+    const focusTimer = window.setTimeout(() => {
+      const firstEnabled = menuRefs.current
         .get(openGroupId)
-        ?.querySelector<HTMLButtonElement>('button:not(:disabled)')
-        ?.focus();
+        ?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+      // A menu can contain only disabled commands. Keep the menubar keyboard
+      // entry alive on the owning trigger rather than falling back to body.
+      (firstEnabled ?? triggerRefs.current.get(openGroupId))?.focus();
     }, 0);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [openGroupId]);
 
   return (
-    <nav className="app-menubar" aria-label="Application menu">
+    <nav
+      className="app-menubar"
+      aria-label="Application menu"
+      dir={props.shellDirection}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.metaKey ||
+          event.shiftKey
+        )
+          return;
+        const step = horizontalMenuStep(event.key, props.shellDirection ?? 'ltr');
+        if (step === 0 || !(event.target instanceof Element)) return;
+        const trigger = event.target.closest<HTMLButtonElement>('.app-menu-trigger');
+        const currentId =
+          trigger === null
+            ? openGroupId
+            : APP_MENU_GROUPS.find((group) => triggerRefs.current.get(group.id) === trigger)?.id;
+        const index = APP_MENU_GROUPS.findIndex((group) => group.id === currentId);
+        if (index < 0) return;
+        const next =
+          APP_MENU_GROUPS[(index + step + APP_MENU_GROUPS.length) % APP_MENU_GROUPS.length]!;
+        const nextTrigger = triggerRefs.current.get(next.id);
+        if (!nextTrigger) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openedByHover.current = null;
+        // Keyboard entry must never inherit a textarea captured by a previous pointer gesture.
+        joyCodePreviousInput.current = null;
+        // Keep focus on the next trigger immediately while the old item's
+        // subtree unmounts. The menu effect can then focus an enabled item.
+        nextTrigger.focus();
+        if (openGroupId !== null) open(appMenuPopupId(next.id), nextTrigger);
+      }}
+    >
       {APP_MENU_GROUPS.map((group) => {
         const popupId = appMenuPopupId(group.id);
         const menuId = `${baseId}-${group.id}`;
@@ -149,6 +212,10 @@ export function AppMenuBar(props: AppMenuBarProps) {
             <button
               type="button"
               className="app-menu-trigger"
+              ref={(element) => {
+                if (element === null) triggerRefs.current.delete(group.id);
+                else triggerRefs.current.set(group.id, element);
+              }}
               aria-describedby={group.id === 'agent' ? `${menuId}-activity` : undefined}
               aria-haspopup="menu"
               aria-expanded={isOpen}
@@ -215,6 +282,9 @@ export function AppMenuBar(props: AppMenuBarProps) {
                           : item.id === 'agent.stop'
                             ? activity.runId === undefined || terminal
                             : itemDisabled(item, props);
+                  const directionChoice = item.id.startsWith('view.direction.')
+                    ? item.id.slice('view.direction.'.length)
+                    : undefined;
                   const showSeparator = item.separatorAfter === true && index < items.length - 1;
                   const previous = items[index - 1];
                   const sectionHeading =
@@ -228,12 +298,25 @@ export function AppMenuBar(props: AppMenuBarProps) {
                       )}
                       <button
                         type="button"
-                        role={item.id === 'agent.follow' ? 'menuitemcheckbox' : 'menuitem'}
+                        role={
+                          directionChoice !== undefined
+                            ? 'menuitemradio'
+                            : item.id === 'agent.follow'
+                              ? 'menuitemcheckbox'
+                              : 'menuitem'
+                        }
                         className="app-menu-item"
                         disabled={disabled}
-                        aria-checked={item.id === 'agent.follow' ? followAgentTarget : undefined}
+                        aria-checked={
+                          directionChoice !== undefined
+                            ? directionChoice === (props.shellDirectionPreference ?? 'system')
+                            : item.id === 'agent.follow'
+                              ? followAgentTarget
+                              : undefined
+                        }
                         onClick={() => {
                           if (disabled) return;
+                          let actionResult: AppMenuActionResult = undefined;
                           if (item.id === 'agent.showTarget' && target !== undefined)
                             onShowAgentTarget?.(target);
                           else if (item.id === 'agent.follow') onToggleFollowAgentTarget();
@@ -243,7 +326,8 @@ export function AppMenuBar(props: AppMenuBarProps) {
                             const origin =
                               activity.targets.find((entry) => entry.panelId === 'agent') ??
                               activity.terminalTarget;
-                            if (onShowAgentTarget === undefined) onAction('agent.open');
+                            if (onShowAgentTarget === undefined)
+                              actionResult = onAction('agent.open');
                             else
                               onShowAgentTarget({
                                 panelId: 'agent',
@@ -252,8 +336,8 @@ export function AppMenuBar(props: AppMenuBarProps) {
                                     ? (origin.capability ?? 'edit')
                                     : 'edit',
                               });
-                          } else onAction(item.id);
-                          close(popupId);
+                          } else actionResult = onAction(item.id);
+                          close(popupId, { restoreFocus: actionResult !== 'preserve-focus' });
                           if (item.id === 'agent.follow') {
                             const previousInput = joyCodePreviousInput.current;
                             joyCodePreviousInput.current = null;
@@ -271,6 +355,13 @@ export function AppMenuBar(props: AppMenuBarProps) {
                         </span>
                         {item.id === 'agent.follow' && (
                           <span aria-hidden="true">{followAgentTarget ? '✓' : ''}</span>
+                        )}
+                        {directionChoice !== undefined && (
+                          <span aria-hidden="true">
+                            {directionChoice === (props.shellDirectionPreference ?? 'system')
+                              ? '\u2713'
+                              : ''}
+                          </span>
                         )}
                         {item.shortcut !== undefined && (
                           <kbd className="app-menu-item-shortcut">{item.shortcut}</kbd>

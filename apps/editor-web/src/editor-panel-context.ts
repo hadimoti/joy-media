@@ -37,6 +37,7 @@ import type { SpeechGenerationOptions, SpeechModelStatus } from './SpeechGenerat
 import type { SpeechSynthesisTiming } from './local-media-client.js';
 import type { TimelineMediaPlacement } from './timeline-media-placement.js';
 import type { MonitorTransportControls } from './monitor/useMonitorTransportControls.js';
+import type { MonitorTextDraftController } from './monitor/MonitorTextInlineEditor.js';
 
 export interface EditorRuntimeState {
   readonly selectedIds: readonly string[];
@@ -79,6 +80,7 @@ export interface ToastAction {
 export interface EditorPanelContextValue {
   readonly storage: GuardedBrowserStorage;
   readonly state: EditorRuntimeState;
+  readonly monitorTextDraft?: MonitorTextDraftController;
   /** The dropped-file import in progress, if any (defect 208). */
   readonly droppedImportProgress?: DroppedImportProgressState | undefined;
   /** Missing project media, kept current for dock panels with first-render closures. */
@@ -110,7 +112,7 @@ export interface EditorPanelContextValue {
   readonly artifacts: ArtifactStore | undefined;
   readonly dispatchArtifacts: (transaction: ArtifactTransaction) => void;
   readonly togglePlayback: () => void;
-  readonly seek: (timeUs: number) => void;
+  readonly seek: (timeUs: number, selectedIds?: readonly string[]) => void;
   readonly toggleSelection: (id: string) => void;
   readonly selectClips: (clipIds: readonly string[]) => void;
   readonly clearSelection: () => void;
@@ -215,7 +217,11 @@ export interface EditorPanelContextValue {
   readonly timelineSnapping: boolean;
   readonly onTimelineSnappingChange: (next: boolean) => void;
   readonly activeTimelineCompositionId: string;
-  readonly onActiveTimelineCompositionChange: (compositionId: string) => void;
+  readonly activeTimelineInstancePath: readonly string[];
+  readonly onActiveTimelineCompositionChange: (
+    compositionId: string,
+    instancePath: readonly string[],
+  ) => void;
   /** The Monitor's frame, J K L, in and out, loop and timecode controls (T-M10). */
   readonly monitorTransport?: MonitorTransportControls;
   /** Reads the preview audio tap for the Monitor level meter; null until audio starts. */

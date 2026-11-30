@@ -27,8 +27,13 @@ import {
 } from './editor-panel-context.js';
 export { EditorPanelContext };
 export type { AnimationGraphFocusRequest };
-import { AppMenuBar, itemDisabled } from './AppMenuBar.js';
+import { AppMenuBar, itemDisabled, type AppMenuActionResult } from './AppMenuBar.js';
 import { panelIdFromMenuAction, type AppMenuActionId } from './app-menu.js';
+import {
+  normalizeShellDirectionPreference,
+  resolveShellDirection,
+  type ShellDirectionPreference,
+} from './shell-direction.js';
 import {
   createHtmlMediaDecoder,
   createHtmlVideoMediaClock,
@@ -77,7 +82,11 @@ import type {
   VideoClip,
   VisualObjectV1,
 } from '@joy-media/project-schema';
-import { normalizePlaybackRate, sourceTimeAtVideoClipTime } from '@joy-media/project-schema';
+import {
+  emptyLookInstancesDocument,
+  normalizePlaybackRate,
+  sourceTimeAtVideoClipTime,
+} from '@joy-media/project-schema';
 import { BUILT_IN_LOOK_PACKS } from '@joy-media/motion-core';
 import { sessionProviderFor } from './joy-agent/provider-call.js';
 import { sourceTimeForTransitionSample } from './transition-source-time.js';
@@ -175,31 +184,6 @@ function isOwnerVisibleDockviewPanel(api: IDockviewPanelProps['api']): boolean {
 }
 
 /**
- * Where a panel lands when it is opened on demand.
- *
- * Joy Code is collapsed on the first run, so opening it has to put it back
- * where it belongs: a column of its own, the way the seed layout had it. The
- * neighbour depends on the view mode (the Inspector group in the vertical
- * layout, the timeline row in the widescreen one). A layout without that
- * neighbour keeps the default placement.
- */
-function joyCodeDockPosition(
-  api: DockviewApi,
-  panelId: string,
-  mode: EditorViewMode,
-): {
-  readonly position?: {
-    readonly referencePanel: string;
-    readonly direction: 'right';
-  };
-} {
-  if (panelId !== 'agent') return {};
-  const reference = mode === 'widescreen' ? 'timeline' : 'inspector';
-  if (api.getPanel(reference) === undefined) return {};
-  return { position: { referencePanel: reference, direction: 'right' } };
-}
-
-/**
  * A panel that was closed with its tab button comes back in the group it was seeded in, at its old place in the
  * tab row, not in whichever group happens to have focus.
  */
@@ -212,6 +196,8 @@ const SEEDED_TAB_NEIGHBOURS: Readonly<Record<string, readonly string[]>> = {
   jobs: ['inspector', 'scene3d', 'audio'],
   timeline: ['flow'],
   flow: ['timeline'],
+  'shot-board': ['monitor'],
+  monitor: ['shot-board'],
 };
 const SEEDED_FIRST_TABS: ReadonlySet<string> = new Set(['media', 'inspector', 'timeline']);
 
@@ -340,13 +326,12 @@ import {
   type TimelineClipCopy,
   type TimelineMediaPlacement,
 } from './timeline-media-placement.js';
-import { TimelinePanel } from './TimelinePanel.js';
+import { TimelinePanel, type TimelinePickerBatch } from './TimelinePanel.js';
 import type { DroppedImportProgressState } from './DroppedImportProgress.js';
 import {
   buildTimelineMediaImportTransaction,
   sortDroppedMediaFiles,
   type DroppedFilesTarget,
-  type TimelineMediaAsset,
 } from './timeline-media-import.js';
 import { buildTimelineElementDocument } from './place-timeline-element.js';
 import { nextProfessionalTrackId, professionalTrackLabel } from './timeline-track-family.js';
@@ -386,7 +371,9 @@ import {
   trashProject as trashProjectLifecycle,
 } from './project-lifecycle.js';
 import {
+  createDesktopFolderProject,
   isProjectHeadProjectId,
+  parseStoredProjectHeadWriteRequest,
   readDesktopProjectLifecycle,
   transitionDesktopProjectLifecycle,
 } from './project-head-client.js';
@@ -406,7 +393,14 @@ import {
   withCaptionBurnInNodes,
 } from './caption-burn-in.js';
 import { CaptionsPanel } from './CaptionsPanel.js';
-import { TextPanel } from './TextPanel.js';
+import { TextPanel, textObjectWithDraftText } from './TextPanel.js';
+import {
+  MonitorTextDraftControls,
+  monitorTextSourceMatches,
+  monitorTextValue,
+  useMonitorTextDraft,
+  type MonitorTextDraft,
+} from './monitor/MonitorTextInlineEditor.js';
 import {
   consumeInspectorTabRequest,
   InspectorPanel,
@@ -417,10 +411,22 @@ import { MotionPanel } from './MotionPanel.js';
 import { CameraPanel } from './CameraPanel.js';
 import { JobsPanel } from './JobsPanel.js';
 import { ASSET_LIBRARY_CHANGED_EVENT, AssetLibraryPanel } from './AssetLibraryPanel.js';
-import { BrowserControlPlaneRequestError, type BrowserJob } from './control-plane-client.js';
+import {
+  BrowserControlPlaneRequestError,
+  type BrowserAsset,
+  type BrowserJob,
+} from './control-plane-client.js';
 import { ProjectDocumentAutosync } from './project-document-autosync.js';
 import { createStorageFlushNotifier, type StorageFlushNotifier } from './storage-flush.js';
-import { importDroppedMediaFiles, importMediaFile, describeMedia } from './media-import.js';
+import {
+  assertFolderImportAttachable,
+  importDroppedMediaFiles,
+  importMediaFile,
+  tryImportFolderMediaFile,
+  describeMedia,
+  type FolderDroppedReceipt,
+  type FolderMediaImportTarget,
+} from './media-import.js';
 import { AudioPanel, type AudioEnhanceScopeOption } from './AudioPanel.js';
 import { EffectsPanel } from './EffectsPanel.js';
 import { FiltersPanel } from './FiltersPanel.js';
@@ -500,7 +506,7 @@ import {
 } from './desktop-client.js';
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
-import type { ProjectHeadClient } from './project-head-client.js';
+import type { ProjectHeadClient, ProjectHeadWriteRequest } from './project-head-client.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import { createJoyAgentContextSnapshot } from './joy-agent/context-snapshot.js';
@@ -536,7 +542,7 @@ import { PluginsPanel } from './PluginsPanel.js';
 import { LibraryPanel } from './LibraryPanel.js';
 import { buildContentTemplateTransaction } from './content-template-transaction.js';
 import { createEditorPluginHost } from './plugin-host.js';
-import { createDesktopProfileStorage } from './desktop-profile-storage.js';
+import { guardBrowserStorage } from './app-storage-boundary.js';
 import { createAgentCommandBus } from './agent-command-bus.js';
 import { resumeWorkflow, runWorkflow } from './workflow-runner.js';
 import {
@@ -566,22 +572,43 @@ import {
   updateEditorUiPreferences,
 } from './ui-preferences.js';
 import type { EditorUiPreferencesV2 } from './ui-preferences.js';
-import { WorkspaceSwitcher } from './WorkspaceSwitcher.js';
+import {
+  EDITOR_WORKBENCHES,
+  WorkspaceSwitcher,
+  type EditorWorkbench,
+} from './WorkspaceSwitcher.js';
+import {
+  buildLinkedShotCards,
+  findWorkbenchFocus,
+  followWouldReplaceWorkbench,
+  LinkedShotBoard,
+  workbenchFocusKey,
+  workbenchOwnerPanel,
+  WORKBENCH_CONTENT_ROOTS,
+} from './LinkedShotBoard.js';
 import { usePopup, usePopupManager, usePopupsClosedWhile } from './popup-manager.js';
 import { POPUP_IDS } from './popup-ids.js';
 import {
+  enterCompactWorkspace,
   firstRunWorkspaceLayout,
+  isCompactWorkspace,
+  leaveCompactWorkspace,
+  joyCodeWidthKey,
   planWorkspaceLayout,
   persistWorkspacePresetLayout,
   resetWorkspaceStorage,
+  restoreWorkspaceResetSnapshot,
 } from './workspace-presets.js';
 import {
+  dockFocusCycleDirection,
+  dockLayoutForReuse,
   DOCK_LAYOUT_KEY,
   DOCK_PANEL_MINIMUM_HEIGHT,
   DOCK_PANEL_MINIMUM_WIDTH,
   SUPERSEDED_DOCK_LAYOUT_KEYS,
   type EditorViewMode,
   migrateLegacyDockLayout,
+  nextVisibleDockPanel,
   saveViewMode,
 } from './dock-layout.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
@@ -654,7 +681,12 @@ import {
   selectExportAudioClips,
   silentExportAudioChannels,
 } from './export-audio.js';
-import { PlaybackOperationGate, playMediaWhenCurrent } from './playback-operation.js';
+import {
+  PlaybackOperationGate,
+  playMediaWhenCurrent,
+  shouldAdvanceReadyMediaAtEof,
+  type LivePlaybackMode,
+} from './playback-operation.js';
 import { resolveOptionalPlaybackSource } from './optional-playback-source.js';
 import {
   forgetPreviewMediaPresentation,
@@ -667,13 +699,18 @@ import { buildSpeedRampPresentation, buildSpeedRampTransaction } from './speed-r
 import {
   flattenRootTimelineVideoClips,
   isPlayablePreviewVideo,
+  rootTimelineVideoClipById,
   type RootTimelineVideoClip,
   withFlattenedRootTimeline,
 } from './timeline-nested-playback.js';
 import {
   timelineCompositionView,
+  preferredInstanceVideoClip,
   timelineViewLocalTime,
   timelineViewRootTime,
+  timelineViewPlayableLocalTime,
+  timelineViewContainsNavigationTime,
+  timelineViewPlayableClipSeek,
 } from './timeline-composition-view.js';
 import './app.css';
 import 'dockview/dist/styles/dockview.css';
@@ -692,6 +729,7 @@ import {
   AgentPresenceProvider,
   PanelIdentityContext,
   createAgentPresenceStore,
+  agentTargetIdentity,
   type JoyAgentTarget,
 } from './agent-presence.js';
 import { AgentPreviewProvider, useAgentPreviewSnapshot } from './agent-preview-store.js';
@@ -791,6 +829,7 @@ function activeVideoClipAt(
   playheadUs: number,
   preferredClipIds: readonly string[] = [],
   creative?: JoyProjectV1,
+  instancePath: readonly string[] = [],
 ) {
   const elementKinds = creative === undefined ? {} : readTimelineElementKindMap(creative);
   const active = flattenRootTimelineVideoClips(project, undefined, creative)
@@ -807,10 +846,7 @@ function activeVideoClipAt(
       const rightPriority = rightKind === 'video' ? 0 : 1;
       return leftPriority - rightPriority;
     });
-  if (active.length === 0) return undefined;
-  return (
-    preferredClipIds.map((id) => active.find((clip) => clip.id === id)).find(Boolean) ?? active[0]
-  );
+  return preferredInstanceVideoClip(active, preferredClipIds, instancePath);
 }
 
 function playbackAssetId(project: JoyProjectV1, clip: VideoClip): string {
@@ -958,33 +994,6 @@ interface ProjectJoyAgentRunLifecycle {
   readonly store: JoyAgentRunStore;
 }
 
-function guardBrowserStorage(
-  writer: ProjectWriterHandle,
-  flush: { readonly current: StorageFlushNotifier | undefined },
-): GuardedBrowserStorage {
-  writer.assertActive();
-  const guarded = writer.guardStorage(
-    createDesktopProfileStorage(window.localStorage, window.joyDesktop),
-  );
-  if (guarded.removeItem === undefined)
-    throw new Error('The browser writer storage boundary does not support removal.');
-  return {
-    getItem: (key) => guarded.getItem(key),
-    setItem: (key, value) => {
-      guarded.setItem(key, value);
-      flush.current?.markDirty();
-    },
-    removeItem: (key) => {
-      guarded.removeItem!(key);
-      flush.current?.markDirty();
-    },
-    get length() {
-      return guarded.length ?? 0;
-    },
-    ...(guarded.key === undefined ? {} : { key: (index: number) => guarded.key!(index) }),
-  };
-}
-
 function createProjectJoyAgentRunLifecycle(
   storage: GuardedBrowserStorage,
   projectId: string,
@@ -1014,6 +1023,100 @@ function createProjectJoyAgentRunLifecycle(
   return { projectId, sessionId, conversationId, controller, store };
 }
 
+const PENDING_FOLDER_CREATE_KEY = 'joy-media.pending-folder-create.v1';
+const FOLDER_CREATE_POLICY = 'desktop-editor-folder-create-v1';
+const FOLDER_CREATE_OPERATION = 'desktop-editor-new-project-v1';
+
+interface PendingFolderCreate {
+  readonly version: 1;
+  readonly title: string;
+  readonly request: ProjectHeadWriteRequest;
+}
+
+function validFolderCreateTitle(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 255 ||
+    value.trim() !== value
+  )
+    return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32) return false;
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(++i);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+    } else if (code >= 0xdc00 && code <= 0xdfff) return false;
+  }
+  return true;
+}
+
+/** Never replace an unreadable or uncertain creation with a new identity. */
+function readPendingFolderCreate(raw: string): PendingFolderCreate | undefined {
+  try {
+    if (new TextEncoder().encode(raw).byteLength > 256 * 1024) return undefined;
+    const value = JSON.parse(raw) as PendingFolderCreate;
+    if (
+      value?.version !== 1 ||
+      !validFolderCreateTitle(value.title) ||
+      !isProjectHeadProjectId(value.request?.projectId)
+    )
+      return undefined;
+    const request = parseStoredProjectHeadWriteRequest(
+      JSON.stringify(value.request),
+      value.request.projectId,
+    );
+    if (
+      request === undefined ||
+      request.expectedRevision !== null ||
+      request.policyDigest !== FOLDER_CREATE_POLICY ||
+      request.operationDigest !== FOLDER_CREATE_OPERATION ||
+      request.bundle.timeline.id !== request.projectId ||
+      request.bundle.visual.id !== request.projectId ||
+      request.bundle.lookInstances.id !== request.projectId ||
+      request.bundle.visual.title !== value.title ||
+      Object.keys(value).sort().join(',') !== 'request,title,version' ||
+      Object.keys(request).sort().join(',') !==
+        'bundle,expectedRevision,operationDigest,policyDigest,projectId,requestKey,version'
+    )
+      return undefined;
+    return { version: 1, title: value.title, request };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A pending creation cannot be opened through a different authority path.
+ * Read live guarded storage, not a render's pending-state snapshot.
+ * An unreadable record has no trustworthy identity, so fail closed until recovery. */
+function pendingFolderCreateBlocksOpen(
+  storage: Pick<Storage, 'getItem'>,
+  projectId: string,
+): boolean {
+  const raw = storage.getItem(PENDING_FOLDER_CREATE_KEY);
+  if (raw === null) return false;
+  const pending = readPendingFolderCreate(raw);
+  return pending === undefined || pending.request.projectId === projectId;
+}
+
+const PENDING_FOLDER_OPEN_MESSAGE =
+  'Reconcile the pending project creation before opening this project.';
+
+function canonicalFolderCreateJson(value: unknown): string {
+  const ordered = (item: unknown): unknown => {
+    if (Array.isArray(item)) return item.map(ordered);
+    if (item !== null && typeof item === 'object')
+      return Object.fromEntries(
+        Object.entries(item)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([k, v]) => [k, ordered(v)]),
+      );
+    return item;
+  };
+  return JSON.stringify(ordered(value));
+}
+
 export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   // The root gate grants this capability before App mounts. Never hand raw
   // localStorage to a project service: after the origin lock is released the
@@ -1023,6 +1126,19 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   // is started and disposed with the mount, and StrictMode's remount creates a fresh one.
   const storageFlushRef = useRef<StorageFlushNotifier | undefined>(undefined);
   const storage = useMemo(() => guardBrowserStorage(writer, storageFlushRef), [writer]);
+  const [pendingFolderCreateRaw, setPendingFolderCreateRaw] = useState<string | null>(() =>
+    storage.getItem(PENDING_FOLDER_CREATE_KEY),
+  );
+  const [folderCreateNotice, setFolderCreateNotice] = useState<string>();
+  const [folderCreateBusy, setFolderCreateBusy] = useState(false);
+  const folderCreateInFlight = useRef(false);
+  const folderCreateOwner = useRef(false);
+  useLayoutEffect(() => {
+    folderCreateOwner.current = true;
+    return () => {
+      folderCreateOwner.current = false;
+    };
+  }, [storage, writer]);
   const createDesktopProjectLifecycle = useMemo(() => {
     const bridge = window.joyDesktop;
     if (
@@ -1101,10 +1217,26 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       flush.dispose();
     };
   }, []);
-  const [projectPackageNotice, setProjectPackageNotice] = useState<string | undefined>(undefined);
+  const [projectPackageNotice, setProjectPackageNotice] = useState<
+    { readonly message: string } | undefined
+  >(undefined);
+  const acknowledgeProjectPackageNotice = useCallback((notice: { readonly message: string }) => {
+    setProjectPackageNotice((current) => (current === notice ? undefined : current));
+  }, []);
+  // The active workspace supplies a synchronous guard, including for async
+  // imports whose user gesture occurred before a Monitor draft existed.
+  const workspaceNavigationGuard = useRef<(() => boolean) | undefined>(undefined);
+  const protectWorkspaceNavigation = useCallback(
+    () => workspaceNavigationGuard.current?.() === true,
+    [],
+  );
   const [activeProjectId, setActiveProjectId] = useState<string | null>(() => {
     const id = loadActiveProjectId(storage);
     if (id === null) return null;
+    if (pendingFolderCreateBlocksOpen(storage, id)) {
+      clearActiveProjectId(storage);
+      return null;
+    }
     if (getCatalogProject(storage, id)?.trashedAt !== undefined) {
       clearActiveProjectId(storage);
       return null;
@@ -1170,42 +1302,52 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
 
   const openProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
+      if (pendingFolderCreateBlocksOpen(storage, entry.id)) return 'unavailable' as const;
       const bridge = window.joyDesktop;
       if (
         bridge?.channels?.includes('desktop.media.project.lifecycle.get') &&
         isProjectHeadProjectId(entry.id)
       ) {
         const native = await readDesktopProjectLifecycle(bridge, entry.id);
-        if (native.kind === 'error' || native.kind === 'purged') return;
-        if (native.kind === 'found' && native.state === 'trashed') return;
+        if (native.kind === 'error' || native.kind === 'purged') return 'unavailable' as const;
+        if (native.kind === 'found' && native.state === 'trashed') return 'unavailable' as const;
         if (
           native.kind === 'missing' &&
           storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
         )
-          return;
+          return 'unavailable' as const;
       }
+      // Recheck after all async validation, immediately before activation.
+      if (pendingFolderCreateBlocksOpen(storage, entry.id)) return 'unavailable' as const;
+      if (protectWorkspaceNavigation()) return 'draft-blocked' as const;
       const now = new Date().toISOString();
       upsertCatalogProject(storage, { ...entry, updatedAt: now });
       saveActiveProjectId(storage, entry.id);
       setActiveProjectId(entry.id);
+      return 'opened' as const;
     },
-    [storage],
+    [storage, protectWorkspaceNavigation],
   );
 
   const openSavedNativeProject = useCallback(
     async (projectId: string, signal: AbortSignal) => {
+      const assertOpenCurrent = () => {
+        signal.throwIfAborted();
+        writer.assertActive();
+        if (pendingFolderCreateBlocksOpen(storage, projectId))
+          throw new Error(PENDING_FOLDER_OPEN_MESSAGE);
+      };
+      assertOpenCurrent();
       const bridge = window.joyDesktop;
       if (!bridge?.channels?.includes('desktop.media.project.head.get'))
         throw new Error('Saved local projects are unavailable.');
       const native = await import('./project-head-client.js');
-      signal.throwIfAborted();
-      writer.assertActive();
+      assertOpenCurrent();
       if (!native.isProjectHeadProjectId(projectId))
         throw new Error('Enter a valid saved project ID.');
       if (bridge.channels.includes('desktop.media.project.lifecycle.get')) {
         const lifecycle = await native.readDesktopProjectLifecycle(bridge, projectId);
-        signal.throwIfAborted();
-        writer.assertActive();
+        assertOpenCurrent();
         if (lifecycle.kind === 'error' || lifecycle.kind === 'purged')
           throw new Error('Could not verify that the saved project is available.');
         if (lifecycle.kind === 'found' && lifecycle.state === 'trashed')
@@ -1222,7 +1364,12 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       if (previous?.trashedAt !== undefined)
         throw new Error('Restore this project from Trash before opening it.');
       if (previous !== undefined) {
-        openProject(previous);
+        assertOpenCurrent();
+        const opened = await openProject(previous);
+        if (opened === 'unavailable') {
+          assertOpenCurrent();
+          throw new Error('The saved project is unavailable.');
+        }
         return;
       }
       const client = new native.ProjectHeadClient({
@@ -1230,8 +1377,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         store: new native.IndexedDbPendingProjectHeadStore(),
       });
       const head = await client.get(projectId);
-      signal.throwIfAborted();
-      writer.assertActive();
+      assertOpenCurrent();
       if (head.kind !== 'found')
         throw new Error('No saved project matches this ID in the current Desktop profile.');
       const { timeline, visual } = head.bundle;
@@ -1244,15 +1390,15 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         visualProjectId: visual.id,
       };
       const adoption = await import('./native-editor-draft-adoption.js');
-      signal.throwIfAborted();
-      writer.assertActive();
+      assertOpenCurrent();
       adoption.adoptNativeEditorSessionDraft(storage, entry, head.bundle, writer);
       const now = new Date().toISOString();
       upsertCatalogProject(storage, { ...entry, updatedAt: now });
+      if (protectWorkspaceNavigation()) return;
       saveActiveProjectId(storage, entry.id);
       setActiveProjectId(entry.id);
     },
-    [openProject, storage, writer],
+    [openProject, storage, writer, protectWorkspaceNavigation],
   );
 
   const importProjectFromFile = useCallback(
@@ -1342,13 +1488,22 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
               }),
         });
         const missing = imported.missingAssetIds.length;
-        setProjectPackageNotice(
+        const resultNotice =
           missing === 0
             ? `Imported “${imported.entry.title}” with all media available.`
-            : `Imported “${imported.entry.title}”; ${missing} media ${missing === 1 ? 'file needs' : 'files need'} relinking.`,
-        );
-        openProject(imported.entry);
-        window.setTimeout(() => setProjectPackageNotice(undefined), 0);
+            : `Imported “${imported.entry.title}”; ${missing} media ${missing === 1 ? 'file needs' : 'files need'} relinking.`;
+        // Package import is already committed. Activation refusal is not an
+        // import failure and must not enter the asset rollback path.
+        const opened = await openProject(imported.entry).catch(() => 'unavailable' as const);
+        setProjectPackageNotice({
+          message:
+            opened === 'draft-blocked'
+              ? resultNotice +
+                ' Available in Projects Library. Finish the Monitor draft before switching.'
+              : opened === 'unavailable'
+                ? resultNotice + ' Could not open automatically; find it in Projects Library.'
+                : resultNotice,
+        });
       } catch (error) {
         const bridge = window.joyDesktop;
         if (
@@ -1371,25 +1526,249 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             // Preserve the original import error; cache cleanup is best effort.
           }
         }
-        setProjectPackageNotice(
-          error instanceof Error
-            ? `Project import failed: ${error.message}`
-            : 'Project import failed.',
-        );
+        setProjectPackageNotice({
+          message:
+            error instanceof Error
+              ? `Project import failed: ${error.message}`
+              : 'Project import failed.',
+        });
       }
     },
     [openProject, storage],
   );
 
+  const finishNativeFolderCreate = useCallback(
+    async (raw: string) => {
+      if (folderCreateInFlight.current) throw new Error('Project creation is already running.');
+      const pending = readPendingFolderCreate(raw);
+      if (pending === undefined)
+        throw new Error('The saved creation request is unreadable. Preserve it for recovery.');
+      const bridge = window.joyDesktop;
+      if (
+        !bridge?.channels?.includes('desktop.media.project.folder.create') ||
+        !bridge.channels.includes('desktop.media.project.head.get') ||
+        !bridge.channels.includes('desktop.media.project.head.put')
+      )
+        throw new Error(
+          'Native project folder creation is unavailable. The exact request was preserved.',
+        );
+      const { request, title } = pending;
+      const current = () => {
+        if (!folderCreateOwner.current || window.joyDesktop !== bridge) return false;
+        try {
+          writer.assertActive();
+          return storage.getItem(PENDING_FOLDER_CREATE_KEY) === raw;
+        } catch {
+          return false;
+        }
+      };
+      if (!current()) throw new Error('The creation request no longer belongs to this editor.');
+      folderCreateInFlight.current = true;
+      setFolderCreateBusy(true);
+      setFolderCreateNotice(undefined);
+      try {
+        // The exact request is staged before IPC. The shell's existing flush
+        // request is best effort; this does not assert crash-durable storage.
+        storageFlushRef.current?.flushNow();
+        const outcome = await createDesktopFolderProject(bridge, title, request);
+        if (!current())
+          throw new Error(
+            'Creation ownership changed. Reconcile the saved request before retrying.',
+          );
+        if (outcome.kind === 'pending')
+          throw new Error(
+            'Native creation has an uncertain outcome. Retry the same saved request; no second project was created by the editor.',
+          );
+        if (outcome.kind === 'error')
+          throw new Error(
+            'Native folder creation reported ' +
+              outcome.code +
+              (outcome.cleanupWarning ? '; cleanup needs attention' : '') +
+              (outcome.recovery ? '; recovery operation ' + outcome.recovery.operationId : '') +
+              '. The exact creation request is preserved for reconciliation.',
+          );
+
+        const [native, adoption, lifecycleModule] = await Promise.all([
+          import('./project-head-client.js'),
+          import('./native-editor-draft-adoption.js'),
+          import('./project-head-lifecycle.js'),
+        ]);
+        if (!current()) throw new Error('Project was created; local adoption is pending.');
+        const pendingHeads = new native.IndexedDbPendingProjectHeadStore();
+        if ((await pendingHeads.read(request.projectId)) !== undefined)
+          throw new Error(
+            'A separate saved edit needs reconciliation before opening this project.',
+          );
+        if (!current()) throw new Error('Project was created; local adoption is pending.');
+        const client = new native.ProjectHeadClient({
+          transport: native.createDesktopProjectHeadTransport(bridge),
+          store: pendingHeads,
+        });
+        const head = await client.get(request.projectId);
+        if (!current()) throw new Error('Project was created; local adoption is pending.');
+        if (
+          head.kind !== 'found' ||
+          head.revision !== outcome.revision ||
+          canonicalFolderCreateJson(head.bundle) !== canonicalFolderCreateJson(request.bundle)
+        )
+          throw new Error(
+            'The created project head could not be verified against its exact request. No legacy fallback was used.',
+          );
+
+        const { timeline, visual } = head.bundle;
+        const canvas = visual.compositions[visual.rootCompositionId]!;
+        const entry: ProjectCatalogEntry = {
+          id: request.projectId,
+          title: visual.title,
+          createdAt: visual.createdAt,
+          updatedAt: visual.updatedAt,
+          timelineProjectId: timeline.id,
+          visualProjectId: visual.id,
+          canvas: { width: canvas.width, height: canvas.height },
+          durationUs: 0,
+        };
+        const previous = getCatalogProject(storage, entry.id);
+        if (
+          previous !== undefined &&
+          (previous.trashedAt !== undefined ||
+            previous.title !== entry.title ||
+            previous.timelineProjectId !== entry.timelineProjectId ||
+            previous.visualProjectId !== entry.visualProjectId)
+        )
+          throw new Error(
+            'The local project card differs from the creation request. Preserve both records for recovery.',
+          );
+
+        const loaded = adoption.loadAdoptedNativeEditorSessionDraft(storage, entry, writer);
+        const draft =
+          loaded.kind === 'found'
+            ? loaded.draft
+            : loaded.kind === 'missing' && previous === undefined
+              ? adoption.adoptNativeEditorSessionDraft(storage, entry, head.bundle, writer)
+              : undefined;
+        if (
+          draft?.bundle === undefined ||
+          canonicalFolderCreateJson(draft.bundle) !== canonicalFolderCreateJson(head.bundle)
+        )
+          throw new Error(
+            'The local draft is unavailable or differs from the saved project. Preserve it for recovery.',
+          );
+
+        // Reuse the existing authoritative witness/binding path. A missing head
+        // is never eligible for legacy promotion in this creation operation.
+        const lifecycle = new lifecycleModule.ProjectHeadLifecycle({
+          client,
+          storage,
+          policyDigest: 'desktop-editor-authority-v1',
+          operationDigest: 'desktop-editor-snapshot-v1',
+          canPromoteLegacy: () => false,
+        });
+        try {
+          const bound = await lifecycle.open(entry, () => draft.bundle, current);
+          if (
+            !current() ||
+            bound.kind !== 'bound' ||
+            bound.localState !== 'matched' ||
+            bound.revision !== head.revision ||
+            canonicalFolderCreateJson(bound.bundle) !== canonicalFolderCreateJson(head.bundle)
+          )
+            throw new Error('The new project could not be bound to the confirmed folder revision.');
+        } finally {
+          lifecycle.cancel();
+        }
+        if (!current()) throw new Error('Project was created; local adoption is pending.');
+        if (previous === undefined) upsertCatalogProject(storage, entry);
+        // Publish the card before retiring the exact pending request. Never
+        // activate a project whose receipt or adopted draft is still unresolved.
+        if (getCatalogProject(storage, entry.id) === undefined || !current())
+          throw new Error('Project was created; local catalog publication is pending.');
+        storage.removeItem(PENDING_FOLDER_CREATE_KEY);
+        if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
+          throw new Error('The creation request could not be retired. Keep it for reconciliation.');
+        setPendingFolderCreateRaw(null);
+        storageFlushRef.current?.flushNow();
+        const notice = outcome.cleanupWarning
+          ? 'Project created; folder staging cleanup needs attention.'
+          : undefined;
+        setFolderCreateNotice(notice);
+        if (loadActiveProjectId(storage) !== null || protectWorkspaceNavigation()) return;
+        writer.assertActive();
+        saveActiveProjectId(storage, entry.id);
+        setActiveProjectId(entry.id);
+        if (notice !== undefined) setProjectPackageNotice({ message: notice });
+      } catch (error) {
+        if (folderCreateOwner.current) {
+          setFolderCreateNotice(
+            error instanceof Error ? error.message : 'Project creation is unresolved.',
+          );
+        }
+        throw error;
+      } finally {
+        folderCreateInFlight.current = false;
+        if (folderCreateOwner.current) setFolderCreateBusy(false);
+      }
+    },
+    [storage, writer, protectWorkspaceNavigation],
+  );
+
+  const retryFolderCreate = useCallback(async () => {
+    writer.assertActive();
+    const raw = storage.getItem(PENDING_FOLDER_CREATE_KEY);
+    if (raw === null) throw new Error('No pending project creation was found.');
+    await finishNativeFolderCreate(raw);
+  }, [storage, writer, finishNativeFolderCreate]);
+
   const createProject = useCallback(
     (title: string, spec: NewProjectSpec) => {
+      if (protectWorkspaceNavigation()) return;
+      writer.assertActive();
+      if (folderCreateInFlight.current || storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
+        throw new Error('Reconcile the existing project creation before starting another.');
+      const bridge = window.joyDesktop;
+      const folderSupported =
+        bridge?.channels?.includes('desktop.media.project.folder.create') === true;
+      if (
+        folderSupported &&
+        (!bridge?.channels.includes('desktop.media.project.head.get') ||
+          !bridge.channels.includes('desktop.media.project.head.put'))
+      )
+        throw new Error('Native folder creation cannot be verified in this Desktop build.');
+      if (folderSupported && !validFolderCreateTitle(title))
+        throw new Error(
+          'Enter a valid project name of 1 to 255 characters without control characters.',
+        );
       const id =
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
-          : `project-${Date.now()}`;
+          : 'project-' + Date.now();
       const now = new Date().toISOString();
       const seeds = createBlankProjectDocuments(id, title, now, spec.canvas, spec.presetId);
-      // Materialize durable empty docs via recover-or-initialize.
+      if (folderSupported) {
+        const pending: PendingFolderCreate = {
+          version: 1,
+          title,
+          request: {
+            version: 1,
+            projectId: id,
+            requestKey: crypto.randomUUID(),
+            expectedRevision: null,
+            policyDigest: FOLDER_CREATE_POLICY,
+            operationDigest: FOLDER_CREATE_OPERATION,
+            bundle: { ...seeds, lookInstances: emptyLookInstancesDocument(id) },
+          },
+        };
+        const raw = JSON.stringify(pending);
+        if (readPendingFolderCreate(raw) === undefined)
+          throw new Error('Could not construct a valid native project creation request.');
+        storage.setItem(PENDING_FOLDER_CREATE_KEY, raw);
+        if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== raw)
+          throw new Error(
+            'Could not preserve the exact creation request. No native request was sent.',
+          );
+        setPendingFolderCreateRaw(raw);
+        return finishNativeFolderCreate(raw);
+      }
+      // Browser and explicitly older Desktop bridges retain their existing route.
       new EditorSession(storage, seeds.timeline, seeds.visual, {}, writer);
       const entry: ProjectCatalogEntry = {
         id,
@@ -1398,7 +1777,6 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         updatedAt: now,
         timelineProjectId: id,
         visualProjectId: id,
-        // The card shows the format before the project is first saved (T-D07).
         canvas: { width: spec.canvas.width, height: spec.canvas.height },
         durationUs: 0,
       };
@@ -1406,7 +1784,7 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       saveActiveProjectId(storage, id);
       setActiveProjectId(id);
     },
-    [storage, writer],
+    [storage, writer, protectWorkspaceNavigation, finishNativeFolderCreate],
   );
 
   const resolveLibraryDraft = useCallback(
@@ -1668,13 +2046,31 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   );
 
   const backToLibrary = useCallback(() => {
+    if (protectWorkspaceNavigation()) return;
     clearActiveProjectId(storage);
     setActiveProjectId(null);
-  }, [storage]);
+  }, [storage, protectWorkspaceNavigation]);
 
   if (activeProjectId === null) {
+    const pending =
+      pendingFolderCreateRaw === null ? undefined : readPendingFolderCreate(pendingFolderCreateRaw);
     return (
       <ProjectLibrary
+        {...(pendingFolderCreateRaw === null
+          ? {}
+          : {
+              pendingFolderCreate: {
+                title: pending?.title ?? 'Unresolved project creation',
+                projectId: pending?.request.projectId,
+                message:
+                  folderCreateNotice ??
+                  (pending === undefined
+                    ? 'The saved creation request is unreadable. Preserve it for recovery.'
+                    : 'A saved project creation needs reconciliation. Retry its exact request.'),
+              },
+              ...(pending === undefined ? {} : { onRetryFolderCreate: retryFolderCreate }),
+            })}
+        folderCreateBusy={folderCreateBusy}
         storage={storage}
         onOpen={openProject}
         {...(createDesktopProjectLifecycle === undefined
@@ -1715,8 +2111,10 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
       storage={storage}
       writer={writer}
       onBackToLibrary={backToLibrary}
+      workspaceNavigationGuard={workspaceNavigationGuard}
       onImportProjectFile={importProjectFromFile}
       projectPackageNotice={projectPackageNotice}
+      onProjectPackageNoticeShown={acknowledgeProjectPackageNotice}
       nativeSave={nativeSave}
       initialSession={adoptedDraft?.session}
     />
@@ -1751,13 +2149,71 @@ function historyClipName(project: JoyProjectV1, clip: Clip): string {
   return clipNameFromMedia(mediaName, 'clip');
 }
 
+type ImportDestination = {
+  readonly compositionId: string;
+  readonly instancePath: readonly string[];
+};
+
+/** Identity is independent of current selection, playback and async renderer closure identity. */
+export function sameImportDestination(a: ImportDestination, b: ImportDestination): boolean {
+  return (
+    a.compositionId === b.compositionId &&
+    a.instancePath.length === b.instancePath.length &&
+    a.instancePath.every((id, index) => id === b.instancePath[index])
+  );
+}
+
+type ImportOwnerScope = {
+  readonly controller: AbortController;
+  readonly folderTarget?: FolderMediaImportTarget;
+  readonly destination: ImportDestination;
+  readonly current: () => boolean;
+  readonly canNotify: () => boolean;
+};
+
+type RetainedFolderPublication =
+  | {
+      readonly kind: 'confirmed';
+      readonly projectId: string;
+      readonly asset: BrowserAsset;
+      readonly revision?: string;
+      readonly cleanupWarning?: true;
+    }
+  | {
+      readonly kind: 'reported-retained' | 'unresolved';
+      readonly projectId: string;
+      // A local reconciliation key is not a native asset identity.
+      readonly receiptId: string;
+      readonly assetId?: string;
+      readonly displayName?: string;
+      readonly detail: string;
+      readonly cleanupWarning?: true;
+    };
+
+// Metadata-only retry buffer: if the writer is revoked after native publication,
+// keep the exact returned receipt in memory. Never circumvent the guarded ledger.
+const pendingFolderPublicationRecords = new Map<
+  string,
+  { readonly record: RetainedFolderPublication; readonly attached: boolean }
+>();
+
+function publicationAssetId(record: RetainedFolderPublication): string {
+  return record.kind === 'confirmed' ? record.asset.id : record.receiptId;
+}
+
+function retainedPublicationKey(record: RetainedFolderPublication): string {
+  return JSON.stringify([record.projectId, record.kind, publicationAssetId(record)]);
+}
+
 function EditorWorkspace({
   projectId,
   storage,
   writer,
   onBackToLibrary,
+  workspaceNavigationGuard,
   onImportProjectFile,
   projectPackageNotice,
+  onProjectPackageNoticeShown,
   nativeSave,
   initialSession,
 }: {
@@ -1765,8 +2221,10 @@ function EditorWorkspace({
   readonly storage: GuardedBrowserStorage;
   readonly writer: ProjectWriterHandle;
   readonly onBackToLibrary: () => void;
+  readonly workspaceNavigationGuard: { current: (() => boolean) | undefined };
   readonly onImportProjectFile: (file: File) => void | Promise<void>;
-  readonly projectPackageNotice?: string | undefined;
+  readonly projectPackageNotice?: { readonly message: string } | undefined;
+  readonly onProjectPackageNoticeShown: (notice: { readonly message: string }) => void;
   readonly nativeSave?: DesktopProjectSaveStatus | undefined;
   readonly initialSession?: EditorSession | undefined;
 }) {
@@ -1815,6 +2273,14 @@ function EditorWorkspace({
     return joyAgentRunController.subscribe(persist);
   }, [joyAgentRunController, joyAgentRunStore, joyCodeSessionId, projectId, storage]);
   const [state, setState] = useState<EditorRuntimeState>({ ...EMPTY_EDITOR_STATE, playing: false });
+  const playbackOperationRef = useRef(
+    new PlaybackOperationGate<{
+      readonly clip: RootTimelineVideoClip;
+      readonly mode: LivePlaybackMode;
+      readonly video: HTMLVideoElement;
+      readonly sourceUrl: string;
+    }>(),
+  );
   /** Shared by Timeline + Dual Lens Time View so clip widths stay one layout. */
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport>({
     originUs: 0,
@@ -1851,6 +2317,11 @@ function EditorWorkspace({
     DroppedImportProgressState | undefined
   >(undefined);
   const droppedImportControllerRef = useRef<AbortController | null>(null);
+  const importOwnerRef = useRef({ active: false, epoch: 0 });
+  const invalidateMediaImports = useCallback(() => {
+    importOwnerRef.current.epoch += 1;
+    droppedImportControllerRef.current?.abort();
+  }, []);
   const [exportHistory, setExportHistory] = useState<readonly ProjectExportProcessEntry[]>(() =>
     recoverInterruptedProjectExports(storage, projectId),
   );
@@ -1971,6 +2442,17 @@ function EditorWorkspace({
   }, []);
   const [agentPanelCommand, setAgentPanelCommand] = useState<AgentPanelCommand>();
   const [followedAgentRunId, setFollowedAgentRunId] = useState<string>();
+  const followedAgentRunIdRef = useRef(followedAgentRunId);
+  followedAgentRunIdRef.current = followedAgentRunId;
+  const pendingWorkbenchFollow = useRef<{ target: JoyAgentTarget; runId: string } | undefined>(
+    undefined,
+  );
+  const [followRetryVersion, setFollowRetryVersion] = useState(0);
+  const workbenchFocusRequest = useRef(0);
+  const workbenchHandoffUntil = useRef(0);
+  const workbenchPopupRef = useRef(openPopupId);
+  workbenchPopupRef.current = openPopupId;
+
   const toggleFollowAgentTarget = useCallback(() => {
     const { runId, status } = appAgentPresenceStore.getState();
     if (
@@ -2071,6 +2553,29 @@ function EditorWorkspace({
     }[]
   >([]);
   const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = useState(false);
+  const [shellDirectionPreference, setShellDirectionPreference] =
+    useState<ShellDirectionPreference>(() =>
+      normalizeShellDirectionPreference(loadEditorUiPreferences(storage).shellDirection),
+    );
+  const [shellLocale, setShellLocale] = useState(() => navigator.language);
+  useEffect(() => {
+    const update = () => setShellLocale(navigator.language);
+    window.addEventListener('languagechange', update);
+    return () => window.removeEventListener('languagechange', update);
+  }, []);
+  const shellDirection = resolveShellDirection(shellDirectionPreference, shellLocale);
+  // The editor's portals are attached to body. Keep their reading direction
+  // aligned while mounted, but leave document language and project content alone.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const previous = root.getAttribute('dir');
+    root.setAttribute('dir', shellDirection);
+    return () => {
+      if (root.getAttribute('dir') !== shellDirection) return;
+      if (previous === null) root.removeAttribute('dir');
+      else root.setAttribute('dir', previous);
+    };
+  }, [shellDirection]);
   // The timeline snapping switch is a per-profile view preference (see ui-preferences.ts).
   const [snapping, setSnapping] = useState(
     () => loadEditorUiPreferences(storage).timelineSnapping !== false,
@@ -2143,10 +2648,11 @@ function EditorWorkspace({
   useEffect(() => {
     if (projectPackageNotice === undefined) return;
     showToast(
-      projectPackageNotice,
-      projectPackageNotice.startsWith('Project import failed:') ? 'error' : 'success',
+      projectPackageNotice.message,
+      projectPackageNotice.message.startsWith('Project import failed:') ? 'error' : 'success',
     );
-  }, [projectPackageNotice, showToast]);
+    onProjectPackageNoticeShown(projectPackageNotice);
+  }, [projectPackageNotice, showToast, onProjectPackageNoticeShown]);
   useEffect(() => {
     if (lastExportRef.current !== null) return;
     const entry = exportHistory.find((candidate) => candidate.status === 'completed');
@@ -2233,6 +2739,11 @@ function EditorWorkspace({
     });
   }
   const dockviewApiRef = useRef<DockviewApi | null>(null);
+  const [compactWorkspaceActive, setCompactWorkspaceActive] = useState(false);
+  const [joyCodeVisible, setJoyCodeVisible] = useState(false);
+  const joyCodeLauncherRef = useRef<HTMLElement | null>(null);
+  const joyCodeToggleRef = useRef<HTMLButtonElement | null>(null);
+  const applyingDockLayoutRef = useRef(false);
   const dockviewComponentsRef = useRef<{ readonly 'editor-panel': typeof Panel } | null>(null);
   const scheduler = useRef(new PlaybackScheduler());
   const playbackDiagnostics = useRef(new PlaybackDiagnosticsSession());
@@ -2391,6 +2902,135 @@ function EditorWorkspace({
     );
   }
   const session = sessionRef.current;
+  const importOwnerIsCurrent = () => {
+    if (!importOwnerRef.current.active || sessionRef.current !== session) return false;
+    try {
+      writer.assertActive();
+      const entry = getCatalogProject(storage, projectId);
+      return (
+        loadActiveProjectId(storage) === projectId &&
+        entry?.trashedAt === undefined &&
+        entry?.timelineProjectId === session.timelineProject.id &&
+        entry.visualProjectId === session.visualProject.id
+      );
+    } catch {
+      return false;
+    }
+  };
+  const persistFolderPublication = (record: RetainedFolderPublication, attached = false) => {
+    const key = retainedPublicationKey(record);
+    const effectiveAttached =
+      attached || pendingFolderPublicationRecords.get(key)?.attached === true;
+    pendingFolderPublicationRecords.set(key, { record, attached: effectiveAttached });
+    try {
+      writer.assertActive();
+      const id = 'folder-publication:' + record.kind + ':' + publicationAssetId(record);
+      const fingerprint =
+        record.kind === 'confirmed'
+          ? JSON.stringify([record.asset.id, record.asset.sha256, record.asset.bytes])
+          : record.receiptId;
+      operationLedger.begin({
+        id,
+        type: 'import',
+        fingerprint,
+        revision: session.historyCursorSequence,
+      });
+      operationLedger.finish(id, effectiveAttached ? 'applied' : 'review', {
+        resultRef: JSON.stringify({
+          ...record,
+          // Historical outcome at attachment commit, not current undo/redo membership.
+          attachment: effectiveAttached ? 'attached' : 'not-attached',
+        }),
+        ...(record.kind !== 'confirmed' ? { error: record.detail } : {}),
+      });
+      pendingFolderPublicationRecords.delete(key);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const retainImportFailure = (error: unknown, displayName?: string) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    // These are adapter outcome messages, not arbitrary filenames. Retain only
+    // actual publication uncertainty or reported retained originals.
+    const retained =
+      /^(?:Import cancelled|Project changed) after folder publication; verified original (folder-import-[a-f0-9]{32}) retained without attaching(; staging cleanup pending)?$/u.exec(
+        detail,
+      );
+    // The preload preserves the reviewed native ticket service's error text.
+    // Keep exact known messages, including admission/cleanup uncertainty, so
+    // the native import identity is not lost in a renderer-only receipt record.
+    const uncertain =
+      /^Folder publication (?:receipt unconfirmed; reconcile before retrying|unconfirmed for (folder-import-[a-f0-9]{32}); reconcile before retrying(?:, do not use the shared library)?)$/u.exec(
+        detail,
+      );
+    const nativeUncertain =
+      /^Folder (?:import admission and staging cleanup unconfirmed|import admission refused or unconfirmed|import could not be confirmed|staging cleanup unconfirmed) for (folder-import-[a-f0-9]{32})(?:; (?:reconcile before retrying|no shared library fallback))?$/u.exec(
+        detail,
+      );
+    if (retained === null && uncertain === null && nativeUncertain === null) return detail;
+    const assetId = retained?.[1] ?? uncertain?.[1] ?? nativeUncertain?.[1];
+    if (assetId !== undefined) {
+      const key = JSON.stringify([projectId, 'confirmed', assetId]);
+      if (pendingFolderPublicationRecords.has(key)) return detail;
+      try {
+        const confirmed = operationLedger.get('folder-publication:confirmed:' + assetId);
+        if (confirmed?.resultRef !== undefined) return detail;
+      } catch {
+        // Still preserve reported identity in the buffer if storage is unavailable.
+      }
+    }
+    persistFolderPublication({
+      kind: retained !== null ? 'reported-retained' : 'unresolved',
+      projectId,
+      receiptId: assetId ?? 'unidentified-' + crypto.randomUUID(),
+      ...(assetId === undefined ? {} : { assetId }),
+      ...(displayName === undefined ? {} : { displayName }),
+      detail,
+      ...(retained?.[2] === undefined ? {} : { cleanupWarning: true }),
+    });
+    return detail;
+  };
+  useLayoutEffect(() => {
+    const owner = importOwnerRef.current;
+    owner.active = true;
+    return () => {
+      owner.active = false;
+      invalidateMediaImports();
+    };
+  }, [invalidateMediaImports, projectId, session, writer]);
+  // Flush only records belonging to this reopened project, through its current writer.
+  useEffect(() => {
+    for (const { record, attached } of pendingFolderPublicationRecords.values()) {
+      if (record.projectId === projectId) {
+        // Persistence failures remain in the buffer, and are not reported as saved.
+        try {
+          writer.assertActive();
+          const id = 'folder-publication:' + record.kind + ':' + publicationAssetId(record);
+          const fingerprint =
+            record.kind === 'confirmed'
+              ? JSON.stringify([record.asset.id, record.asset.sha256, record.asset.bytes])
+              : record.receiptId;
+          operationLedger.begin({
+            id,
+            type: 'import',
+            fingerprint,
+            revision: session.historyCursorSequence,
+          });
+          operationLedger.finish(id, attached ? 'applied' : 'review', {
+            resultRef: JSON.stringify({
+              ...record,
+              attachment: attached ? 'attached' : 'not-attached',
+            }),
+            ...(record.kind !== 'confirmed' ? { error: record.detail } : {}),
+          });
+          pendingFolderPublicationRecords.delete(retainedPublicationKey(record));
+        } catch {
+          /* guarded storage is unavailable; preserve the metadata buffer */
+        }
+      }
+    }
+  }, [operationLedger, projectId, session, writer]);
   const isSpeechReferenceScopeActive = useSpeechReferenceScope(projectId, session);
   const loadSpeechLibraryReferences = useCallback(async () => {
     if (!isDesktopHost()) return [];
@@ -2649,51 +3289,119 @@ function EditorWorkspace({
   // Dockview keeps panel instances independently from this workspace render.
   // Keep compound drill-in state here, rather than inside the panel component,
   // so opening a child timeline survives the project update that created it.
-  const [activeTimelineCompositionId, setActiveTimelineCompositionId] = useState(
-    () => session.timelineProject.rootCompositionId,
+  const [activeTimelineLocation, setActiveTimelineLocation] = useState(() => ({
+    compositionId: session.timelineProject.rootCompositionId,
+    instancePath: [] as readonly string[],
+  }));
+  const activeTimelineCompositionId = activeTimelineLocation.compositionId;
+  const activeTimelineInstancePath = activeTimelineLocation.instancePath;
+  const activeTimelineInstancePathRef = useRef(activeTimelineInstancePath);
+  const activeImportDestinationRef = useRef<ImportDestination>(activeTimelineLocation);
+  const setActiveTimelineCompositionId = useCallback(
+    (compositionId: string, instancePath: readonly string[]) => {
+      const destination = { compositionId, instancePath };
+      if (!sameImportDestination(activeImportDestinationRef.current, destination)) {
+        invalidateMediaImports();
+        activeImportDestinationRef.current = destination;
+      }
+      activeTimelineInstancePathRef.current = instancePath;
+      setActiveTimelineLocation(destination);
+    },
+    [invalidateMediaImports],
   );
   useEffect(() => {
-    if (session.timelineProject.compositions[activeTimelineCompositionId] !== undefined) return;
-    setActiveTimelineCompositionId(session.timelineProject.rootCompositionId);
-  }, [activeTimelineCompositionId, session.timelineProject]);
+    if (
+      timelineCompositionView(
+        session.timelineProject,
+        activeTimelineCompositionId,
+        activeTimelineInstancePath,
+      ) !== undefined
+    )
+      return;
+    // An instance removed by edit/undo must not silently select another occurrence.
+    setActiveTimelineCompositionId(session.timelineProject.rootCompositionId, []);
+  }, [
+    activeTimelineCompositionId,
+    activeTimelineInstancePath,
+    session.timelineProject,
+    setActiveTimelineCompositionId,
+  ]);
+  const applyPreviewAudioMix = useCallback(
+    (
+      activeVideoClip: RootTimelineVideoClip | undefined,
+      mix: Pick<AudioState, 'clips' | 'buses'>,
+    ) => {
+      ensurePreviewAudioGraph();
+      const videoGain = previewGainNodeRef.current;
+      const videoPan = previewPanNodeRef.current;
+      const replacementGain = replacementGainNodeRef.current;
+      const replacementPan = replacementPanNodeRef.current;
+      if (!videoGain || !videoPan || !replacementGain || !replacementPan) return;
+      const clipConfig = activeVideoClip === undefined ? undefined : mix.clips[activeVideoClip.id];
+      const activeTrackMuted = activeVideoClip?.isTrackMuted === true;
+      const master = mix.buses.find((bus) => bus.id === 'master') ?? mix.buses[0];
+      const hasSolo = hasEligibleAudioClipSolo(
+        flattenRootTimelineVideoClips(session.timelineProject, undefined, session.visualProject),
+        session.visualProject.assets,
+        mix.clips,
+      );
+      const clipAudible =
+        !activeTrackMuted &&
+        clipConfig?.mute !== true &&
+        clipAudioAudibleBySolo(hasSolo, clipConfig);
+      const gain =
+        (master?.mute ? 0 : (master?.gain ?? 1)) * (clipAudible ? (clipConfig?.gain ?? 1) : 0);
+      const pan = Math.max(-1, Math.min(1, (master?.pan ?? 0) + (clipConfig?.pan ?? 0)));
+      const replacementActive =
+        activeVideoClip !== undefined &&
+        clipConfig?.sourceAssetId !== undefined &&
+        clipConfig.sourceAssetId !== activeVideoClip.assetId;
+      videoGain.gain.value = replacementActive ? 0 : gain;
+      replacementGain.gain.value = replacementActive ? gain : 0;
+      videoPan.pan.value = pan;
+      replacementPan.pan.value = pan;
+    },
+    [ensurePreviewAudioGraph, session],
+  );
+  // Sync's async continuation reads the latest mixer and samples automation at
+  // its exact requested time before native playback starts.
+  const applyPreparedAudioMixRef = useRef<(clip: RootTimelineVideoClip, timeUs: number) => void>(
+    () => undefined,
+  );
+  applyPreparedAudioMixRef.current = (clip, timeUs) => {
+    const projectAudio = session.visualProject.audio;
+    const mix =
+      projectAudio === undefined
+        ? audioState
+        : evaluateProjectAudioAtTime(projectAudio, session.visualProject.propertyAnimations, {
+            compositionTimeUs: timeUs,
+            audioTimelineTimeUs: timeUs,
+          });
+    applyPreviewAudioMix(clip, mix);
+  };
   useEffect(() => {
-    ensurePreviewAudioGraph();
-    const videoGain = previewGainNodeRef.current;
-    const videoPan = previewPanNodeRef.current;
-    const replacementGain = replacementGainNodeRef.current;
-    const replacementPan = replacementPanNodeRef.current;
-    if (!videoGain || !videoPan || !replacementGain || !replacementPan) return;
-    const activeClip = activeVideoClipAt(
-      session.timelineProject,
-      state.playheadUs,
-      state.selectedIds,
-      session.visualProject,
-    );
-    const activeVideoClip = activeClip?.kind === 'video' ? activeClip : undefined;
-    const clipConfig =
-      activeVideoClip === undefined ? undefined : previewAudioState.clips[activeVideoClip.id];
-    const activeTrackMuted = activeVideoClip?.isTrackMuted === true;
-    const master =
-      previewAudioState.buses.find((bus) => bus.id === 'master') ?? previewAudioState.buses[0];
-    const hasSolo = hasEligibleAudioClipSolo(
-      flattenRootTimelineVideoClips(session.timelineProject, undefined, session.visualProject),
-      session.visualProject.assets,
-      previewAudioState.clips,
-    );
-    const clipAudible =
-      !activeTrackMuted && clipConfig?.mute !== true && clipAudioAudibleBySolo(hasSolo, clipConfig);
-    const gain =
-      (master?.mute ? 0 : (master?.gain ?? 1)) * (clipAudible ? (clipConfig?.gain ?? 1) : 0);
-    const pan = Math.max(-1, Math.min(1, (master?.pan ?? 0) + (clipConfig?.pan ?? 0)));
-    const replacementActive =
-      activeVideoClip !== undefined &&
-      clipConfig?.sourceAssetId !== undefined &&
-      clipConfig.sourceAssetId !== activeVideoClip.assetId;
-    videoGain.gain.value = replacementActive ? 0 : gain;
-    replacementGain.gain.value = replacementActive ? gain : 0;
-    videoPan.pan.value = pan;
-    replacementPan.pan.value = pan;
-  }, [ensurePreviewAudioGraph, previewAudioState, session, state.playheadUs, state.selectedIds]);
+    // Selection can change independently of the prepared primary/replacement
+    // media, even while its play promise is pending.
+    const ownerClip = state.playing ? playbackOperationRef.current.mediaOwner?.clip : undefined;
+    const activeClip =
+      ownerClip ??
+      activeVideoClipAt(
+        session.timelineProject,
+        state.playheadUs,
+        state.selectedIds,
+        session.visualProject,
+        activeTimelineInstancePath,
+      );
+    applyPreviewAudioMix(activeClip, previewAudioState);
+  }, [
+    applyPreviewAudioMix,
+    previewAudioState,
+    session,
+    state.playheadUs,
+    state.selectedIds,
+    state.playing,
+    activeTimelineInstancePath,
+  ]);
   const audioMigrationRef = useRef(false);
   useEffect(() => {
     if (audioMigrationRef.current) return;
@@ -3192,11 +3900,10 @@ function EditorWorkspace({
   const reverseWallStartRef = useRef<
     { readonly wallMs: number; readonly playheadUs: number; readonly epoch: number } | undefined
   >(undefined);
-  const reverseFrameInFlightRef = useRef(false);
+  const reverseFrameInFlightRef = useRef<number | undefined>(undefined);
   /** The playing effect publishes its current capture tick for async media loads. */
   const playbackTickRef = useRef<(() => void) | undefined>(undefined);
-  const playbackFrameRef = useRef<number | undefined>(undefined);
-  const playbackOperationRef = useRef(new PlaybackOperationGate());
+
   const pausedPreviewFrameWaitRef = useRef<AbortController | null>(null);
   const abortPausedPreviewFrameWait = useCallback(() => {
     pausedPreviewFrameWaitRef.current?.abort();
@@ -3338,6 +4045,11 @@ function EditorWorkspace({
       const decoder = decoderRef.current;
       const operation = playbackOperationRef.current;
       abortPausedPreviewFrameWait();
+      if (!operation.isCurrent(epoch)) return false;
+      if (play) {
+        video?.pause();
+        replacementAudio?.pause();
+      }
       const composition =
         session.timelineProject.compositions[session.timelineProject.rootCompositionId];
       const transition = activeTransitionAt(
@@ -3352,9 +4064,10 @@ function EditorWorkspace({
           playheadUs,
           stateRef.current.selectedIds,
           session.visualProject,
+          activeTimelineInstancePathRef.current,
         ) ??
         (transition !== undefined
-          ? findVideoClipById(session.timelineProject, transition.leftClipId)
+          ? rootTimelineVideoClipById(session.timelineProject, transition.leftClipId)
           : undefined);
       const clipAssetId =
         clip === undefined ? undefined : playbackAssetId(session.visualProject, clip);
@@ -3459,6 +4172,10 @@ function EditorWorkspace({
       lastMediaTimeUsRef.current = undefined;
       lastDiagnosticsObservedUsRef.current = undefined;
       if (play) {
+        const mode: LivePlaybackMode =
+          rate === 0 ? 'freeze' : clip.reversed === true ? 'reverse' : 'forward';
+        if (!operation.prepareMedia(epoch, { clip, mode, video, sourceUrl })) return false;
+        applyPreparedAudioMixRef.current(clip, playheadUs);
         video.muted = replacementSource !== undefined || clip.reversed === true;
         replacementAudio.muted = clip.reversed === true;
         if (rate === 0) {
@@ -3477,12 +4194,6 @@ function EditorWorkspace({
           replacementAudio.pause();
           freezeWallStartRef.current = undefined;
           reverseWallStartRef.current = { wallMs: performance.now(), playheadUs, epoch };
-          // The playing effect may have already consumed its initial rAF
-          // while a cold source was loading. Wake its capture loop after the
-          // reverse wall clock is installed.
-          window.requestAnimationFrame(() => {
-            if (operation.isCurrent(epoch) && operation.intendsToPlay) playbackTickRef.current?.();
-          });
         } else {
           freezeWallStartRef.current = undefined;
           reverseWallStartRef.current = undefined;
@@ -3502,6 +4213,12 @@ function EditorWorkspace({
           );
           if (!started) return false;
         }
+        if (!operation.markMediaReady(epoch)) return false;
+        // Schedule a fresh callback only after the current media/clock is ready.
+        // Older callbacks carry a previous epoch and cannot advance this seek.
+        window.requestAnimationFrame(() => {
+          if (operation.liveMediaEpoch === epoch) playbackTickRef.current?.();
+        });
       } else {
         freezeWallStartRef.current = undefined;
         reverseWallStartRef.current = undefined;
@@ -3575,7 +4292,7 @@ function EditorWorkspace({
   );
 
   const seek = useCallback(
-    (timeUs: number) => {
+    (timeUs: number, selectedIds?: readonly string[]) => {
       audioMonitorSeekRevisionRef.current += 1;
       const operation = playbackOperationRef.current;
       const epoch = operation.begin(operation.intendsToPlay);
@@ -3583,16 +4300,25 @@ function EditorWorkspace({
       playbackDiagnostics.current.reset();
       lastMediaTimeUsRef.current = undefined;
       lastDiagnosticsObservedUsRef.current = undefined;
-      stateRef.current = { ...stateRef.current, playheadUs: timeUs };
-      setState((current) => ({ ...current, playheadUs: timeUs }));
-      void syncMediaToPlayhead(timeUs, operation.intendsToPlay, epoch).catch(() => {
+      // Publish the validated board selection before media synchronization reads it.
+      const selection = selectedIds === undefined ? {} : { selectedIds: [...selectedIds] };
+      stateRef.current = { ...stateRef.current, ...selection, playheadUs: timeUs };
+      setState((current) => ({ ...current, ...selection, playheadUs: timeUs }));
+      const stopCurrentSeek = () => {
         if (!operation.isCurrent(epoch)) return;
         operation.begin(false);
         videoRef.current?.pause();
         replacementAudioRef.current?.pause();
+        freezeWallStartRef.current = undefined;
+        reverseWallStartRef.current = undefined;
         stateRef.current = { ...stateRef.current, playing: false };
         setState((current) => ({ ...current, playing: false }));
-      });
+      };
+      void syncMediaToPlayhead(timeUs, operation.intendsToPlay, epoch)
+        .then((ready) => {
+          if (!ready && operation.isCurrent(epoch) && operation.intendsToPlay) stopCurrentSeek();
+        })
+        .catch(stopCurrentSeek);
     },
     [syncMediaToPlayhead],
   );
@@ -3601,7 +4327,7 @@ function EditorWorkspace({
     const operation = playbackOperationRef.current;
     const shouldPlay = operation.intendsToPlay;
     const epoch = operation.begin(shouldPlay);
-    reverseFrameInFlightRef.current = false;
+    reverseFrameInFlightRef.current = undefined;
     void syncMediaToPlayhead(current.playheadUs, shouldPlay, epoch)
       .then((ready) => {
         if (!operation.isCurrent(epoch)) return;
@@ -3615,11 +4341,7 @@ function EditorWorkspace({
           setState((active) => ({ ...active, playing: false }));
           return;
         }
-        if (shouldPlay && operation.intendsToPlay) {
-          window.requestAnimationFrame(() => {
-            if (operation.isCurrent(epoch) && operation.intendsToPlay) playbackTickRef.current?.();
-          });
-        }
+        // The current synchronization owns the ready-epoch wakeup.
       })
       .catch(() => {
         if (!operation.isCurrent(epoch)) return;
@@ -3656,7 +4378,6 @@ function EditorWorkspace({
     const clock = clockRef.current;
     if (video === null || decoder === null || clock === null) return;
     let cancelled = false;
-    let boundaryTransitionInFlight = false;
     const stopPlaybackForEpoch = (epoch: number): void => {
       const operation = playbackOperationRef.current;
       if (!operation.isCurrent(epoch)) return;
@@ -3668,9 +4389,20 @@ function EditorWorkspace({
       stateRef.current = { ...stateRef.current, playing: false };
       setState((active) => ({ ...active, playing: false }));
     };
-    const advancePlaybackAfterClip = (clipEndUs: number): void => {
+    const currentLiveMedia = (epoch?: number) => {
+      const live = playbackOperationRef.current.liveMedia;
+      return live !== undefined &&
+        (epoch === undefined || live.epoch === epoch) &&
+        live.owner.video === video &&
+        video.src === live.owner.sourceUrl
+        ? live
+        : undefined;
+    };
+    const advancePlaybackAfterClip = (ownerEpoch: number): void => {
       const operation = playbackOperationRef.current;
-      if (cancelled || boundaryTransitionInFlight || !operation.intendsToPlay) return;
+      const live = currentLiveMedia(ownerEpoch);
+      if (cancelled || live === undefined) return;
+      const clipEndUs = live.owner.clip.startUs + live.owner.clip.durationUs;
       const rootComposition =
         session.timelineProject.compositions[session.timelineProject.rootCompositionId];
       const durationUs =
@@ -3697,7 +4429,6 @@ function EditorWorkspace({
         setRevision((revision) => revision + 1);
         return;
       }
-      boundaryTransitionInFlight = true;
       const epoch = operation.begin(true);
       stateRef.current = {
         ...stateRef.current,
@@ -3707,16 +4438,14 @@ function EditorWorkspace({
       setState((active) => ({ ...active, playheadUs: nextPlayheadUs, playing: true }));
       void syncMediaToPlayhead(nextPlayheadUs, true, epoch)
         .then((ready) => {
-          boundaryTransitionInFlight = false;
           if (!operation.isCurrent(epoch) || !operation.intendsToPlay || cancelled) return;
           if (!ready) {
             stopPlaybackForEpoch(epoch);
             return;
           }
-          requestFrame();
+          // syncMediaToPlayhead wakes the ready epoch's frame loop.
         })
         .catch(() => {
-          boundaryTransitionInFlight = false;
           stopPlaybackForEpoch(epoch);
         });
     };
@@ -3726,8 +4455,8 @@ function EditorWorkspace({
     ): void => {
       const operation = playbackOperationRef.current;
       if (
-        reverseFrameInFlightRef.current ||
-        !operation.isCurrent(reverse.epoch) ||
+        reverseFrameInFlightRef.current === reverse.epoch ||
+        currentLiveMedia(reverse.epoch) === undefined ||
         !operation.intendsToPlay ||
         reverseWallStartRef.current !== reverse
       )
@@ -3735,15 +4464,15 @@ function EditorWorkspace({
       const compositionTimeUs =
         reverse.playheadUs + Math.floor((performance.now() - reverse.wallMs) * 1_000);
       if (compositionTimeUs >= clip.startUs + clip.durationUs) {
-        advancePlaybackAfterClip(clip.startUs + clip.durationUs);
+        advancePlaybackAfterClip(reverse.epoch);
         return;
       }
       const sourceTimeUs = sourceTimeForPlayhead(clip, compositionTimeUs);
-      reverseFrameInFlightRef.current = true;
+      reverseFrameInFlightRef.current = reverse.epoch;
       void seekDetachedVideo(video, sourceTimeUs)
         .then(() => {
           if (
-            !operation.isCurrent(reverse.epoch) ||
+            currentLiveMedia(reverse.epoch) === undefined ||
             !operation.intendsToPlay ||
             reverseWallStartRef.current !== reverse ||
             cancelled
@@ -3782,38 +4511,38 @@ function EditorWorkspace({
         })
         .catch(() => stopPlaybackForEpoch(reverse.epoch))
         .finally(() => {
-          reverseFrameInFlightRef.current = false;
+          if (reverseFrameInFlightRef.current === reverse.epoch)
+            reverseFrameInFlightRef.current = undefined;
         });
     };
-    const capture = (frameInfo?: {
-      readonly metadata?: VideoFramePresentationMetadata;
-      readonly observedAtMs?: number;
-    }): void => {
-      if (cancelled || !stateRef.current.playing) return;
-      const clip = activeVideoClipAt(
-        session.timelineProject,
-        stateRef.current.playheadUs,
-        stateRef.current.selectedIds,
-        session.visualProject,
-      );
-      if (clip === undefined || clip.kind !== 'video') return;
-      if (clip.reversed === true) {
+    const capture = (
+      epoch: number,
+      frameInfo?: {
+        readonly metadata?: VideoFramePresentationMetadata;
+        readonly observedAtMs?: number;
+      },
+    ): void => {
+      const live = currentLiveMedia(epoch);
+      if (cancelled || !stateRef.current.playing || live === undefined || video.seeking) return;
+      // Selection and timeline navigation may change while transport continues.
+      // The source clock belongs to the exact clip resolved for this ready epoch.
+      const { clip, mode } = live.owner;
+      if (mode === 'reverse') {
         const reverse = reverseWallStartRef.current;
         // A cold OPFS/cloud source can still be loading when the first rAF
         // arrives. Keep the manual decoder cadence alive until sync installs
         // the reverse wall clock; otherwise a single early frame would leave
         // playback visibly "playing" but permanently stalled.
-        if (reverse === undefined) {
-          playbackFrameRef.current = window.requestAnimationFrame(() => capture());
+        if (reverse === undefined || reverseFrameInFlightRef.current === epoch) {
+          requestFrame();
           return;
         }
         captureReverseFrame(clip, reverse);
         return;
       }
-      const rate = normalizePlaybackRate(clip.playbackRate);
       let compositionTimeUs: number;
       let sourceTimeUs: number;
-      if (rate === 0) {
+      if (mode === 'freeze') {
         const freeze = freezeWallStartRef.current;
         if (freeze === undefined) {
           freezeWallStartRef.current = {
@@ -3831,7 +4560,7 @@ function EditorWorkspace({
         compositionTimeUs = playheadForSourceTime(clip, sourceTimeUs, stateRef.current.playheadUs);
       }
       if (compositionTimeUs >= clip.startUs + clip.durationUs) {
-        advancePlaybackAfterClip(clip.startUs + clip.durationUs);
+        advancePlaybackAfterClip(epoch);
         return;
       }
       const token = scheduler.current.requestToken();
@@ -3873,25 +4602,57 @@ function EditorWorkspace({
         void captureTransitionPartnerFrames(compositionTimeUs).catch(() => undefined);
       }
       lastMediaTimeUsRef.current = sourceTimeUs;
+      stateRef.current = { ...stateRef.current, playheadUs: compositionTimeUs };
       setState((active) => ({ ...active, playheadUs: compositionTimeUs }));
       // setState above already schedules the frame render. Bumping the global
       // revision here redraws the entire workspace a second time per video
       // frame and can turn ordinary compositor jitter into presentation drops.
       requestFrame();
     };
+    let pendingFrame: { epoch: number; id: number; kind: 'video' | 'animation' } | undefined;
+    const cancelPendingFrame = () => {
+      if (pendingFrame === undefined) return;
+      const old = pendingFrame;
+      pendingFrame = undefined;
+      if (old.kind === 'video') video.cancelVideoFrameCallback?.(old.id);
+      else window.cancelAnimationFrame(old.id);
+    };
     const requestFrame = (): void => {
-      // Freeze holds a still frame — drive with rAF. Otherwise follow media cadence.
-      const clip = activeVideoClipAt(
-        session.timelineProject,
-        stateRef.current.playheadUs,
-        [],
-        session.visualProject,
-      );
-      const manualReverse = clip?.kind === 'video' && clip.reversed === true;
-      const freeze = clip?.kind === 'video' && normalizePlaybackRate(clip.playbackRate) === 0;
-      if (!freeze && !manualReverse && typeof video.requestVideoFrameCallback === 'function')
-        playbackFrameRef.current = video.requestVideoFrameCallback((now, metadata) =>
-          capture({
+      const live = currentLiveMedia();
+      if (cancelled || live === undefined) return;
+      const { epoch, owner } = live;
+      // A short source can finish while replacement audio's play() is pending.
+      // Native EOF is a level as well as an event: check it on ready wakeup,
+      // before registering a callback that may never get another video frame.
+      if (shouldAdvanceReadyMediaAtEof(owner.mode, video)) {
+        cancelPendingFrame();
+        advancePlaybackAfterClip(epoch);
+        return;
+      }
+      if (pendingFrame?.epoch === epoch) return;
+      cancelPendingFrame();
+      const deliver = (info: {
+        readonly metadata?: VideoFramePresentationMetadata;
+        readonly observedAtMs?: number;
+      }) => {
+        if (pendingFrame?.epoch !== epoch) return;
+        pendingFrame = undefined;
+        if (cancelled || currentLiveMedia(epoch) === undefined) return;
+        if (video.seeking) {
+          requestFrame();
+          return;
+        }
+        capture(epoch, info);
+      };
+      // Manual modes and in-progress seeks need wall-clock callbacks; forward
+      // ready media follows its actual presented-frame cadence.
+      if (
+        owner.mode === 'forward' &&
+        !video.seeking &&
+        typeof video.requestVideoFrameCallback === 'function'
+      ) {
+        const id = video.requestVideoFrameCallback((now, metadata) =>
+          deliver({
             observedAtMs: now,
             metadata: {
               mediaTime: metadata.mediaTime,
@@ -3900,21 +4661,19 @@ function EditorWorkspace({
             },
           }),
         );
-      else
-        playbackFrameRef.current = window.requestAnimationFrame((now) =>
-          capture({ observedAtMs: now }),
-        );
+        pendingFrame = { epoch, id, kind: 'video' };
+      } else {
+        const id = window.requestAnimationFrame((now) => deliver({ observedAtMs: now }));
+        pendingFrame = { epoch, id, kind: 'animation' };
+      }
     };
-    playbackTickRef.current = () => capture();
+    playbackTickRef.current = requestFrame;
     const onEnded = (): void => {
-      const clip = activeVideoClipAt(
-        session.timelineProject,
-        stateRef.current.playheadUs,
-        stateRef.current.selectedIds,
-        session.visualProject,
-      );
-      if (clip !== undefined && clip.kind === 'video')
-        advancePlaybackAfterClip(clip.startUs + clip.durationUs);
+      const live = currentLiveMedia();
+      if (cancelled || live === undefined || !shouldAdvanceReadyMediaAtEof(live.owner.mode, video))
+        return;
+      cancelPendingFrame();
+      advancePlaybackAfterClip(live.epoch);
     };
     video.addEventListener('ended', onEnded);
     requestFrame();
@@ -3922,11 +4681,7 @@ function EditorWorkspace({
       cancelled = true;
       if (playbackTickRef.current !== undefined) playbackTickRef.current = undefined;
       video.removeEventListener('ended', onEnded);
-      if (playbackFrameRef.current !== undefined) {
-        if (typeof video.cancelVideoFrameCallback === 'function')
-          video.cancelVideoFrameCallback(playbackFrameRef.current);
-        else window.cancelAnimationFrame(playbackFrameRef.current);
-      }
+      cancelPendingFrame();
     };
   }, [
     captureTransitionPartnerFrames,
@@ -4005,7 +4760,7 @@ function EditorWorkspace({
       replacementAudioRef.current?.pause();
       freezeWallStartRef.current = undefined;
       reverseWallStartRef.current = undefined;
-      reverseFrameInFlightRef.current = false;
+      reverseFrameInFlightRef.current = undefined;
       stateRef.current = { ...current, playing: false };
       setState((active) => ({ ...active, playing: false }));
       return;
@@ -4138,6 +4893,8 @@ function EditorWorkspace({
     },
     [audioState, resyncTimelineMedia, session],
   );
+  const latestImportPlacementRef = useRef({ dispatchMediaPlacement, timelineTrackFlags });
+  latestImportPlacementRef.current = { dispatchMediaPlacement, timelineTrackFlags };
   const dispatchGraph = useCallback(
     (transaction: GraphTransaction) => {
       session.dispatchGraph(transaction);
@@ -4693,6 +5450,7 @@ function EditorWorkspace({
             state.playheadUs,
             state.selectedIds,
             session.visualProject,
+            activeTimelineInstancePathRef.current,
           ) ??
           spokenAudioAtPlayhead;
         if (clip === undefined || clip.kind !== 'video')
@@ -4883,35 +5641,57 @@ function EditorWorkspace({
     },
     [readProjectAudio, reconcileSelection, reconcileWorkerResultOperations, session],
   );
-  const activatePanel = useCallback((panelId: string) => {
-    const route = featureActivationRoute(panelId);
-    if (route?.hub === 'create') setCreateTool(route.toolId);
-    if (route?.hub === 'enhance') setEnhanceTool(route.toolId);
-    const dockPanelId = route?.dockPanelId ?? panelId;
-    const api = dockviewApiRef.current;
-    if (api === null) return;
-    let panel = api.getPanel(dockPanelId);
-    if (panel === undefined) {
-      api.addPanel({
-        id: dockPanelId,
-        component: 'editor-panel',
-        title: panelLabel(dockPanelId),
-        minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
-        minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
-        ...(dockPanelId === 'agent'
-          ? joyCodeDockPosition(api, dockPanelId, viewModeRef.current)
-          : seededTabPosition(api, dockPanelId)),
-      });
-      panel = api.getPanel(dockPanelId);
-      // Joy Code opens as wide as the Inspector column above it, not as a half of the timeline.
-      if (dockPanelId === 'agent' && panel !== undefined) {
-        const inspectorWidth = api.getPanel('inspector')?.group.api.width;
-        if (inspectorWidth !== undefined && inspectorWidth > 0)
-          panel.group.api.setSize({ width: inspectorWidth });
+  const activatePanel = useCallback(
+    (panelId: string) => {
+      // An activation after an owner workbench switch invalidates its deferred focus.
+      workbenchFocusRequest.current += 1;
+      const route = featureActivationRoute(panelId);
+      if (route?.hub === 'create') setCreateTool(route.toolId);
+      if (route?.hub === 'enhance') setEnhanceTool(route.toolId);
+      const dockPanelId = route?.dockPanelId ?? panelId;
+      const api = dockviewApiRef.current;
+      if (api === null) return;
+      let panel = api.getPanel(dockPanelId);
+      if (panel === undefined) {
+        if (
+          dockPanelId === 'agent' &&
+          document.activeElement instanceof HTMLElement &&
+          document.activeElement !== document.body
+        ) {
+          joyCodeLauncherRef.current = document.activeElement;
+        }
+        api.addPanel({
+          id: dockPanelId,
+          component: 'editor-panel',
+          title: panelLabel(dockPanelId),
+          minimumWidth: DOCK_PANEL_MINIMUM_WIDTH,
+          minimumHeight: DOCK_PANEL_MINIMUM_HEIGHT,
+          ...(dockPanelId === 'agent'
+            ? {
+                position: { direction: 'right' as const },
+                initialWidth:
+                  Number(
+                    storage.getItem(
+                      joyCodeWidthKey(
+                        viewModeRef.current,
+                        workspacePresetRef.current,
+                        isCompactWorkspace(
+                          storage,
+                          workspacePresetRef.current,
+                          viewModeRef.current,
+                        ),
+                      ),
+                    ),
+                  ) || 300,
+              }
+            : seededTabPosition(api, dockPanelId)),
+        });
+        panel = api.getPanel(dockPanelId);
       }
-    }
-    panel?.api.setActive();
-  }, []);
+      panel?.api.setActive();
+    },
+    [storage],
+  );
 
   const dualLensProjection = useMemo(
     () =>
@@ -4995,6 +5775,59 @@ function EditorWorkspace({
     invalidateAgentPreviewAfterEdit(session);
     setRevision((revision) => revision + 1);
   }, [session]);
+  const commitMonitorDraft = useCallback(
+    (draft: MonitorTextDraft): boolean => {
+      const project = session.visualProject;
+      const object = project.visualObjects[draft.object.id];
+      if (draft.text === draft.originalText) return true;
+      if (object?.kind !== 'text') {
+        showToast('The draft title no longer exists. Copy or cancel your draft.', 'error');
+        return false;
+      }
+      if (monitorTextValue(object) === draft.text) return true;
+      if (!monitorTextSourceMatches(draft, object)) {
+        showToast(
+          'The title changed since editing began. Copy or cancel your draft before editing it again.',
+          'error',
+        );
+        return false;
+      }
+      try {
+        session.dispatchCompound('Edit text', {
+          document: {
+            ...project,
+            updatedAt: new Date().toISOString(),
+            visualObjects: {
+              ...project.visualObjects,
+              [object.id]: textObjectWithDraftText(object, draft.text),
+            },
+          },
+        });
+        bumpProjectRevision();
+        return true;
+      } catch (reason) {
+        showToast(
+          'Could not edit the title: ' +
+            (reason instanceof Error ? reason.message : String(reason)),
+          'error',
+        );
+        return false;
+      }
+    },
+    [session, bumpProjectRevision, showToast],
+  );
+  const monitorTextDraft = useMonitorTextDraft(commitMonitorDraft);
+  const protectMonitorDraftNavigation = monitorTextDraft.protectNavigation;
+  const hasPendingMonitorDraft = monitorTextDraft.hasPendingDraft;
+  useLayoutEffect(() => {
+    // Async activation checks are passive: only explicit user navigation may hand off focus.
+    workspaceNavigationGuard.current = hasPendingMonitorDraft;
+    return () => {
+      if (workspaceNavigationGuard.current === hasPendingMonitorDraft)
+        workspaceNavigationGuard.current = undefined;
+    };
+  }, [workspaceNavigationGuard, hasPendingMonitorDraft]);
+  const monitorDraftActive = monitorTextDraft.draft !== undefined;
   const bumpPluginRevision = useCallback(() => {
     setPluginRevision((revision) => revision + 1);
   }, []);
@@ -5124,33 +5957,90 @@ function EditorWorkspace({
 
   const applyDockLayout = useCallback(
     (api: DockviewApi, mode: EditorViewMode, preset = workspacePresetRef.current) => {
-      // A saved layout always wins; the first-run layout (Joy Code collapsed)
-      // applies only when nothing is saved for this workspace yet.
+      // Restore a saved layout or use the current factory layout for a new workspace.
       const plan = planWorkspaceLayout(storage, preset, mode);
-      let restoredSavedLayout = plan.restored;
+      const focused =
+        document.activeElement instanceof HTMLElement &&
+        document.activeElement.closest('.workspace') !== null
+          ? document.activeElement
+          : null;
+      const input =
+        focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement
+          ? focused
+          : null;
+      const selection =
+        input === null
+          ? null
+          : {
+              start: input.selectionStart,
+              end: input.selectionEnd,
+              direction: input.selectionDirection,
+              value: input.value,
+            };
+      applyingDockLayoutRef.current = true;
       try {
-        api.fromJSON(plan.layout as never, { reuseExistingPanels: false });
-      } catch (error) {
-        if (plan.restored) {
-          // A saved layout the editor cannot read: drop it and use the default.
-          storage.removeItem(plan.key);
-          restoredSavedLayout = false;
-          try {
-            api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
-              reuseExistingPanels: false,
-            });
-          } catch (fallbackError) {
-            console.warn('default dock layout rejected, falling back to a stack', fallbackError);
+        let restoredSavedLayout = plan.restored;
+        try {
+          const destination = dockLayoutForReuse(plan.layout);
+          if (destination === undefined) throw new Error('Invalid saved dock layout');
+          api.fromJSON(destination as never, { reuseExistingPanels: true });
+        } catch (error) {
+          if (plan.restored) {
+            // Preserve the original bytes before using a fresh layout.
+            const original = storage.getItem(plan.key);
+            const recoveryKey = `${plan.key}.unreadable`;
+            if (original !== null && storage.getItem(recoveryKey) === null) {
+              storage.setItem(recoveryKey, original);
+            }
+            storage.removeItem(plan.key);
+            restoredSavedLayout = false;
+            try {
+              api.fromJSON(firstRunWorkspaceLayout(preset, mode) as never, {
+                reuseExistingPanels: false,
+              });
+            } catch (fallbackError) {
+              console.warn('default dock layout rejected, falling back to a stack', fallbackError);
+            }
+          } else {
+            console.warn('default dock layout rejected, falling back to a stack', error);
           }
-        } else {
-          console.warn('default dock layout rejected, falling back to a stack', error);
         }
+        // A missing panel in a saved layout can be an intentional Close panel
+        // action. Repair the first-run seed, but keep saved closures durable.
+        if (!restoredSavedLayout) ensureDockPanels(api);
+        persistWorkspacePresetLayout(storage, preset, mode, api.toJSON());
+        setJoyCodeVisible(api.getPanel('agent') !== undefined);
+        setCompactWorkspaceActive(isCompactWorkspace(storage, preset, mode));
+        if (focused !== null)
+          requestAnimationFrame(() => {
+            if (
+              !focused.isConnected ||
+              focused.getClientRects().length === 0 ||
+              (document.activeElement !== document.body && document.activeElement !== null)
+            )
+              return;
+            focused.focus({ preventScroll: true });
+            if (
+              input !== null &&
+              selection !== null &&
+              input.value === selection.value &&
+              selection.start !== null &&
+              selection.end !== null
+            ) {
+              try {
+                input.setSelectionRange(
+                  selection.start,
+                  selection.end,
+                  selection.direction ?? undefined,
+                );
+              } catch {
+                /* Input types without text selections keep their normal focus. */
+              }
+            }
+          });
+      } finally {
+        applyingDockLayoutRef.current = false;
       }
-      // A missing panel in a saved layout can be an intentional Close panel
-      // action. Repair the first-run seed, but keep saved closures durable.
-      if (!restoredSavedLayout) ensureDockPanels(api);
-      api.getPanel('monitor')?.api.setActive();
-      persistWorkspacePresetLayout(storage, preset, mode, api.toJSON());
     },
     [ensureDockPanels, storage],
   );
@@ -5172,9 +6062,22 @@ function EditorWorkspace({
     [storage],
   );
 
+  const chooseShellDirection = useCallback(
+    (next: ShellDirectionPreference) => {
+      const current = loadEditorUiPreferences(storage);
+      if (saveEditorUiPreferences(storage, { ...current, shellDirection: next })) {
+        setShellDirectionPreference(next);
+      } else {
+        showToast('Reading direction could not be saved; existing profile was preserved.', 'error');
+      }
+    },
+    [storage, showToast],
+  );
+
   const switchWorkspacePreset = useCallback(
     (next: WorkspacePresetId) => {
       if (next === workspacePresetRef.current) return;
+      invalidateMediaImports();
       const api = dockviewApiRef.current;
       const current = workspacePresetRef.current;
       const mode = viewModeRef.current;
@@ -5187,11 +6090,15 @@ function EditorWorkspace({
       persistUiPreferences({ workspacePreset: next });
       if (api !== null) applyDockLayout(api, mode, next);
     },
-    [applyDockLayout, persistUiPreferences, storage],
+    [applyDockLayout, invalidateMediaImports, persistUiPreferences, storage],
   );
 
   const resetWorkspace = useCallback(() => {
+    invalidateMediaImports();
     const target = resetWorkspaceStorage(storage);
+    setShellDirectionPreference(
+      normalizeShellDirectionPreference(loadEditorUiPreferences(storage).shellDirection),
+    );
     workspacePresetRef.current = target.preset;
     setWorkspacePreset(target.preset);
     setEnhanceTool('effects');
@@ -5199,11 +6106,62 @@ function EditorWorkspace({
     viewModeRef.current = target.mode;
     const api = dockviewApiRef.current;
     if (api !== null) applyDockLayout(api, target.mode, target.preset);
-  }, [applyDockLayout, storage]);
+  }, [applyDockLayout, invalidateMediaImports, storage]);
+
+  const toggleCompactWorkspace = useCallback(() => {
+    const api = dockviewApiRef.current;
+    if (api === null) return;
+    invalidateMediaImports();
+    const preset = workspacePresetRef.current;
+    const mode = viewModeRef.current;
+    if (isCompactWorkspace(storage, preset, mode)) {
+      if (!leaveCompactWorkspace(storage, preset, mode, api.toJSON())) return;
+      applyDockLayout(api, mode, preset);
+    } else {
+      enterCompactWorkspace(
+        storage,
+        preset,
+        mode,
+        api.toJSON(),
+        api.getPanel('agent') !== undefined,
+      );
+      applyDockLayout(api, mode, preset);
+    }
+  }, [applyDockLayout, invalidateMediaImports, storage]);
+
+  const toggleJoyCode = useCallback(
+    (trigger: HTMLElement) => {
+      const api = dockviewApiRef.current;
+      if (api === null) return;
+      const panel = api.getPanel('agent');
+      if (panel === undefined) {
+        joyCodeLauncherRef.current = trigger;
+        activatePanel('agent');
+      } else {
+        api.removePanel(panel);
+        trigger.focus();
+      }
+    },
+    [activatePanel],
+  );
+
+  const restorePreviousWorkspace = useCallback(() => {
+    if (!restoreWorkspaceResetSnapshot(storage)) return;
+    invalidateMediaImports();
+    const previous = loadEditorUiPreferences(storage);
+    setShellDirectionPreference(normalizeShellDirectionPreference(previous.shellDirection));
+    workspacePresetRef.current = previous.workspacePreset;
+    viewModeRef.current = previous.viewMode;
+    setWorkspacePreset(previous.workspacePreset);
+    setViewMode(previous.viewMode);
+    const api = dockviewApiRef.current;
+    if (api !== null) applyDockLayout(api, previous.viewMode, previous.workspacePreset);
+  }, [applyDockLayout, invalidateMediaImports, storage]);
 
   const switchEditorView = useCallback(() => {
     const api = dockviewApiRef.current;
     if (api === null) return;
+    invalidateMediaImports();
     const current = viewModeRef.current;
     persistWorkspacePresetLayout(storage, workspacePresetRef.current, current, api.toJSON());
     const next: EditorViewMode = current === 'vertical' ? 'widescreen' : 'vertical';
@@ -5212,7 +6170,7 @@ function EditorWorkspace({
     viewModeRef.current = next;
     setViewMode(next);
     applyDockLayout(api, next, workspacePresetRef.current);
-  }, [applyDockLayout, persistUiPreferences, storage]);
+  }, [applyDockLayout, invalidateMediaImports, persistUiPreferences, storage]);
 
   const recordExportEntry = useCallback(
     (entry: ProjectExportProcessEntry) => {
@@ -7057,43 +8015,371 @@ function EditorWorkspace({
     },
     [],
   );
-  /** Moves keyboard focus into a dock panel once its tab is showing (Window > Focus <panel>). */
-  const focusPanelContent = useCallback((panelId: string) => {
-    const dockPanelId = featureActivationRoute(panelId)?.dockPanelId ?? panelId;
-    const label = panelLabel(dockPanelId);
-    // A moment later, so a closing palette or menu has given focus back before this takes it.
-    window.setTimeout(() => {
-      const root = Array.from(document.querySelectorAll<HTMLElement>('[aria-label]')).find(
-        (element) =>
-          element.getAttribute('aria-label') === label &&
-          element.offsetWidth > 0 &&
-          element.closest('.app-menubar, .workspace-switcher, .palette, .header-group') === null,
-      );
-      if (root === undefined) return;
-      const target =
-        root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
-        root.querySelector<HTMLElement>('button, input, select, textarea, [tabindex="0"]');
-      if (target !== null) {
-        target.focus({ preventScroll: true });
-        return;
+  const workbenchFocus = useRef(
+    new Map<
+      string,
+      {
+        element: HTMLElement;
+        key: string | null;
+        tab: string | null;
+        selection: {
+          value: string;
+          start: number | null;
+          end: number | null;
+          direction: 'forward' | 'backward' | 'none' | null;
+        } | null;
       }
-      root.tabIndex = -1;
-      root.focus({ preventScroll: true });
-    }, 80);
+    >(),
+  );
+  useEffect(() => {
+    let owner: { panelId: string; element: HTMLElement } | undefined;
+    const remember = (panelId: string, element: HTMLElement) => {
+      const input =
+        element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+          ? element
+          : null;
+      const selector = WORKBENCH_CONTENT_ROOTS[panelId];
+      const root = selector === undefined ? null : element.closest<HTMLElement>(selector);
+      workbenchFocus.current.set(panelId, {
+        element,
+        key: root === null ? null : workbenchFocusKey(root, element),
+        tab:
+          root
+            ?.querySelector('[data-panel-tab-id][aria-selected="true"]')
+            ?.getAttribute('data-panel-tab-id') ?? null,
+        selection:
+          input === null
+            ? null
+            : {
+                value: input.value,
+                start: input.selectionStart,
+                end: input.selectionEnd,
+                direction: input.selectionDirection,
+              },
+      });
+    };
+    const entered = (event: FocusEvent) => {
+      const element = event.target;
+      const panelId =
+        element instanceof HTMLElement
+          ? Object.entries(WORKBENCH_CONTENT_ROOTS).find(
+              ([, selector]) => element.closest(selector) !== null,
+            )?.[0]
+          : undefined;
+      if (
+        element instanceof HTMLElement &&
+        element.closest('.workspace') !== null &&
+        panelId !== undefined
+      ) {
+        owner = { panelId, element };
+        remember(panelId, element);
+      } else {
+        owner = undefined;
+      }
+    };
+    const left = (event: FocusEvent) => {
+      if (owner !== undefined && event.target === owner.element) {
+        remember(owner.panelId, owner.element);
+        owner = undefined;
+      }
+    };
+    const cancelPendingFocus = () => {
+      workbenchFocusRequest.current += 1;
+    };
+    document.addEventListener('focusin', entered);
+    document.addEventListener('focusout', left);
+    document.addEventListener('pointerdown', cancelPendingFocus, true);
+    document.addEventListener('keydown', cancelPendingFocus, true);
+    return () => {
+      workbenchFocusRequest.current += 1;
+      document.removeEventListener('focusin', entered);
+      document.removeEventListener('focusout', left);
+      document.removeEventListener('pointerdown', cancelPendingFocus, true);
+      document.removeEventListener('keydown', cancelPendingFocus, true);
+    };
   }, []);
+  /** Moves keyboard focus into a dock panel once its tab is showing (Window > Focus <panel>). */
+  const focusPanelContent = useCallback(
+    (panelId: string, restoreLast = false, guard?: () => boolean) => {
+      const dockPanelId = featureActivationRoute(panelId)?.dockPanelId ?? panelId;
+      const label = panelLabel(dockPanelId);
+      // A moment later, so a closing palette or menu has given focus back before this takes it.
+      window.setTimeout(() => {
+        if (guard !== undefined && !guard()) return;
+        const preferred = restoreLast ? WORKBENCH_CONTENT_ROOTS[dockPanelId] : undefined;
+        const direct =
+          preferred === undefined
+            ? undefined
+            : Array.from(document.querySelectorAll<HTMLElement>(preferred)).find(
+                (element) =>
+                  element.getClientRects().length > 0 &&
+                  element.closest('[hidden],[inert]') === null &&
+                  element.closest('.workspace') !== null,
+              );
+        if (restoreLast && preferred !== undefined && direct === undefined) return;
+        const root =
+          direct ??
+          Array.from(document.querySelectorAll<HTMLElement>('[aria-label]')).find(
+            (element) =>
+              element.getAttribute('aria-label') === label &&
+              element.offsetWidth > 0 &&
+              element.closest('.app-menubar, .workspace-switcher, .palette, .header-group') ===
+                null,
+          );
+        if (root === undefined) return;
+        const saved = restoreLast ? workbenchFocus.current.get(dockPanelId) : undefined;
+        if (saved !== undefined) {
+          const restore = () => {
+            if (guard !== undefined && !guard()) return false;
+            const previous =
+              saved.element.isConnected && root.contains(saved.element)
+                ? saved.element
+                : findWorkbenchFocus(root, saved.key);
+            if (
+              previous === undefined ||
+              previous.getClientRects().length === 0 ||
+              previous.matches(':disabled') ||
+              previous.closest('[hidden],[inert]') !== null
+            )
+              return false;
+            previous.focus({ preventScroll: true });
+            const selection = saved.selection;
+            if (
+              (previous instanceof HTMLInputElement || previous instanceof HTMLTextAreaElement) &&
+              selection !== null &&
+              previous.value === selection.value &&
+              selection.start !== null &&
+              selection.end !== null
+            ) {
+              try {
+                previous.setSelectionRange(
+                  selection.start,
+                  selection.end,
+                  selection.direction ?? undefined,
+                );
+              } catch {
+                /* Non-text input. */
+              }
+            }
+            return document.activeElement === previous;
+          };
+          if (restore()) return;
+          if (saved.tab !== null) {
+            const tab = Array.from(
+              root.querySelectorAll<HTMLButtonElement>('[data-panel-tab-id][role="tab"]'),
+            ).find((button) => button.getAttribute('data-panel-tab-id') === saved.tab);
+            if (
+              tab !== undefined &&
+              tab.getAttribute('aria-selected') !== 'true' &&
+              !tab.disabled
+            ) {
+              // Restore a local section, not a project operation. The original control
+              // may remount on the next render; never override a newer owner action.
+              tab.click();
+              window.requestAnimationFrame(() => {
+                if (guard !== undefined && !guard()) return;
+                if (!restore() && tab.isConnected) tab.focus({ preventScroll: true });
+              });
+              return;
+            }
+          }
+        }
+        const candidates = Array.from(
+          root.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex="0"]'),
+        );
+        const selectedTab = root.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+        for (const target of [...(selectedTab === null ? [] : [selectedTab]), ...candidates]) {
+          if (
+            target.matches(':disabled,[aria-disabled="true"]') ||
+            target.getClientRects().length === 0 ||
+            target.closest('[hidden],[inert],[aria-hidden="true"]') !== null
+          )
+            continue;
+          target.focus({ preventScroll: true });
+          if (document.activeElement === target) return;
+        }
+        root.tabIndex = -1;
+        root.focus({ preventScroll: true });
+      }, 80);
+    },
+    [],
+  );
+  const openWorkbench = useCallback(
+    (id: EditorWorkbench) => {
+      const route = EDITOR_WORKBENCHES.find((entry) => entry.id === id);
+      if (route === undefined) return;
+      const invokingFocus = document.activeElement;
+      workbenchHandoffUntil.current = performance.now() + 110;
+      activatePanel(route.panel);
+      const request = ++workbenchFocusRequest.current;
+      const target = featureActivationRoute(route.panel)?.dockPanelId ?? route.panel;
+      focusPanelContent(
+        route.panel,
+        true,
+        () =>
+          workbenchFocusRequest.current === request &&
+          workbenchPopupRef.current === null &&
+          dockviewApiRef.current?.activePanel?.id === target &&
+          (document.activeElement === invokingFocus || document.activeElement === document.body),
+      );
+    },
+    [activatePanel, focusPanelContent],
+  );
+  const cyclePanelFocus = useCallback(
+    (reverse: boolean): boolean => {
+      const active = document.activeElement;
+      if (
+        active instanceof Element &&
+        active.matches('[data-monitor-text-editor], [data-monitor-draft-editor]')
+      ) {
+        const save = document.querySelector<HTMLButtonElement>('[data-monitor-draft-save]');
+        if (save !== null) {
+          save.focus();
+          return true;
+        }
+      }
+      const api = dockviewApiRef.current;
+      if (api === null) return false;
+      const visible = api.groups.flatMap((group) => {
+        const panel = group.activePanel;
+        return group.api.getWindow() === window && panel?.api.isVisible ? [panel.id] : [];
+      });
+      const next = nextVisibleDockPanel(visible, api.activePanel?.id, reverse);
+      if (next === undefined) return false;
+      api.getPanel(next)?.api.setActive();
+      focusPanelContent(next);
+      return true;
+    },
+    [focusPanelContent],
+  );
+
+  useEffect(() => {
+    const onFocusCycle = (event: KeyboardEvent) => {
+      const target = event.target;
+      const withinModal =
+        target instanceof Element &&
+        target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
+      const direction = dockFocusCycleDirection(event, withinModal);
+      if (direction !== 0 && cyclePanelFocus(direction < 0)) event.preventDefault();
+    };
+    window.addEventListener('keydown', onFocusCycle);
+    return () => window.removeEventListener('keydown', onFocusCycle);
+  }, [cyclePanelFocus]);
+
   const showAgentTarget = useCallback(
-    (target: JoyAgentTarget) => {
+    (target: JoyAgentTarget, automatic = false) => {
       const routed =
         target.sectionId === undefined ? undefined : featureActivationRoute(target.sectionId);
-      activatePanel(routed?.toolId ?? target.panelId);
+      const requested = routed?.toolId ?? target.panelId;
+      const route = featureActivationRoute(requested);
+      const dockId = route?.dockPanelId ?? requested;
+      const api = dockviewApiRef.current;
+      const active = document.activeElement;
+      const focused = workbenchOwnerPanel(active);
+      const focusedPanel = focused === undefined ? undefined : api?.getPanel(focused);
+      const destination = api?.getPanel(dockId);
+      const neighbour =
+        api === null ? undefined : seededTabPosition(api, dockId).position?.referencePanel;
+      const destinationGroup =
+        destination?.group ??
+        (neighbour === undefined ? undefined : api?.getPanel(neighbour)?.group);
+      const replacesFocused =
+        focusedPanel !== undefined &&
+        followWouldReplaceWorkbench(
+          focused,
+          dockId,
+          focusedPanel.group,
+          destinationGroup,
+          route?.toolId,
+        );
+      const monitorDraft = document.querySelector('[data-monitor-draft-active]');
+      const draftPanel = monitorDraft === null ? undefined : api?.getPanel('monitor');
+      const replacesDraft =
+        draftPanel !== undefined &&
+        followWouldReplaceWorkbench(
+          'monitor',
+          dockId,
+          draftPanel.group,
+          destinationGroup,
+          route?.toolId,
+        );
+      const protectedInteraction =
+        workbenchPopupRef.current !== null ||
+        performance.now() < workbenchHandoffUntil.current ||
+        (active instanceof HTMLElement &&
+          active.closest(
+            '[role="dialog"],[role="alertdialog"],[aria-modal="true"],[role="menu"]',
+          ) !== null);
+      // Automatic Follow must not destroy the focused control (including portaled Scopes).
+      // Explicit Show Target is a separate, intentional owner action.
+      if (automatic && (replacesFocused || replacesDraft || protectedInteraction)) {
+        const runId = followedAgentRunIdRef.current;
+        if (runId !== undefined) {
+          const prior = pendingWorkbenchFollow.current;
+          if (
+            prior?.runId !== runId ||
+            agentTargetIdentity(prior.target) !== agentTargetIdentity(target)
+          ) {
+            pendingWorkbenchFollow.current = { target, runId };
+            // Schedule an initial retry even if no focus/popup event follows
+            // this first deferral. Repeated deferrals of the same target do not spin.
+            setFollowRetryVersion((version) => version + 1);
+          }
+        }
+        return;
+      }
+      if (
+        automatic ||
+        agentTargetIdentity(pendingWorkbenchFollow.current?.target) === agentTargetIdentity(target)
+      )
+        pendingWorkbenchFollow.current = undefined;
+      activatePanel(requested);
       if (target.panelId === 'agent' && target.capability !== undefined) {
         issueAgentPanelCommand('select-capability', target.capability);
       }
     },
     [activatePanel, issueAgentPanelCommand],
   );
+  useEffect(() => {
+    let timer: number | undefined;
+    const resumeFollow = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(
+        () => {
+          const pending = pendingWorkbenchFollow.current;
+          if (pending === undefined) return;
+          const current = appAgentPresenceStore.getState();
+          const currentTarget =
+            current.targets.find((entry) => entry.panelId !== 'agent') ?? current.targets[0];
+          if (
+            current.status !== 'active' ||
+            current.runId !== pending.runId ||
+            followedAgentRunIdRef.current !== pending.runId ||
+            agentTargetIdentity(currentTarget) !== agentTargetIdentity(pending.target)
+          ) {
+            pendingWorkbenchFollow.current = undefined;
+            return;
+          }
+          // The same guard handles initial and retried reveals. Wait until the
+          // explicit workbench focus handoff has finished before retrying.
+          showAgentTarget(pending.target, true);
+        },
+        Math.max(120, workbenchHandoffUntil.current - performance.now() + 20),
+      );
+    };
+    document.addEventListener('focusin', resumeFollow);
+    document.addEventListener('focusout', resumeFollow);
+    // Re-evaluate after a new deferral or popup close without a focus transition.
+    if (followedAgentRunId === undefined) pendingWorkbenchFollow.current = undefined;
+    else if (openPopupId === null && pendingWorkbenchFollow.current !== undefined) resumeFollow();
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('focusin', resumeFollow);
+      document.removeEventListener('focusout', resumeFollow);
+    };
+  }, [showAgentTarget, openPopupId, followRetryVersion, followedAgentRunId, monitorDraftActive]);
   const runMenuAction = useCallback(
-    (id: AppMenuActionId) => {
+    (id: AppMenuActionId): AppMenuActionResult => {
       const panelId = panelIdFromMenuAction(id);
       if (panelId !== undefined) {
         activatePanel(panelId);
@@ -7103,9 +8389,11 @@ function EditorWorkspace({
       }
       switch (id) {
         case 'file.projects':
+          if (protectMonitorDraftNavigation()) return 'preserve-focus';
           onBackToLibrary();
           break;
         case 'file.projectImport':
+          if (protectMonitorDraftNavigation()) return 'preserve-focus';
           projectPackageInputRef.current?.click();
           break;
         case 'file.projectExport':
@@ -7189,6 +8477,15 @@ function EditorWorkspace({
           break;
         case 'agent.active':
           break;
+        case 'view.direction.system':
+          chooseShellDirection('system');
+          break;
+        case 'view.direction.ltr':
+          chooseShellDirection('ltr');
+          break;
+        case 'view.direction.rtl':
+          chooseShellDirection('rtl');
+          break;
         case 'view.fullscreen':
           if (isDesktopHost()) {
             void toggleFullscreenDesktopWindow()
@@ -7207,6 +8504,7 @@ function EditorWorkspace({
           void toggleMaximizeDesktopWindow().then(setIsMaximized);
           break;
         case 'window.close':
+          if (protectMonitorDraftNavigation()) return 'preserve-focus';
           void closeDesktopWindow();
           break;
         default:
@@ -7216,12 +8514,14 @@ function EditorWorkspace({
     [
       activatePanel,
       focusPanelContent,
+      chooseShellDirection,
       copySelectedClips,
       cutSelectedClips,
       exportEditableProject,
       handleExport,
       issueAgentPanelCommand,
       onBackToLibrary,
+      protectMonitorDraftNavigation,
       openPopup,
       pasteClipsAtPlayhead,
       redo,
@@ -7258,6 +8558,19 @@ function EditorWorkspace({
       applyDockLayout(event.api, mode, preset);
 
       const persistDockLayout = () => {
+        if (applyingDockLayoutRef.current) return;
+        const rail = event.api.getPanel('agent');
+        const width = rail?.group.api.width;
+        if (width !== undefined && Number.isFinite(width) && width > 0) {
+          storage.setItem(
+            joyCodeWidthKey(
+              viewModeRef.current,
+              workspacePresetRef.current,
+              isCompactWorkspace(storage, workspacePresetRef.current, viewModeRef.current),
+            ),
+            String(width),
+          );
+        }
         persistWorkspacePresetLayout(
           storage,
           workspacePresetRef.current,
@@ -7266,6 +8579,24 @@ function EditorWorkspace({
         );
       };
       event.api.onDidLayoutChange(persistDockLayout);
+      event.api.onDidAddPanel((panel) => {
+        if (panel.id === 'agent') setJoyCodeVisible(true);
+      });
+      event.api.onDidRemovePanel((panel) => {
+        if (panel.id !== 'agent' || applyingDockLayoutRef.current) return;
+        setJoyCodeVisible(false);
+        const launcher = joyCodeLauncherRef.current?.isConnected
+          ? joyCodeLauncherRef.current
+          : joyCodeToggleRef.current;
+        requestAnimationFrame(() => {
+          if (
+            launcher?.isConnected &&
+            (document.activeElement === document.body || document.activeElement === null)
+          ) {
+            launcher.focus();
+          }
+        });
+      });
     },
     [applyDockLayout, storage],
   );
@@ -7341,11 +8672,121 @@ function EditorWorkspace({
         ? agentPreviewState.document.preview
         : visualProject;
     const activeTimelineView =
-      timelineCompositionView(context.timelineProject, context.activeTimelineCompositionId) ??
+      timelineCompositionView(
+        context.timelineProject,
+        context.activeTimelineCompositionId,
+        context.activeTimelineInstancePath,
+      ) ??
       timelineCompositionView(context.timelineProject, context.timelineProject.rootCompositionId);
     if (activeTimelineView === undefined)
       throw new Error('timeline root composition is unavailable');
     const activeTimelinePlayheadUs = timelineViewLocalTime(activeTimelineView, state.playheadUs);
+    const importOrigin = {
+      epoch: importOwnerRef.current.epoch,
+      destination: {
+        compositionId: activeTimelineView.composition.id,
+        instancePath: [...activeTimelineView.instancePath],
+      },
+      preset: workspacePresetRef.current,
+      mode: viewModeRef.current,
+    };
+    const beginScopedImport = (
+      controller: AbortController,
+      placeInTimeline: boolean,
+      allowLegacy: boolean,
+    ): ImportOwnerScope => {
+      const bridgeAtStart = window.joyDesktop;
+      const isOrigin = () =>
+        importOwnerIsCurrent() &&
+        window.joyDesktop === bridgeAtStart &&
+        importOrigin.epoch === importOwnerRef.current.epoch &&
+        importOrigin.preset === workspacePresetRef.current &&
+        importOrigin.mode === viewModeRef.current &&
+        (!placeInTimeline ||
+          (sameImportDestination(importOrigin.destination, activeImportDestinationRef.current) &&
+            timelineCompositionView(
+              session.timelineProject,
+              importOrigin.destination.compositionId,
+              importOrigin.destination.instancePath,
+            ) !== undefined));
+      if (!isOrigin()) throw new Error('The import destination is no longer current.');
+      droppedImportControllerRef.current?.abort();
+      droppedImportControllerRef.current = controller;
+      const canNotify = () =>
+        importOwnerIsCurrent() && droppedImportControllerRef.current === controller;
+      const current = () => canNotify() && !controller.signal.aborted && isOrigin();
+      const folderTarget = isDesktopHost()
+        ? {
+            projectId,
+            stillCurrent: current,
+            signal: controller.signal,
+            // Only a known legacy editor can ask the reviewed drop adapter to
+            // re-inspect unbound immediately before each legacy ticket.
+            ...(allowLegacy && !nativeApprovalPanelPropsRef.current.nativeApprovalRequired
+              ? { allowUnboundLegacy: true }
+              : {}),
+          }
+        : undefined;
+      return {
+        controller,
+        destination: importOrigin.destination,
+        current,
+        canNotify,
+        ...(folderTarget === undefined ? {} : { folderTarget }),
+      };
+    };
+    const currentImportComposition = (scope: ImportOwnerScope) => {
+      if (!scope.current())
+        throw new Error('The import destination changed; no media was attached.');
+      const view = timelineCompositionView(
+        session.timelineProject,
+        scope.destination.compositionId,
+        scope.destination.instancePath,
+      );
+      if (view === undefined) throw new Error('The original timeline instance is unavailable.');
+      return view.composition;
+    };
+    const assertImportAttachment = (
+      scope: ImportOwnerScope,
+      asset: BrowserAsset,
+      warning = false,
+    ) => {
+      if (scope.folderTarget !== undefined)
+        assertFolderImportAttachable(scope.folderTarget, asset.id, warning);
+      else if (!scope.current())
+        throw new Error('The import destination changed; no media was attached.');
+    };
+    const finishImportProgress = (scope: ImportOwnerScope) => {
+      // Clearing an owned progress banner is local UI cleanup, not a writer-authorized action.
+      if (!importOwnerRef.current.active || droppedImportControllerRef.current !== scope.controller)
+        return;
+      droppedImportControllerRef.current = null;
+      setDroppedImportProgress(undefined);
+    };
+    const showImportProgress = (scope: ImportOwnerScope, fileName: string, total: number) => {
+      if (scope.current())
+        setDroppedImportProgress({ fileName, current: 0, total, percentage: 0, cancelling: false });
+    };
+    const updateImportProgress = (
+      scope: ImportOwnerScope,
+      progress: { ratio: number; fileName?: string; current?: number; total?: number },
+      fileName: string,
+      total: number,
+      index = 1,
+    ) => {
+      if (!scope.current()) return;
+      setDroppedImportProgress((current) =>
+        droppedImportControllerRef.current !== scope.controller
+          ? current
+          : {
+              fileName: progress.fileName ?? current?.fileName ?? fileName,
+              current: progress.current ?? current?.current ?? index,
+              total: progress.total ?? current?.total ?? total,
+              percentage: Math.round(progress.ratio * 100),
+              cancelling: current?.cancelling ?? false,
+            },
+      );
+    };
     const activeTimelineDurationUs = timelineEffectiveDurationUs(activeTimelineView.composition);
     const activeTimelineMarkers = visualProject.markers
       .filter(
@@ -7354,13 +8795,22 @@ function EditorWorkspace({
           marker.timeUs <= activeTimelineView.rootOffsetUs + activeTimelineDurationUs,
       )
       .map((marker) => ({ ...marker, timeUs: marker.timeUs - activeTimelineView.rootOffsetUs }));
-    const setActiveTimelineComposition = (compositionId: string) => {
-      const nextView = timelineCompositionView(context.timelineProject, compositionId);
+    const setActiveTimelineComposition = (
+      compositionId: string,
+      instancePath: readonly string[],
+    ) => {
+      const nextView = timelineCompositionView(
+        context.timelineProject,
+        compositionId,
+        instancePath,
+      );
       if (nextView === undefined) return;
-      context.onActiveTimelineCompositionChange(compositionId);
-      const localTimeUs = state.playheadUs - nextView.rootOffsetUs;
-      if (localTimeUs < 0 || localTimeUs > timelineEffectiveDurationUs(nextView.composition)) {
-        context.seek(timelineViewRootTime(nextView, 0));
+      context.onActiveTimelineCompositionChange(compositionId, instancePath);
+      if (
+        !timelineViewContainsNavigationTime(nextView, state.playheadUs) &&
+        nextView.playableRootStartUs < nextView.playableRootEndUs
+      ) {
+        context.seek(nextView.playableRootStartUs, []);
       }
     };
     const projectWithImportedAsset = (
@@ -7416,22 +8866,6 @@ function EditorWorkspace({
         },
       },
     });
-    const rememberImportedAsset = (asset: {
-      readonly id: string;
-      readonly kind: 'video' | 'audio' | 'image';
-      readonly displayName: string;
-      readonly sha256?: string;
-      readonly bytes?: number;
-      readonly descriptor: {
-        readonly mimeType: string;
-        readonly durationUs?: number;
-        readonly width?: number;
-        readonly height?: number;
-        readonly animation?: AnimationDescriptorV1;
-      };
-    }) => {
-      context.replaceVisualProject(projectWithImportedAsset(context.visualProject, asset));
-    };
     const applyMaskWorkerResult = async (
       job: BrowserJob,
       target: MaskTarget,
@@ -8411,18 +9845,22 @@ function EditorWorkspace({
     const handleDroppedFiles = async (files: readonly File[], target: DroppedFilesTarget) => {
       const orderedFiles = sortDroppedMediaFiles(files);
       if (orderedFiles.length === 0) return;
-      const controller = new AbortController();
-      droppedImportControllerRef.current = controller;
-      setDroppedImportProgress({
-        fileName: orderedFiles[0]?.name ?? 'Dropped media',
-        current: 0,
-        total: orderedFiles.length,
-        percentage: 0,
-        cancelling: false,
-      });
-      const importedAssets: Awaited<ReturnType<typeof importMediaFile>>[] = [];
+      let scope: ImportOwnerScope;
+      try {
+        scope = beginScopedImport(new AbortController(), target.surface !== 'media', true);
+      } catch (error) {
+        if (importOwnerIsCurrent()) context.showToast(retainImportFailure(error), 'error');
+        return;
+      }
+      const controller = scope.controller;
+      showImportProgress(scope, orderedFiles[0]?.name ?? 'Dropped media', orderedFiles.length);
+      const importedAssets: BrowserAsset[] = [];
+      const receipts: FolderDroppedReceipt[] = [];
+      const publications: RetainedFolderPublication[] = [];
       const failures: { displayName: string; message: string }[] = [];
       let cancelled = false;
+      let attached = false;
+      let receiptSaved = true;
       try {
         const imported = await importDroppedMediaFiles({
           projectId: controlPlaneProject.controlPlaneProjectId,
@@ -8431,40 +9869,45 @@ function EditorWorkspace({
           client: mediaControlPlaneClient,
           originalAssetCache: originalAssetCachePromise,
           signal: controller.signal,
-          onProgress: (progress) => {
-            setDroppedImportProgress((current) => ({
-              fileName: progress.fileName ?? current?.fileName ?? 'Dropped media',
-              current: progress.current ?? current?.current ?? 1,
-              total: progress.total ?? current?.total ?? orderedFiles.length,
-              percentage: Math.round(progress.ratio * 100),
-              cancelling: current?.cancelling ?? false,
-            }));
-          },
+          ...(scope.folderTarget === undefined ? {} : { folderTarget: scope.folderTarget }),
+          onProgress: (progress) =>
+            updateImportProgress(scope, progress, 'Dropped media', orderedFiles.length),
         });
         if (imported !== undefined) {
+          // A cancelled batch can have zero attachable assets and still have
+          // verified originals. Retain every receipt before testing scope.
+          receipts.push(...(imported.folderReceipts ?? []));
+          for (const receipt of receipts) {
+            const publication: RetainedFolderPublication = {
+              kind: 'confirmed',
+              projectId,
+              asset: receipt.asset,
+              revision: receipt.revision,
+              ...(receipt.cleanupWarning === true ? { cleanupWarning: true } : {}),
+            };
+            publications.push(publication);
+            if (!persistFolderPublication(publication)) receiptSaved = false;
+          }
           importedAssets.push(...imported.assets);
           failures.push(...imported.failures);
           cancelled = imported.cancelled;
-          if (imported.folderCount > 0) {
+          if (scope.canNotify() && imported.folderCount > 0)
             context.showToast('Folders are read one level deep.', 'info');
-          }
-          if (imported.skippedMessage !== undefined) {
+          if (scope.canNotify() && imported.skippedMessage !== undefined)
             context.showToast(imported.skippedMessage, 'info');
-          }
-        } else if (!isDesktopHost()) {
-          // Renderer File imports are a browser-only fallback.
+        } else if (scope.folderTarget === undefined && !isDesktopHost()) {
           for (const [index, file] of orderedFiles.entries()) {
-            if (controller.signal.aborted) {
+            if (!scope.current()) {
               cancelled = true;
               break;
             }
-            setDroppedImportProgress((current) => ({
-              fileName: file.name,
-              current: index + 1,
-              total: orderedFiles.length,
-              percentage: Math.round((index / orderedFiles.length) * 100),
-              cancelling: current?.cancelling ?? false,
-            }));
+            updateImportProgress(
+              scope,
+              { ratio: 0, fileName: file.name, current: index + 1, total: orderedFiles.length },
+              file.name,
+              orderedFiles.length,
+              index + 1,
+            );
             try {
               const asset = await importMediaFile({
                 projectId: controlPlaneProject.controlPlaneProjectId,
@@ -8472,15 +9915,19 @@ function EditorWorkspace({
                 file,
                 client: mediaControlPlaneClient,
                 originalAssetCache: originalAssetCachePromise,
-                onProgress: (progress) => {
-                  setDroppedImportProgress((current) => ({
-                    fileName: progress.fileName ?? file.name,
-                    current: progress.current ?? index + 1,
-                    total: progress.total ?? orderedFiles.length,
-                    percentage: Math.round(progress.ratio * 100),
-                    cancelling: current?.cancelling ?? false,
-                  }));
-                },
+                onProgress: (progress) =>
+                  updateImportProgress(
+                    scope,
+                    {
+                      ...progress,
+                      fileName: file.name,
+                      current: index + 1,
+                      total: orderedFiles.length,
+                    },
+                    file.name,
+                    orderedFiles.length,
+                    index + 1,
+                  ),
               });
               importedAssets.push(asset);
             } catch (error) {
@@ -8491,74 +9938,66 @@ function EditorWorkspace({
             }
           }
         } else {
-          for (const file of orderedFiles) {
-            failures.push({
-              displayName: file.name,
-              message: 'Desktop dropped-file import is unavailable.',
-            });
-          }
+          throw new Error('Desktop dropped-file import unavailable; no browser fallback.');
         }
-
-        if (importedAssets.length > 0) {
-          // The Media panel reloads its catalog on this event (defect 206): it reads no prop, because
-          // the dock panels keep the closure they were created with.
-          window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
-          // A file the library already holds (same content, same id) is not new: the toast must not count it as added.
-          const alreadyInLibrary = importedAssets.filter(
-            (asset) => context.session.visualProject.assets[asset.id] !== undefined,
-          ).length;
-          const timelineAssets: TimelineMediaAsset[] = [];
-          const clipIds: string[] = [];
-          const placements: TimelineMediaPlacement[] = [];
-          const composition = activeTimelineView.composition;
-          const shouldPlace = target.surface !== 'media' && composition !== undefined;
-          const batchToken = Date.now();
-          if (!shouldPlace) {
-            // The import is asynchronous: build on the live project, not the snapshot this drop
-            // started from, so that edits made while the files were being read are kept.
-            context.replaceVisualProject(
-              importedAssets.reduce(
-                (project, asset) => projectWithImportedAsset(project, asset),
-                context.session.visualProject,
-              ),
+        for (const failure of failures) retainImportFailure(failure.message, failure.displayName);
+        // The final owner continuation is another asynchronous boundary.
+        // No stale/cancelled operation may register or place any document asset.
+        if (cancelled || !scope.current() || !receiptSaved) {
+          if (scope.canNotify())
+            context.showToast(
+              publications.length > 0
+                ? 'Import stopped. Verified originals were retained without attachment.' +
+                    (receiptSaved ? '' : ' Receipt persistence needs reconciliation.')
+                : 'Import stopped. No files were attached.',
+              'info',
             );
-          }
-          for (const [index, asset] of importedAssets.entries()) {
-            if (!shouldPlace) continue;
-            const clipId = `${asset.kind === 'audio' ? 'voice' : 'clip'}-${asset.id}-${batchToken}-${index}`;
-            // The shared placement binds this clip's controller to the asset and fits it to this frame.
-            placements.push({
+          return;
+        }
+        if (importedAssets.length > 0) {
+          const fence = () => {
+            for (const asset of importedAssets)
+              assertImportAttachment(
+                scope,
+                asset,
+                receipts.find((r) => r.assetId === asset.id)?.cleanupWarning === true,
+              );
+          };
+          const alreadyInLibrary = importedAssets.filter(
+            (asset) => session.visualProject.assets[asset.id] !== undefined,
+          ).length;
+          if (target.surface === 'media') {
+            const next = importedAssets.reduce(
+              (project, asset) => projectWithImportedAsset(project, asset),
+              session.visualProject,
+            );
+            fence();
+            context.replaceVisualProject(next);
+          } else {
+            const composition = currentImportComposition(scope);
+            const clipIds = importedAssets.map(
+              (asset, index) =>
+                (asset.kind === 'audio' ? 'voice' : 'clip') +
+                '-' +
+                asset.id +
+                '-' +
+                crypto.randomUUID() +
+                '-' +
+                index,
+            );
+            const placements = importedAssets.map((asset, index) => ({
               asset,
-              clipId,
+              clipId: clipIds[index]!,
               frame: { width: composition.width, height: composition.height },
-            });
-            timelineAssets.push({
-              id: asset.id,
-              kind: asset.kind,
-              displayName: asset.displayName,
-              descriptor: {
-                ...(asset.descriptor.mimeType === undefined
-                  ? {}
-                  : { mimeType: asset.descriptor.mimeType }),
-                ...(asset.descriptor.durationUs === undefined
-                  ? {}
-                  : { durationUs: asset.descriptor.durationUs }),
-                ...(asset.descriptor.width === undefined ? {} : { width: asset.descriptor.width }),
-                ...(asset.descriptor.height === undefined
-                  ? {}
-                  : { height: asset.descriptor.height }),
-              },
-            });
-            clipIds.push(clipId);
-          }
-          if (shouldPlace && composition !== undefined) {
-            const lockedTrackIds = new Set(
+            }));
+            const locked = new Set(
               composition.tracks
                 .filter(
                   (track) =>
                     track.locked === true ||
-                    context.timelineTrackFlags.find((flag) => flag.id === track.id)?.locked ===
-                      true,
+                    latestImportPlacementRef.current.timelineTrackFlags.find(
+                      (flag) => flag.id === track.id,
+                    )?.locked === true,
                 )
                 .map((track) => track.id),
             );
@@ -8571,59 +10010,242 @@ function EditorWorkspace({
                     ...(target.trackId === undefined ? {} : { targetTrackId: target.trackId }),
                   }
                 : { mode: 'first-free' as const, startUs };
-            // One Undo step: the timeline entry, the clip's media binding and the asset registration.
-            context.dispatchMediaPlacement(
-              placements,
-              buildTimelineMediaImportTransaction(
-                composition,
-                timelineAssets,
-                startUs,
-                lockedTrackIds,
-                (_asset, index) => clipIds[index]!,
-                placement,
-              ),
+            const transaction = buildTimelineMediaImportTransaction(
+              composition,
+              importedAssets,
+              startUs,
+              locked,
+              (_asset, index) => clipIds[index]!,
+              placement,
             );
+            fence();
+            latestImportPlacementRef.current.dispatchMediaPlacement(placements, transaction);
           }
-          const plural = (count: number) => `${count} file${count === 1 ? '' : 's'}`;
-          const newCount = importedAssets.length - alreadyInLibrary;
-          context.showToast(
-            target.surface !== 'media'
-              ? `${plural(importedAssets.length)} added to the timeline.`
-              : newCount === 0
-                ? `${plural(alreadyInLibrary)} already in the media library.`
-                : alreadyInLibrary === 0
-                  ? `${plural(newCount)} added to the media library.`
-                  : `${plural(newCount)} added to the media library, ${alreadyInLibrary} already there.`,
-            newCount === 0 && target.surface === 'media' ? 'info' : 'success',
-          );
-        }
-        for (const failure of failures) {
-          context.showToast(`Failed to import ${failure.displayName}: ${failure.message}`, 'error');
-        }
-        if (cancelled || controller.signal.aborted) {
-          context.showToast(
-            importedAssets.length > 0
-              ? 'Import cancelled. Completed files were kept; the current file was not added.'
-              : 'Import cancelled. No files were added.',
-            'info',
-          );
+          attached = true;
+          for (const publication of publications) {
+            // A native receipt can survive a per-file failure, so only mark
+            // an original attached if this exact returned asset was committed.
+            const wasAttached =
+              publication.kind === 'confirmed' &&
+              importedAssets.some((asset) => asset.id === publication.asset.id);
+            if (wasAttached && !persistFolderPublication(publication, true)) receiptSaved = false;
+          }
+          if (scope.canNotify()) {
+            window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
+            const added = importedAssets.length - alreadyInLibrary;
+            context.showToast(
+              target.surface === 'media'
+                ? added + ' new file(s) added to Project Assets.'
+                : importedAssets.length + ' file(s) added to the timeline.',
+              'success',
+            );
+            if (publications.some((p) => p.kind === 'confirmed' && p.cleanupWarning))
+              context.showToast('Verified originals attached; staging cleanup is pending.', 'info');
+            if (!receiptSaved)
+              context.showToast(
+                'Import attached; publication receipt persistence needs reconciliation.',
+                'error',
+              );
+          }
         }
       } catch (error) {
-        context.showToast(
-          controller.signal.aborted
-            ? 'Import cancelled. Completed files could not be confirmed.'
-            : `Dropped media could not be imported: ${error instanceof Error ? error.message : String(error)}`,
-          controller.signal.aborted ? 'info' : 'error',
-        );
+        const detail = retainImportFailure(error);
+        if (scope.canNotify())
+          context.showToast(
+            'Dropped media could not be attached: ' +
+              detail +
+              (publications.length > 0 && !attached ? ' Verified originals were retained.' : ''),
+            'error',
+          );
       } finally {
-        if (droppedImportControllerRef.current === controller) {
-          droppedImportControllerRef.current = null;
-          setDroppedImportProgress(undefined);
-        }
+        if (scope.canNotify())
+          for (const failure of failures)
+            context.showToast(
+              'Failed to import ' + failure.displayName + ': ' + failure.message,
+              'error',
+            );
+        finishImportProgress(scope);
       }
     };
 
     if (api.id === 'timeline') {
+      // Start only after the chooser returns a nonempty selection. This
+      // object survives rerenders but cannot be reused by a later gesture.
+      const beginPickerBatch = (files: readonly File[]): TimelinePickerBatch => {
+        if (files.length === 0) throw new Error('No files were selected.');
+        const scope = beginScopedImport(new AbortController(), true, false);
+        const publications = new Map<BrowserAsset, RetainedFolderPublication | undefined>();
+        let finished = false;
+        let placed = false;
+        const current = () => !finished && scope.current();
+        showImportProgress(scope, files[0]!.name, files.length);
+        const importFile = async (file: File, index: number): Promise<BrowserAsset> => {
+          if (!current() || files[index] !== file || placed)
+            throw new Error('The original picker batch is no longer current.');
+          updateImportProgress(
+            scope,
+            { ratio: 0, fileName: file.name, current: index + 1, total: files.length },
+            file.name,
+            files.length,
+            index + 1,
+          );
+          try {
+            const options = {
+              projectId: controlPlaneProject.controlPlaneProjectId,
+              projectTitle: controlPlaneProject.title,
+              file,
+              client: mediaControlPlaneClient,
+              originalAssetCache: originalAssetCachePromise,
+              onProgress: (progress: {
+                ratio: number;
+                fileName?: string;
+                current?: number;
+                total?: number;
+              }) =>
+                updateImportProgress(
+                  scope,
+                  { ...progress, fileName: file.name, current: index + 1, total: files.length },
+                  file.name,
+                  files.length,
+                  index + 1,
+                ),
+            };
+            let asset: BrowserAsset;
+            let publication: RetainedFolderPublication | undefined;
+            if (scope.folderTarget !== undefined) {
+              const result = await tryImportFolderMediaFile(
+                { ...options, folderTarget: scope.folderTarget },
+                scope.folderTarget,
+              );
+              if (result.kind !== 'imported')
+                throw new Error(
+                  'This Desktop picker requires a verified project folder. No shared library fallback.',
+                );
+              asset = result.asset;
+              publication = {
+                kind: 'confirmed',
+                projectId,
+                asset,
+                ...(result.cleanupWarning ? { cleanupWarning: true } : {}),
+              };
+              // Publication evidence is retained even if this gesture is now
+              // cancelled, unmounted or superseded. Never attach stale results.
+              if (!persistFolderPublication(publication))
+                throw new Error(
+                  'Verified original ' +
+                    asset.id +
+                    ' retained; receipt persistence needs reconciliation.',
+                );
+            } else {
+              asset = await importMediaFile(options);
+            }
+            assertImportAttachment(
+              scope,
+              asset,
+              publication?.kind === 'confirmed' && publication.cleanupWarning === true,
+            );
+            if (!current()) throw new Error('The picker batch ended before attachment.');
+            publications.set(asset, publication);
+            return asset;
+          } catch (error) {
+            retainImportFailure(error, file.name);
+            throw error;
+          }
+        };
+        const place: TimelinePickerBatch['place'] = (imported) => {
+          if (
+            !current() ||
+            placed ||
+            imported.length === 0 ||
+            imported.some((asset) => !publications.has(asset as BrowserAsset)) ||
+            new Set(imported).size !== imported.length
+          )
+            throw new Error('The picker batch identity changed; no media was attached.');
+          const composition = currentImportComposition(scope);
+          const assets = imported.map((asset) => asset as BrowserAsset);
+          const locked = new Set(
+            composition.tracks
+              .filter(
+                (track) =>
+                  track.locked === true ||
+                  latestImportPlacementRef.current.timelineTrackFlags.find(
+                    (flag) => flag.id === track.id,
+                  )?.locked === true,
+              )
+              .map((track) => track.id),
+          );
+          const clipIds = assets.map(
+            (asset, index) =>
+              (asset.kind === 'audio' ? 'voice' : 'clip') +
+              '-' +
+              asset.id +
+              '-' +
+              crypto.randomUUID() +
+              '-' +
+              index,
+          );
+          const transaction = buildTimelineMediaImportTransaction(
+            composition,
+            assets,
+            activeTimelinePlayheadUs,
+            locked,
+            (_asset, index) => clipIds[index]!,
+          );
+          const placements = assets.map((asset, index) => ({
+            asset,
+            clipId: clipIds[index]!,
+            frame: { width: composition.width, height: composition.height },
+          }));
+          for (const asset of assets) {
+            const publication = publications.get(asset);
+            assertImportAttachment(
+              scope,
+              asset,
+              publication?.kind === 'confirmed' && publication.cleanupWarning === true,
+            );
+          }
+          if (!current()) throw new Error('The picker batch ended before attachment.');
+          latestImportPlacementRef.current.dispatchMediaPlacement(placements, transaction);
+          placed = true;
+          for (const asset of assets) {
+            const publication = publications.get(asset);
+            if (
+              publication !== undefined &&
+              !persistFolderPublication(publication, true) &&
+              scope.canNotify()
+            )
+              context.showToast(
+                'Import attached; publication receipt persistence needs reconciliation.',
+                'error',
+              );
+            if (
+              publication?.kind === 'confirmed' &&
+              publication.cleanupWarning &&
+              scope.canNotify()
+            )
+              context.showToast('Verified original attached; staging cleanup is pending.', 'info');
+          }
+          if (scope.canNotify()) window.dispatchEvent(new Event(ASSET_LIBRARY_CHANGED_EVENT));
+        };
+        return {
+          current,
+          importFile,
+          place,
+          cancel: () => scope.controller.abort(),
+          finish: () => {
+            if (finished) return;
+            finished = true;
+            publications.clear();
+            // No per-file finally clears progress; the batch always releases.
+            if (scope.controller.signal.aborted && scope.canNotify())
+              context.showToast(
+                'Media import cancelled; confirmed originals, if any, were retained for reconciliation.',
+                'info',
+              );
+            finishImportProgress(scope);
+          },
+        };
+      };
       const selectedObjectId = resolveObjectIdForSelection(visualProject, state.selectedIds);
       const selectedObject =
         selectedObjectId === undefined ? undefined : visualProject.visualObjects[selectedObjectId];
@@ -8638,6 +10260,7 @@ function EditorWorkspace({
               .map((row) => [row.trackId, row.labelColor]),
           )}
           activeCompositionId={activeTimelineView.composition.id}
+          activeInstancePath={activeTimelineView.instancePath}
           onActiveCompositionChange={setActiveTimelineComposition}
           playheadUs={activeTimelinePlayheadUs}
           playing={state.playing}
@@ -8677,17 +10300,7 @@ function EditorWorkspace({
             setMissingReviewRequested(true);
             context.activatePanel('media');
           }}
-          onImportMedia={async (file) => {
-            const asset = await importMediaFile({
-              projectId: controlPlaneProject.controlPlaneProjectId,
-              projectTitle: controlPlaneProject.title,
-              file,
-              client: mediaControlPlaneClient,
-              originalAssetCache: originalAssetCachePromise,
-            });
-            rememberImportedAsset(asset);
-            return asset;
-          }}
+          onBeginMediaImport={beginPickerBatch}
           {...(context.droppedImportProgress === undefined
             ? {}
             : { droppedImportProgress: context.droppedImportProgress })}
@@ -8769,6 +10382,36 @@ function EditorWorkspace({
             });
           }}
           showToast={context.showToast}
+        />
+      );
+    }
+    if (api.id === 'shot-board') {
+      const composition = activeTimelineView.composition;
+      return (
+        <LinkedShotBoard
+          cards={buildLinkedShotCards(context.timelineProject, visualProject, composition)}
+          compositionName={composition.name}
+          revisionId={context.session.projectRevisionId}
+          selectedIds={state.selectedIds}
+          playheadUs={timelineViewPlayableLocalTime(activeTimelineView, state.playheadUs)}
+          playableSpan={{
+            startUs: activeTimelineView.playableRootStartUs - activeTimelineView.rootOffsetUs,
+            endUs: activeTimelineView.playableRootEndUs - activeTimelineView.rootOffsetUs,
+          }}
+          onNavigate={(card) => {
+            // Resolve the actual current clip, never a detached planning copy.
+            const clip = composition.tracks
+              .find((track) => track.id === card.trackId)
+              ?.clips.find((entry) => entry.id === card.clipId);
+            if (clip === undefined) return;
+            const rootTimeUs = timelineViewPlayableClipSeek(
+              activeTimelineView,
+              clip.startUs,
+              clip.durationUs,
+            );
+            if (rootTimeUs === undefined) return;
+            context.seek(rootTimeUs, [clip.id]);
+          }}
         />
       );
     }
@@ -9142,7 +10785,7 @@ function EditorWorkspace({
   return (
     <AgentPreviewProvider store={appAgentPreviewStore}>
       <AgentPresenceProvider store={appAgentPresenceStore}>
-        <main>
+        <main dir={shellDirection} data-shell-direction={shellDirection}>
           <header className="app-header">
             {exportProgress !== undefined && (
               <div
@@ -9179,6 +10822,8 @@ function EditorWorkspace({
                 hasSelection={state.selectedIds.length > 0}
                 supportsSpeed={supportsSpeed}
                 exporting={exporting}
+                shellDirection={shellDirection}
+                shellDirectionPreference={shellDirectionPreference}
                 followedAgentRunId={followedAgentRunId}
                 onToggleFollowAgentTarget={toggleFollowAgentTarget}
                 onClearFollowAgentTarget={clearFollowAgentTarget}
@@ -9250,7 +10895,47 @@ function EditorWorkspace({
                 value={workspacePreset}
                 onChange={switchWorkspacePreset}
                 onReset={resetWorkspace}
+                onOpenWorkbench={openWorkbench}
               />
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Focus next panel"
+                title="Focus next panel (F6; Shift+F6 for previous)"
+                onClick={() => cyclePanelFocus(false)}
+              >
+                <span aria-hidden="true">⇥</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-pressed={compactWorkspaceActive}
+                aria-label={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
+                onClick={toggleCompactWorkspace}
+                title={compactWorkspaceActive ? 'Restore full layout' : 'Compact layout'}
+              >
+                <span aria-hidden="true">{compactWorkspaceActive ? '−' : '+'}</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                ref={joyCodeToggleRef}
+                aria-pressed={joyCodeVisible}
+                aria-label={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
+                title={joyCodeVisible ? 'Hide Joy Code' : 'Show Joy Code'}
+                onClick={(event) => toggleJoyCode(event.currentTarget)}
+              >
+                <span aria-hidden="true">JC</span>
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={restorePreviousWorkspace}
+                aria-label="Restore layouts from before the last reset"
+                title="Restore layouts from before the last reset"
+              >
+                <span aria-hidden="true">↶</span>
+              </button>
               <button
                 className="icon-button"
                 onClick={toggleKeyboardShortcuts}
@@ -9526,6 +11211,7 @@ function EditorWorkspace({
                   type="button"
                   className="window-control-btn window-control-close"
                   onClick={() => {
+                    if (protectMonitorDraftNavigation()) return;
                     closeDesktopWindow().catch((err) =>
                       console.error('Failed to close window:', err),
                     );
@@ -9547,6 +11233,9 @@ function EditorWorkspace({
               </div>
             )}
           </header>
+          {monitorTextDraft.draft !== undefined && (
+            <MonitorTextDraftControls controller={monitorTextDraft} />
+          )}
 
           {paletteOpen && (
             <section
@@ -9592,7 +11281,8 @@ function EditorWorkspace({
             onChange={(event) => {
               const file = event.target.files?.[0];
               event.currentTarget.value = '';
-              if (file !== undefined) void onImportProjectFile(file);
+              if (file !== undefined && !protectMonitorDraftNavigation())
+                void onImportProjectFile(file);
             }}
           />
           <audio
@@ -9605,6 +11295,7 @@ function EditorWorkspace({
             value={{
               storage,
               state,
+              monitorTextDraft,
               // Read by the panels through the context, not from a closure: the dock panels keep the
               // closure of their first render, so a workspace state value would never update there (defect 208).
               droppedImportProgress,
@@ -9712,6 +11403,7 @@ function EditorWorkspace({
               timelineSnapping: snapping,
               onTimelineSnappingChange: setSnappingPersisted,
               activeTimelineCompositionId,
+              activeTimelineInstancePath,
               onActiveTimelineCompositionChange: setActiveTimelineCompositionId,
               monitorTransport,
               readPreviewMeterAnalyser: () => previewMeterAnalyserRef.current,

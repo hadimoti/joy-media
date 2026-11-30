@@ -41,6 +41,19 @@ describe('editor workspace contracts', () => {
     expect(migrated.panels).not.toContain('motion');
   });
 
+  it('adds the opt-in board to a pre-board v2 catalog without resetting custom ordering', () => {
+    const previous = DEFAULT_WORKSPACE.panels
+      .filter((panel) => panel !== 'shot-board')
+      .slice()
+      .reverse();
+    expect(recoverWorkspaceLayout({ version: 2, panels: previous }).panels).toEqual([
+      ...previous,
+      'shot-board',
+    ]);
+    const current = [...previous, 'shot-board'];
+    expect(recoverWorkspaceLayout({ version: 2, panels: current }).panels).toEqual(current);
+  });
+
   it('exposes command-palette actions through one shortcut registry', () => {
     expect(searchActions('undo')).toMatchObject([{ id: 'edit.undo', shortcut: 'Ctrl+Z' }]);
   });

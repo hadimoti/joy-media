@@ -5,6 +5,7 @@ import {
 import { dockLayoutKey, type EditorViewMode } from './dock-layout.js';
 import type { WorkspacePresetId } from './panel-metadata.js';
 import type { PreviewQuality } from './preview-quality.js';
+import type { ShellDirectionPreference } from './shell-direction.js';
 import {
   sanitizeMonitorViewOptions,
   mergeMonitorViewOptions,
@@ -45,6 +46,8 @@ export interface EditorUiPreferencesV2 {
   readonly monitorView?: MonitorViewOptions;
   /** The timeline snapping switch (N). Missing means on. Per user, never project data. */
   readonly timelineSnapping?: boolean;
+  /** Optional additive shell preference. Missing means follow the system locale. */
+  readonly shellDirection?: ShellDirectionPreference;
 }
 
 export interface UiPreferenceStorage {

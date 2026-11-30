@@ -563,7 +563,7 @@ describe('app menu bar on the popup manager', () => {
       </AgentPresenceProvider>,
     );
     expect(onShowAgentTarget).toHaveBeenCalledOnce();
-    expect(onShowAgentTarget).toHaveBeenCalledWith(firstTarget);
+    expect(onShowAgentTarget).toHaveBeenCalledWith(firstTarget, true);
     await click(menubarTrigger('Joy Code'));
     const follow = container?.querySelector('[role="menuitemcheckbox"]');
     expect(follow?.getAttribute('aria-checked')).toBe('true');
@@ -575,6 +575,48 @@ describe('app menu bar on the popup manager', () => {
     expect(onShowAgentTarget).toHaveBeenCalledOnce();
     expect(onClearFollowAgentTarget).toHaveBeenCalledWith('first');
     expect(follow?.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('dispatches a replacement Follow target when clip and track IDs match while a popup is open', async () => {
+    const store = createAgentPresenceStore();
+    const onShowAgentTarget = vi.fn();
+    const clip = { panelId: 'timeline', entity: { kind: 'clip', id: 'shared' } } as const;
+    const track = { panelId: 'timeline', entity: { kind: 'track', id: 'shared' } } as const;
+    store.beginRun('same-id', 1);
+    const publish = (target: typeof clip | typeof track, seq: number) =>
+      store.dispatch({
+        protocolVersion: 1,
+        runId: 'same-id',
+        seq,
+        at: '2026-11-23T12:00:00.000Z',
+        revision: 1,
+        kind: 'activity',
+        phase: 'thinking',
+        targets: [target],
+      });
+    publish(clip, 1);
+    await render(
+      <AgentPresenceProvider store={store}>
+        <PopupProvider>
+          <AppMenuBar
+            {...props}
+            followedAgentRunId="same-id"
+            onShowAgentTarget={onShowAgentTarget}
+          />
+        </PopupProvider>
+      </AgentPresenceProvider>,
+    );
+    expect(onShowAgentTarget).toHaveBeenLastCalledWith(clip, true);
+    await click(menubarTrigger('Joy Code'));
+    await act(async () => {
+      publish(track, 2);
+    });
+    expect(onShowAgentTarget).toHaveBeenCalledTimes(2);
+    expect(onShowAgentTarget).toHaveBeenLastCalledWith(track, true);
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onShowAgentTarget).toHaveBeenCalledTimes(2);
   });
 
   it('opens the Creative Brief when its validated result fails', async () => {
@@ -606,6 +648,55 @@ describe('app menu bar on the popup manager', () => {
     if (action === undefined) throw new Error('missing Creative Brief error action');
     await click(action);
     expect(onShowAgentTarget).toHaveBeenCalledWith(target);
+  });
+
+  it.each([
+    ['File', 'Projects Library', 'file.projects'],
+    ['File', 'Import Editable Project', 'file.projectImport'],
+    ['Window', 'Close Window', 'window.close'],
+  ])('retains a deliberate focus handoff from %s > %s', async (group, label, actionId) => {
+    const onAction = vi.fn(() => {
+      container?.querySelector<HTMLButtonElement>('[data-draft-save]')?.focus();
+      return 'preserve-focus' as const;
+    });
+    await render(
+      <PopupProvider>
+        <AppMenuBar {...props} onAction={onAction} />
+        <button data-draft-save="">Save text</button>
+      </PopupProvider>,
+    );
+    await click(menubarTrigger(group));
+    const action = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) => item.querySelector('.app-menu-item-label')?.textContent?.startsWith(label));
+    if (action === undefined) throw new Error('missing menu item ' + label);
+    await act(async () => action.focus());
+    await click(action);
+    expect(onAction).toHaveBeenCalledExactlyOnceWith(actionId);
+    expect(container?.querySelectorAll('[role="menu"]').length).toBe(0);
+    expect(document.activeElement).toBe(container?.querySelector('[data-draft-save]'));
+  });
+
+  it('restores the opener for an ordinary action without a handoff', async () => {
+    const onAction = vi.fn();
+    await render(
+      <PopupProvider>
+        <AppMenuBar {...props} onAction={onAction} />
+      </PopupProvider>,
+    );
+    await click(menubarTrigger('File'));
+    const action = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((item) =>
+      item
+        .querySelector('.app-menu-item-label')
+        ?.textContent?.startsWith('Export Editable Project'),
+    );
+    if (action === undefined) throw new Error('missing export menu item');
+    await act(async () => action.focus());
+    await click(action);
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('file.projectExport');
+    expect(document.activeElement).toBe(menubarTrigger('File'));
   });
 
   it('hovering another menu moves the open menu and Escape returns focus to the menu that is open', async () => {

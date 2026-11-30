@@ -38,7 +38,19 @@ describe('App loop and Space transport contract', () => {
   it('uses native media EOF as a guaranteed loop signal', () => {
     expect(appSource).toContain("video.addEventListener('ended', onEnded)");
     expect(appSource).toContain("video.removeEventListener('ended', onEnded)");
-    expect(appSource).toContain('advancePlaybackAfterClip(clip.startUs + clip.durationUs)');
+    expect(playbackCaptureBlock).toContain(
+      'const clipEndUs = live.owner.clip.startUs + live.owner.clip.durationUs;',
+    );
+    expect(playbackCaptureBlock).toContain('advancePlaybackAfterClip(live.epoch)');
+    expect(playbackCaptureBlock).toContain('shouldAdvanceReadyMediaAtEof(owner.mode, video)');
+    const captureAndSchedule = playbackCaptureBlock.slice(
+      playbackCaptureBlock.indexOf('const capture ='),
+    );
+    expect(captureAndSchedule).not.toContain('activeVideoClipAt(');
+    expect(captureAndSchedule).toContain('const { clip, mode } = live.owner;');
+    expect(appSource).toContain('playbackOperationRef.current.mediaOwner?.clip');
+    expect(appSource).toContain('applyPreparedAudioMixRef.current(clip, playheadUs)');
+    expect(playbackCaptureBlock).toContain('reverseFrameInFlightRef.current === reverse.epoch');
   });
 
   it('makes pending playback pausable and ignores stale completions', () => {

@@ -1,19 +1,64 @@
+export type LivePlaybackMode = 'forward' | 'reverse' | 'freeze';
+
+/** The native ended event may precede readiness (for example, a slow replacement audio start).
+ * Reconcile the current forward source's EOF at every ready scheduling entry. Manual modes
+ * intentionally do not consume native EOF. */
+export function shouldAdvanceReadyMediaAtEof(
+  mode: LivePlaybackMode,
+  media: { readonly seeking: boolean; readonly ended: boolean },
+): boolean {
+  return mode === 'forward' && !media.seeking && media.ended;
+}
+
 /**
- * Owns the latest transport intent while asynchronous media work is in flight.
- * A completed operation may affect playback only while its epoch is current.
+ * Owns the latest transport intent and exact media owner while asynchronous work
+ * is in flight. Completion may affect playback only while its epoch is current.
  */
-export class PlaybackOperationGate {
+export class PlaybackOperationGate<Owner = undefined> {
   private epoch = 0;
   private playIntent = false;
+  private preparedMedia: { readonly epoch: number; readonly owner: Owner } | undefined;
+  private readyEpoch: number | undefined;
 
   begin(play: boolean): number {
     this.playIntent = play;
+    this.preparedMedia = undefined;
+    this.readyEpoch = undefined;
     this.epoch += 1;
     return this.epoch;
   }
 
   isCurrent(epoch: number): boolean {
     return epoch === this.epoch;
+  }
+
+  /** Bind the source before starting its media, including while play promises are pending. */
+  prepareMedia(epoch: number, owner: Owner): boolean {
+    if (!this.isCurrent(epoch) || !this.playIntent || this.readyEpoch === epoch) return false;
+    this.preparedMedia = { epoch, owner };
+    return true;
+  }
+
+  get mediaOwner(): Owner | undefined {
+    return this.playIntent && this.preparedMedia?.epoch === this.epoch
+      ? this.preparedMedia.owner
+      : undefined;
+  }
+
+  /** A live callback may use the clock only after its prepared epoch is ready. */
+  markMediaReady(epoch: number): boolean {
+    if (!this.isCurrent(epoch) || !this.playIntent || this.preparedMedia?.epoch !== epoch)
+      return false;
+    this.readyEpoch = epoch;
+    return true;
+  }
+
+  get liveMedia(): { readonly epoch: number; readonly owner: Owner } | undefined {
+    return this.playIntent && this.readyEpoch === this.epoch ? this.preparedMedia : undefined;
+  }
+
+  get liveMediaEpoch(): number | undefined {
+    return this.liveMedia?.epoch;
   }
 
   get intendsToPlay(): boolean {
@@ -26,8 +71,8 @@ export class PlaybackOperationGate {
  * play() is pending, the stale completion is put back into the paused state.
  * A newer Play operation is never paused by an older completion.
  */
-export async function playMediaWhenCurrent(
-  gate: PlaybackOperationGate,
+export async function playMediaWhenCurrent<Owner>(
+  gate: PlaybackOperationGate<Owner>,
   epoch: number,
   play: () => Promise<void>,
   pause: () => void,

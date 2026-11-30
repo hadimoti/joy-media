@@ -516,7 +516,44 @@ describe('TimelinePanel toolbar and track controls', () => {
       'button[aria-label="Back to parent timeline"]',
     )!;
     await click(back);
-    expect(mounted.callbacks.activeCompositionChange).toHaveBeenCalledWith('root');
+    expect(mounted.callbacks.activeCompositionChange).toHaveBeenCalledWith('root', []);
+    expect(mounted.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('opens the clicked occurrence of a reused composition rather than the first', async () => {
+    const base = project();
+    const root = base.compositions.root!;
+    const track = root.tracks[0]!;
+    const child = { ...root, id: 'child', name: 'Reused shot' };
+    const first = {
+      kind: 'composition' as const,
+      id: 'first-instance',
+      startUs: 0,
+      durationUs: SECOND_US,
+      compositionId: 'child',
+      childOffsetUs: 0,
+    };
+    const second = { ...first, id: 'second-instance', startUs: 2 * SECOND_US };
+    mounted = await mount({
+      customProject: {
+        ...base,
+        compositions: {
+          ...base.compositions,
+          child,
+          root: { ...root, tracks: [{ ...track, clips: [first, second] }] },
+        },
+      },
+    });
+    const clip = mounted.container.querySelector<HTMLElement>('[data-clip-id="second-instance"]')!;
+    expect(clip).toBeTruthy();
+    await act(async () =>
+      clip.dispatchEvent(
+        new MouseEvent('dblclick', { bubbles: true, cancelable: true, detail: 2 }),
+      ),
+    );
+    expect(mounted.callbacks.activeCompositionChange).toHaveBeenCalledWith('child', [
+      'second-instance',
+    ]);
     expect(mounted.dispatch).not.toHaveBeenCalled();
   });
 
