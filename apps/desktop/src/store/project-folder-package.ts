@@ -14,6 +14,27 @@ import type { ProjectFolderWorkerRequest } from './project-folder-worker-protoco
 export const PACKAGE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 export const PACKAGE_DIGEST = /^[a-f0-9]{64}$/u;
 
+/**
+ * Desktop's native EditorSession adoption has separate 4 MiB normalized-bundle
+ * and fresh-namespace value limits. Reserve 64 KiB for the five initial
+ * snapshot/log envelopes (including graph/artifact wrappers and project IDs).
+ * This is a conservative admission limit, not a browser quota reservation.
+ * Only the app-facing package route uses it; CLI and native head limits stay
+ * unchanged. Measure the final remapped destination bundle, never source-file
+ * size or embedded original bytes.
+ */
+export const DESKTOP_PACKAGE_ADOPTION_MAX_BUNDLE_BYTES = 4 * 1024 * 1024 - 64 * 1024;
+export const DESKTOP_PACKAGE_ADOPTION_LIMIT_CODE = 'PROJECT_PACKAGE_ADOPTION_LIMIT';
+
+function exceedsDesktopAdoptionLimit(
+  plan: ReturnType<typeof prepareFolderProjectPackage>,
+): boolean {
+  return (
+    Buffer.byteLength(JSON.stringify(plan.commit.bundle), 'utf8') >
+    DESKTOP_PACKAGE_ADOPTION_MAX_BUNDLE_BYTES
+  );
+}
+
 export interface PackageIdentity {
   readonly projectId: string;
   readonly requestKey: string;
@@ -139,6 +160,7 @@ export function prepareSelectedFolderPackage(
         ? { expectedPackageDigest: p.expectedPackageDigest }
         : {}),
     });
+    if (exceedsDesktopAdoptionLimit(plan)) return refused(DESKTOP_PACKAGE_ADOPTION_LIMIT_CODE);
     return {
       ...plan.base,
       version: 1,
@@ -197,6 +219,7 @@ export function createFolderPackagePublication(config: {
         apply: true,
         expectedPackageDigest: id.contentDigest,
       });
+      if (exceedsDesktopAdoptionLimit(plan)) return refused(DESKTOP_PACKAGE_ADOPTION_LIMIT_CODE);
       const token = randomBytes(24).toString('hex');
       staged = { id, plan, token, expires: Date.now() + 30_000 };
       // Release stale memory even if the main verification wait was canceled.

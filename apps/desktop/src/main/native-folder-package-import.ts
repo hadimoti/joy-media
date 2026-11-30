@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { ProjectFolderWorkerClient } from '../store/project-folder-service.js';
 import type { ProjectFolderWorkerResponse } from '../store/project-folder-worker-protocol.js';
 import {
+  DESKTOP_PACKAGE_ADOPTION_LIMIT_CODE,
   type PackageConfirmed,
   type PackageIdentity,
   type PackageSummary,
@@ -33,6 +34,7 @@ const VERIFY_REFUSALS = new Set([
   'PROJECT_PACKAGE_DIGEST_INVALID',
   'PROJECT_PACKAGE_DIGEST_MISMATCH',
   'PROJECT_PACKAGE_FILE_UNAVAILABLE',
+  DESKTOP_PACKAGE_ADOPTION_LIMIT_CODE,
 ]);
 const PUBLISH_REFUSALS = new Set([
   'INVALID_REQUEST',
