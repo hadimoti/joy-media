@@ -15,6 +15,10 @@ const RESTORE_CHANNEL = 'desktop.media.project.folder.restore-original';
 export const MAX_RESTORE_BYTES = 16 * 1024 * 1024;
 const RECOVERY_CHANNEL = 'desktop.media.project.folder.recovery';
 const RECOVERY_CHUNK_BYTES = 4 * 1024 * 1024;
+const IMPORT_STREAM_CHANNEL='desktop.media.project.folder.import-stream';
+export function supportsFolderStreamImport():boolean {
+  return supportsFolderStreamingPreview()&&window.joyDesktop?.channels?.includes(IMPORT_STREAM_CHANNEL)===true;
+}
 export function supportsFolderStreamRecovery(): boolean {
   return typeof window !== 'undefined' && window.location?.origin === 'joy-media-app://renderer' &&
     window.joyDesktop?.channels?.includes(CHANNEL)===true && window.joyDesktop.channels.includes(RECOVERY_CHANNEL);
@@ -63,12 +67,14 @@ export async function folderMediaPreview(
     return { kind: 'unbound' };
   if (isUnresolvedImportedOriginal(asset.id, asset)) return unavailable;
   try {
-    const folderOwned = /^folder-replacement-[a-f0-9]{16}$/u.test(asset.id);
-    const draft = supportsFolderReplacement() && folderOwned &&
+    const replacementOwned = /^folder-replacement-[a-f0-9]{16}$/u.test(asset.id);
+    const importOwned = /^folder-import-[a-f0-9]{32}$/u.test(asset.id);
+    const folderOwned = replacementOwned||importOwned;
+    const draft = ((replacementOwned&&supportsFolderReplacement())||(importOwned&&supportsFolderStreamImport())) &&
       (asset.kind === 'audio' || asset.kind === 'video' || asset.kind === 'image') &&
       typeof asset.sha256 === 'string' && /^[a-f0-9]{64}$/u.test(asset.sha256) &&
       typeof asset.bytes === 'number' && Number.isSafeInteger(asset.bytes) &&
-      asset.bytes > 0 && asset.bytes <= folderReplacementLimit() &&
+      asset.bytes > 0 && asset.bytes <= (importOwned?MAX_STREAM_BYTES:folderReplacementLimit()) &&
       typeof asset.descriptor?.mimeType === 'string'
       ? { kind: asset.kind, sha256: asset.sha256, bytes: asset.bytes, mimeType: asset.descriptor.mimeType }
       : undefined;
@@ -125,23 +131,24 @@ async function restoreLargeFolderMedia(
   projectId:string,assetId:string,expectedRevision:string,file:Blob,sha256:string,
   stillWanted:()=>boolean,controls?:FolderRestoreControls,
   replacement?:{readonly id:string;readonly mimeType:string},
+  imported?:{readonly kind:'audio'|'video'|'image';readonly displayName:string;readonly mimeType:string},
 ):Promise<RestoreOutcome> {
-  if((replacement===undefined?!supportsFolderStreamRecovery():!supportsFolderStreamReplacement())||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
+  if((imported!==undefined?!supportsFolderStreamImport():replacement===undefined?!supportsFolderStreamRecovery():!supportsFolderStreamReplacement())||file.size>MAX_STREAM_BYTES||! /^[a-f0-9]{64}$/u.test(sha256))return 'unavailable';
   const bridge=window.joyDesktop!;
-  const invoke=(request:unknown)=>bridge.invoke(replacement===undefined?RECOVERY_CHANNEL:REPLACEMENT_STREAM_CHANNEL,{version:1,projectId,request});
+  const invoke=(request:unknown)=>bridge.invoke(imported!==undefined?IMPORT_STREAM_CHANNEL:replacement===undefined?RECOVERY_CHANNEL:REPLACEMENT_STREAM_CHANNEL,{version:1,projectId,request});
   const wanted=()=>!controls?.signal?.aborted&&stillWanted();
   const notWanted=():RestoreOutcome=>controls?.signal?.aborted?'cancelled':'stale';
   let token:string|undefined,finishSent=false;
   let outcome:RestoreOutcome='unavailable';
   try {
     if(!wanted())return notWanted();
-    const begun=await invoke({action:replacement===undefined?'begin':'begin-replacement',assetId,expectedRevision,sha256,bytes:file.size,
-      ...(replacement===undefined?{}:{replacementId:replacement.id,mimeType:replacement.mimeType})});
+    const begun=await invoke({action:imported!==undefined?'begin-import':replacement===undefined?'begin':'begin-replacement',assetId,expectedRevision,sha256,bytes:file.size,
+      ...(imported!==undefined?{mediaKind:imported.kind,displayName:imported.displayName,mimeType:imported.mimeType}:replacement===undefined?{}:{replacementId:replacement.id,mimeType:replacement.mimeType})});
     if(record(begun)&&begun.kind==='stale')return begun.cleanupWarning===true?'unconfirmed':'stale';
     if(!record(begun)||begun.kind!=='begun'||typeof begun.token!=='string'||!STREAM_TOKEN.test(begun.token))
       return record(begun)&&begun.cleanupWarning===true?'unconfirmed':'unavailable';
     token=begun.token;
-    if(begun.revision!==expectedRevision||begun.sha256!==sha256||begun.bytes!==file.size||begun.replacementId!==replacement?.id)
+    if(begun.revision!==expectedRevision||begun.sha256!==sha256||begun.bytes!==file.size||begun.replacementId!==replacement?.id||begun.assetId!==(imported===undefined?undefined:assetId))
       throw new Error('Unexpected upload receipt');
     let offset=0;
     controls?.onProgress?.('uploading',0,file.size);
@@ -164,7 +171,7 @@ async function restoreLargeFolderMedia(
       else {
         finishSent=true;
         const receipt=await invoke({action:'finish',token});
-        outcome=record(receipt)&&receipt.kind===(replacement===undefined?'restored':'imported')&&receipt.replacementId===replacement?.id&&receipt.revision===expectedRevision&&
+        outcome=record(receipt)&&receipt.kind===(imported!==undefined?'added':replacement===undefined?'restored':'imported')&&receipt.replacementId===replacement?.id&&receipt.assetId===(imported===undefined?undefined:assetId)&&receipt.revision===expectedRevision&&
           receipt.sha256===sha256&&receipt.bytes===file.size
           ? receipt.cleanupWarning===true?'restored-cleanup-pending':'restored'
           : record(receipt)&&receipt.kind==='stale'&&receipt.cleanupWarning!==true?'stale':'unconfirmed';
@@ -180,6 +187,23 @@ async function restoreLargeFolderMedia(
     }
   }
   return outcome;
+}
+
+/** A native folder's identity is the editor project ID, never its shared-library binding. */
+export async function inspectFolderMediaImport(projectId:string):Promise<{kind:'ready';revision:string}|{kind:'unbound'|'unavailable'}>{
+  if(!supportsFolderStreamImport())return {kind:'unavailable'};
+  try {
+    const value=await window.joyDesktop!.invoke(IMPORT_STREAM_CHANNEL,{version:1,projectId,request:{action:'inspect'}});
+    if(record(value)&&value.kind==='unbound')return {kind:'unbound'};
+    if(record(value)&&value.kind==='ready'&&typeof value.revision==='string'&&value.revision.length>0&&value.revision.length<=256)
+      return {kind:'ready',revision:value.revision};
+  }catch{}
+  return {kind:'unavailable'};
+}
+export async function importFolderMedia(projectId:string,revision:string,asset:{id:string;kind:'audio'|'video'|'image';displayName:string;sha256:string;bytes:number;mimeType:string},
+  file:Blob,stillWanted:()=>boolean,controls?:FolderRestoreControls):Promise<RestoreOutcome>{
+  if(!/^folder-import-[a-f0-9]{32}$/u.test(asset.id)||asset.bytes!==file.size||file.size<1)return 'unavailable';
+  return restoreLargeFolderMedia(projectId,asset.id,revision,file,asset.sha256,stillWanted,controls,undefined,asset);
 }
 
 /** Exact restore is a bounded folder operation, never a legacy cache write. */

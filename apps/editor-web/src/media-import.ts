@@ -10,6 +10,8 @@ import {
 } from './opfs-original-asset-cache.js';
 import { inspectImageAnimation, validateImageAnimationBudget } from './animated-image-metadata.js';
 import { revokeDetachedObjectUrl } from './media-object-url.js';
+import { sha256OfBlob } from './blob-sha256.js';
+import { importFolderMedia, inspectFolderMediaImport } from './folder-media-preview.js';
 import {
   onDesktopDroppedImportProgress,
   prepareDesktopDroppedFiles,
@@ -29,6 +31,8 @@ export interface MediaImportOptions {
   readonly projectId: string;
   readonly projectTitle: string;
   readonly file: File;
+  /** Explicit native editor identity (not the control-plane binding). Omit for the legacy route. */
+  readonly folderTarget?: FolderMediaImportTarget;
   /** Optional human-readable catalog name when the upload file is synthetic. */
   readonly displayName?: string;
   readonly assetId?: string;
@@ -101,12 +105,95 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 
 const generatedAssetIdsByFile = new WeakMap<File, Map<string, string>>();
 
+export interface FolderMediaImportTarget {
+  readonly projectId: string;
+  readonly stillCurrent: () => boolean;
+  readonly signal?: AbortSignal;
+  /** Explicit opt-in only when the caller permits a genuinely unbound legacy project. */
+  readonly allowUnboundLegacy?: boolean;
+}
+
+export type FolderMediaImportResult =
+  | { readonly kind:'unbound' }
+  | { readonly kind:'imported'; readonly asset: BrowserAsset; readonly cleanupWarning?:true };
+
+function folderImportWanted(target:FolderMediaImportTarget):boolean {
+  try{return !target.signal?.aborted&&target.stillCurrent();}catch{return false;}
+}
+
+/** Call at each async attachment boundary, including in the final document owner. */
+export function assertFolderImportAttachable(target:FolderMediaImportTarget,assetId:string,cleanupWarning=false):void {
+  if(!folderImportWanted(target))
+    throw new Error((target.signal?.aborted?'Import cancelled':'Project changed')+' after folder publication; verified original '+assetId+' retained without attaching'+(cleanupWarning?'; staging cleanup pending':''));
+}
+
+/**
+ * A scoped folder import returns metadata only after the native importer verified the
+ * exact bytes. Uncertain publication is not rollback; callers must never retry
+ * through the global library. The saved document remains the caller's responsibility.
+ */
+export async function tryImportFolderMediaFile(options:MediaImportOptions,target:FolderMediaImportTarget):Promise<FolderMediaImportResult> {
+  const wanted=()=>folderImportWanted(target);
+  const progress=(ratio:number,message:string)=>{try{report(options,ratio,message);}catch{/* Observer errors cannot change publication. */}};
+  const check=()=>{if(!wanted())throw new Error('Folder media import cancelled or project changed');};
+  check();
+  const disposition=await inspectFolderMediaImport(target.projectId);
+  check();
+  if(disposition.kind==='unbound')return {kind:'unbound'};
+  if(disposition.kind!=='ready')throw new Error('Native project folder import unavailable; no shared library fallback');
+  const {file}=options;
+  const displayName=options.displayName??file.name;
+  if(!Number.isSafeInteger(file.size)||file.size<1||file.size>5*1024**3||
+      !file.name||file.name.length>255||/[\\/]/u.test(file.name)||!displayName||displayName.length>255||/[\\/]/u.test(displayName))
+    throw new Error('Invalid folder media selection');
+  if(options.assetId!==undefined&&!/^folder-import-[a-f0-9]{32}$/u.test(options.assetId))
+    throw new Error('Explicit asset identity is not a folder import identity');
+  const declared=normalizedMimeType(file);
+  const mimeType=sniffMediaMimeType(new Uint8Array(await file.slice(0,64).arrayBuffer()),declared);
+  check();
+  const kind=assetKind(mimeType);
+  // Existing image animation inspection requires a whole-file buffer. Do not
+  // mislabel large animated images or claim bounded metadata decoding here.
+  if(kind==='image'&&file.size>32*1024*1024)
+    throw new Error('Folder image metadata is limited to 32 MiB; choose a smaller image');
+  progress(0.05,'Hashing '+file.name+' for folder import...');
+  const sha256=await sha256OfBlob(file,target.signal===undefined?{}:{signal:target.signal});
+  check();
+  const descriptor={...await (options.describeMedia??describeMedia)(file,kind,mimeType),mimeType};
+  check();
+  const id=options.assetId??('folder-import-'+crypto.randomUUID().replaceAll('-',''));
+  const asset:BrowserAsset={id,projectId:target.projectId,kind,displayName,sha256,bytes:file.size,descriptor,createdAt:Date.now(),cloudBacked:false};
+  const outcome=await importFolderMedia(target.projectId,disposition.revision,{id,kind,displayName,sha256,bytes:file.size,mimeType},file,wanted,{
+    ...(target.signal===undefined?{}:{signal:target.signal}),
+    onProgress:(phase,written,total)=>progress(0.15+0.84*written/total,phase==='finalizing'?'Verifying folder original...':'Storing '+file.name+' in the project folder...'),
+  });
+  if(outcome!=='restored'&&outcome!=='restored-cleanup-pending')
+    throw new Error(outcome==='unconfirmed'?'Folder publication unconfirmed for '+id+'; reconcile before retrying, do not use the shared library':
+      'Folder media import '+outcome+'; no shared library fallback');
+  const ensureAttachable=()=>assertFolderImportAttachable(target,id,outcome==='restored-cleanup-pending');
+  ensureAttachable();
+  progress(1,outcome==='restored-cleanup-pending'?'Folder original stored; staging cleanup pending':file.name+' stored in the project folder.');
+  ensureAttachable();
+  return {kind:'imported',asset,...(outcome==='restored-cleanup-pending'?{cleanupWarning:true as const}:{})};
+}
+
 /**
  * Registers an original only after local integrity verification, then stores
  * the exact bytes in the local media library. A retry resumes an interrupted
  * store when the existing registration still matches the selected file.
  */
 export async function importMediaFile(options: MediaImportOptions): Promise<BrowserAsset> {
+  if(options.folderTarget!==undefined) {
+    const result=await tryImportFolderMediaFile(options,options.folderTarget);
+    if(result.kind==='imported'){
+      // A completion observer can schedule a microtask before this continuation.
+      assertFolderImportAttachable(options.folderTarget,result.asset.id,result.cleanupWarning===true);
+      return result.asset;
+    }
+    if(options.folderTarget.allowUnboundLegacy!==true||!folderImportWanted(options.folderTarget))
+      throw new Error('Folder target is unbound or no longer current; no shared library fallback');
+    // Only an authoritative unbound response and explicit caller permission permit the legacy path.
+  }
   const client = options.client ?? new BrowserControlPlaneClient();
   const cache = await (options.originalAssetCache ?? openOpfsOriginalAssetCache());
   const { file } = options;

@@ -55,7 +55,7 @@ export function parseFolderPreviewRequest(value: unknown): FolderPreviewRequest 
       (input.mode !== 'probe' && input.mode !== 'read' && input.mode !== 'probe-stream' && input.mode !== 'stream' && input.mode !== 'probe-recovery')) return undefined;
   if (input.draft !== undefined) {
     const d = input.draft as Record<string, unknown> | null;
-    if (!/^folder-replacement-[a-f0-9]{16}$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
+    if (! /^(?:folder-replacement-[a-f0-9]{16}|folder-import-[a-f0-9]{32})$/u.test(input.assetId) || !d || typeof d !== 'object' || Array.isArray(d) ||
         Object.keys(d).length !== 4 || (d.kind !== 'audio' && d.kind !== 'video' && d.kind !== 'image') ||
         typeof d.sha256 !== 'string' || !HASH.test(d.sha256) || typeof d.bytes !== 'number' ||
         !Number.isSafeInteger(d.bytes) || d.bytes < 1 || d.bytes > MAX_FOLDER_ORIGINAL_BYTES ||
@@ -85,7 +85,7 @@ export async function readFolderPreview(
   const assets = state.head.bundle.visual.assets;
   const declared = Object.hasOwn(assets, request.assetId);
   if (!declared && request.draft === undefined) return { kind: 'not-declared' };
-  // A draft can only resolve an already registered, digest-matched project-owned replacement.
+  // A draft can only resolve an already registered, digest-matched project-owned import or replacement.
   // Saved metadata always takes precedence; the renderer never supplies a filesystem locator.
   const asset = declared ? assets[request.assetId]! : {
     id: request.assetId, ...request.draft!, descriptor: { mimeType: request.draft!.mimeType },
@@ -107,6 +107,7 @@ export async function readFolderPreview(
   if (!isAbsolute(relation) && relation !== '..' && !relation.startsWith('..' + sep)) return unavailable;
   const materialized = await materializeProjectFolderAsset(handle, {
     id: asset.id, kind: asset.kind, sha256: identity.sha256, bytes: identity.bytes,
+    ...(!declared&&/^folder-import-[a-f0-9]{32}$/u.test(asset.id)?{mimeType:identity.mimeType}:{}),
   }, scratch, signal);
   if (!materialized.ok) {
     if (declared && materialized.code === 'missing' &&
@@ -121,7 +122,8 @@ export async function readFolderPreview(
     if (streaming || recoveryProbe) {
       const draft=request.draft;
       const verifiedDraft=draft!==undefined&&draft.kind===asset.kind&&draft.sha256===identity.sha256&&
-        draft.bytes===identity.bytes&&draft.mimeType===identity.mimeType;
+        draft.bytes===identity.bytes&&draft.mimeType===identity.mimeType&&
+        (!/^folder-import-[a-f0-9]{32}$/u.test(asset.id)||materialized.value.asset.mimeType===identity.mimeType);
       const token = request.mode === 'stream'
         ? await snapshots!.prepare(handle.projectId, asset.id, identity, materialized.value, scratch, signal, verifiedDraft) : undefined;
       detachedToken = token;

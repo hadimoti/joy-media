@@ -152,9 +152,29 @@ describe('publicJobError', () => {
 });
 
 describe('desktop.media channels', () => {
+  it('uses a distinct folder import channel, strips host paths and preserves authoritative unbound',async()=>{
+    const assetId='folder-import-'+'a'.repeat(32),token='a'.repeat(48),sha256='b'.repeat(64);
+    const begin={action:'begin-import',assetId,expectedRevision:'r1',sha256,bytes:4,mediaKind:'audio',displayName:'Test.wav',mimeType:'audio/wav'};
+    const inspectImport=vi.fn(async()=>({kind:'ready',revision:'r1',path:'private'}));
+    const restoreStream=vi.fn(async()=>({kind:'begun',token,assetId,revision:'r1',sha256,bytes:4,path:'private'}));
+    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close:async()=>({kind:'closed'}),inspectImport,restoreStream}});
+    const invoke=handlers['desktop.media.project.folder.import-stream'];
+    try{
+      expect(await invoke({version:1,projectId:'p1',request:{action:'inspect'}})).toEqual({ok:true,data:{kind:'ready',revision:'r1'}});
+      inspectImport.mockResolvedValueOnce({kind:'unbound',revision:'ignored',path:'ignored'});
+      expect(await invoke({version:1,projectId:'p1',request:{action:'inspect'}})).toEqual({ok:true,data:{kind:'unbound'}});
+      const payload={version:1,projectId:'p1',request:begin};
+      expect(await handlers['desktop.media.project.folder.recovery'](payload)).toMatchObject({ok:false});
+      expect(await handlers['desktop.media.project.folder.replacement-stream'](payload)).toMatchObject({ok:false});
+      expect(await invoke(payload)).toEqual({ok:true,data:{kind:'begun',token,assetId,revision:'r1',sha256,bytes:4}});
+      expect(restoreStream).toHaveBeenCalledWith('p1',begin,'import');
+    }finally{db.close();}
+  });
+
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(55);
+    expect(MEDIA_CHANNELS).toHaveLength(56);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.replacement-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.recovery');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.preview.release');

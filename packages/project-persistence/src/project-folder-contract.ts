@@ -25,6 +25,8 @@ export interface FolderAsset {
   readonly sha256: string;
   readonly bytes: number;
   readonly relativePath: string;
+  /** Optional durable admitted media subtype for a verified import. */
+  readonly mimeType?: string;
 }
 
 export interface FolderAssetSource {
@@ -34,6 +36,7 @@ export interface FolderAssetSource {
   readonly path: string;
   readonly expectedSha256?: string;
   readonly expectedBytes?: number;
+  readonly mimeType?: string;
 }
 
 export interface FolderAssetQuery {
@@ -41,6 +44,7 @@ export interface FolderAssetQuery {
   readonly kind?: string;
   readonly sha256?: string;
   readonly bytes?: number;
+  readonly mimeType?: string;
 }
 
 export const MAX_FOLDER_ORIGINAL_BYTES = 5 * 1024 * 1024 * 1024;

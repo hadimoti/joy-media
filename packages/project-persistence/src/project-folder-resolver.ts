@@ -22,11 +22,25 @@ function validateHandle(handle: ProjectFolderHandle, write = false): FolderResul
   } catch { return folderError('damaged', 'Project database cannot be read'); }
 }
 
+const validMediaMime = (kind:string, value:unknown):value is string =>
+  typeof value==='string' && value.length<=255 && /^(audio|video|image)\/[a-z0-9.+-]+$/u.test(value) && value.startsWith(kind+'/');
+
+/** The optional subtype is additive metadata, not a path or identity migration.
+ * Old v1 folders are read without modifying their asset index. */
+function hasAssetMimeColumn(handle:ProjectFolderHandle):boolean {
+  return (folderDatabase(handle).prepare('PRAGMA table_info(joy_folder_assets)').all() as {name:string}[])
+    .some(column=>column.name==='mime_type');
+}
 function readAsset(handle: ProjectFolderHandle, id: string): FolderAsset | undefined {
-  const row = folderDatabase(handle).prepare('SELECT asset_id, kind, display_name, sha256, bytes, relative_path FROM joy_folder_assets WHERE asset_id = ?')
-    .get(id) as {asset_id:string;kind:string;display_name:string;sha256:string;bytes:number;relative_path:string} | undefined;
+  const mimeColumn=hasAssetMimeColumn(handle);
+  const row = folderDatabase(handle).prepare('SELECT asset_id, kind, display_name, sha256, bytes, relative_path'+
+    (mimeColumn?', mime_type':'')+' FROM joy_folder_assets WHERE asset_id = ?')
+    .get(id) as {asset_id:string;kind:string;display_name:string;sha256:string;bytes:number;relative_path:string;mime_type?:unknown} | undefined;
   if (!row) return undefined;
-  return {id:row.asset_id, kind:row.kind, displayName:row.display_name, sha256:row.sha256, bytes:row.bytes, relativePath:row.relative_path};
+  const mimeType=row.mime_type;
+  if(mimeType!==undefined&&mimeType!==null&&!validMediaMime(row.kind,mimeType))throw new Error('Invalid admitted media subtype');
+  return {id:row.asset_id, kind:row.kind, displayName:row.display_name, sha256:row.sha256, bytes:row.bytes, relativePath:row.relative_path,
+    ...(typeof mimeType==='string'?{mimeType}:{})};
 }
 
 async function digestFile(path: string, signal?: AbortSignal): Promise<{sha256:string;bytes:number}> {
@@ -54,7 +68,8 @@ async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: Fol
     return folderError('damaged', 'Asset index contains an invalid path or identity');
   if ((query.kind !== undefined && query.kind !== asset.kind) ||
       (query.sha256 !== undefined && query.sha256 !== asset.sha256) ||
-      (query.bytes !== undefined && query.bytes !== asset.bytes))
+      (query.bytes !== undefined && query.bytes !== asset.bytes) ||
+      (query.mimeType !== undefined && query.mimeType !== asset.mimeType))
     return folderError('changed', 'Asset identity differs from the requested asset');
   const path = join(folderAssetsPath(handle), asset.sha256 + '.bin');
   try {
@@ -76,7 +91,8 @@ async function resolveProjectFolderAsset(handle: ProjectFolderHandle, query: Fol
 
 async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSource): Promise<FolderResult<FolderAsset>> {
   if (!source || !validText(source.id) || !validText(source.kind) || !validText(source.displayName) ||
-      !validText(source.path) || (source.expectedSha256 !== undefined && !HASH.test(source.expectedSha256)) ||
+      !validText(source.path) || (source.mimeType!==undefined&&!validMediaMime(source.kind,source.mimeType)) ||
+      (source.expectedSha256 !== undefined && !HASH.test(source.expectedSha256)) ||
       (source.expectedBytes !== undefined && (!Number.isSafeInteger(source.expectedBytes) || source.expectedBytes < 1 || source.expectedBytes > MAX_FOLDER_ORIGINAL_BYTES)))
     return folderError('invalid-input', 'Invalid original identity');
   const valid = validateHandle(handle, true);
@@ -128,8 +144,14 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
     const existing = readAsset(handle, source.id);
     if (existing && (!HASH.test(existing.sha256) || existing.relativePath !== `assets/${existing.sha256}.bin`))
       return folderError('damaged', 'Asset index has an invalid relative path');
-    if (existing && (existing.kind !== source.kind || existing.sha256 !== sha256 || existing.bytes !== bytes))
-      return folderError('changed', 'Asset ID already belongs to different content');
+    if (existing && (existing.kind !== source.kind || existing.sha256 !== sha256 || existing.bytes !== bytes ||
+        (source.mimeType!==undefined&&(existing.mimeType!==source.mimeType||existing.displayName!==source.displayName))))
+      return folderError('changed', 'Asset ID already belongs to different content or admitted media metadata');
+    // Upgrade metadata only on an explicit verified subtype import, under the
+    // existing write operation. A missing subtype on an existing ID is not
+    // silently backfilled from a caller's retry claim.
+    if(source.mimeType!==undefined&&!hasAssetMimeColumn(handle))
+      folderDatabase(handle).exec('ALTER TABLE joy_folder_assets ADD COLUMN mime_type TEXT');
     const destination = join(folderAssetsPath(handle), sha256 + '.bin');
     try { await link(temp, destination); }
     catch (error) {
@@ -147,12 +169,17 @@ async function importAsset(handle: ProjectFolderHandle, source: FolderAssetSourc
     const final = validateHandle(handle, true);
     if (!final.ok) return final;
     const asset: FolderAsset = existing ?? {id:source.id, kind:source.kind, displayName:source.displayName,
-      sha256, bytes, relativePath:`assets/${sha256}.bin`};
-    folderDatabase(handle).prepare('INSERT OR IGNORE INTO joy_folder_assets (asset_id,kind,display_name,sha256,bytes,relative_path) VALUES (?,?,?,?,?,?)')
-      .run(asset.id,asset.kind,asset.displayName,asset.sha256,asset.bytes,asset.relativePath);
+      sha256, bytes, relativePath:`assets/${sha256}.bin`,...(source.mimeType===undefined?{}:{mimeType:source.mimeType})};
+    if(hasAssetMimeColumn(handle))
+      folderDatabase(handle).prepare('INSERT OR IGNORE INTO joy_folder_assets (asset_id,kind,display_name,sha256,bytes,relative_path,mime_type) VALUES (?,?,?,?,?,?,?)')
+        .run(asset.id,asset.kind,asset.displayName,asset.sha256,asset.bytes,asset.relativePath,asset.mimeType??null);
+    else
+      folderDatabase(handle).prepare('INSERT OR IGNORE INTO joy_folder_assets (asset_id,kind,display_name,sha256,bytes,relative_path) VALUES (?,?,?,?,?,?)')
+        .run(asset.id,asset.kind,asset.displayName,asset.sha256,asset.bytes,asset.relativePath);
     const published = readAsset(handle, source.id);
-    if (!published || published.kind !== asset.kind || published.sha256 !== asset.sha256 || published.bytes !== asset.bytes)
-      return folderError('changed', 'Asset ID was concurrently registered for different content');
+    if (!published || published.kind !== asset.kind || published.sha256 !== asset.sha256 || published.bytes !== asset.bytes ||
+        (source.mimeType!==undefined&&(published.mimeType!==source.mimeType||published.displayName!==source.displayName)))
+      return folderError('changed', 'Asset ID was concurrently registered for different content or admitted media metadata');
     return {ok:true,value:published};
   } catch (error) {
     return folderError((error as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'missing' : 'io',

@@ -157,6 +157,26 @@ describe('project folder worker client', () => {
     expect(control.hasRecoveryPublication()).toBe(false);
   });
 
+  it('scopes general import tokens to the import operation, not recovery or replacement',async()=>{
+    const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker()),control=createProjectFolderControl(client);
+    const token='a'.repeat(48),assetId='folder-import-'+'b'.repeat(32);
+    const begin={action:'begin-import' as const,assetId,expectedRevision:'r1',sha256:'c'.repeat(64),bytes:4,mediaKind:'audio' as const,displayName:'Test.wav',mimeType:'audio/wav'};
+    expect(await control.restoreStream('p1',begin)).toEqual({kind:'unavailable'});
+    expect(await control.restoreStream('p1',begin,true)).toEqual({kind:'unavailable'});
+    const pending=control.restoreStream('p1',begin,'import');
+    const req=worker.postMessage.mock.calls[0]?.[0] as {requestId:string};
+    worker.emit('message',{version:1,requestId:req.requestId,ok:true,value:{kind:'bound',value:{kind:'begun',token,revision:'r1',sha256:begin.sha256,bytes:4,assetId}}});
+    expect(await pending).toMatchObject({kind:'begun',assetId,token});
+    expect(await control.restoreStream('p1',{action:'finish',token},true)).toEqual({kind:'unavailable'});
+    expect(await control.restoreStream('p1',{action:'abort',token})).toEqual({kind:'unavailable'});
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+    const finish=control.restoreStream('p1',{action:'finish',token},'import');
+    const last=worker.postMessage.mock.calls[1]?.[0] as {requestId:string};
+    const receipt={kind:'added',revision:'r1',sha256:begin.sha256,bytes:4,assetId};
+    worker.emit('message',{version:1,requestId:last.requestId,ok:true,value:{kind:'bound',value:receipt}});
+    expect(await finish).toEqual(receipt);
+  });
+
   it('prevents crossing exact recovery and replacement-stream token scopes', async () => {
     const worker=new FakeWorker(),client=new ProjectFolderWorkerClient(worker.asWorker());
     const control=createProjectFolderControl(client);

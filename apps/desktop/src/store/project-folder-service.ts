@@ -463,16 +463,28 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
     },
     hasRecoveryPublication(): boolean { return recoveryPublications.size>0; },
     waitForRecoveryPublications,
-    async restoreStream(projectId:string, request:FolderRecoveryRequest,replacement=false):Promise<unknown> {
-      if(request.action==='begin'||request.action==='begin-replacement'){
-        if((request.action==='begin-replacement')!==replacement)return {kind:'unavailable'};
+    async inspectImport(projectId:string):Promise<unknown> {
+      if(stopped||recoveryClosing||closingProjects.has(projectId))return {kind:'unavailable'};
+      try { const response=await client.request(projectId,'media.import.inspect',{});
+        if(!response.ok||!object(response.value))return {kind:'unavailable'};
+        if(response.value.kind==='unbound')return {kind:'unbound'};
+        if(response.value.kind!=='bound')return {kind:'unavailable'};
+        const result=response.value.value;
+        return object(result)&&result.kind==='ready'&&typeof result.revision==='string'&&result.revision.length>0&&result.revision.length<=256
+          ?{kind:'ready',revision:result.revision}:{kind:'unavailable'};
+      } catch{return {kind:'unavailable'};}
+    },
+    async restoreStream(projectId:string, request:FolderRecoveryRequest,mode:boolean|'import'=false):Promise<unknown> {
+      const scope=(action:FolderRecoveryBegin['action']):boolean|'import'=>action==='begin-import'?'import':action==='begin-replacement';
+      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import'){
+        if(scope(request.action)!==mode)return {kind:'unavailable'};
       }else{
         const existing=recoveries.get(request.token);
-        if(existing!==undefined&&(existing.request.action==='begin-replacement')!==replacement)return {kind:'unavailable'};
+        if(existing!==undefined&&scope(existing.request.action)!==mode)return {kind:'unavailable'};
       }
       if(request.action==='abort')return abortRecovery(projectId,request.token);
       if(stopped || recoveryClosing || closingProjects.has(projectId))return {kind:'unavailable'};
-      if(request.action==='begin'||request.action==='begin-replacement') {
+      if(request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import') {
         const epoch=epochs.get(projectId)??0, renderer=rendererEpoch;
         let value:unknown;
         try {
@@ -489,12 +501,13 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
         recoveries.set(token,{projectId,request,busy:false,revoked:false,finalizing:false});
         if(stopped || recoveryClosing || closingProjects.has(projectId) || epoch!==(epochs.get(projectId)??0) || renderer!==rendererEpoch ||
             value.revision!==request.expectedRevision || value.sha256!==request.sha256 || value.bytes!==request.bytes ||
-            value.replacementId!==(request.action==='begin-replacement'?request.replacementId:undefined)) {
+            value.replacementId!==(request.action==='begin-replacement'?request.replacementId:undefined)||
+            value.assetId!==(request.action==='begin-import'?request.assetId:undefined)) {
           const cleanup=await abortRecovery(projectId,token);
           return {kind:'unavailable',...(object(cleanup)&&cleanup.kind==='discarded'?{}:{cleanupWarning:true})};
         }
         return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes,
-          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:{})};
+          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:request.action==='begin-import'?{assetId:request.assetId}:{})};
       }
       const recovery=recoveries.get(request.token);
       if(!recovery || recovery.projectId!==projectId || recovery.revoked || recovery.busy)return {kind:'unavailable'};
@@ -529,9 +542,11 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
           return {kind:'unavailable',...(value.cleanupWarning===true?{cleanupWarning:true}:{})};
         }
         const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
-        if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='imported'||value.kind==='stale'||value.kind==='unavailable'))
+        if(value.cleanupWarning!==true && (value.kind==='restored'||value.kind==='imported'||value.kind==='added'||value.kind==='stale'||value.kind==='unavailable'))
           recoveries.delete(request.token);
         if(value.revision===recovery.request.expectedRevision && value.sha256===recovery.request.sha256 && value.bytes===recovery.request.bytes) {
+          if(recovery.request.action==='begin-import'&&value.kind==='added'&&value.assetId===recovery.request.assetId)
+            return {kind:'added',revision:value.revision,sha256:value.sha256,bytes:value.bytes,assetId:value.assetId,...warning};
           if(recovery.request.action==='begin'&&value.kind==='restored')
             return {kind:'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning};
           if(recovery.request.action==='begin-replacement'&&value.kind==='imported'&&value.replacementId===recovery.request.replacementId)

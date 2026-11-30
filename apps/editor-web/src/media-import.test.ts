@@ -55,6 +55,137 @@ function installDroppedFileBridge(batch: {
 }
 
 describe('importMediaFile', () => {
+  it('imports verified media through the native folder target without opening the shared cache',async()=>{
+    const input=new File(['folder media payload'],'clip.wav',{type:'audio/wav'});
+    const sha256=await digest(input),assetId='folder-import-'+'1'.repeat(32),token='a'.repeat(48);
+    const calls:Record<string,unknown>[]=[];
+    const invoke=vi.fn(async(channel:string,payload:{projectId:string;request:Record<string,unknown>})=>{
+      expect(channel).toBe('desktop.media.project.folder.import-stream');
+      expect(payload.projectId).toBe('native-editor-id');
+      const req=payload.request;calls.push(req);
+      if(req.action==='inspect')return {kind:'ready',revision:'r1'};
+      if(req.action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
+      if(req.action==='append')return {kind:'appended',nextOffset:input.size};
+      return {kind:'added',assetId,revision:'r1',sha256,bytes:input.size};
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try {
+      const result=await importMediaFile({projectId:'cloud-binding',projectTitle:'Project',file:input,assetId,
+        folderTarget:{projectId:'native-editor-id',stillCurrent:()=>true},originalAssetCache:cache,
+        describeMedia:async()=>({mimeType:'audio/wav',durationUs:1000})});
+      expect(result).toMatchObject({id:assetId,projectId:'native-editor-id',sha256,bytes:input.size,cloudBacked:false});
+      expect(calls.map(c=>c.action)).toEqual(['inspect','begin-import','append','finish']);
+      expect(calls[1]).toMatchObject({assetId,expectedRevision:'r1',mediaKind:'audio',sha256});
+      expect(cache.put).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('cancels an admitted folder import before publication and never opens shared media',async()=>{
+    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
+    const sha256=await digest(input),assetId='folder-import-'+'2'.repeat(32),token='a'.repeat(48),controller=new AbortController();
+    const actions:string[]=[];
+    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
+      const action=String(payload.request.action);actions.push(action);
+      if(action==='inspect')return {kind:'ready',revision:'r1'};
+      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
+      if(action==='append'){controller.abort();return {kind:'appended',nextOffset:input.size};}
+      if(action==='abort')return {kind:'discarded'};
+      throw new Error('Unexpected publication');
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try{
+      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
+        folderTarget:{projectId:'native',stillCurrent:()=>true,signal:controller.signal,allowUnboundLegacy:true},originalAssetCache:cache,
+        describeMedia:async()=>({mimeType:'audio/wav'})})).rejects.toThrow('cancelled');
+      expect(actions).toEqual(['inspect','begin-import','append','abort']);expect(cache.put).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('reports unconfirmed folder publication with the exact identity without shared fallback',async()=>{
+    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
+    const sha256=await digest(input),assetId='folder-import-'+'3'.repeat(32),token='a'.repeat(48);
+    const actions:string[]=[];
+    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
+      const action=String(payload.request.action);actions.push(action);
+      if(action==='inspect')return {kind:'ready',revision:'r1'};
+      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
+      if(action==='append')return {kind:'appended',nextOffset:input.size};
+      if(action==='finish')return {kind:'added',assetId:'folder-import-'+'4'.repeat(32),revision:'r1',sha256,bytes:input.size};
+      throw new Error('Unexpected abort after publication');
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try{
+      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
+        folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},originalAssetCache:cache,
+        describeMedia:async()=>({mimeType:'audio/wav'})})).rejects.toThrow('Folder publication unconfirmed for '+assetId);
+      expect(actions).toEqual(['inspect','begin-import','append','finish']);expect(cache.put).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
+  });
+  it.each(['cancel','switch','throw','microtask-cancel','microtask-switch'] as const)('does not let a completion observer override a confirmed import (%s)',async(mode)=>{
+    const input=new File(['folder payload'],'clip.wav',{type:'audio/wav'});
+    const sha256=await digest(input),assetId='folder-import-'+'5'.repeat(32),token='a'.repeat(48),controller=new AbortController();
+    let current=true;
+    const actions:string[]=[];
+    const invoke=vi.fn(async(_channel:string,payload:{request:Record<string,unknown>})=>{
+      const action=String(payload.request.action);actions.push(action);
+      if(action==='inspect')return {kind:'ready',revision:'r1'};
+      if(action==='begin-import')return {kind:'begun',assetId,token,revision:'r1',sha256,bytes:input.size};
+      if(action==='append')return {kind:'appended',nextOffset:input.size};
+      if(action==='finish')return {kind:'added',assetId,revision:'r1',sha256,bytes:input.size,cleanupWarning:true};
+      throw new Error('Unexpected abort after publication');
+    });
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try{
+      const imported=importMediaFile({projectId:'cloud',projectTitle:'P',file:input,assetId,
+        folderTarget:{projectId:'native',stillCurrent:()=>current,signal:controller.signal},originalAssetCache:cache,
+        describeMedia:async()=>({mimeType:'audio/wav'}),onProgress:({ratio})=>{
+          if(ratio!==1)return;
+          if(mode==='cancel')controller.abort();
+          if(mode==='switch')current=false;
+          if(mode==='microtask-cancel')queueMicrotask(()=>controller.abort());
+          if(mode==='microtask-switch')queueMicrotask(()=>{current=false;});
+          throw new Error('Observer failed');
+        }});
+      if(mode==='throw')await expect(imported).resolves.toMatchObject({id:assetId,sha256});
+      else await expect(imported).rejects.toThrow('verified original '+assetId+' retained without attaching; staging cleanup pending');
+      expect(actions).toEqual(['inspect','begin-import','append','finish']);expect(cache.put).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('fails closed on an unavailable folder inspection rather than writing to shared media',async()=>{
+    const invoke=vi.fn(async()=>({kind:'unavailable'}));
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try{
+      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
+        folderTarget:{projectId:'native',stillCurrent:()=>true},originalAssetCache:cache})).rejects.toThrow('no shared library fallback');
+      expect(cache.put).not.toHaveBeenCalled();expect(invoke).toHaveBeenCalledTimes(1);
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('refuses an unbound folder target without explicit legacy permission',async()=>{
+    const invoke=vi.fn(async()=>({kind:'unbound'}));
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    try{
+      await expect(importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
+        folderTarget:{projectId:'native',stillCurrent:()=>true},originalAssetCache:cache})).rejects.toThrow('no shared library fallback');
+      expect(cache.put).not.toHaveBeenCalled();
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('preserves an authoritative unbound legacy import with explicit permission',async()=>{
+    const invoke=vi.fn(async()=>({kind:'unbound'}));
+    vi.stubGlobal('window',{location:{origin:'joy-media-app://renderer'},joyDesktop:{channels:['desktop.media.project.folder.import-stream','desktop.media.project.folder.preview','desktop.media.project.folder.preview.release'],invoke}});
+    const cache={put:vi.fn(async()=>undefined)};
+    const client={ensureProject:vi.fn(async()=>undefined),registerAsset:vi.fn(async(_id:string,asset:BrowserAssetRegistration)=>browserAsset(asset)),
+      assets:vi.fn(async()=>[]),uploadAssetOriginal:vi.fn(async(_id:string,asset:BrowserAsset)=>asset)};
+    try{
+      await importMediaFile({projectId:'cloud',projectTitle:'P',file:new File(['data'],'clip.wav',{type:'audio/wav'}),
+        folderTarget:{projectId:'native',stillCurrent:()=>true,allowUnboundLegacy:true},originalAssetCache:cache,client,describeMedia:async()=>({mimeType:'audio/wav'})});
+      expect(client.ensureProject).toHaveBeenCalledWith('cloud','P');expect(cache.put).toHaveBeenCalledOnce();
+    }finally{vi.unstubAllGlobals();}
+  });
+
   it('uses the content-addressed asset ID for registration and the original cache by default', async () => {
     const input = new File(['content-addressed bytes'], 'clip.mp4', { type: 'video/mp4' });
     const sha256 = await digest(input);

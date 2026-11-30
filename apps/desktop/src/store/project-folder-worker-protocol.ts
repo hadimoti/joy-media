@@ -11,6 +11,7 @@ export const PROJECT_FOLDER_OPERATIONS = [
   'media.preview.release',
   'media.restore-original',
   'media.recovery',
+  'media.import.inspect',
   'media.import-replacement',
   'head.inspect',
   'head.commit',

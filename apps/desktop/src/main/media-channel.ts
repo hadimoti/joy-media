@@ -109,6 +109,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.restore-original',
   'desktop.media.project.folder.recovery',
   'desktop.media.project.folder.replacement-stream',
+  'desktop.media.project.folder.import-stream',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
@@ -218,7 +219,8 @@ export interface MediaChannelDeps {
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
     releasePreview?(projectId: string, token: string): Promise<unknown>;
     importReplacement?(projectId: string, request: FolderReplacementRequest): Promise<unknown>;
-    restoreStream?(projectId:string, request:FolderRecoveryRequest,replacement?:boolean):Promise<unknown>;
+    inspectImport?(projectId:string):Promise<unknown>;
+    restoreStream?(projectId:string, request:FolderRecoveryRequest,mode?:boolean|'import'):Promise<unknown>;
     restoreOriginal?(projectId: string, request: { assetId: string; expectedRevision: string; dataBase64: string }): Promise<unknown>;
   };
   readonly assets: LocalAssetPort;
@@ -1679,28 +1681,42 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { kind: 'pending' } };
   };
 
-  const streamFolderRecovery = async (payload:unknown,replacement=false):Promise<MediaResult> => {
+  const streamFolderRecovery = async (payload:unknown,mode:boolean|'import'=false):Promise<MediaResult> => {
+    const replacement=mode===true, adding=mode==='import';
     if(deps.folderProjects?.restoreStream===undefined)return notAvailable();
     if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','request'])||payload.version!==1)
       return {ok:false,error:'Invalid folder recovery request'};
-    const projectId=asProjectHeadProjectId(payload.projectId), request=parseFolderRecoveryRequest(payload.request);
-    if(projectId===undefined||request===undefined||((request.action==='begin'||request.action==='begin-replacement')&&
-      (request.action==='begin-replacement')!==replacement))return {ok:false,error:'Invalid folder recovery request'};
+    const projectId=asProjectHeadProjectId(payload.projectId);
+    if(adding&&projectId!==undefined&&isPlainObject(payload.request)&&hasExactKeys(payload.request,['action'])&&payload.request.action==='inspect'){
+      try {
+        const value=await deps.folderProjects.inspectImport?.(projectId);
+        if(isPlainObject(value)&&value.kind==='unbound')return {ok:true,data:{kind:'unbound'}};
+        if(isPlainObject(value)&&value.kind==='ready'&&asProjectHeadOpaque(value.revision,256)!==undefined)return {ok:true,data:{kind:'ready',revision:value.revision}};
+      }catch{}
+      return {ok:true,data:{kind:'unavailable'}};
+    }
+    const request=parseFolderRecoveryRequest(payload.request);
+    if(projectId===undefined||request===undefined||((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import')&&
+      (request.action==='begin-import'?'import':request.action==='begin-replacement')!==mode))return {ok:false,error:'Invalid folder recovery request'};
     const unavailable={ok:true,data:{kind:'unavailable'}} as const;
     try {
-      const value=await deps.folderProjects.restoreStream(projectId,request,replacement);
+      const value=await deps.folderProjects.restoreStream(projectId,request,mode);
       if(!isPlainObject(value))return unavailable;
       const warning=value.cleanupWarning===true?{cleanupWarning:true}:{};
       if(value.kind==='stale'||value.kind==='unavailable')return {ok:true,data:{kind:value.kind,...warning}};
-      if((request.action==='begin'||request.action==='begin-replacement')&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
+      if((request.action==='begin'||request.action==='begin-replacement'||request.action==='begin-import')&&value.kind==='begun'&&typeof value.token==='string'&&RECOVERY_TOKEN.test(value.token)&&
           value.revision===request.expectedRevision&&value.sha256===request.sha256&&value.bytes===request.bytes&&
-          value.replacementId===(request.action==='begin-replacement'?request.replacementId:undefined))
+          value.replacementId===(request.action==='begin-replacement'?request.replacementId:undefined)&&value.assetId===(request.action==='begin-import'?request.assetId:undefined))
         return {ok:true,data:{kind:'begun',token:value.token,revision:value.revision,sha256:value.sha256,bytes:value.bytes,
-          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:{})}};
+          ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:request.action==='begin-import'?{assetId:request.assetId}:{})}};
       if(request.action==='append'&&value.kind==='appended'&&typeof value.nextOffset==='number'&&
           Number.isSafeInteger(value.nextOffset)&&value.nextOffset>request.offset&&value.nextOffset<=MAX_FOLDER_ORIGINAL_BYTES)
         return {ok:true,data:{kind:'appended',nextOffset:value.nextOffset}};
-      if(request.action==='finish'&&(replacement?value.kind==='imported'&&typeof value.replacementId==='string'&&/^folder-replacement-[a-f0-9]{16}$/u.test(value.replacementId):value.kind==='restored')&&asProjectHeadOpaque(value.revision,256)!==undefined&&
+      if(request.action==='finish'&&adding&&value.kind==='added'&&typeof value.assetId==='string'&&/^folder-import-[a-f0-9]{32}$/u.test(value.assetId)&&
+          asProjectHeadOpaque(value.revision,256)!==undefined&&typeof value.sha256==='string'&&/^[a-f0-9]{64}$/u.test(value.sha256)&&typeof value.bytes==='number'&&
+          Number.isSafeInteger(value.bytes)&&value.bytes>0&&value.bytes<=MAX_FOLDER_ORIGINAL_BYTES)
+        return {ok:true,data:{kind:'added',assetId:value.assetId,revision:value.revision,sha256:value.sha256,bytes:value.bytes,...warning}};
+      if(request.action==='finish'&&!adding&&(replacement?value.kind==='imported'&&typeof value.replacementId==='string'&&/^folder-replacement-[a-f0-9]{16}$/u.test(value.replacementId):value.kind==='restored')&&asProjectHeadOpaque(value.revision,256)!==undefined&&
           typeof value.sha256==='string'&&/^[a-f0-9]{64}$/u.test(value.sha256)&&typeof value.bytes==='number'&&
           Number.isSafeInteger(value.bytes)&&value.bytes>(replacement?0:16*1024*1024)&&value.bytes<=MAX_FOLDER_ORIGINAL_BYTES)
         return {ok:true,data:{kind:replacement?'imported':'restored',revision:value.revision,sha256:value.sha256,bytes:value.bytes,
@@ -2047,6 +2063,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.restore-original': restoreFolderProjectOriginal,
     'desktop.media.project.folder.recovery': streamFolderRecovery,
     'desktop.media.project.folder.replacement-stream': payload=>streamFolderRecovery(payload,true),
+    'desktop.media.project.folder.import-stream': payload=>streamFolderRecovery(payload,'import'),
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,

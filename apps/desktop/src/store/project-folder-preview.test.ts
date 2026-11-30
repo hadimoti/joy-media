@@ -24,6 +24,103 @@ function inventory(root: string) {
 }
 
 describe('saved folder media preview', () => {
+  it('imports new project-owned bytes only against an active saved revision and previews the draft', async () => {
+    const root=mkdtempSync(join(tmpdir(),'joy-new-folder-import-'));roots.push(root);
+    const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');mkdirSync(projectsRoot);mkdirSync(scratch);
+    const catalogPath=join(root,'profile.sqlite3'),projectId='new-import';
+    const empty=createEmptyEditorProject({projectId,title:'New import',now:'2026-11-30T00:00:00Z',width:320,height:180,fps:30});
+    const bundle={timeline:empty.timeline,visual:empty.visual,lookInstances:emptyLookInstancesDocument(projectId)};
+    const created=await createFolderProject({catalogPath,projectsRoot,title:'New import',commit:{projectId,requestKey:'create',expectedRevision:null,policyDigest:'policy',operationDigest:'operation',bundle}});
+    if(!created.ok)throw new Error(created.message);
+    const revision=created.value.revision;
+    const catalog=new SqliteProjectFolderCatalog(catalogPath,{readOnly:true});
+    const folder=catalog.list()[0]!.root;catalog.close();
+    const data=Buffer.alloc(33*1024*1024+7,13),assetId='folder-import-'+'a'.repeat(32),digest=sha(data);
+    const draft={kind:'audio',sha256:digest,bytes:data.length,mimeType:'audio/wav'};
+    const begin={action:'begin-import',assetId,expectedRevision:revision,sha256:digest,bytes:data.length,mediaKind:'audio',displayName:'New.wav',mimeType:'audio/wav'};
+    const runtime=createProjectFolderWorkerRuntime({catalogPath,projectsRoot,previewScratchRoot:scratch});
+    let count=0;
+    const call=(operation:string,payload:unknown,scope=projectId)=>runtime.dispatch({version:1,requestId:'import-'+(++count),projectId:scope,operation,payload});
+    const dispatch=async(operation:string,payload:unknown,scope=projectId)=>{
+      const reply=await call(operation,payload,scope);
+      if(!reply?.ok)throw new Error('Unexpected worker error '+JSON.stringify(reply));
+      return reply.value as Record<string,unknown>;
+    };
+    const bound=(value:Record<string,unknown>)=>value.value as Record<string,unknown>;
+    try {
+      expect(await dispatch('media.import.inspect',{},'other')).toEqual({kind:'unbound'});
+      expect(bound(await dispatch('media.import.inspect',{}))).toEqual({kind:'ready',revision});
+      expect(bound(await dispatch('media.recovery',{...begin,expectedRevision:'wrong'}))).toEqual({kind:'stale'});
+      expect((await call('media.recovery',{...begin,displayName:'../private.wav'}))?.ok).toBe(false);
+      expect((await call('media.recovery',{...begin,mediaKind:'video'}))?.ok).toBe(false);
+      expect((await call('media.recovery',{...begin,assetId:'foreign'}))?.ok).toBe(false);
+      expect(await dispatch('media.recovery',begin,'other')).toEqual({kind:'unbound'});
+      const pending=bound(await dispatch('media.recovery',begin));
+      expect(pending).toMatchObject({kind:'begun',assetId});
+      expect(await dispatch('media.recovery',{action:'append',token:pending.token,offset:0,dataBase64:'AQ=='},'other')).toEqual({kind:'unavailable'});
+      expect(await dispatch('media.recovery',{action:'abort',token:pending.token})).toEqual({kind:'discarded'});
+      expect(existsSync(join(folder,'assets',digest+'.bin'))).toBe(false);
+      const begun=bound(await dispatch('media.recovery',begin));
+      const token=begun.token;
+      for(let offset=0;offset<data.length;offset+=MAX_RECOVERY_CHUNK_BYTES){
+        const chunk=data.subarray(offset,offset+MAX_RECOVERY_CHUNK_BYTES);
+        expect(await dispatch('media.recovery',{action:'append',token,offset,dataBase64:chunk.toString('base64')})).toEqual({kind:'appended',nextOffset:offset+chunk.length});
+      }
+      expect(bound(await dispatch('media.recovery',{action:'finish',token}))).toEqual({kind:'added',assetId,revision,sha256:digest,bytes:data.length});
+      expect(sha(readFileSync(join(folder,'assets',digest+'.bin')))).toBe(digest);
+      // Exact retries of the same owned ID are permitted only with the same label.
+      const retry=bound(await dispatch('media.recovery',{...begin,displayName:'Different.wav'}));
+      for(let offset=0;offset<data.length;offset+=MAX_RECOVERY_CHUNK_BYTES){
+        const chunk=data.subarray(offset,offset+MAX_RECOVERY_CHUNK_BYTES);
+        expect(await dispatch('media.recovery',{action:'append',token:retry.token,offset,dataBase64:chunk.toString('base64')}))
+          .toEqual({kind:'appended',nextOffset:offset+chunk.length});
+      }
+      expect(bound(await dispatch('media.recovery',{action:'finish',token:retry.token}))).toEqual({kind:'unavailable'});
+      // A subtype is a durable admission claim, not a caller-selected preview label.
+      const wrongMime=bound(await dispatch('media.recovery',{...begin,mimeType:'audio/mpeg'}));
+      for(let offset=0;offset<data.length;offset+=MAX_RECOVERY_CHUNK_BYTES){
+        const chunk=data.subarray(offset,offset+MAX_RECOVERY_CHUNK_BYTES);
+        expect(await dispatch('media.recovery',{action:'append',token:wrongMime.token,offset,dataBase64:chunk.toString('base64')}))
+          .toEqual({kind:'appended',nextOffset:offset+chunk.length});
+      }
+      expect(bound(await dispatch('media.recovery',{action:'finish',token:wrongMime.token}))).toEqual({kind:'unavailable'});
+      expect(await dispatch('close',{})).toEqual({kind:'closed'});
+      expect(bound(await dispatch('media.preview',{assetId,mode:'stream',draft:{...draft,mimeType:'audio/mpeg'}}))).toEqual({kind:'unavailable'});
+      expect(bound(await dispatch('head.read',{}))).toMatchObject({revision,bundle});
+      expect(bound(await dispatch('media.preview',{assetId,mode:'stream'}))).toEqual({kind:'not-declared'});
+      const preview=bound(await dispatch('media.preview',{assetId,mode:'stream',draft}));
+      expect(preview).toMatchObject({kind:'stream',sha256:digest,bytes:data.length});
+      expect(bound(await dispatch('media.preview.access',{token:preview.token}))).toMatchObject({kind:'stream-access',sha256:digest,bytes:data.length});
+      expect(await dispatch('media.preview.release',{token:preview.token})).toEqual({kind:'released'});
+      const changed={...bundle,visual:{...bundle.visual,assets:{[assetId]:{id:assetId,kind:'audio' as const,displayName:'New.wav',sha256:digest,bytes:data.length,descriptor:{mimeType:'audio/mpeg'}}}}};
+      await dispatch('head.commit',{projectId,requestKey:'new-import',expectedRevision:revision,policyDigest:'policy',operationDigest:'new-import',bundle:changed});
+      const committed=bound(await dispatch('head.read',{}));
+      expect(committed.revision).toEqual(expect.any(String));
+      expect(committed.revision).not.toBe(revision);
+      expect(bound(await dispatch('media.recovery',{...begin,expectedRevision:committed.revision}))).toEqual({kind:'unavailable'});
+      expect(bound(await dispatch('media.import.inspect',{}))).toEqual({kind:'ready',revision:committed.revision});
+      // The saved declaration takes precedence over the original subtype and draft claim.
+      const declared=bound(await dispatch('media.preview',{assetId,mode:'stream',draft}));
+      expect(declared).toMatchObject({kind:'stream',mimeType:'audio/mpeg'});
+      expect(bound(await dispatch('media.preview.access',{token:declared.token}))).toMatchObject({kind:'stream-access',mimeType:'audio/mpeg'});
+      expect(await dispatch('media.preview.release',{token:declared.token})).toEqual({kind:'released'});
+      // Ordinary sequential editor save during a staged upload invalidates its admission.
+      const next=Buffer.from('new import not yet attached');
+      const nextId='folder-import-'+'d'.repeat(32),nextSha=sha(next);
+      const staged=bound(await dispatch('media.recovery',{...begin,assetId:nextId,sha256:nextSha,bytes:next.length,expectedRevision:committed.revision}));
+      expect(staged).toMatchObject({kind:'begun',assetId:nextId});
+      expect(await dispatch('media.recovery',{action:'append',token:staged.token,offset:0,dataBase64:next.toString('base64')})).toEqual({kind:'appended',nextOffset:next.length});
+      const newer={...changed,visual:{...changed.visual,title:'New saved title'}};
+      await dispatch('head.commit',{projectId,requestKey:'newer-import',expectedRevision:committed.revision,policyDigest:'policy',operationDigest:'newer-import',bundle:newer});
+      const latest=bound(await dispatch('head.read',{}));
+      expect(latest.revision).toEqual(expect.any(String));expect(latest.revision).not.toBe(committed.revision);
+      expect(bound(await dispatch('media.recovery',{action:'finish',token:staged.token}))).toEqual({kind:'stale'});
+      expect(existsSync(join(folder,'assets',nextSha+'.bin'))).toBe(false);
+      expect(readdirSync(scratch)).toEqual([]);
+      expect(bound(await dispatch('head.read',{}))).toMatchObject({revision:latest.revision,bundle:newer});
+    }finally{await dispatch('shutdown',{},'worker-control');}
+  },60000);
+
   it('imports a streamed replacement as a distinct owned asset and previews its verified draft', async () => {
     const root=mkdtempSync(join(tmpdir(),'joy-stream-replace-'));roots.push(root);
     const projectsRoot=join(root,'projects'),scratch=join(root,'scratch');mkdirSync(projectsRoot);mkdirSync(scratch);

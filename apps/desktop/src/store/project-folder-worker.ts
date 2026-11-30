@@ -229,7 +229,7 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         if(asset===undefined){
           // A previously verified owned draft may be absent from the saved head
           // until save, or after undo. It never grants a different asset identity.
-          if(!snapshot.verifiedDraft||!/^folder-replacement-[a-f0-9]{16}$/u.test(snapshot.assetId))
+          if(!snapshot.verifiedDraft||! /^(?:folder-replacement-[a-f0-9]{16}|folder-import-[a-f0-9]{32})$/u.test(snapshot.assetId))
             return {kind:'unavailable'};
         }else{
           if (asset.id !== snapshot.assetId || asset.sha256 !== snapshot.sha256 ||
@@ -251,12 +251,20 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
         throw new InvalidProjectHeadInputError('Invalid preview token');
       return { kind: await snapshots.release(request.projectId, payload.token) ? 'released' : 'pending' };
     },
+    'media.import.inspect': request => {
+      const p=request.payload;
+      if(typeof p!=='object'||p===null||Array.isArray(p)||Object.keys(p).length!==0)throw new InvalidProjectHeadInputError('Invalid folder import inspection');
+      return inSession(request,false,(_session,db)=>{
+        const state=readSavedProjectLifecycleFromDatabase(db,request.projectId);
+        return state.kind==='found'&&state.state==='active'?{kind:'ready',revision:state.head.revision}:{kind:'unavailable'};
+      });
+    },
     'media.recovery': request => {
       const payload=parseFolderRecoveryRequest(request.payload);
       if (payload===undefined) throw new InvalidProjectHeadInputError('Invalid folder recovery request');
       if (payload.action==='append') return recovery.append(request.projectId,payload);
       if (payload.action==='abort') return recovery.abort(request.projectId,payload.token);
-      if (payload.action==='begin'||payload.action==='begin-replacement') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
+      if (payload.action==='begin'||payload.action==='begin-replacement'||payload.action==='begin-import') return inSession(request,false,(session,db)=>recovery.begin(session.handle,db,payload));
       return inSession(request,true,(session,db)=>recovery.finish(session.handle,db,payload.token));
     },
     'media.restore-original': request => {

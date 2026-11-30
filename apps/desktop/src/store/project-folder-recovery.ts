@@ -17,16 +17,18 @@ export type FolderRecoveryBegin = {
   readonly assetId: string; readonly expectedRevision: string;
   readonly sha256: string; readonly bytes: number;
 } & ({ readonly action: 'begin' } |
-  { readonly action: 'begin-replacement'; readonly replacementId: string; readonly mimeType: string });
+  { readonly action: 'begin-replacement'; readonly replacementId: string; readonly mimeType: string } |
+  { readonly action: 'begin-import'; readonly mediaKind: 'audio' | 'video' | 'image'; readonly displayName: string; readonly mimeType: string });
 export type FolderRecoveryRequest = FolderRecoveryBegin |
   { readonly action: 'append'; readonly token: string; readonly offset: number; readonly dataBase64: string } |
   { readonly action: 'finish' | 'abort'; readonly token: string };
 export type FolderRecoveryResult = (
   { readonly kind: 'unavailable' | 'stale' | 'discarded' } |
-  { readonly kind: 'begun'; readonly token: string; readonly revision: string; readonly sha256: string; readonly bytes: number; readonly replacementId?: string } |
+  { readonly kind: 'begun'; readonly token: string; readonly revision: string; readonly sha256: string; readonly bytes: number; readonly replacementId?: string; readonly assetId?: string } |
   { readonly kind: 'appended'; readonly nextOffset: number } |
   { readonly kind: 'restored'; readonly revision: string; readonly sha256: string; readonly bytes: number } |
-  { readonly kind: 'imported'; readonly revision: string; readonly replacementId: string; readonly sha256: string; readonly bytes: number }
+  { readonly kind: 'imported'; readonly revision: string; readonly replacementId: string; readonly sha256: string; readonly bytes: number } |
+  { readonly kind: 'added'; readonly revision: string; readonly assetId: string; readonly sha256: string; readonly bytes: number }
 ) & { readonly cleanupWarning?: true };
 
 const opaque = (value: unknown, max: number): value is string =>
@@ -37,6 +39,14 @@ const keys = (value: Record<string, unknown>, expected: string[]) =>
 export function parseFolderRecoveryRequest(value: unknown): FolderRecoveryRequest | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const p=value as Record<string,unknown>;
+  if (p.action === 'begin-import') {
+    if (!keys(p,['action','assetId','expectedRevision','sha256','bytes','mediaKind','displayName','mimeType']) ||
+        typeof p.assetId!=='string'||!/^folder-import-[a-f0-9]{32}$/u.test(p.assetId)||!opaque(p.expectedRevision,256)||
+        typeof p.sha256!=='string'||!HASH.test(p.sha256)||typeof p.bytes!=='number'||!Number.isSafeInteger(p.bytes)||p.bytes<1||p.bytes>MAX_FOLDER_ORIGINAL_BYTES||
+        (p.mediaKind!=='audio'&&p.mediaKind!=='video'&&p.mediaKind!=='image')||!opaque(p.displayName,255)||/[\\/]/u.test(p.displayName)||
+        typeof p.mimeType!=='string'||! /^(audio|video|image)\/[a-z0-9.+-]+$/u.test(p.mimeType)||!p.mimeType.startsWith(p.mediaKind+'/')||p.mimeType.length>255)return undefined;
+    return {action:'begin-import',assetId:p.assetId,expectedRevision:p.expectedRevision,sha256:p.sha256,bytes:p.bytes,mediaKind:p.mediaKind,displayName:p.displayName,mimeType:p.mimeType};
+  }
   if (p.action === 'begin' || p.action === 'begin-replacement') {
     const replacement=p.action==='begin-replacement';
     if (!keys(p,replacement?['action','assetId','expectedRevision','sha256','bytes','replacementId','mimeType']:['action','assetId','expectedRevision','sha256','bytes']) ||
@@ -68,6 +78,7 @@ function savedIdentity(handle: ProjectFolderHandle, db: DatabaseSync, request: F
   if (state.head.revision !== request.expectedRevision) return {kind:'stale'} as const;
   const assets=state.head.bundle.visual.assets;
   const asset=Object.hasOwn(assets,request.assetId) ? assets[request.assetId] : undefined;
+  if(request.action==='begin-import') return !Object.hasOwn(assets,request.assetId) ? {kind:'valid-import'} as const : unavailable;
   if (!asset || asset.id !== request.assetId || isUnresolvedImportAssetId(asset.id) ||
       asset.originalIdentity?.state === 'unresolved-import' || !['audio','video','image'].includes(asset.kind)) return unavailable;
   if(request.action==='begin') {
@@ -100,7 +111,7 @@ export class FolderRecoveryUploads {
 
   async begin(handle: ProjectFolderHandle, db: DatabaseSync, request: FolderRecoveryBegin): Promise<FolderRecoveryResult> {
     const saved=savedIdentity(handle,db,request);
-    if (saved.kind !== 'valid') return saved;
+    if (saved.kind !== 'valid' && saved.kind !== 'valid-import') return saved;
     if (this.uploads.size + this.preparing >= MAX_UPLOADS ||
         [...this.uploads.values()].some(u=>u.projectId===handle.projectId)) return unavailable;
     this.preparing++;
@@ -117,7 +128,7 @@ export class FolderRecoveryUploads {
       upload.file=await open(upload.path,'wx',0o600);
       this.uploads.set(token,upload);
       return {kind:'begun',token,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes,
-        ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:{})};
+        ...(request.action==='begin-replacement'?{replacementId:request.replacementId}:request.action==='begin-import'?{assetId:request.assetId}:{})};
     } catch {
       if (upload !== undefined) {
         this.uploads.set(upload.token,upload);
@@ -166,7 +177,13 @@ export class FolderRecoveryUploads {
     await upload.file.close();
     delete upload.file;
     const saved=savedIdentity(handle,db,request);
-    if (saved.kind!=='valid') return saved;
+    if(request.action==='begin-import'){
+      if(saved.kind!=='valid-import')return saved.kind==='stale'?saved:unavailable;
+      const imported=await importProjectFolderAsset(handle,{id:request.assetId,kind:request.mediaKind,displayName:request.displayName,path:upload.path,expectedSha256:request.sha256,expectedBytes:request.bytes,mimeType:request.mimeType});
+      if(!imported.ok||imported.value.id!==request.assetId||imported.value.kind!==request.mediaKind||imported.value.displayName!==request.displayName||imported.value.mimeType!==request.mimeType||imported.value.sha256!==request.sha256||imported.value.bytes!==request.bytes)return unavailable;
+      return savedIdentity(handle,db,request).kind==='valid-import' ? {kind:'added',assetId:request.assetId,revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes}:unavailable;
+    }
+    if (saved.kind!=='valid') return saved.kind==='stale'?saved:unavailable;
     const probe=await readFolderPreview(handle,db,{assetId:request.assetId,
       mode:typeof saved.asset.bytes==='number'&&saved.asset.bytes>MAX_FOLDER_RESTORE_BYTES?'probe-recovery':'probe'},undefined,this.scratchRoot);
     const identity={revision:request.expectedRevision,sha256:request.sha256,bytes:request.bytes};
@@ -175,7 +192,7 @@ export class FolderRecoveryUploads {
     if (probe.kind==='available'&&request.action==='begin') return savedIdentity(handle,db,request).kind==='valid' ? receipt : unavailable;
     if (probe.kind!=='missing' || probe.revision!==request.expectedRevision) return unavailable;
     const current=savedIdentity(handle,db,request);
-    if (current.kind!=='valid') return current;
+    if (current.kind!=='valid') return current.kind==='stale'?current:unavailable;
     const replacement=request.action==='begin-replacement';
     const imported=await importProjectFolderAsset(handle,{id:replacement?request.replacementId:current.asset.id,kind:current.asset.kind,
       displayName:replacement?current.asset.displayName.slice(0,1000)+' (replacement)':current.asset.displayName,
