@@ -90,3 +90,16 @@ export { selectProjectFoldersDirectory } from './project-folder-location.js';
 export type { ProjectFolderLocationInput } from './project-folder-location.js';
 
 export { assertLegacyProjectAdmission, ProjectFolderLegacyAdmissionError } from './project-folder-admission.js';
+
+export {
+  MAX_PROJECT_PACKAGE_FILE_BYTES,
+  MAX_PROJECT_PACKAGE_MEDIA_BYTES,
+  ProjectPackageInspectionError,
+  inspectProjectPackageFile,
+  readVerifiedProjectPackageFile,
+} from './native-package-inspection.js';
+export type {
+  ProjectPackageInspection,
+  VerifiedProjectPackageMedia,
+  VerifiedProjectPackageFile,
+} from './native-package-inspection.js';

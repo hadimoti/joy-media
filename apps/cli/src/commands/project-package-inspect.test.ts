@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
+  inspectProjectPackageFile as inspectNativePackage,
+  readVerifiedProjectPackageFile as readNativePackage,
+  ProjectPackageInspectionError as NativeInspectionError,
+} from '@joy-media/project-persistence/desktop';
+import {
   closeSync,
   ftruncateSync,
   mkdtempSync,
@@ -18,6 +23,7 @@ import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MAX_PROJECT_PACKAGE_FILE_BYTES,
+  ProjectPackageInspectionError,
   inspectProjectPackageFile,
 } from './project-package-inspect.js';
 
@@ -64,6 +70,23 @@ function writePackage(value: unknown, filename = 'fixture.joyproject.json'): str
 }
 
 describe('read-only portable package inspection', () => {
+  it('shares the native-only verified reader with the CLI compatibility facade', () => {
+    profile = mkdtempSync(join(tmpdir(), 'joy-package-native-reader-'));
+    const path = writePackage(packageFixture());
+    const before = readFileSync(path);
+    const verified = readNativePackage(path);
+
+    expect(inspectNativePackage).toBe(inspectProjectPackageFile);
+    expect(NativeInspectionError).toBe(ProjectPackageInspectionError);
+    expect(verified.contentDigest).toBe(createHash('sha256').update(before).digest('hex'));
+    expect(verified.inspection).toEqual(inspectProjectPackageFile(path));
+    expect(verified.media).toEqual([]);
+    expect(readFileSync(path)).toEqual(before);
+    expect(() => readNativePackage(join(profile, 'absent.joyproject.json'))).toThrow(
+      NativeInspectionError,
+    );
+  });
+
   it('validates a current package and reports bounded counts without writing', () => {
     profile = mkdtempSync(join(tmpdir(), 'joy-package-inspect-'));
     const path = writePackage(packageFixture());
