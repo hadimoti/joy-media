@@ -80,6 +80,7 @@ const IPC_CHANNELS = Object.freeze([
   'desktop.media.project.folder.recovery',
   'desktop.media.project.folder.replacement-stream',
   'desktop.media.project.folder.import-stream',
+  'desktop.media.project.folder.import-dropped',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',

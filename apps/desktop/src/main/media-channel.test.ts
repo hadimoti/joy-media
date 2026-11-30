@@ -52,6 +52,7 @@ function setup(
       | 'asyncProjectDocuments'
       | 'asyncProjectHeads'
       | 'folderProjects'
+      | 'droppedMediaImports'
     >
   > = {},
   filePath = ':memory:',
@@ -152,6 +153,30 @@ describe('publicJobError', () => {
 });
 
 describe('desktop.media channels', () => {
+  it('binds folder dropped tickets to the native project and revision without caller paths',async()=>{
+    const restoreStream=vi.fn(async()=>({kind:'unavailable'}));
+    const cancelFolderImports=vi.fn();
+    const close=vi.fn(async()=>({kind:'closed'}));
+    const importTicket=vi.fn(async(_id:string,_descriptor:unknown,scope?:import('./dropped-media-import.js').FolderTicketTarget)=>{
+      expect(scope?.projectId).toBe('native');expect(scope?.expectedRevision).toBe('r1');
+      await scope?.request({action:'abort',token:'a'.repeat(48)});
+      return {ok:false as const,error:'Refused'};
+    });
+    const {handlers,db}=setup(undefined,undefined,{folderProjects:{create:async()=>({kind:'pending'}),close,restoreStream},
+      droppedMediaImports:{importTicket,cancel:async()=>({ok:false}),revokeTickets:()=>undefined,cancelFolderImports}});
+    const invoke=handlers['desktop.media.project.folder.import-dropped'];
+    const payload={version:1,projectId:'native',expectedRevision:'r1',ticketId:'ticket-1',descriptor:{mimeType:'audio/wav'}};
+    try{
+      expect(await invoke({...payload,path:'ignored'})).toMatchObject({ok:false});
+      expect(importTicket).not.toHaveBeenCalled();
+      expect(await invoke(payload)).toEqual({ok:false,error:'Refused'});
+      expect(restoreStream).toHaveBeenCalledWith('native',{action:'abort',token:'a'.repeat(48)},'import');
+      expect(await handlers['desktop.media.project.folder.close']({version:1,projectId:'native'})).toMatchObject({ok:true,data:{kind:'closed'}});
+      expect(cancelFolderImports).toHaveBeenCalledWith('native');
+      expect(cancelFolderImports.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]!);
+    }finally{db.close();}
+  });
+
   it('uses a distinct folder import channel, strips host paths and preserves authoritative unbound',async()=>{
     const assetId='folder-import-'+'a'.repeat(32),token='a'.repeat(48),sha256='b'.repeat(64);
     const begin={action:'begin-import',assetId,expectedRevision:'r1',sha256,bytes:4,mediaKind:'audio',displayName:'Test.wav',mimeType:'audio/wav'};
@@ -173,7 +198,8 @@ describe('desktop.media channels', () => {
 
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(56);
+    expect(MEDIA_CHANNELS).toHaveLength(57);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-dropped');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.replacement-stream');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.recovery');

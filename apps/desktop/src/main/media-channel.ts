@@ -110,6 +110,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.folder.recovery',
   'desktop.media.project.folder.replacement-stream',
   'desktop.media.project.folder.import-stream',
+  'desktop.media.project.folder.import-dropped',
   'desktop.media.project.folder.import-replacement',
   'desktop.media.project.document.get',
   'desktop.media.project.document.put',
@@ -229,7 +230,7 @@ export interface MediaChannelDeps {
   readonly droppedMediaImports?: Pick<
     DroppedMediaImportService,
     'importTicket' | 'cancel' | 'revokeTickets'
-  >;
+  > & Partial<Pick<DroppedMediaImportService,'cancelFolderImports'>>;
   readonly library?: AssetLibraryPort;
   readonly whisper?: {
     readonly getEndpoint: () => { readonly endpoint: string; readonly modelId: string } | undefined;
@@ -1564,6 +1565,17 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return deps.droppedMediaImports.importTicket(ticketId, candidate['descriptor']);
   };
 
+  const importFolderDroppedMedia=async(payload:unknown):Promise<MediaResult>=>{
+    if(deps.droppedMediaImports===undefined||deps.folderProjects?.restoreStream===undefined)return notAvailable();
+    if(!isPlainObject(payload)||!hasExactKeys(payload,['version','projectId','expectedRevision','ticketId','descriptor'])||payload.version!==1)
+      return {ok:false,error:'Invalid folder dropped import request'};
+    const projectId=asProjectHeadProjectId(payload.projectId),revision=asProjectHeadOpaque(payload.expectedRevision,256),ticketId=asId(payload.ticketId);
+    if(projectId===undefined||revision===undefined||ticketId===undefined)return {ok:false,error:'Invalid folder dropped import request'};
+    const port=deps.folderProjects;
+    return deps.droppedMediaImports.importTicket(ticketId,payload.descriptor,{projectId,expectedRevision:revision,
+      request:request=>port.restoreStream!(projectId,request,'import')});
+  };
+
   const cancelDroppedMediaImport = async (payload: unknown): Promise<MediaResult> => {
     if (deps.droppedMediaImports === undefined) return notAvailable();
     if (typeof payload !== 'object' || payload === null) {
@@ -1771,6 +1783,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     const request = asProjectHeadRead(payload);
     if (request === undefined) return { ok: false, error: 'Invalid project folder request' };
     try {
+      deps.droppedMediaImports?.cancelFolderImports?.(request.projectId);
       const value = await deps.folderProjects.close(request.projectId);
       if (isPlainObject(value) && value['kind'] === 'closed')
         return { ok: true, data: { version: 1, kind: 'closed', projectId: request.projectId } };
@@ -2064,6 +2077,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.folder.recovery': streamFolderRecovery,
     'desktop.media.project.folder.replacement-stream': payload=>streamFolderRecovery(payload,true),
     'desktop.media.project.folder.import-stream': payload=>streamFolderRecovery(payload,'import'),
+    'desktop.media.project.folder.import-dropped': importFolderDroppedMedia,
     'desktop.media.project.folder.import-replacement': importFolderProjectReplacement,
     'desktop.media.project.document.get': getDocument,
     'desktop.media.project.document.put': putDocument,

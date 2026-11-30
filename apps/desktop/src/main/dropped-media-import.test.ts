@@ -12,6 +12,7 @@ import {
 } from './dropped-media-import.js';
 import type { LocalOriginalWriter } from './local-originals.js';
 import type { LocalAssetRegistration } from '../store/local-assets.js';
+import type { FolderRecoveryBegin, FolderRecoveryRequest } from '../store/project-folder-recovery.js';
 
 const DROP_ROOT = path.join(tmpdir(), 'joy-dropped-media-test');
 
@@ -260,6 +261,136 @@ function makeHarness(
 // The import service only runs in the Windows desktop app, and these cases rely on Windows file semantics (hard links,
 // zero inodes, MAX_PATH, Win32 path rules), so they run on Windows only.
 describe.skipIf(process.platform !== 'win32')('dropped media import', () => {
+  function folderTarget(revision='r1',afterFinish?:()=>void){
+    const token='a'.repeat(48);
+    let begin:FolderRecoveryBegin|undefined;
+    let offset=0;
+    const data:Buffer[]=[];
+    const request=vi.fn(async (req:FolderRecoveryRequest):Promise<unknown>=>{
+      if(req.action==='begin-import'){
+        begin=req;
+        return {kind:'begun',token,assetId:req.assetId,revision,sha256:req.sha256,bytes:req.bytes};
+      }
+      if(req.action==='append'){
+        expect(req.token).toBe(token);expect(req.offset).toBe(offset);
+        const bytes=Buffer.from(req.dataBase64,'base64');data.push(bytes);offset+=bytes.length;
+        return {kind:'appended',nextOffset:offset};
+      }
+      if(req.action==='finish'){
+        expect(begin?.bytes).toBe(offset);
+        expect(createHash('sha256').update(Buffer.concat(data)).digest('hex')).toBe(begin?.sha256);
+        afterFinish?.();
+        return {kind:'added',assetId:begin?.assetId,revision,sha256:begin?.sha256,bytes:begin?.bytes,cleanupWarning:true};
+      }
+      return {kind:'discarded'};
+    });
+    return {projectId:'native',expectedRevision:revision,request};
+  }
+
+  it('folder-ticket imports direct files and immediate directory children without shared storage',async()=>{
+    const harness=makeHarness();
+    const direct=dropPath('clip.wav'),directory=dropPath('folder'),child=dropPath('folder','child.wav');
+    harness.files.set(direct,{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    harness.files.set(directory,{kind:'directory'});
+    harness.files.set(child,{kind:'file',bytes:new Uint8Array([5,6,7,8])});
+    const batch=await harness.service.prepareDroppedPaths([{path:direct,name:'clip.wav'},{path:directory,name:'folder'}]);
+    expect(batch.tickets.map(t=>t.displayName)).toEqual(['clip.wav','child.wav']);
+    const receipts=[];
+    for(const ticket of batch.tickets){
+      const target=folderTarget();
+      const result=await harness.service.importTicket(ticket.id,{mimeType:'audio/mpeg',durationUs:1000,privatePath:'ignored'},target);
+      expect(result).toMatchObject({ok:true,data:{id:expect.stringMatching(/^folder-import-[a-f0-9]{32}$/u),kind:'audio',
+        displayName:ticket.displayName,bytes:4,descriptor:{mimeType:'audio/wav',durationUs:1000},deduplicated:false,cleanupWarning:true,folderRevision:'r1'}});
+      expect(JSON.stringify(result)).not.toContain('privatePath');
+      expect(target.request.mock.calls.map(([req])=>req.action)).toEqual(['begin-import','append','append','finish']);
+      if(result.ok)receipts.push(result.data);
+    }
+    expect(new Set(receipts.map(a=>a.id)).size).toBe(2);
+    expect(harness.openedPaths).toEqual([direct,child]);
+    expect(harness.readHandles[0]).toBe(harness.readHandles[1]);
+    expect(harness.readHandles[2]).toBe(harness.readHandles[3]);
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+    expect(harness.assets.size).toBe(0);expect(harness.libraryAddedAssetIds).toEqual([]);
+    expect(await harness.service.importTicket(batch.tickets[0]!.id,{},folderTarget())).toMatchObject({ok:false});
+  });
+
+  it('folder-ticket cancellation during staging aborts only private upload',async()=>{
+    let service:DroppedMediaImportService|undefined;
+    const harness=makeHarness({onProgress:(id,stage)=>{if(stage==='store')void service?.cancel(id);}});
+    service=harness.service;
+    harness.files.set(dropPath('clip.wav'),{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await service.prepareDroppedPaths([{path:dropPath('clip.wav'),name:'clip.wav'}]);
+    const target=folderTarget();
+    const result=await service.importTicket(batch.tickets[0]!.id,{},target);
+    expect(result).toEqual({ok:false,error:'Import cancelled before publication'});
+    expect(target.request.mock.calls.map(([req])=>req.action)).toEqual(['begin-import','append','abort']);
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();expect(harness.assets.size).toBe(0);
+  });
+
+  it('folder-ticket late cancellation preserves confirmed publication and cleanup warning',async()=>{
+    const harness=makeHarness();
+    harness.files.set(dropPath('clip.wav'),{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await harness.service.prepareDroppedPaths([{path:dropPath('clip.wav'),name:'clip.wav'}]);
+    const target=folderTarget('r1',()=>harness.service.cancelFolderImports());
+    const result=await harness.service.importTicket(batch.tickets[0]!.id,{},target);
+    expect(result).toMatchObject({ok:true,data:{cleanupWarning:true,folderRevision:'r1'}});
+    expect(target.request.mock.calls.map(([req])=>req.action)).toEqual(['begin-import','append','append','finish']);
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();expect(harness.assets.size).toBe(0);
+  });
+
+  it('folder-ticket project close cancels hashing before worker admission only for the selected project',async()=>{
+    let service:DroppedMediaImportService|undefined;
+    const harness=makeHarness({onProgress:(_id,stage)=>{
+      if(stage==='hash'){service?.cancelFolderImports('other');service?.cancelFolderImports('native');}
+    }});
+    service=harness.service;
+    const input=dropPath('clip.wav');
+    harness.files.set(input,{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await service.prepareDroppedPaths([{path:input,name:'clip.wav'}]);
+    const target=folderTarget();
+    const result=await service.importTicket(batch.tickets[0]!.id,{},target);
+    expect(result).toMatchObject({ok:false,error:expect.stringContaining('cancel')});
+    expect(target.request).not.toHaveBeenCalled();
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+  });
+
+  it('folder-ticket reports uncertain admission identity without a cleanup or rollback claim',async()=>{
+    const harness=makeHarness(),input=dropPath('clip.wav');
+    harness.files.set(input,{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await harness.service.prepareDroppedPaths([{path:input,name:'clip.wav'}]);
+    const target=folderTarget();
+    target.request.mockRejectedValueOnce(new Error('admission reply lost'));
+    const result=await harness.service.importTicket(batch.tickets[0]!.id,{},target);
+    expect(result).toMatchObject({ok:false,error:expect.stringMatching(/staging cleanup unconfirmed for folder-import-[a-f0-9]{32}/u)});
+    expect(target.request).toHaveBeenCalledOnce();
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+  });
+
+  it('folder-ticket preserves the resolved admission cleanup warning and exact identity',async()=>{
+    const harness=makeHarness(),input=dropPath('clip.wav');
+    harness.files.set(input,{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await harness.service.prepareDroppedPaths([{path:input,name:'clip.wav'}]);
+    const target=folderTarget();
+    target.request.mockResolvedValueOnce({kind:'unavailable',cleanupWarning:true});
+    const result=await harness.service.importTicket(batch.tickets[0]!.id,{},target);
+    const req=target.request.mock.calls[0]?.[0];
+    expect(req?.action).toBe('begin-import');
+    if(req?.action!=='begin-import')throw new Error('Expected admission');
+    expect(result).toEqual({ok:false,error:'Folder import admission and staging cleanup unconfirmed for '+req.assetId+'; reconcile before retrying'});
+    expect(target.request).toHaveBeenCalledOnce();
+    expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();
+    expect(harness.assets.size).toBe(0);expect(harness.libraryAddedAssetIds).toEqual([]);
+  });
+
+  it('folder-ticket refused saved revision never starts the legacy route',async()=>{
+    const harness=makeHarness();
+    harness.files.set(dropPath('clip.wav'),{kind:'file',bytes:new Uint8Array([1,2,3,4])});
+    const batch=await harness.service.prepareDroppedPaths([{path:dropPath('clip.wav'),name:'clip.wav'}]);
+    const target=folderTarget();target.request.mockResolvedValueOnce({kind:'stale'});
+    expect(await harness.service.importTicket(batch.tickets[0]!.id,{},target)).toMatchObject({ok:false,error:expect.stringContaining('no shared library fallback')});
+    expect(target.request).toHaveBeenCalledOnce();expect(harness.originals.beginOriginalUpload).not.toHaveBeenCalled();expect(harness.assets.size).toBe(0);
+  });
+
   it('mints opaque tickets and reports unsupported files in one plain skip message', async () => {
     const harness = makeHarness();
     harness.files.set(dropPath('clip.mp4'), { kind: 'file', bytes: new Uint8Array([1]) });

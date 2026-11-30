@@ -491,7 +491,7 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
-    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
+    if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };
     const senderOrigin = originOfPageUrl(event.senderFrame?.url ?? '');
     const packagedScopedChannel =
@@ -503,7 +503,7 @@ if (renderArgument !== undefined) {
       request?.channel === 'desktop.media.project.folder.preview.release' ||
       request?.channel === 'desktop.media.project.folder.restore-original' ||
       request?.channel === 'desktop.media.project.folder.recovery' ||
-      request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' ||
+      request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' ||
       request?.channel === 'desktop.media.project.folder.import-replacement' ||
       (!isDev &&
         typeof request?.channel === 'string' &&
@@ -545,6 +545,7 @@ if (renderArgument !== undefined) {
     beforeShutdown: async () => {
       shuttingDown = true;
       storageFlush.flushNow();
+      droppedMediaImports.cancelFolderImports();
       await folderControl.waitForRecoveryPublications();
     },
     stopWorker: async () => {
@@ -769,7 +770,7 @@ if (renderArgument !== undefined) {
     });
     cancelWhenPageGoes(agentRequests, win);
     // Media snapshot tokens belong to this renderer lifetime, not to a reloaded page.
-    const revokePreviews = () => { if (mainWindow === win) void folderControl.revokePreviewStreams(); };
+    const revokePreviews = () => { if (mainWindow === win) { droppedMediaImports.cancelFolderImports(); void folderControl.revokePreviewStreams(); } };
     win.webContents.on('did-start-loading', revokePreviews);
     win.webContents.on('render-process-gone', revokePreviews);
     win.on('closed', revokePreviews);

@@ -17,6 +17,7 @@ import {
   prepareDesktopDroppedFiles,
   revokeDesktopDroppedFileTickets,
   type DesktopDroppedFileTicket,
+  type DesktopDroppedFileBatch,
 } from './desktop-client.js';
 
 export interface MediaImportProgress {
@@ -55,6 +56,7 @@ export interface DroppedMediaImportOptions {
   readonly projectId: string;
   readonly projectTitle: string;
   readonly files: readonly File[];
+  readonly folderTarget?: FolderMediaImportTarget;
   readonly client?: Pick<
     BrowserControlPlaneClient,
     'ensureProject' | 'importDroppedAsset' | 'cancelDroppedImport'
@@ -64,14 +66,25 @@ export interface DroppedMediaImportOptions {
     | Promise<Pick<OpfsOriginalAssetCache, 'putFromVerifiedDesktopImport'>>;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: MediaImportProgress) => void;
+  /** For a folder target, check the current attachment fence in the callback after every await. */
   readonly onImported?: (
     asset: BrowserAsset,
     ticket: DesktopDroppedFileTicket,
   ) => void | Promise<void>;
 }
 
+export interface FolderDroppedReceipt {
+  readonly assetId:string;
+  readonly displayName:string;
+  readonly asset:BrowserAsset;
+  readonly revision:string;
+  readonly cleanupWarning?:true;
+}
 export interface DroppedMediaImportBatchResult {
   readonly assets: readonly BrowserAsset[];
+  /** Confirmed owned bytes, even when a later cancellation prevents attachment.
+   * A document owner must recheck its own scope immediately before attaching. */
+  readonly folderReceipts?: readonly FolderDroppedReceipt[];
   readonly failures: readonly { readonly displayName: string; readonly message: string }[];
   readonly cancelled: boolean;
   readonly skippedMessage?: string;
@@ -273,13 +286,123 @@ export async function importMediaFile(options: MediaImportOptions): Promise<Brow
   return uploaded;
 }
 
+const FOLDER_DROPPED_CHANNEL='desktop.media.project.folder.import-dropped';
+const asRecord=(value:unknown):value is Record<string,unknown>=>typeof value==='object'&&value!==null&&!Array.isArray(value);
+
+async function importFolderDroppedBatch(options:DroppedMediaImportOptions,batch:DesktopDroppedFileBatch,
+  target:FolderMediaImportTarget):Promise<DroppedMediaImportBatchResult>{
+  const bridge=window.joyDesktop;
+  if(bridge===undefined||!bridge.channels.includes(FOLDER_DROPPED_CHANNEL))
+    throw new Error('Native folder dropped import unavailable; no shared library fallback');
+  const wanted=()=>folderImportWanted(target);
+  const assets:BrowserAsset[]=[],failures:{displayName:string;message:string}[]=[],folderReceipts:FolderDroppedReceipt[]=[];
+  let active:DesktopDroppedFileTicket|undefined;
+  let cancelled=false;
+  const progress=(ticket:DesktopDroppedFileTicket,index:number,ratio:number,message:string)=>{
+    try{options.onProgress?.({ratio:Math.max(0,Math.min(1,ratio)),message,fileName:ticket.displayName,current:index+1,total:batch.tickets.length});}catch{/* Observational only. */}
+  };
+  const cancelActive=()=>{
+    if(active!==undefined)try{void Promise.resolve(bridge.invoke('desktop.media.asset.cancel-dropped-import',{ticketId:active.id})).catch(()=>undefined);}catch{}
+  };
+  const unsubscribe=onDesktopDroppedImportProgress(event=>{
+    if(active===undefined||active.id!==event.ticketId)return;
+    if(!wanted()){cancelActive();return;}
+    const index=batch.tickets.indexOf(active);
+    progress(active,index,event.stage==='hash'?0.4*event.ratio:0.4+0.55*event.ratio,'Importing '+active.displayName+' into the project folder...');
+    if(!wanted())cancelActive();
+  });
+  target.signal?.addEventListener('abort',cancelActive);
+  try{
+    for(const [index,ticket] of batch.tickets.entries()){
+      if(!wanted()){cancelled=true;break;}
+      active=ticket;
+      try{
+        progress(ticket,index,0.01,'Preparing '+ticket.displayName+'...');
+        if(!wanted()){cancelled=true;break;}
+        // Each ticket is admitted against the current saved head, not a stale
+        // revision captured before an earlier attachment or document save.
+        const disposition=await inspectFolderMediaImport(target.projectId);
+        if(!wanted()){cancelled=true;break;}
+        if(disposition.kind!=='ready')throw new Error('Native folder import target changed or unavailable; no shared library fallback');
+        const source=options.files[ticket.sourceIndex],file=source?.name===ticket.displayName?source:undefined;
+        if(file!==undefined&&ticket.mediaKind==='image'&&file.size>32*1024*1024)
+          throw new Error('Folder image metadata is limited to 32 MiB; choose a smaller image');
+        const descriptor=file===undefined?{mimeType:ticket.mimeType}:await describeDroppedMedia(file,ticket.mediaKind,ticket.mimeType);
+        if(!wanted()){cancelled=true;break;}
+        progress(ticket,index,0.02,'Importing '+ticket.displayName+' into the project folder...');
+        if(!wanted()){cancelled=true;break;}
+        const value=await bridge.invoke(FOLDER_DROPPED_CHANNEL,{version:1,projectId:target.projectId,expectedRevision:disposition.revision,ticketId:ticket.id,descriptor});
+        if(!asRecord(value)||typeof value.id!=='string'||!/^folder-import-[a-f0-9]{32}$/u.test(value.id)||
+          value.kind!==ticket.mediaKind||value.displayName!==ticket.displayName||typeof value.sha256!=='string'||! /^[a-f0-9]{64}$/u.test(value.sha256)||
+          typeof value.bytes!=='number'||!Number.isSafeInteger(value.bytes)||value.bytes<1||value.bytes>5*1024**3||
+          !asRecord(value.descriptor)||value.descriptor.mimeType!==ticket.mimeType||value.deduplicated!==false||value.folderRevision!==disposition.revision)
+          throw new Error('Folder publication receipt unconfirmed; reconcile before retrying');
+        const assetId=value.id,warning=value.cleanupWarning===true;
+        const d:BrowserMediaDescriptor={mimeType:ticket.mimeType,...Object.fromEntries(['durationUs','width','height'].flatMap(key=>{
+          const n=(value.descriptor as Record<string,unknown>)[key];
+          return typeof n==='number'&&Number.isSafeInteger(n)&&n>0?[[key,n]]:[];
+        }))};
+        const asset:BrowserAsset={id:assetId,projectId:target.projectId,kind:ticket.mediaKind,displayName:ticket.displayName,sha256:value.sha256,bytes:value.bytes,descriptor:d,createdAt:Date.now(),cloudBacked:false};
+        folderReceipts.push({assetId,displayName:ticket.displayName,asset,revision:disposition.revision,...(warning?{cleanupWarning:true as const}:{})});
+        assertFolderImportAttachable(target,assetId,warning);
+        // Completion observers can synchronously cancel or change the project.
+        progress(ticket,index,1,warning?'Folder original stored; staging cleanup pending':ticket.displayName+' stored in the project folder.');
+        assertFolderImportAttachable(target,assetId,warning);
+        if(options.onImported!==undefined){
+          await options.onImported(asset,ticket);
+          assertFolderImportAttachable(target,assetId,warning);
+        }
+        assets.push(asset);
+      }catch(error){
+        failures.push({displayName:ticket.displayName,message:message(error)});
+        if(!wanted()){cancelled=true;break;}
+      }finally{active=undefined;}
+    }
+  }finally{
+    target.signal?.removeEventListener('abort',cancelActive);
+    unsubscribe();
+  }
+  if(!wanted())cancelled=true;
+  return {assets:cancelled?[]:assets,folderReceipts,failures,cancelled,
+    ...(batch.skippedMessage===undefined?{}:{skippedMessage:batch.skippedMessage}),folderDepth:batch.folderDepth,folderCount:batch.folderCount};
+}
+
 /** Imports OS-dropped files through main-process tickets; browser imports keep the regular path. */
 export async function importDroppedMediaFiles(
   options: DroppedMediaImportOptions,
 ): Promise<DroppedMediaImportBatchResult | undefined> {
   if (options.signal?.aborted) throw new Error('Import cancelled');
+  const target=options.folderTarget;
+  const signal=target?.signal&&options.signal?AbortSignal.any([target.signal,options.signal]):target?.signal??options.signal;
+  const scopedTarget=target===undefined?undefined:{...target,...(signal===undefined?{}:{signal})};
+  if(scopedTarget!==undefined&&!folderImportWanted(scopedTarget))throw new Error('Folder media import cancelled or project changed');
   const batch = await prepareDesktopDroppedFiles(options.files);
-  if (batch === undefined) return undefined;
+  if(batch===undefined){
+    if(scopedTarget!==undefined)throw new Error('Native folder dropped import unavailable; no shared library fallback');
+    return undefined;
+  }
+  if(scopedTarget!==undefined){
+    let legacy=false;
+    let nativeResult:DroppedMediaImportBatchResult|undefined;
+    try{
+      if(!folderImportWanted(scopedTarget))throw new Error('Folder media import cancelled or project changed');
+      const disposition=await inspectFolderMediaImport(scopedTarget.projectId);
+      if(!folderImportWanted(scopedTarget))throw new Error('Folder media import cancelled or project changed');
+      if(disposition.kind==='ready'){
+        nativeResult=await importFolderDroppedBatch(options,batch,scopedTarget);
+      }else{
+        if(disposition.kind!=='unbound'||scopedTarget.allowUnboundLegacy!==true)
+          throw new Error('Native folder dropped import unavailable or unbound; no shared library fallback');
+        legacy=true;
+      }
+    }finally{
+      if(!legacy)await revokeDesktopDroppedFileTickets(batch.tickets.map(t=>t.id)).catch(()=>undefined);
+    }
+    // The cleanup await is another scope boundary. Keep receipts, not an
+    // attachable result, if the target changed during ticket revocation.
+    if(nativeResult!==undefined)return folderImportWanted(scopedTarget)?nativeResult:{...nativeResult,assets:[],cancelled:true};
+  }
+  const legacyWanted=()=>scopedTarget===undefined?!options.signal?.aborted:folderImportWanted(scopedTarget);
   const client = options.client ?? new BrowserControlPlaneClient();
   const assets: BrowserAsset[] = [];
   const failures: { displayName: string; message: string }[] = [];
@@ -303,11 +426,13 @@ export async function importDroppedMediaFiles(
   };
   const unsubscribe = onDesktopDroppedImportProgress((progress) => {
     if (progress.ticketId !== activeTicketId) return;
+    if(scopedTarget!==undefined&&!legacyWanted()){cancelActive();return;}
     const ratio = progress.stage === 'hash' ? 0.4 * progress.ratio : 0.4 + 0.55 * progress.ratio;
     const ticketIndex = batch.tickets.findIndex((ticket) => ticket.id === activeTicketId);
     const ticket = batch.tickets[ticketIndex];
     if (ticket !== undefined) {
       reportTicketProgress(ticket, ticketIndex, ratio, `Importing ${activeName} locally...`);
+      if(scopedTarget!==undefined&&!legacyWanted())cancelActive();
     }
   });
   const cancelActive = (): void => {
@@ -315,17 +440,18 @@ export async function importDroppedMediaFiles(
       void client.cancelDroppedImport(activeTicketId).catch(() => undefined);
     }
   };
-  options.signal?.addEventListener('abort', cancelActive);
+  signal?.addEventListener('abort', cancelActive);
   try {
     const cache = await (options.originalAssetCache ?? openOpfsOriginalAssetCache());
-    if (options.signal?.aborted) {
+    if (!legacyWanted()) {
       cancelled = true;
     } else {
       await client.ensureProject(options.projectId, options.projectTitle);
+      if(!legacyWanted())cancelled=true;
     }
 
     for (let index = 0; index < batch.tickets.length && !cancelled; index += 1) {
-      if (options.signal?.aborted) {
+      if (!legacyWanted()) {
         cancelled = true;
         break;
       }
@@ -336,17 +462,30 @@ export async function importDroppedMediaFiles(
       const file = source?.name === ticket.displayName ? source : undefined;
       try {
         reportTicketProgress(ticket, index, 0.01, `Preparing ${activeName}...`);
+        if(scopedTarget!==undefined&&!legacyWanted()){cancelled=true;break;}
         const descriptor =
           file === undefined
             ? { mimeType: ticket.mimeType }
             : await describeDroppedMedia(file, ticket.mediaKind, ticket.mimeType);
+        if(scopedTarget!==undefined&&!legacyWanted()){cancelled=true;break;}
         reportTicketProgress(ticket, index, 0.02, `Importing ${activeName} locally...`);
-        if (options.signal?.aborted) {
+        if (!legacyWanted()) {
           cancelled = true;
           break;
         }
+        // The initial unbound decision is not a lease: metadata and previous
+        // ticket callbacks may have attached a folder to this same project.
+        // Reinspect immediately before each legacy submission.
+        if(scopedTarget!==undefined){
+          const disposition=await inspectFolderMediaImport(scopedTarget.projectId);
+          if(!legacyWanted()){cancelled=true;break;}
+          if(disposition.kind!=='unbound'){
+            failures.push({displayName:ticket.displayName,message:'Native folder import target changed or unavailable; no shared library fallback'});
+            cancelled=true;break;
+          }
+        }
         const imported = await client.importDroppedAsset(options.projectId, ticket.id, descriptor);
-        if (options.signal?.aborted) {
+        if (!legacyWanted()) {
           cancelled = true;
           break;
         }
@@ -363,7 +502,7 @@ export async function importDroppedMediaFiles(
             )
             .catch(() => undefined);
         }
-        if (options.signal?.aborted) {
+        if (!legacyWanted()) {
           cancelled = true;
           break;
         }
@@ -371,7 +510,7 @@ export async function importDroppedMediaFiles(
         await options.onImported?.(imported, ticket);
         reportTicketProgress(ticket, index, 1, `${activeName} stored in the local media library.`);
       } catch (error) {
-        if (options.signal?.aborted) {
+        if (!legacyWanted()) {
           cancelled = true;
           break;
         }
@@ -384,11 +523,13 @@ export async function importDroppedMediaFiles(
       }
     }
   } finally {
-    options.signal?.removeEventListener('abort', cancelActive);
+    signal?.removeEventListener('abort', cancelActive);
     unsubscribe();
     await revokeDesktopDroppedFileTickets(ticketIds).catch(() => undefined);
   }
 
+  if(scopedTarget!==undefined&&(cancelled||!legacyWanted()))return {assets:[],failures,cancelled:true,
+    ...(batch.skippedMessage===undefined?{}:{skippedMessage:batch.skippedMessage}),folderDepth:batch.folderDepth,folderCount:batch.folderCount};
   return {
     assets,
     failures,
