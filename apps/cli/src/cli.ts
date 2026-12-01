@@ -412,7 +412,7 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ],
       ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
       ['restore <catalog-id>', 'Restore a trashed native project'],
-      ['status <catalog-id>', 'Read native project lifecycle state and capabilities'],
+      ['status <catalog-id>', 'Read saved lifecycle state and capabilities, including an explicit folder'],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
       [
@@ -1398,7 +1398,7 @@ async function dispatchParsed(
     return 2;
   }
   if (flags.projectFolder !== undefined && !(
-    (command === 'project' && (['open', 'show', 'duplicate'].includes(subArgs[0] ?? '') ||
+    (command === 'project' && (['open', 'show', 'duplicate', 'status'].includes(subArgs[0] ?? '') ||
       (subArgs[0] === 'package' && subArgs[1] === 'pack'))) ||
     (command === 'assets' && subArgs[0] === 'inspect') ||
     (command === 'render' && subArgs[0] === 'encode') ||

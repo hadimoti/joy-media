@@ -121,9 +121,9 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
       throw usageFailure('--projects-root is only valid for project create, duplicate or package unpack.');
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
-    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'duplicate' &&
+    if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'duplicate' && sub !== 'status' &&
         !(sub === 'package' && args[1] === 'pack'))
-      throw usageFailure('--project-folder is only valid for project open, show, duplicate or package pack.');
+      throw usageFailure('--project-folder is only valid for project open, show, duplicate, status or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
     const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
@@ -338,18 +338,20 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
     flags.idempotencyKey !== undefined
   )
     throw usageFailure(
-      'Usage: joy-media project status <catalog-id> [--sqlite-path <path>] [--format=json]. This command is read-only.',
+      'Usage: joy-media project status <catalog-id> [--project-folder <directory>] [--sqlite-path <path>] [--format=json]. This command is read-only.',
     );
 
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
-  if (!existsSync(databasePath)) {
+  if (flags.projectFolder === undefined && !existsSync(databasePath)) {
     if (json) emitJson(projectLifecycleStatus(projectId, 'missing'));
     else logStep('Project status', 'missing');
     return 0;
   }
 
   let lifecycle: ReturnType<typeof readSavedProjectLifecycle>;
-  const folder = await openLocatedFolder(folderProfile(flags.sqlitePath).catalogPath, projectId, 'read-only');
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath, projectId, flags.projectFolder, 'read-only',
+  );
   try {
     if (folder) {
       const result = await withProjectFolderOperation(folder, projectId, false, db =>
@@ -362,7 +364,7 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
   } catch (error) {
     if (error instanceof CommandFailure) throw error;
     if (error instanceof InvalidProjectHeadInputError) {
-      if (hasLegacyProjectSnapshot(databasePath, projectId)) {
+      if (flags.projectFolder === undefined && hasLegacyProjectSnapshot(databasePath, projectId)) {
         if (json) emitJson(projectLifecycleStatus(projectId, 'legacy'));
         else logStep('Project status', 'legacy');
         return 0;
@@ -385,13 +387,12 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
           ? 'unsupported'
           : lifecycle.state;
     const result = {
-      ...projectLifecycleStatus(projectId, status),
+      ...projectLifecycleStatus(projectId, status, folder !== undefined),
       revision: lifecycle.head.revision,
       title: lifecycle.head.bundle.visual.title,
       lifecycleState: lifecycle.state,
       generation: lifecycle.generation,
       lifecycleRevision: lifecycle.lifecycleRevision,
-      ...(folder ? { capabilities: { nativeTrashRestore:'unsupported', nativePermanentPurge:'unsupported' } } : {}),
     };
     if (json) emitJson(result);
     else {
@@ -404,8 +405,9 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
   }
 
   let status: 'missing' | 'purged' | 'legacy' = lifecycle.kind;
-  if (status === 'missing' && hasLegacyProjectSnapshot(databasePath, projectId)) status = 'legacy';
-  const result = projectLifecycleStatus(projectId, status);
+  if (flags.projectFolder === undefined && status === 'missing' && hasLegacyProjectSnapshot(databasePath, projectId))
+    status = 'legacy';
+  const result = projectLifecycleStatus(projectId, status, flags.projectFolder !== undefined);
   if (json) emitJson(result);
   else logStep('Project status', status);
   return 0;
@@ -414,6 +416,7 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
 function projectLifecycleStatus(
   projectId: string,
   status: 'found' | 'missing' | 'purged' | 'legacy' | 'trashed' | 'trashed-changed' | 'unsupported',
+  folder = false,
 ) {
   return {
     version: 1,
@@ -425,8 +428,8 @@ function projectLifecycleStatus(
     generation: 0,
     lifecycleRevision: null as string | null,
     capabilities: {
-      nativeTrashRestore: 'supported',
-      nativePermanentPurge: 'desktop-host-only',
+      nativeTrashRestore: folder ? 'unsupported' : 'supported',
+      nativePermanentPurge: folder ? 'unsupported' : 'desktop-host-only',
     },
   };
 }
