@@ -254,7 +254,7 @@ try {
   );
   fs.writeFileSync(path.join(out, 'cli-a01-invalid-format.stdout.txt'), invalidFmt.stdout ?? '');
   fs.writeFileSync(path.join(out, 'cli-a01-invalid-format.stderr.txt'), invalidFmt.stderr ?? '');
-  assert.notEqual(invalidFmt.status, 0, 'Expected invalid --format to fail cleanly');
+  assert.equal(invalidFmt.status, 2, 'Expected invalid --format to exit with code 2');
 
   const bogusFolder = path.join(out, 'not-a-joyproj-folder');
   fs.mkdirSync(bogusFolder, { recursive: true });
@@ -543,12 +543,52 @@ try {
   await page.screenshot({ path: path.join(out, '02-reopened-after-disconnect-and-export.png') });
   await closeDesktop();
 
-  // Verify Desktop-exported MP4 via independent ffprobe + ffmpeg decode
+  // Verify Desktop-exported MP4 & CLI-rendered MP4 via independent ffprobe + full RGB24/PCM decode
+  function decodeRawAv(mediaFile) {
+    const rgbRes = spawnSync(
+      'ffmpeg',
+      ['-v', 'error', '-i', mediaFile, '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+      { maxBuffer: 512 * 1024 * 1024, windowsHide: true, timeout: 120_000 },
+    );
+    assert.equal(rgbRes.status, 0, `ffmpeg rgb24 decode failed for ${mediaFile}`);
+    const pcmRes = spawnSync(
+      'ffmpeg',
+      ['-v', 'error', '-i', mediaFile, '-vn', '-f', 's16le', '-ac', '2', '-ar', '48000', '-'],
+      { maxBuffer: 64 * 1024 * 1024, windowsHide: true, timeout: 120_000 },
+    );
+    assert.equal(pcmRes.status, 0, `ffmpeg pcm decode failed for ${mediaFile}`);
+    return { rgb: rgbRes.stdout, pcm: pcmRes.stdout };
+  }
+
+  function compareRgbBuffers(bufA, bufB) {
+    assert.equal(bufA.length, bufB.length, 'Decoded RGB24 byte length mismatch');
+    let sumAbs = 0;
+    let sumSq = 0;
+    let maxDiff = 0;
+    for (let i = 0; i < bufA.length; i++) {
+      const diff = Math.abs(bufA[i] - bufB[i]);
+      sumAbs += diff;
+      sumSq += diff * diff;
+      if (diff > maxDiff) maxDiff = diff;
+    }
+    const mad = sumAbs / bufA.length;
+    const rmse = Math.sqrt(sumSq / bufA.length);
+    const psnrDb = rmse > 0 ? 20 * Math.log10(255 / rmse) : Infinity;
+    return {
+      comparedBytes: bufA.length,
+      mad,
+      rmse,
+      psnrDb,
+      maxDiff,
+    };
+  }
+
   const ffprobeDesktop = runExe('ffprobe', [
     '-v',
     'error',
+    '-count_frames',
     '-show_entries',
-    'format=duration,size:stream=codec_type,codec_name,width,height,sample_rate,channels',
+    'format=duration,size:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_frames,nb_read_frames,duration,sample_rate,channels',
     '-of',
     'json',
     desktopMp4,
@@ -556,8 +596,16 @@ try {
   assert.equal(ffprobeDesktop.status, 0, ffprobeDesktop.stderr);
   const probeData = JSON.parse(ffprobeDesktop.stdout);
   assert(Number(probeData.format.duration) > 1.0, 'Rendered MP4 duration too short');
-  assert(probeData.streams.some((s) => s.codec_type === 'video' && s.width > 0));
-  assert(probeData.streams.some((s) => s.codec_type === 'audio' && Number(s.sample_rate) > 0));
+  const desktopVideoStream = probeData.streams.find((s) => s.codec_type === 'video');
+  const desktopAudioStream = probeData.streams.find((s) => s.codec_type === 'audio');
+  assert(
+    desktopVideoStream && desktopVideoStream.width === 1920 && desktopVideoStream.height === 1080,
+  );
+  assert(
+    desktopAudioStream &&
+      Number(desktopAudioStream.sample_rate) === 48000 &&
+      desktopAudioStream.channels === 2,
+  );
   const desktopFramePng = path.join(out, 'desktop-decoded-frame.png');
   assert.equal(
     runExe('ffmpeg', ['-y', '-i', desktopMp4, '-ss', '0.5', '-frames:v', '1', desktopFramePng])
@@ -587,13 +635,24 @@ try {
   );
   assert.equal(cliShowOffline.exit, 0);
   const showMeta = cliShowOffline.json?.result;
+  const offlineClipCount = Array.isArray(showMeta?.tracks)
+    ? showMeta.tracks.reduce((sum, t) => sum + (t.clips?.length ?? 0), 0)
+    : 0;
   assert.equal(showMeta?.title, 'Drive Disconnect Proof');
-  assert(
-    showMeta?.assetCount >= 2 &&
-      Array.isArray(showMeta?.tracks) &&
-      showMeta.tracks.reduce((sum, t) => sum + (t.clips?.length ?? 0), 0) >= 2,
-    `Expected offline project metadata counts >= 2, got ${JSON.stringify(showMeta)}`,
+  assert.equal(showMeta?.width, 1920, 'Expected offline project width 1920');
+  assert.equal(showMeta?.height, 1080, 'Expected offline project height 1080');
+  assert.equal(showMeta?.frameRate, 30, 'Expected offline project frameRate 30');
+  assert.equal(showMeta?.assetCount, 2, 'Expected offline assetCount 2');
+  assert.equal(offlineClipCount, 2, 'Expected offline clipCount 2');
+  const allOfflineClips = (showMeta?.tracks ?? []).flatMap((t) => t.clips ?? []);
+  const occupiedStartUs = Math.min(...allOfflineClips.map((c) => Number(c.startUs ?? 0)));
+  const occupiedEndUs = Math.max(
+    ...allOfflineClips.map((c) =>
+      Number(c.endUs ?? Number(c.startUs ?? 0) + Number(c.durationUs ?? 0)),
+    ),
   );
+  const occupiedSpanSec = (occupiedEndUs - occupiedStartUs) / 1_000_000;
+
   const cliMp4 = path.join(out, 'cli-offline-render.mp4');
   const cliRenderOffline = runCli(
     'cli-render-offline',
@@ -617,22 +676,184 @@ try {
   const ffprobeCli = runExe('ffprobe', [
     '-v',
     'error',
+    '-count_frames',
     '-show_entries',
-    'format=duration,size:stream=codec_type,codec_name,width,height,sample_rate,channels',
+    'format=duration,size:stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,nb_frames,nb_read_frames,duration,sample_rate,channels',
     '-of',
     'json',
     cliMp4,
   ]);
   assert.equal(ffprobeCli.status, 0, ffprobeCli.stderr);
   const cliProbeData = JSON.parse(ffprobeCli.stdout);
+  const cliVideoStream = cliProbeData.streams.find((s) => s.codec_type === 'video');
+  const cliAudioStream = cliProbeData.streams.find((s) => s.codec_type === 'audio');
+  assert(cliVideoStream && cliVideoStream.width === 1920 && cliVideoStream.height === 1080);
+  assert(
+    cliAudioStream && Number(cliAudioStream.sample_rate) === 48000 && cliAudioStream.channels === 2,
+  );
   assert(Number(cliProbeData.format.duration) > 1.0, 'CLI rendered MP4 duration too short');
 
+  // Independent full-stream decoded RGB24 + PCM comparison across Desktop, CLI, and upscaled source
   const assetsInvAfterDisconnect = listFiles(path.join(projectFolder, 'assets'));
   assert.deepEqual(
     assetsInvAfterDisconnect,
     assetsInvBeforeDisconnect,
     'Project-owned originals in assets/ must remain byte-identical after disconnect/reopen/render',
   );
+  const ownedSourceVideoPath = path.join(
+    projectFolder,
+    'assets',
+    `${sourceHashes['clip-a.mp4']}.bin`,
+  );
+  const ownedSourceScaledRgbRes = spawnSync(
+    'ffmpeg',
+    [
+      '-v',
+      'error',
+      '-i',
+      ownedSourceVideoPath,
+      '-vf',
+      'scale=1920:1080:flags=bilinear',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgb24',
+      '-',
+    ],
+    { maxBuffer: 512 * 1024 * 1024, windowsHide: true, timeout: 120_000 },
+  );
+  assert.equal(ownedSourceScaledRgbRes.status, 0, 'ffmpeg scaled source decode failed');
+
+  const decodedDesktop = decodeRawAv(desktopMp4);
+  const decodedCli = decodeRawAv(cliMp4);
+  const expectedVideoBytes = 60 * 1920 * 1080 * 3;
+  assert.equal(
+    decodedDesktop.rgb.length,
+    expectedVideoBytes,
+    'Expected 60 1080p RGB frames from Desktop',
+  );
+  assert.equal(decodedCli.rgb.length, expectedVideoBytes, 'Expected 60 1080p RGB frames from CLI');
+
+  const frameBytes = 1920 * 1080 * 3;
+  let desktopMotionF0ToF30 = 0;
+  let cliMotionF0ToF30 = 0;
+  for (let i = 0; i < frameBytes; i++) {
+    desktopMotionF0ToF30 += Math.abs(
+      decodedDesktop.rgb[i] - decodedDesktop.rgb[30 * frameBytes + i],
+    );
+    cliMotionF0ToF30 += Math.abs(decodedCli.rgb[i] - decodedCli.rgb[30 * frameBytes + i]);
+  }
+  desktopMotionF0ToF30 /= frameBytes;
+  cliMotionF0ToF30 /= frameBytes;
+  assert(
+    desktopMotionF0ToF30 > 1.0 && cliMotionF0ToF30 > 1.0,
+    'Decoded video must exhibit non-static motion',
+  );
+
+  const desktopVsCliVideo = compareRgbBuffers(decodedDesktop.rgb, decodedCli.rgb);
+  const desktopVsScaledSrcVideo = compareRgbBuffers(
+    decodedDesktop.rgb,
+    ownedSourceScaledRgbRes.stdout,
+  );
+  const cliVsScaledSrcVideo = compareRgbBuffers(decodedCli.rgb, ownedSourceScaledRgbRes.stdout);
+  assert(
+    desktopVsCliVideo.mad <= 2.0 && desktopVsCliVideo.psnrDb >= 35.0,
+    `Desktop vs CLI decoded RGB exceeded tolerance: ${JSON.stringify(desktopVsCliVideo)}`,
+  );
+  assert(
+    desktopVsScaledSrcVideo.mad <= 20.0 && cliVsScaledSrcVideo.mad <= 20.0,
+    `Decoded outputs diverged from upscaled owned source clip-a.mp4`,
+  );
+
+  assert.equal(
+    decodedDesktop.pcm.length,
+    decodedCli.pcm.length,
+    'Decoded stereo PCM byte length mismatch',
+  );
+  const pcmSamples = decodedDesktop.pcm.length / 2;
+  const activeBoundarySamples = 48000 * 1.5 * 2;
+  let sumD = 0;
+  let sumC = 0;
+  let sumD2 = 0;
+  let sumC2 = 0;
+  let sumDC = 0;
+  let sumAbsPcm = 0;
+  let maxAbsPcm = 0;
+  let activeSqD = 0;
+  let activeSqC = 0;
+  let tailSqD = 0;
+  let tailSqC = 0;
+  for (let i = 0; i < pcmSamples; i++) {
+    const a = decodedDesktop.pcm.readInt16LE(i * 2);
+    const b = decodedCli.pcm.readInt16LE(i * 2);
+    sumD += a;
+    sumC += b;
+    sumD2 += a * a;
+    sumC2 += b * b;
+    sumDC += a * b;
+    const ad = Math.abs(a - b);
+    sumAbsPcm += ad;
+    if (ad > maxAbsPcm) maxAbsPcm = ad;
+    if (i < activeBoundarySamples) {
+      activeSqD += a * a;
+      activeSqC += b * b;
+    } else {
+      tailSqD += a * a;
+      tailSqC += b * b;
+    }
+  }
+  const meanD = sumD / pcmSamples;
+  const meanC = sumC / pcmSamples;
+  const pcmCorr =
+    (sumDC - pcmSamples * meanD * meanC) /
+    Math.sqrt((sumD2 - pcmSamples * meanD * meanD) * (sumC2 - pcmSamples * meanC * meanC));
+  const decodedAvComparison = {
+    timelineCanvasDurationSec: Number(showMeta.durationUs ?? 0) / 1_000_000,
+    occupiedClipRangeUs: [occupiedStartUs, occupiedEndUs],
+    occupiedClipRangeSec: occupiedSpanSec,
+    boundedRangeInterpretation:
+      'Project metadata durationUs (60.0s default canvas) exceeds occupied clip span [0, 2.0s) (clip-a.mp4 0..2.0s + audio-c.wav 0..1.5s); both Desktop and CLI export the active [0, 2.0s) range only, not the 58s empty canvas tail.',
+    videoTolerances: { maxMad: 2.0, minPsnrDb: 35.0, maxSourceScaledMad: 20.0, minMotionMad: 1.0 },
+    audioTolerances: { minPearsonCorrelation: 0.999, maxMeanAbsInt16Diff: 25.0, minRmsInt16: 500 },
+    video: {
+      desktopFrames: Number(desktopVideoStream.nb_read_frames),
+      cliFrames: Number(cliVideoStream.nb_read_frames),
+      desktopRgbSha256: createHash('sha256').update(decodedDesktop.rgb).digest('hex'),
+      cliRgbSha256: createHash('sha256').update(decodedCli.rgb).digest('hex'),
+      desktopMotionF0ToF30Mad: desktopMotionF0ToF30,
+      cliMotionF0ToF30Mad: cliMotionF0ToF30,
+      desktopVsCli: desktopVsCliVideo,
+      desktopVsUpscaledOwnedSource: desktopVsScaledSrcVideo,
+      cliVsUpscaledOwnedSource: cliVsScaledSrcVideo,
+    },
+    audio: {
+      stereoSampleFrames: pcmSamples / 2,
+      desktopPcmSha256: createHash('sha256').update(decodedDesktop.pcm).digest('hex'),
+      cliPcmSha256: createHash('sha256').update(decodedCli.pcm).digest('hex'),
+      desktopRms: Math.sqrt(sumD2 / pcmSamples),
+      cliRms: Math.sqrt(sumC2 / pcmSamples),
+      desktopActive0To1500msRms: Math.sqrt(activeSqD / activeBoundarySamples),
+      desktopTail1500To2005msRms: Math.sqrt(tailSqD / (pcmSamples - activeBoundarySamples)),
+      cliActive0To1500msRms: Math.sqrt(activeSqC / activeBoundarySamples),
+      cliTail1500To2005msRms: Math.sqrt(tailSqC / (pcmSamples - activeBoundarySamples)),
+      pcmMeanAbsDiffInt16: sumAbsPcm / pcmSamples,
+      pcmMaxAbsDiffInt16: maxAbsPcm,
+      pearsonCorrelation: pcmCorr,
+    },
+  };
+  assert(
+    pcmCorr >= 0.999 && decodedAvComparison.audio.pcmMeanAbsDiffInt16 <= 25.0,
+    `Decoded audio diverged beyond tolerance: ${JSON.stringify(decodedAvComparison.audio)}`,
+  );
+  assert(
+    decodedAvComparison.audio.desktopActive0To1500msRms >
+      decodedAvComparison.audio.desktopTail1500To2005msRms &&
+      decodedAvComparison.audio.cliActive0To1500msRms >
+        decodedAvComparison.audio.cliTail1500To2005msRms,
+    'Expected active 0..1.5s dual-track audio mix RMS to exceed 1.5..2.0s single-track tail RMS',
+  );
+  saveJson('decoded-av-comparison', decodedAvComparison);
+
   const folderCacheAfterReopenExists = fs.existsSync(path.join(projectFolder, 'cache'));
   const folderCacheAfterReopen = listFiles(path.join(projectFolder, 'cache'));
 
@@ -653,11 +874,12 @@ try {
       revision: cliOpenOffline.json.result.revision,
       title: showMeta.title,
       assetCount: showMeta.assetCount,
-      clipCount: showMeta.tracks.reduce((sum, t) => sum + (t.clips?.length ?? 0), 0),
+      clipCount: offlineClipCount,
       width: showMeta.width,
       height: showMeta.height,
       frameRate: showMeta.frameRate,
       durationUs: showMeta.durationUs,
+      occupiedClipRangeUs: [occupiedStartUs, occupiedEndUs],
     },
     ownedAssetsByteIdentical: true,
     ownedAssetsInventory: assetsInvAfterDisconnect,
@@ -667,6 +889,7 @@ try {
     cliMp4,
     cliMp4Sha256: hashFile(cliMp4),
     cliProbe: cliProbeData,
+    decodedAvComparison,
     projectId,
     projectFolder,
   });
@@ -854,6 +1077,12 @@ try {
       '--apply',
     ],
     1,
+  );
+  assert.equal(cliUnpackMismatch.json?.ok, false);
+  assert.equal(
+    cliUnpackMismatch.json?.error?.code,
+    'PROJECT_PACKAGE_DIGEST_MISMATCH',
+    'Expected exact PROJECT_PACKAGE_DIGEST_MISMATCH refusal code',
   );
   assert.deepEqual(
     fs.readdirSync(mismatchRoot),
