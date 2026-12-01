@@ -165,7 +165,7 @@ assert.equal(
 const report = {
   ok: false,
   scope:
-    'Isolated staged Electron + bundled CLI + independent FFmpeg/ffprobe qualification on Windows (subst volume namespace removal, empty .joyproj/cache and Chromium cache/OPFS clearing, offline reopen & direct-from-originals render with in-memory timeline filmstrip/waveform re-decoding — no on-disk .joyproj/cache proxy generator exists in this build, duplicate-ID conflict, CLI/Desktop logical trash/restore/status parity, Desktop Export Editable Project <-> CLI package inspect/unpack, legacy JOY Studio import, corrupt refusal, Asset Library absent/recovery). Excludes physical unplug, physical OS pickers, code-signing, ACL denial, and core-r1 fault probes.',
+    'Isolated staged Electron + bundled CLI + independent FFmpeg/ffprobe qualification on Windows (A01.1 empty/invalid/nonexistent/new-process CLI checks, subst volume namespace removal, empty .joyproj/cache and Chromium cache/OPFS clearing, offline reopen & direct-from-originals render with project/stream metadata verification and in-memory timeline derived-media reconstruction — waveform regeneration observed and filmstrip readiness reported as measured, no on-disk .joyproj/cache proxy generator exists in this build, duplicate-ID conflict, V12-05 two-process writer lock contention, CLI/Desktop logical trash/restore/status parity, Desktop Export Editable Project <-> CLI package inspect/unpack & digest-mismatch refusal, legacy JOY Studio import, corrupt refusal, Asset Library absent/recovery & CLI assets checks). Excludes physical unplug, physical OS pickers, Explorer launch, code-signing, ACL denial, disk-capacity ENOSPC, slow/hung drive timeout, and core-r1 fault probes.',
   electronPath,
   cliPath: cli,
   cliSha256: hashFile(cli),
@@ -240,6 +240,49 @@ async function ensureMediaPanelVisible() {
 }
 
 try {
+  // ---------------------------------------------------------------------------
+  // Phase 0: A01.1 empty-root / invalid-format / nonexistent-ID CLI checks
+  // ---------------------------------------------------------------------------
+  const emptySqlite = path.join(out, 'a01-empty-profile.sqlite');
+  const emptyList = runCli('cli-a01-empty-list', ['project', 'list'], 0, emptySqlite);
+  assert.deepEqual(emptyList.json?.result, [], 'Expected empty list on clean SQLite profile');
+
+  const invalidFmt = runExe(
+    process.execPath,
+    [cli, 'project', 'list', '--format', 'bogus-format', '--sqlite-path', emptySqlite],
+    { cwd: out, env },
+  );
+  fs.writeFileSync(path.join(out, 'cli-a01-invalid-format.stdout.txt'), invalidFmt.stdout ?? '');
+  fs.writeFileSync(path.join(out, 'cli-a01-invalid-format.stderr.txt'), invalidFmt.stderr ?? '');
+  assert.notEqual(invalidFmt.status, 0, 'Expected invalid --format to fail cleanly');
+
+  const bogusFolder = path.join(out, 'not-a-joyproj-folder');
+  fs.mkdirSync(bogusFolder, { recursive: true });
+  const invalidFolder = runCli(
+    'cli-a01-invalid-folder',
+    ['project', 'status', 'missing-project-id', '--project-folder', bogusFolder],
+    1,
+    null,
+  );
+  assert.equal(invalidFolder.json?.error?.code, 'PROJECT_FOLDER_INVALID_INPUT');
+
+  const nonexistentOpen = runCli(
+    'cli-a01-nonexistent-open',
+    ['project', 'open', 'nonexistent-project-id'],
+    1,
+    emptySqlite,
+  );
+  assert.equal(nonexistentOpen.json?.error?.code, 'PROJECT_HEAD_NOT_FOUND');
+
+  report.checks.push({
+    id: 'a01-1-empty-invalid-and-nonexistent-cli',
+    ok: true,
+    emptyListCount: emptyList.json.result.length,
+    invalidFormatExit: invalidFmt.status,
+    invalidFolderErrorCode: invalidFolder.json?.error?.code,
+    nonexistentOpenErrorCode: nonexistentOpen.json?.error?.code,
+  });
+
   // ---------------------------------------------------------------------------
   // Phase 1: Prepare real FFmpeg media on a subst volume
   // ---------------------------------------------------------------------------
@@ -426,7 +469,13 @@ try {
 
   await launchDesktop();
   await waitForWorkspace();
-  await page.waitForTimeout(2000);
+  await page
+    .waitForFunction(
+      () => document.querySelectorAll('.timeline-clip-filmstrip .has-frame').length > 0,
+      { timeout: 5000 },
+    )
+    .catch(() => {});
+  await page.waitForTimeout(1000);
   const missingDialogVisible = await page
     .getByRole('dialog', { name: /Missing/i })
     .isVisible()
@@ -443,6 +492,11 @@ try {
       .length,
     waveformBarsCount: document.querySelectorAll('.timeline-clip-wave-bar').length,
   }));
+  const derivedMediaSummary = `waveform regeneration observed (${timelineDerivedUi.waveformStripsReady} strip, ${timelineDerivedUi.waveformBarsCount} bars); ${
+    timelineDerivedUi.filmstripFramesReady > 0
+      ? `filmstrip regeneration observed (${timelineDerivedUi.filmstripFramesReady} frames)`
+      : 'filmstrip readiness not established (0 decoded tiles observed)'
+  }`;
   assert(
     timelineDerivedUi.clipCount >= 2 && timelineDerivedUi.waveformBarsCount > 0,
     `Expected timeline clips & regenerated waveform bars, got ${JSON.stringify(timelineDerivedUi)}`,
@@ -525,6 +579,21 @@ try {
     !fs.existsSync(absentProfile),
     'Explicit read-only CLI open must not provision absent SQLite profile',
   );
+  const cliShowOffline = runCli(
+    'cli-show-offline',
+    ['project', 'show', projectId, '--project-folder', projectFolder],
+    0,
+    absentProfile,
+  );
+  assert.equal(cliShowOffline.exit, 0);
+  const showMeta = cliShowOffline.json?.result;
+  assert.equal(showMeta?.title, 'Drive Disconnect Proof');
+  assert(
+    showMeta?.assetCount >= 2 &&
+      Array.isArray(showMeta?.tracks) &&
+      showMeta.tracks.reduce((sum, t) => sum + (t.clips?.length ?? 0), 0) >= 2,
+    `Expected offline project metadata counts >= 2, got ${JSON.stringify(showMeta)}`,
+  );
   const cliMp4 = path.join(out, 'cli-offline-render.mp4');
   const cliRenderOffline = runCli(
     'cli-render-offline',
@@ -576,7 +645,20 @@ try {
     onDiskCacheBeforeDelete: folderCacheBeforeDelete,
     onDiskCacheRecreatedEmptyDir: folderCacheAfterReopenExists,
     onDiskCacheAfterReopen: folderCacheAfterReopen,
+    derivedMediaSummary,
+    filmstripReadinessEstablished: timelineDerivedUi.filmstripFramesReady > 0,
     timelineDerivedUiAfterFreshOpen: timelineDerivedUi,
+    offlineProjectMetadata: {
+      projectId: cliOpenOffline.json.result.projectId,
+      revision: cliOpenOffline.json.result.revision,
+      title: showMeta.title,
+      assetCount: showMeta.assetCount,
+      clipCount: showMeta.tracks.reduce((sum, t) => sum + (t.clips?.length ?? 0), 0),
+      width: showMeta.width,
+      height: showMeta.height,
+      frameRate: showMeta.frameRate,
+      durationUs: showMeta.durationUs,
+    },
     ownedAssetsByteIdentical: true,
     ownedAssetsInventory: assetsInvAfterDisconnect,
     desktopMp4,
@@ -645,6 +727,35 @@ try {
   assert.equal(statusBefore.json.result.capabilities.nativePermanentPurge, 'unsupported');
   const rev0 = statusBefore.json.result.revision;
 
+  // V12-05 ordinary two-process writer lock contention: hold folder write lease cleanly,
+  // verify second CLI writer receives typed PROJECT_FOLDER_BUSY refusal without corruption,
+  // then close holder and confirm retry succeeds.
+  const writeHolder = await persistence.openProjectFolder(projectFolder, projectId, 'write');
+  assert(writeHolder.ok, 'Expected write holder to acquire project folder lease');
+  let lockContentionErrorCode;
+  try {
+    const busyTrash = runCli(
+      'cli-trash-folder-busy',
+      [
+        'project',
+        'trash',
+        projectId,
+        '--expected-revision',
+        rev0,
+        '--expected-generation',
+        '0',
+        '--idempotency-key',
+        'final-qual-trash-1',
+        '--apply',
+      ],
+      1,
+    );
+    lockContentionErrorCode = busyTrash.json?.error?.code;
+    assert.equal(lockContentionErrorCode, 'PROJECT_FOLDER_BUSY');
+  } finally {
+    await writeHolder.value.close();
+  }
+
   const cliTrash = runCli('cli-trash-folder', [
     'project',
     'trash',
@@ -705,6 +816,7 @@ try {
     id: 'joy16-duplicate-copy-conflict-and-cli-desktop-trash-restore',
     ok: true,
     duplicateConflictResult,
+    lockContentionErrorCode,
     generationAfterCliTrashAndDesktopRestore: statusRestored.json.result.generation,
   });
 
@@ -722,6 +834,32 @@ try {
   const unpackRoot = path.join(out, 'unpacked-from-desktop');
   fs.mkdirSync(unpackRoot, { recursive: true });
   const desktopPkgSha = hashFile(desktopExportedPkg);
+  const mismatchRoot = path.join(out, 'unpack-digest-mismatch');
+  fs.mkdirSync(mismatchRoot, { recursive: true });
+  const cliUnpackMismatch = runCli(
+    'cli-pkg-unpack-digest-mismatch',
+    [
+      'project',
+      'package',
+      'unpack',
+      desktopExportedPkg,
+      '--project',
+      'desktop-export-digest-mismatch',
+      '--projects-root',
+      mismatchRoot,
+      '--idempotency-key',
+      'unpack-desktop-mismatch-1',
+      '--expected-package-digest',
+      '0'.repeat(64),
+      '--apply',
+    ],
+    1,
+  );
+  assert.deepEqual(
+    fs.readdirSync(mismatchRoot),
+    [],
+    'Digest-mismatched package unpack must leave destination root empty',
+  );
   const cliUnpack = runCli('cli-pkg-unpack', [
     'project',
     'package',
@@ -827,13 +965,42 @@ try {
 
   await closeDesktop();
 
+  // A01.1 new-process list verification & A03.1 CLI assets check on recovered library
+  const finalProjectList = runCli('cli-a01-final-list', ['project', 'list'], 0);
+  const listedMain = (finalProjectList.json?.result ?? []).find((entry) => entry.id === projectId);
+  assert(listedMain, 'Expected main folder project in new-process CLI project list');
+  assert.equal(listedMain.revision, statusRestored.json.result.revision);
+
+  const assetsListFallback = runCli(
+    'cli-a03-assets-list',
+    ['assets', 'list', '--library', fallbackLibrary],
+    0,
+    null,
+  );
+  assert(
+    Array.isArray(assetsListFallback.json?.result),
+    `Expected JSON array result from assets list, got ${JSON.stringify(assetsListFallback.json)}`,
+  );
+
+  const assetsUnknownId = runCli(
+    'cli-a03-assets-unknown',
+    ['assets', 'show', 'unknown-asset-id-check', '--library', fallbackLibrary],
+    1,
+    null,
+  );
+  const unknownAssetCode = assetsUnknownId.json?.error?.code ?? assetsUnknownId.json?.code;
+  assert.equal(unknownAssetCode, 'COMMAND_FAILED');
+
   assert.deepEqual(report.errors, [], `Renderer pageerrors occurred: ${report.errors.join('; ')}`);
   report.checks.push({
     id: 'desktop-export-to-cli-unpack-and-legacy-corrupt-library-recovery',
     ok: true,
     unpackedFolder,
+    digestMismatchErrorCode: cliUnpackMismatch.json?.error?.code ?? null,
     countBeforeNeg,
     countAfterCorrupt,
+    finalListedRevision: listedMain.revision,
+    assetsUnknownIdErrorCode: unknownAssetCode,
   });
   report.ok = true;
 } finally {
