@@ -56,3 +56,4 @@ export {
 } from './project-package.js';
 
 export * from './profile-settings-contract.js';
+export * from './folder-duplicate-contract.js';

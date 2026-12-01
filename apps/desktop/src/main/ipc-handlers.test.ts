@@ -567,6 +567,7 @@ describe('IPC dispatch', () => {
       'desktop.media.project.head.retire-approved': invoked,
       'desktop.media.project.head.receipt': invoked,
       'desktop.media.project.folder.package-import': invoked,
+      'desktop.media.project.folder.duplicate': invoked,
     } as unknown as NonNullable<Parameters<typeof createIpcHandlers>[0]['mediaChannel']>;
     const handlers = createIpcHandlers({ ...deps(), mediaChannel });
     for (const channel of [
@@ -574,6 +575,7 @@ describe('IPC dispatch', () => {
       'desktop.media.project.head.retire-approved',
       'desktop.media.project.head.receipt',
       'desktop.media.project.folder.package-import',
+      'desktop.media.project.folder.duplicate',
     ]) {
       await expect(
         dispatchIpcRequest(handlers, {
@@ -590,7 +592,7 @@ describe('IPC dispatch', () => {
         }),
       ).resolves.toEqual({ ok: false, error: `Blocked IPC request: ${channel}` });
     }
-    expect(invoked).toHaveBeenCalledTimes(4);
+    expect(invoked).toHaveBeenCalledTimes(5);
   });
 
   it('flushes Electron DOM storage when the renderer requests it', () => {

@@ -506,7 +506,8 @@ if (renderArgument !== undefined) {
   // The origin inside the request is the renderer's own claim, and dispatch checks it as well.
   ipcMain.handle('joy-desktop-ipc', (event, request: IpcRequest) => {
     if (shuttingDown) return { ok: false, error: 'Application is shutting down' };
-    const packageImportChannel = request?.channel === 'desktop.media.project.folder.package-import';
+    const packageImportChannel = request?.channel === 'desktop.media.project.folder.package-import' ||
+      request?.channel === 'desktop.media.project.folder.duplicate';
     if (packageImportChannel && !isProfileSettingsMainFrame(event, mainWindow)) return { ok: false, error: 'Blocked IPC request' };
     if ((request?.channel === 'desktop.media.project.folder.create' || request?.channel === 'desktop.media.project.folder.close' || request?.channel === 'desktop.media.project.folder.preview' || request?.channel === 'desktop.media.project.folder.preview.release' || (request?.channel === 'desktop.media.project.folder.restore-original' || request?.channel === 'desktop.media.project.folder.recovery' || request?.channel === 'desktop.media.project.folder.import-dropped' || request?.channel === 'desktop.media.project.folder.import-stream' || request?.channel === 'desktop.media.project.folder.replacement-stream' || request?.channel === 'desktop.media.project.folder.import-replacement')) &&
         event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Blocked IPC request' };

@@ -1927,6 +1927,25 @@ describe('desktop.media channels', () => {
     }
   });
 
+  it('validates saved-folder duplicate identity and sanitizes the reply', async () => {
+    const request = { version: 1, sourceProjectId: 'source', sourceRevision: 'r1', projectId: 'copy', requestKey: 'req', title: 'Copy', bundleSha256: 'a'.repeat(64) };
+    const identity = { projectId: request.projectId, requestKey: request.requestKey, bundleSha256: request.bundleSha256 };
+    const duplicate = vi.fn(async (): Promise<unknown> => ({ kind: 'created', ...identity, revision: 'r2', replayed: false, privatePath: 'private' }));
+    const { handlers, db } = setup(undefined, undefined, { folderProjects: {
+      create: async () => ({ kind: 'pending' }), close: async () => ({ kind: 'closed' }), duplicate,
+    } });
+    const invoke = handlers['desktop.media.project.folder.duplicate'];
+    try {
+      expect(await invoke({ ...request, path: 'not-an-admitted-field' })).toMatchObject({ok:false});
+      expect(await invoke({ ...request, projectId: request.sourceProjectId })).toMatchObject({ok:false});
+      expect(duplicate).not.toHaveBeenCalled();
+      expect(await invoke(request)).toEqual({ok:true,data:{version:1,kind:'created',...identity,revision:'r2',replayed:false}});
+      expect(duplicate).toHaveBeenCalledExactlyOnceWith(request);
+      duplicate.mockResolvedValueOnce({kind:'created',...identity,projectId:'foreign',revision:'r2',replayed:false});
+      expect(await invoke(request)).toEqual({ok:true,data:{version:1,kind:'pending',...identity,code:'DUPLICATE_UNCONFIRMED'}});
+    } finally { db.close(); }
+  });
+
   it('validates folder create bindings and never accepts renderer paths', async () => {
     const create = vi.fn(async (): Promise<unknown> => ({ kind: 'created', projectId: 'p1', revision: 'r1', replayed: false }));
     const close = vi.fn(async () => ({ kind: 'closed' }));

@@ -5,6 +5,7 @@
  */
 export const PROJECT_FOLDER_OPERATIONS = [
   'create',
+  'duplicate',
   'package.prepare',
   'package.verify',
   'package.publish',

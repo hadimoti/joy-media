@@ -513,6 +513,14 @@ import {
 import { DesktopProjectOpenGate, type DesktopProjectSaveStatus } from './desktop-project-open.js';
 import type { AdoptedNativeDraftSession } from './native-editor-draft-adoption.js';
 import type { ProjectHeadClient, ProjectHeadWriteRequest } from './project-head-client.js';
+import {
+  FOLDER_DUPLICATE_CHANNEL,
+  prepareLibraryFolderDuplicate,
+  parsePendingFolderDuplicate,
+  duplicateDesktopFolderProject,
+  folderDuplicateFailureMessage,
+  type PendingFolderDuplicate,
+} from './native-folder-duplicate-client.js';
 import { createJoyAgentEngineClient } from './joy-agent/engine-client.js';
 import type { ByokSessionStatus } from './joy-agent/protocol.js';
 import { createJoyAgentContextSnapshot } from './joy-agent/context-snapshot.js';
@@ -1033,11 +1041,13 @@ const PENDING_FOLDER_CREATE_KEY = 'joy-media.pending-folder-create.v1';
 const FOLDER_CREATE_POLICY = 'desktop-editor-folder-create-v1';
 const FOLDER_CREATE_OPERATION = 'desktop-editor-new-project-v1';
 
-interface PendingFolderCreate {
+interface PendingNewFolderCreate {
   readonly version: 1;
   readonly title: string;
   readonly request: ProjectHeadWriteRequest;
 }
+
+type PendingFolderCreate = PendingNewFolderCreate | PendingFolderDuplicate;
 
 function validFolderCreateTitle(value: unknown): value is string {
   if (
@@ -1062,7 +1072,10 @@ function validFolderCreateTitle(value: unknown): value is string {
 function readPendingFolderCreate(raw: string): PendingFolderCreate | undefined {
   try {
     if (new TextEncoder().encode(raw).byteLength > 256 * 1024) return undefined;
-    const value = JSON.parse(raw) as PendingFolderCreate;
+    const parsed: unknown = JSON.parse(raw);
+    const duplicate = parsePendingFolderDuplicate(parsed);
+    if (duplicate !== undefined) return duplicate;
+    const value = parsed as PendingNewFolderCreate;
     if (
       value?.version !== 1 ||
       !validFolderCreateTitle(value.title) ||
@@ -1943,14 +1956,15 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         throw new Error('The saved creation request is unreadable. Preserve it for recovery.');
       const bridge = window.joyDesktop;
       if (
-        !bridge?.channels?.includes('desktop.media.project.folder.create') ||
+        !bridge?.channels?.includes(
+          pending.version === 2 ? FOLDER_DUPLICATE_CHANNEL : 'desktop.media.project.folder.create',
+        ) ||
         !bridge.channels.includes('desktop.media.project.head.get') ||
         !bridge.channels.includes('desktop.media.project.head.put')
       )
         throw new Error(
           'Native project folder creation is unavailable. The exact request was preserved.',
         );
-      const { request, title } = pending;
       const current = () => {
         if (!folderCreateOwner.current || window.joyDesktop !== bridge) return false;
         try {
@@ -1971,6 +1985,64 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         // The exact request is staged before IPC. The shell's existing flush
         // request is best effort; this does not assert crash-durable storage.
         storageFlushRef.current?.flushNow();
+        if (pending.version === 2) {
+          const request = pending.request;
+          const outcome = await duplicateDesktopFolderProject(bridge, request);
+          if (!current())
+            throw new Error('Duplicate ownership changed; preserve the exact request.');
+          if (outcome.kind === 'refused') {
+            // The native adapter reports refusal only before destination publication
+            // and only when no destination intent is present.
+            storage.removeItem(PENDING_FOLDER_CREATE_KEY);
+            if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
+              throw new Error('The refused duplicate request could not be retired.');
+            setPendingFolderCreateRaw(null);
+            storageFlushRef.current?.flushNow();
+            throw new Error(folderDuplicateFailureMessage(outcome.code));
+          }
+          if (outcome.kind !== 'created')
+            throw new Error(folderDuplicateFailureMessage(outcome.code));
+          const adoption = catalog.createNativePackageAdoption({
+            bridge,
+            storage,
+            writer,
+            canProceed: current,
+            flush: () => storageFlushRef.current?.flushNow(),
+          });
+          const expected = {
+            projectId: request.projectId,
+            title: request.title,
+            revision: outcome.revision,
+            expectedBundleDigest: request.bundleSha256,
+          };
+          const adopted = await adoption.adopt(expected, undefined);
+          if (
+            !current() ||
+            adopted.revision !== outcome.revision ||
+            adopted.bundleDigest !== request.bundleSha256
+          )
+            throw new Error(
+              'The duplicate was created but its exact local adoption is unresolved.',
+            );
+          const verified = await adoption.verify(expected, adopted);
+          if (!current() || !verified || !verified())
+            throw new Error('The duplicate local publication could not be verified.');
+          const entry = catalog.getPackageCatalogProject(storage, request.projectId);
+          if (!entry || entry.trashedAt !== undefined || entry.title !== request.title)
+            throw new Error('The duplicate catalog card is unresolved.');
+          storage.removeItem(PENDING_FOLDER_CREATE_KEY);
+          if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null)
+            throw new Error('The duplicate request could not be retired.');
+          setPendingFolderCreateRaw(null);
+          storageFlushRef.current?.flushNow();
+          setFolderCreateNotice(
+            outcome.cleanupWarning
+              ? 'Project duplicated; folder staging cleanup needs attention.'
+              : undefined,
+          );
+          return entry;
+        }
+        const { request, title } = pending;
         const outcome = await createDesktopFolderProject(bridge, title, request);
         if (!current())
           throw new Error(
@@ -2186,7 +2258,8 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             'Could not preserve the exact creation request. No native request was sent.',
           );
         setPendingFolderCreateRaw(raw);
-        return finishNativeFolderCreate(raw);
+        await finishNativeFolderCreate(raw);
+        return;
       }
       // Browser and explicitly older Desktop bridges retain their existing route.
       new EditorSession(storage, seeds.timeline, seeds.visual, {}, writer);
@@ -2312,14 +2385,79 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
   );
   const duplicateProject = useCallback(
     async (entry: ProjectCatalogEntry, title: string) => {
-      assertPackageAllocationAvailable();
+      const bridge = window.joyDesktop;
+      const assertAvailable = () => {
+        writer.assertActive();
+        assertPackageAllocationAvailable();
+        if (
+          window.joyDesktop !== bridge ||
+          folderCreateInFlight.current ||
+          storage.getItem(PENDING_FOLDER_CREATE_KEY) !== null ||
+          loadActiveProjectId(storage) !== null
+        )
+          throw new Error('Reconcile the existing project operation before duplicating.');
+      };
+      assertAvailable();
+      const folderAware =
+        bridge?.channels?.some(
+          (channel) =>
+            channel === 'desktop.media.project.folder.create' ||
+            channel === 'desktop.media.project.folder.import-stream' ||
+            channel === FOLDER_DUPLICATE_CHANNEL ||
+            channel === 'desktop.media.project.folder.package-import',
+        ) === true;
+      if (folderAware && isProjectHeadProjectId(entry.id)) {
+        const { inspectFolderMediaImport } = await import('./folder-media-preview.js');
+        assertAvailable();
+        const disposition = await inspectFolderMediaImport(entry.id);
+        assertAvailable();
+        if (disposition.kind === 'unavailable')
+          throw new Error(
+            'The saved project folder authority could not be verified. No local-only duplicate was created.',
+          );
+        if (disposition.kind === 'ready') {
+          if (!bridge?.channels?.includes(FOLDER_DUPLICATE_CHANNEL))
+            throw new Error(
+              'This Desktop build cannot duplicate a saved folder. Use the native CLI saved-revision duplicate command.',
+            );
+          if (!validFolderCreateTitle(title)) throw new Error('Enter a valid project name.');
+          const pending = await prepareLibraryFolderDuplicate({
+            bridge,
+            storage,
+            writer,
+            entry,
+            sourceRevision: disposition.revision,
+            title,
+            projectId: crypto.randomUUID(),
+            requestKey: crypto.randomUUID(),
+            assertCurrent: assertAvailable,
+          });
+          assertAvailable();
+          const catalog = await loadNativePackageClient();
+          assertAvailable();
+          catalog.assertPackageCatalogReadable(storage);
+          if (catalog.getPackageCatalogProject(storage, pending.request.projectId) !== undefined)
+            throw new Error('The proposed duplicate identity is already in use.');
+          const raw = JSON.stringify(pending);
+          if (readPendingFolderCreate(raw) === undefined)
+            throw new Error('Could not construct a valid folder duplicate request.');
+          storage.setItem(PENDING_FOLDER_CREATE_KEY, raw);
+          if (storage.getItem(PENDING_FOLDER_CREATE_KEY) !== raw)
+            throw new Error(
+              'Could not preserve the duplicate request. No native request was sent.',
+            );
+          setPendingFolderCreateRaw(raw);
+          return await finishNativeFolderCreate(raw);
+        }
+        // Only an explicitly unbound native source may use the legacy route.
+      }
       const current = await resolveLibraryDraft(entry);
       if (current === undefined) {
-        assertPackageAllocationAvailable();
+        assertAvailable();
         return duplicateProjectLifecycle(storage, entry, title);
       }
       try {
-        assertPackageAllocationAvailable();
+        assertAvailable();
         return await duplicateProjectLifecycle(storage, entry, title, {
           sourceBundle: current.bundle,
         });
@@ -2327,7 +2465,13 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
         current.lifecycle.cancel();
       }
     },
-    [resolveLibraryDraft, storage, assertPackageAllocationAvailable],
+    [
+      resolveLibraryDraft,
+      storage,
+      writer,
+      assertPackageAllocationAvailable,
+      finishNativeFolderCreate,
+    ],
   );
   const trashProject = useCallback(
     async (entry: ProjectCatalogEntry) => {
@@ -2602,7 +2746,9 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
                   folderCreateNotice ??
                   (pending === undefined
                     ? 'The saved creation request is unreadable. Preserve it for recovery.'
-                    : 'A saved project creation needs reconciliation. Retry its exact request.'),
+                    : pending.version === 2
+                      ? 'A saved project duplicate needs reconciliation. Retry its exact request.'
+                      : 'A saved project creation needs reconciliation. Retry its exact request.'),
               },
               ...(pending === undefined ? {} : { onRetryFolderCreate: retryFolderCreate }),
             })}

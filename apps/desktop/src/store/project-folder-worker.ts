@@ -38,6 +38,8 @@ import { parseFolderPreviewRequest, readFolderPreview, parseFolderRestoreRequest
 import { FolderPreviewSnapshots, FOLDER_PREVIEW_TOKEN } from './project-folder-preview-snapshots.js';
 import { FolderRecoveryUploads, parseFolderRecoveryRequest } from './project-folder-recovery.js';
 import { prepareSelectedFolderPackage, createFolderPackagePublication } from './project-folder-package.js';
+import { parseFolderDuplicateRequest } from '@joy-media/project-persistence';
+import { duplicateSavedFolder } from './project-folder-duplicate.js';
 
 type Handler = (request: ProjectFolderWorkerRequest) => Promise<unknown>;
 type Handlers = Partial<Record<ProjectFolderOperation, Handler>>;
@@ -354,6 +356,15 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
       }
       if (!cleaned || !recovered) throw new ProjectFolderServiceError('io');
       return { kind: 'closed' };
+    },
+    'duplicate': async request => {
+      const duplicate = parseFolderDuplicateRequest(request.payload);
+      if (!duplicate || duplicate.sourceProjectId !== request.projectId)
+        throw new InvalidProjectHeadInputError('Invalid folder duplicate request');
+      return duplicateSavedFolder({ catalog, catalogPath: config.catalogPath, projectsRoot: config.projectsRoot,
+        scratchRoot: config.previewScratchRoot,
+        openBound: async projectId => (await getSession(projectId, false))?.handle,
+      }, duplicate);
     },
     'create': async request => {
       const payload = request.payload;

@@ -2,6 +2,7 @@ import { readFile, stat as statFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createHash, randomBytes, type Hash } from 'node:crypto';
 import { createNativeExactRestore } from './native-exact-restore.js';
+import { parseFolderDuplicateRequest, parseFolderDuplicateOutcome, type FolderDuplicateRequest } from '@joy-media/project-persistence';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import {
@@ -103,6 +104,7 @@ export const MEDIA_CHANNELS = [
   'desktop.media.project.original.restore.finish',
   'desktop.media.project.original.restore.abort',
   'desktop.media.project.folder.create',
+  'desktop.media.project.folder.duplicate',
   'desktop.media.project.folder.package-import',
   'desktop.media.project.folder.close',
   'desktop.media.project.folder.preview',
@@ -218,6 +220,7 @@ export interface MediaChannelDeps {
   readonly folderPackageImport?: { invoke(payload: unknown): Promise<unknown> };
   readonly folderProjects?: {
     create(title: string, request: ProjectHeadCommitRequest): Promise<unknown>;
+    duplicate?(request: FolderDuplicateRequest): Promise<unknown>;
     close(projectId: string): Promise<unknown>;
     preview?(projectId: string, request: FolderPreviewRequest): Promise<unknown>;
     releasePreview?(projectId: string, token: string): Promise<unknown>;
@@ -1608,6 +1611,18 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     return { ok: true, data: { revoked: true } };
   };
 
+  const duplicateFolderProject = async (payload: unknown): Promise<MediaResult> => {
+    if (deps.folderProjects?.duplicate === undefined) return notAvailable();
+    const request = parseFolderDuplicateRequest(payload);
+    if (!request) return { ok: false, error: 'Invalid project duplicate request' };
+    try {
+      const value = parseFolderDuplicateOutcome(await deps.folderProjects.duplicate(request), request);
+      if (value) return { ok: true, data: { version: 1, ...value } };
+    } catch { /* lost reply is indeterminate */ }
+    return { ok: true, data: { version: 1, kind: 'pending', projectId: request.projectId,
+      requestKey: request.requestKey, bundleSha256: request.bundleSha256, code: 'DUPLICATE_UNCONFIRMED' } };
+  };
+
   const createFolderProject = async (payload: unknown): Promise<MediaResult> => {
     if (deps.folderProjects === undefined) return notAvailable();
     if (!isPlainObject(payload) || !hasExactKeys(payload, ['version', 'title', 'request']) ||
@@ -2072,6 +2087,7 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     'desktop.media.project.original.restore.abort': (payload) =>
       nativeRestore?.abort(payload) ?? notAvailable(),
     'desktop.media.project.folder.create': createFolderProject,
+    'desktop.media.project.folder.duplicate': duplicateFolderProject,
     'desktop.media.project.folder.package-import': async payload => deps.folderPackageImport === undefined
       ? notAvailable() : { ok: true, data: await deps.folderPackageImport.invoke(payload) },
     'desktop.media.project.folder.close': closeFolderProject,

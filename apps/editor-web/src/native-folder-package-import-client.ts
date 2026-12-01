@@ -682,7 +682,15 @@ function canonicalPackageJson(value: unknown): string {
   return stable(JSON.parse(serialized) as unknown);
 }
 
-type PackageHeadExpectation = PackageSummary & { readonly revision: string };
+type PackageHeadExpectation =
+  | (PackageSummary & { readonly revision: string })
+  | {
+      readonly projectId: string;
+      readonly title: string;
+      readonly revision: string;
+      /** A saved-folder duplicate must match its independently derived exact bundle. */
+      readonly expectedBundleDigest: string;
+    };
 interface AdoptionOptions {
   readonly bridge: Bridge;
   readonly storage: ProjectWriterStorage;
@@ -1068,7 +1076,13 @@ export function createNativePackageAdoption({
         head.kind !== 'found' ||
         head.projectId !== confirmation.projectId ||
         head.revision !== confirmation.revision ||
-        !matchesPackageHead(head.bundle, confirmation)
+        ('expectedBundleDigest' in confirmation
+          ? !isProjectHeadBundle(head.bundle) ||
+            head.bundle.timeline.id !== confirmation.projectId ||
+            head.bundle.visual.id !== confirmation.projectId ||
+            head.bundle.lookInstances.id !== confirmation.projectId ||
+            head.bundle.visual.title !== confirmation.title
+          : !matchesPackageHead(head.bundle, confirmation))
       )
         throw new Error('The exact native import head could not be verified.');
       // Obtain the witness digest through the existing lifecycle itself. The
@@ -1105,7 +1119,9 @@ export function createNativePackageAdoption({
           checked.revision !== head.revision ||
           canonicalPackageJson(checked.bundle) !== canonicalPackageJson(head.bundle) ||
           witness.kind !== 'found' ||
-          witness.revision !== head.revision
+          witness.revision !== head.revision ||
+          ('expectedBundleDigest' in confirmation &&
+            witness.bundleDigest !== confirmation.expectedBundleDigest)
         )
           throw new Error('Could not derive the canonical native binding.');
         return { ...head, bundleDigest: witness.bundleDigest };

@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { FolderDuplicateRequest } from '@joy-media/project-persistence';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -435,6 +436,11 @@ export function createProjectFolderControl(client: ProjectFolderWorkerClient) {
       rendererEpoch++;
       await Promise.all([...streams.values()].map(drain));
       streams.clear();
+    },
+    async duplicate(request: FolderDuplicateRequest): Promise<unknown> {
+      if (stopped || recoveryClosing || closingProjects.has(request.sourceProjectId)) return undefined;
+      const response = await client.request(request.sourceProjectId, 'duplicate', request);
+      return response.ok ? response.value : undefined;
     },
     async create(title: string, request: Parameters<ProjectHeadPort['commit']>[0]): Promise<unknown> {
       const response = await client.request(request.projectId, 'create', { title, commit: request });
