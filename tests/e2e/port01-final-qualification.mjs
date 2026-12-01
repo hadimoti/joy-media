@@ -155,16 +155,24 @@ async function waitForDownload(beforeSet, ext, timeoutMs = 120_000) {
   throw new Error(`Timed out waiting for download *${ext} in ${downloads}`);
 }
 
+const gitStatus = runExe('git', ['-C', root, 'status', '--porcelain']).stdout.trim();
+assert.equal(
+  gitStatus,
+  '',
+  `Clean committed worktree required for candidate-bound qualification, found:\n${gitStatus}`,
+);
+
 const report = {
   ok: false,
   scope:
-    'Isolated staged Electron + bundled CLI + independent FFmpeg/ffprobe qualification on Windows (subst volume disconnect, proxy/cache purge & rebuild, duplicate-ID conflict, CLI/Desktop trash/restore/status parity, Desktop Export Editable Project <-> CLI package inspect/unpack, legacy JOY Studio import, corrupt refusal, Asset Library absent/recovery). Excludes physical OS pickers, code-signing, and core-r1 fault probes.',
+    'Isolated staged Electron + bundled CLI + independent FFmpeg/ffprobe qualification on Windows (subst volume namespace removal, empty .joyproj/cache and Chromium cache/OPFS clearing, offline reopen & direct-from-originals render with in-memory timeline filmstrip/waveform re-decoding — no on-disk .joyproj/cache proxy generator exists in this build, duplicate-ID conflict, CLI/Desktop logical trash/restore/status parity, Desktop Export Editable Project <-> CLI package inspect/unpack, legacy JOY Studio import, corrupt refusal, Asset Library absent/recovery). Excludes physical unplug, physical OS pickers, code-signing, ACL denial, and core-r1 fault probes.',
   electronPath,
   cliPath: cli,
   cliSha256: hashFile(cli),
   stagedManifestSha256: hashFile(path.join(staged, 'package.json')),
   gitHead: runExe('git', ['-C', root, 'rev-parse', 'HEAD']).stdout.trim(),
   gitTree: runExe('git', ['-C', root, 'rev-parse', 'HEAD^{tree}']).stdout.trim(),
+  gitWorktreeClean: true,
   checks: [],
   errors: [],
 };
@@ -395,10 +403,11 @@ try {
   assert(assetShaSet.has(sourceHashes['audio-c.wav']));
 
   // ---------------------------------------------------------------------------
-  // Phase 3: Disconnect subst drive + delete folder cache + clear browser caches
-  //          -> reopen in Electron -> verify zero missing media + Export MP4 +
-  //          verify rendered MP4 via independent FFmpeg + CLI offline render
+  // Phase 3: Remove subst drive + clear .joyproj/cache and browser caches
+  //          -> verify cache absence -> reopen in Electron -> verify in-memory
+  //          timeline UI regeneration, cache dir recreation, and offline A/V render
   // ---------------------------------------------------------------------------
+  const folderCacheBeforeDelete = listFiles(path.join(projectFolder, 'cache'));
   const unmountRes = runExe('subst', [`${driveLetter}:`, '/D']);
   assert.equal(unmountRes.status, 0, `subst /D failed: ${unmountRes.stderr}`);
   substActive = false;
@@ -413,10 +422,11 @@ try {
   ]) {
     fs.rmSync(cacheRel, { recursive: true, force: true });
   }
+  assert(!fs.existsSync(path.join(projectFolder, 'cache')), 'Expected .joyproj/cache deleted');
 
   await launchDesktop();
   await waitForWorkspace();
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(2000);
   const missingDialogVisible = await page
     .getByRole('dialog', { name: /Missing/i })
     .isVisible()
@@ -425,6 +435,17 @@ try {
     missingDialogVisible,
     false,
     'Unexpected missing-media dialog after drive disconnect',
+  );
+  const timelineDerivedUi = await page.evaluate(() => ({
+    clipCount: document.querySelectorAll('.timeline-clip').length,
+    filmstripFramesReady: document.querySelectorAll('.timeline-clip-filmstrip .has-frame').length,
+    waveformStripsReady: document.querySelectorAll('.timeline-clip-waveform:not(.is-placeholder)')
+      .length,
+    waveformBarsCount: document.querySelectorAll('.timeline-clip-wave-bar').length,
+  }));
+  assert(
+    timelineDerivedUi.clipCount >= 2 && timelineDerivedUi.waveformBarsCount > 0,
+    `Expected timeline clips & regenerated waveform bars, got ${JSON.stringify(timelineDerivedUi)}`,
   );
 
   const dlBeforeMp4 = new Set(fs.readdirSync(downloads));
@@ -537,10 +558,27 @@ try {
   const cliProbeData = JSON.parse(ffprobeCli.stdout);
   assert(Number(cliProbeData.format.duration) > 1.0, 'CLI rendered MP4 duration too short');
 
+  const assetsInvAfterDisconnect = listFiles(path.join(projectFolder, 'assets'));
+  assert.deepEqual(
+    assetsInvAfterDisconnect,
+    assetsInvBeforeDisconnect,
+    'Project-owned originals in assets/ must remain byte-identical after disconnect/reopen/render',
+  );
+  const folderCacheAfterReopenExists = fs.existsSync(path.join(projectFolder, 'cache'));
+  const folderCacheAfterReopen = listFiles(path.join(projectFolder, 'cache'));
+
   report.checks.push({
-    id: 'oc9-disconnected-drive-cache-purge-rebuild',
+    id: 'subst-disconnect-cache-clear-and-offline-render',
     ok: true,
-    disconnectedDrive: driveRoot,
+    disconnectedDriveNamespace: driveRoot,
+    physicalUnplugSimulatedBySubst: true,
+    onDiskProxyPipelineExists: false,
+    onDiskCacheBeforeDelete: folderCacheBeforeDelete,
+    onDiskCacheRecreatedEmptyDir: folderCacheAfterReopenExists,
+    onDiskCacheAfterReopen: folderCacheAfterReopen,
+    timelineDerivedUiAfterFreshOpen: timelineDerivedUi,
+    ownedAssetsByteIdentical: true,
+    ownedAssetsInventory: assetsInvAfterDisconnect,
     desktopMp4,
     desktopMp4Sha256: hashFile(desktopMp4),
     desktopProbe: probeData,
