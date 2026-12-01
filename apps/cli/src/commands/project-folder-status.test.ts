@@ -76,22 +76,26 @@ async function fixture() {
   return { parent, id, revision, folder: handle.root, profile: join(parent, 'absent.sqlite') };
 }
 
-async function status(args: string[]) {
+async function runJson(args: string[]) {
   const output: string[] = [];
   const spy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
     output.push(String(chunk));
     return true;
   });
   try {
-    const code = await runCli(['project', 'status', ...args, '--format=json']);
+    const code = await runCli([...args, '--format=json']);
     return { code, body: JSON.parse(output.join('')) };
   } finally {
     spy.mockRestore();
   }
 }
 
+async function status(args: string[]) {
+  return runJson(['project', 'status', ...args]);
+}
+
 describe('explicit folder project lifecycle status', () => {
-  it('reads the portable saved head and reports unsupported whole-folder mutations without provisioning a profile', async () => {
+  it('reads the portable saved head and reports trash/restore supported and purge unsupported without provisioning a profile', async () => {
     const f = await fixture();
     const before = inventory(f.folder);
     const result = await status([f.id, '--project-folder', f.folder, '--sqlite-path', f.profile]);
@@ -106,7 +110,7 @@ describe('explicit folder project lifecycle status', () => {
         title: 'نمونه',
         lifecycleState: 'active',
         generation: 0,
-        capabilities: { nativeTrashRestore: 'unsupported', nativePermanentPurge: 'unsupported' },
+        capabilities: { nativeTrashRestore: 'supported', nativePermanentPurge: 'unsupported' },
       },
     });
     const denied = await status([
@@ -123,7 +127,7 @@ describe('explicit folder project lifecycle status', () => {
     expect(inventory(f.folder)).toEqual(before);
   });
 
-  it('reports an empty folder as missing with unsupported mutation capabilities and no catalog creation', async () => {
+  it('reports an empty folder as missing with trash/restore supported and purge unsupported and no catalog creation', async () => {
     const parent = mkdtempSync(join(tmpdir(), 'joy-cli-folder-status-'));
     roots.push(parent);
     const id = 'empty-portable-status';
@@ -141,7 +145,7 @@ describe('explicit folder project lifecycle status', () => {
         projectId: id,
         status: 'missing',
         revision: null,
-        capabilities: { nativeTrashRestore: 'unsupported', nativePermanentPurge: 'unsupported' },
+        capabilities: { nativeTrashRestore: 'supported', nativePermanentPurge: 'unsupported' },
       },
     });
     expect(existsSync(profile)).toBe(false);
@@ -198,7 +202,7 @@ describe('explicit folder project lifecycle status', () => {
         projectId: id,
         status: 'missing',
         revision: null,
-        capabilities: { nativeTrashRestore: 'unsupported', nativePermanentPurge: 'unsupported' },
+        capabilities: { nativeTrashRestore: 'supported', nativePermanentPurge: 'unsupported' },
       },
     });
     expect(selector).toHaveBeenNthCalledWith(1, profile, id, undefined, 'read-only');
@@ -268,5 +272,209 @@ describe('explicit folder project lifecycle status', () => {
     expect(result.body).toMatchObject({ ok: false, error: { code: 'PROJECT_FOLDER_MISSING' } });
     expect(readFileSync(f.profile)).toEqual(before);
     expect(inventory(f.folder)).toEqual(folderBefore);
+  });
+
+  it('trashes and restores explicit and catalog-registered folder projects while rejecting mismatched targets and preserving siblings', async () => {
+    const f1 = await fixture();
+    const root2 = mkdtempSync(join(tmpdir(), 'joy-cli-folder-trash-'));
+    roots.push(root2);
+    const profile = join(root2, 'profile.sqlite');
+
+    const created1 = await runJson([
+      'project',
+      'create',
+      'Folder One',
+      '--projects-root',
+      root2,
+      '--sqlite-path',
+      profile,
+      '--idempotency-key',
+      'trash-f1',
+    ]);
+    const created2 = await runJson([
+      'project',
+      'create',
+      'Folder Two',
+      '--projects-root',
+      root2,
+      '--sqlite-path',
+      profile,
+      '--idempotency-key',
+      'trash-f2',
+    ]);
+    expect(created1.code).toBe(0);
+    expect(created2.code).toBe(0);
+    const id1 = created1.body.result.projectId as string;
+    const rev1 = created1.body.result.revision as string;
+    const id2 = created2.body.result.projectId as string;
+
+    const approvalDenied = await runJson([
+      'project',
+      'trash',
+      id1,
+      '--expected-revision',
+      rev1,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'trash-no-apply',
+      '--sqlite-path',
+      profile,
+    ]);
+    expect(approvalDenied.code).toBe(1);
+    expect(approvalDenied.body).toMatchObject({ ok: false, error: { code: 'APPROVAL_REQUIRED' } });
+
+    const wrongExplicit = await runJson([
+      'project',
+      'trash',
+      id2,
+      '--project-folder',
+      f1.folder,
+      '--expected-revision',
+      f1.revision,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'trash-wrong',
+      '--apply',
+      '--sqlite-path',
+      f1.profile,
+    ]);
+    expect(wrongExplicit.code).toBe(1);
+    expect(wrongExplicit.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_WRONG_PROJECT' },
+    });
+
+    const trashCatalog = await runJson([
+      'project',
+      'trash',
+      id1,
+      '--expected-revision',
+      rev1,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'trash-k1',
+      '--apply',
+      '--sqlite-path',
+      profile,
+    ]);
+    expect(trashCatalog.code).toBe(0);
+    expect(trashCatalog.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-trashed', projectId: id1, replayed: false },
+    });
+
+    const trashReplay = await runJson([
+      'project',
+      'trash',
+      id1,
+      '--expected-revision',
+      rev1,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'trash-k1',
+      '--apply',
+      '--sqlite-path',
+      profile,
+    ]);
+    expect(trashReplay.code).toBe(0);
+    expect(trashReplay.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-trashed', projectId: id1, replayed: true },
+    });
+
+    const statusTrashed = await status([id1, '--sqlite-path', profile]);
+    expect(statusTrashed.code).toBe(0);
+    expect(statusTrashed.body).toMatchObject({
+      ok: true,
+      result: { projectId: id1, status: 'trashed', lifecycleState: 'trashed', generation: 1 },
+    });
+
+    const openWhileTrashed = await runJson(['project', 'open', id1, '--sqlite-path', profile]);
+    expect(openWhileTrashed.code).toBe(1);
+    expect(openWhileTrashed.body).toMatchObject({ ok: false, error: { code: 'PROJECT_TRASHED' } });
+
+    const siblingStatus = await status([id2, '--sqlite-path', profile]);
+    expect(siblingStatus.code).toBe(0);
+    expect(siblingStatus.body).toMatchObject({
+      ok: true,
+      result: { projectId: id2, status: 'found', lifecycleState: 'active', generation: 0 },
+    });
+
+    const restoreCatalog = await runJson([
+      'project',
+      'restore',
+      id1,
+      '--expected-revision',
+      rev1,
+      '--expected-generation',
+      '1',
+      '--idempotency-key',
+      'restore-k1',
+      '--apply',
+      '--sqlite-path',
+      profile,
+    ]);
+    expect(restoreCatalog.code).toBe(0);
+    expect(restoreCatalog.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-restored', projectId: id1, replayed: false },
+    });
+
+    const openRestored = await runJson(['project', 'open', id1, '--sqlite-path', profile]);
+    expect(openRestored.code).toBe(0);
+    expect(openRestored.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-head', projectId: id1, revision: rev1 },
+    });
+
+    const explicitTrash = await runJson([
+      'project',
+      'trash',
+      f1.id,
+      '--project-folder',
+      f1.folder,
+      '--expected-revision',
+      f1.revision,
+      '--expected-generation',
+      '0',
+      '--idempotency-key',
+      'explicit-trash-1',
+      '--apply',
+      '--sqlite-path',
+      f1.profile,
+    ]);
+    expect(explicitTrash.code).toBe(0);
+    expect(explicitTrash.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-trashed', projectId: f1.id, replayed: false },
+    });
+    expect(existsSync(f1.profile)).toBe(false);
+
+    const explicitRestore = await runJson([
+      'project',
+      'restore',
+      f1.id,
+      '--project-folder',
+      f1.folder,
+      '--expected-revision',
+      f1.revision,
+      '--expected-generation',
+      '1',
+      '--idempotency-key',
+      'explicit-restore-1',
+      '--apply',
+      '--sqlite-path',
+      f1.profile,
+    ]);
+    expect(explicitRestore.code).toBe(0);
+    expect(explicitRestore.body).toMatchObject({
+      ok: true,
+      result: { kind: 'project-restored', projectId: f1.id, replayed: false },
+    });
+    expect(existsSync(f1.profile)).toBe(false);
   });
 });

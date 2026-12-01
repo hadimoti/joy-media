@@ -220,7 +220,8 @@ describe('desktop.media channels', () => {
 
   it('declares every media channel once', () => {
     expect(new Set(MEDIA_CHANNELS).size).toBe(MEDIA_CHANNELS.length);
-    expect(MEDIA_CHANNELS).toHaveLength(58);
+    expect(MEDIA_CHANNELS).toHaveLength(59);
+    expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.duplicate');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.package-import');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-dropped');
     expect(MEDIA_CHANNELS).toContain('desktop.media.project.folder.import-stream');
@@ -2928,6 +2929,38 @@ describe('desktop.media channels', () => {
     ).toEqual({ ok: false, error: 'The asset library could not be updated: disk full' });
     expect(addedId).toBe('asset-2');
     expect(db.localAssets.storedPath('asset-2')).toBeDefined();
+  });
+
+  it('allows internal export staging to succeed even when the configured asset library is unavailable', async () => {
+    const { handlers, db } = setup({
+      async addAsset() {
+        return { ok: false, error: 'The asset library could not be updated: drive disconnected' };
+      },
+      async removeEntry() {
+        return { removed: false };
+      },
+      async removeInternalAsset() {
+        return { removed: false };
+      },
+      async removeInternalEntries() {},
+    });
+    const bytes = Buffer.from('staged-export-bytes');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    handlers['desktop.media.asset.register']({
+      id: 'export-stage-offline',
+      kind: 'video',
+      displayName: 'export.mp4.stage',
+      internal: true,
+      sha256,
+      bytes: bytes.length,
+    });
+    expect(
+      await handlers['desktop.media.asset.upload-original']({
+        assetId: 'export-stage-offline',
+        bytes,
+      }),
+    ).toEqual({ ok: true, data: { assetId: 'export-stage-offline' } });
+    expect(db.localAssets.storedPath('export-stage-offline')).toBeDefined();
   });
 
   it('keeps internal registrations private and removes them by registration id', async () => {

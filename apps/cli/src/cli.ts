@@ -1398,7 +1398,7 @@ async function dispatchParsed(
     return 2;
   }
   if (flags.projectFolder !== undefined && !(
-    (command === 'project' && (['open', 'show', 'duplicate', 'status'].includes(subArgs[0] ?? '') ||
+    (command === 'project' && (['open', 'show', 'duplicate', 'status', 'trash', 'restore'].includes(subArgs[0] ?? '') ||
       (subArgs[0] === 'package' && subArgs[1] === 'pack'))) ||
     (command === 'assets' && subArgs[0] === 'inspect') ||
     (command === 'render' && subArgs[0] === 'encode') ||

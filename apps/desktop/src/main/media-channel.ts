@@ -1519,8 +1519,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     const result = await deps.originals.storeOriginal(upload.assetId, upload.bytes);
     if (!result.ok) return { ok: false, error: result.error };
     if (deps.library !== undefined) {
+      const isInternal = deps.assets.get(upload.assetId)?.internal === true;
       const libraryResult = await deps.library.addAsset(upload.assetId);
-      if (!libraryResult.ok) return { ok: false, error: libraryResult.error };
+      if (!libraryResult.ok && !isInternal) return { ok: false, error: libraryResult.error };
     }
     return { ok: true, data: { assetId: upload.assetId } };
   };
@@ -1544,8 +1545,9 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
     if (!result.ok) return { ok: false, error: result.error };
     try {
       if (deps.library !== undefined) {
+        const isInternal = deps.assets.get(request.assetId)?.internal === true;
         const libraryResult = await deps.library.addAsset(request.assetId);
-        if (!libraryResult.ok) return { ok: false, error: libraryResult.error };
+        if (!libraryResult.ok && !isInternal) return { ok: false, error: libraryResult.error };
       }
       return { ok: true, data: { assetId: request.assetId } };
     } finally {

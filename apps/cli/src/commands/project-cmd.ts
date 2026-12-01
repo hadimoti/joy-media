@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { existsSync, mkdirSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -122,12 +122,12 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
     if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'duplicate' && sub !== 'status' &&
-        !(sub === 'package' && args[1] === 'pack'))
-      throw usageFailure('--project-folder is only valid for project open, show, duplicate, status or package pack.');
+        sub !== 'trash' && sub !== 'restore' && !(sub === 'package' && args[1] === 'pack'))
+      throw usageFailure('--project-folder is only valid for project open, show, duplicate, status, trash, restore or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
     const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
-      : ['trash', 'restore', 'export'].includes(sub) ? (args[1] ?? flags.project)
+      : sub === 'export' ? (args[1] ?? flags.project)
       : undefined;
     if (folderTarget && locateFolderProject(folderProfile(flags.sqlitePath).catalogPath, folderTarget))
       throw new CommandFailure('PROJECT_FOLDER_UNSUPPORTED', 'This operation is not yet available for folder projects.');
@@ -152,7 +152,7 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return await runDuplicateNative(args, flags, json);
       case 'trash':
       case 'restore':
-        return runProjectLifecycleTransition(args, flags, json, sub);
+        return await runProjectLifecycleTransition(args, flags, json, sub);
       case 'status':
         return await runProjectLifecycleStatus(args, flags, json);
       default:
@@ -407,7 +407,11 @@ async function runProjectLifecycleStatus(args: string[], flags: CliFlags, json: 
   let status: 'missing' | 'purged' | 'legacy' = lifecycle.kind;
   if (flags.projectFolder === undefined && status === 'missing' && hasLegacyProjectSnapshot(databasePath, projectId))
     status = 'legacy';
-  const result = projectLifecycleStatus(projectId, status, flags.projectFolder !== undefined);
+  const result = projectLifecycleStatus(
+    projectId,
+    status,
+    status === 'legacy' ? flags.projectFolder !== undefined : folder !== undefined || flags.projectFolder !== undefined,
+  );
   if (json) emitJson(result);
   else logStep('Project status', status);
   return 0;
@@ -428,23 +432,23 @@ function projectLifecycleStatus(
     generation: 0,
     lifecycleRevision: null as string | null,
     capabilities: {
-      nativeTrashRestore: folder ? 'unsupported' : 'supported',
+      nativeTrashRestore: 'supported',
       nativePermanentPurge: folder ? 'unsupported' : 'desktop-host-only',
     },
   };
 }
 
-function runProjectLifecycleTransition(
+async function runProjectLifecycleTransition(
   args: string[],
   flags: CliFlags,
   json: boolean,
   action: 'trash' | 'restore',
-): number {
+): Promise<number> {
   const projectId = args[1];
   const expectedRevision = flags.expectedRevision;
   const expectedGeneration = flags.expectedGeneration;
   const requestKey = flags.idempotencyKey;
-  const usage = `Usage: joy-media project ${action} <catalog-id> --expected-revision <revision> --expected-generation <n> --idempotency-key <key> --apply [--sqlite-path <path>] [--format=json].`;
+  const usage = `Usage: joy-media project ${action} <catalog-id> --expected-revision <revision> --expected-generation <n> --idempotency-key <key> --apply [--project-folder <directory>] [--sqlite-path <path>] [--format=json].`;
   if (
     args.length !== 2 ||
     projectId === undefined ||
@@ -463,6 +467,133 @@ function runProjectLifecycleTransition(
       'APPROVAL_REQUIRED',
       `Project ${action} requires explicit --apply approval. No project data was changed.`,
     );
+
+  const policyDigest = createHash('sha256')
+    .update('joy-media-cli-native-project-lifecycle-v1', 'utf8')
+    .digest('hex');
+  const operationDigest = createHash('sha256')
+    .update(
+      JSON.stringify({
+        version: 1,
+        operation: `project.${action}`,
+        projectId,
+        expectedRevision,
+        expectedGeneration,
+        approval: 'explicit-cli-apply',
+      }),
+      'utf8',
+    )
+    .digest('hex');
+
+  const folder = await openSelectedFolder(
+    folderProfile(flags.sqlitePath).catalogPath,
+    projectId,
+    flags.projectFolder,
+    'write',
+  );
+  if (folder) {
+    let response: {
+      version: 1;
+      kind: 'project-trashed' | 'project-restored';
+      projectId: string;
+      baseRevision: string | null;
+      resultingRevision: string;
+      replayed: boolean;
+    };
+    let operationFailed = false;
+    let closeFailed = false;
+    try {
+      flags.machine?.signal.throwIfAborted();
+      const result = await withProjectFolderOperation(folder, projectId, true, (db) => {
+        const store = new SqliteProjectHeadStore({ database: db });
+        try {
+          const observed = readSavedProjectLifecycleFromDatabase(db, projectId);
+          if (observed.kind !== 'found')
+            throw new CommandFailure('PROJECT_HEAD_NOT_FOUND', 'No saved native project matches that ID.');
+          const receipt = store.transitionProjectLifecycle({
+            action,
+            projectId,
+            requestKey,
+            expectedRevision,
+            expectedGeneration,
+            policyDigest,
+            operationDigest,
+          });
+          return {
+            version: 1 as const,
+            kind: (action === 'trash' ? 'project-trashed' : 'project-restored') as
+              | 'project-trashed'
+              | 'project-restored',
+            projectId,
+            baseRevision: receipt.baseRevision,
+            resultingRevision: receipt.resultingRevision,
+            replayed: receipt.replayed,
+          };
+        } finally {
+          store.close();
+        }
+      });
+      if (!result.ok)
+        throw new CommandFailure(
+          'PROJECT_FOLDER_' + result.code.toUpperCase().replaceAll('-', '_'),
+          result.message,
+        );
+      response = result.value;
+    } catch (error) {
+      operationFailed = true;
+      if (error instanceof CommandFailure) throw error;
+      if (error instanceof InvalidProjectHeadInputError)
+        throw usageFailure(
+          'The project ID, revision or request key is not valid for the native store.',
+        );
+      if (error instanceof ProjectHeadRequestConflictError)
+        throw new CommandFailure(
+          'PROJECT_HEAD_REQUEST_CONFLICT',
+          `That idempotency key is already bound to a different project ${action} request.`,
+        );
+      if (error instanceof ProjectHeadRequestRetiredError)
+        throw new CommandFailure(
+          'PROJECT_HEAD_REQUEST_RETIRED',
+          `That project ${action} request was retired.`,
+        );
+      if (error instanceof ProjectLifecycleConflictError)
+        throw new CommandFailure(
+          'PROJECT_LIFECYCLE_CONFLICT',
+          `The saved project is not in the state required to ${action} it.`,
+        );
+      if (error instanceof ProjectLifecycleUnsupportedError)
+        throw new CommandFailure(
+          'PROJECT_LIFECYCLE_UNSUPPORTED',
+          'The saved project lifecycle schema is newer than this CLI supports.',
+        );
+      if (error instanceof ProjectHeadPublicationInProgressError)
+        throw new CommandFailure(
+          'PROJECT_HEAD_BUSY',
+          'A saved project operation is in progress. Retry after it finishes.',
+        );
+      throw error;
+    } finally {
+      try {
+        await folder.close();
+      } catch {
+        closeFailed = true;
+      }
+    }
+    if (closeFailed && !operationFailed)
+      throw new CommandFailure(
+        'PROJECT_LIFECYCLE_OUTCOME_UNKNOWN',
+        `The project ${action} may have completed, but the project folder did not close cleanly. ` +
+          `Inspect the saved project. Retry only the exact original ${action} request, including its expected revision, expected generation and idempotency key.`,
+      );
+    if (json) emitJson(response);
+    else
+      logSuccess(
+        action === 'trash'
+          ? `Moved saved project to Trash (${projectId}).`
+          : `Restored saved project (${projectId}).`,
+      );
+    return 0;
+  }
 
   const databasePath = resolve(flags.sqlitePath ?? getDefaultSqlitePath({ provision: false }));
   if (!existsSync(databasePath))
@@ -489,22 +620,6 @@ function runProjectLifecycleTransition(
   }
   try {
     flags.machine?.signal.throwIfAborted();
-    const policyDigest = createHash('sha256')
-      .update('joy-media-cli-native-project-lifecycle-v1', 'utf8')
-      .digest('hex');
-    const operationDigest = createHash('sha256')
-      .update(
-        JSON.stringify({
-          version: 1,
-          operation: `project.${action}`,
-          projectId,
-          expectedRevision,
-          expectedGeneration,
-          approval: 'explicit-cli-apply',
-        }),
-        'utf8',
-      )
-      .digest('hex');
     const receipt = store.transitionProjectLifecycle({
       action,
       projectId,
@@ -1228,11 +1343,20 @@ async function runCreateFolder(title: string, flags: CliFlags, json: boolean): P
             .filter((root): root is string => Boolean(root)),
         });
       }
+      try {
+        mkdirSync(projectsRoot, { recursive: true });
+        if (!statSync(projectsRoot).isDirectory()) throw new Error('Not a directory');
+        accessSync(projectsRoot, constants.R_OK | constants.W_OK);
+      } catch {
+        throw new CommandFailure(
+          'PROJECT_FOLDER_ROOT_UNAVAILABLE',
+          `The project folder root is not accessible: ${projectsRoot}`,
+        );
+      }
       inputDigest = createHash('sha256').update(JSON.stringify({version:1, title, projectsRoot, width, height, fps, durationUs})).digest('hex');
       seed = catalog.reserveCreateSeed(projectId, requestKeyDigest, inputDigest);
     } finally { catalog.close(); }
     if (seed.kind === 'conflict') throw new CommandFailure('PROJECT_CREATE_CONFLICT', 'That idempotency key was already used for different project settings.');
-    mkdirSync(projectsRoot, { recursive: true });
     const { timeline, visual } = createEmptyEditorProject({ projectId, title, now:seed.createdAt, width, height, fps,
       durationUs: durationUs === null ? undefined : durationUs, exportPreset:'custom' });
     const result = await createFolderProject({ catalogPath, projectsRoot, title, commit: {
