@@ -55,6 +55,7 @@ import type {
 import type { DroppedMediaImportService } from './dropped-media-import.js';
 import { MAX_FOLDER_ORIGINAL_BYTES } from '@joy-media/project-persistence/desktop';
 import { FOLDER_PREVIEW_TOKEN } from '../store/project-folder-preview-snapshots.js';
+import { ProjectFolderServiceError } from '../store/project-folder-worker-protocol.js';
 import { parseFolderRecoveryRequest, RECOVERY_TOKEN, type FolderRecoveryRequest } from '../store/project-folder-recovery.js';
 import { MAX_FOLDER_PREVIEW_BYTES, parseFolderPreviewRequest, parseFolderRestoreRequest, parseFolderReplacementRequest, type FolderPreviewRequest, type FolderReplacementRequest } from '../store/project-folder-preview.js';
 import {
@@ -2016,6 +2017,8 @@ export function createMediaChannelHandlers(deps: MediaChannelDeps): MediaChannel
         return { ok: true, data: { ...request, kind: 'publication-in-progress' } };
       if (error instanceof ProjectLifecycleConflictError)
         return { ok: true, data: { ...request, kind: 'stale-lifecycle' } };
+      if (error instanceof ProjectFolderServiceError && error.code === 'folder-purge-unsupported')
+        return { ok: true, data: { ...request, kind: 'folder-purge-unsupported' } };
       return { ok: false, error: 'Project head could not be purged' };
     }
   };

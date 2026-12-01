@@ -114,3 +114,21 @@ it('passes the catalog binding to write opens and retains the post-open check', 
   expect(handle.close).toHaveBeenCalledOnce();
   expect(mocks.operation).not.toHaveBeenCalled();
 });
+
+it('refuses folder permanent deletion before opening any bound folder and permits only explicit legacy routing', async () => {
+  vi.clearAllMocks();
+  const runtime = createProjectFolderWorkerRuntime({ catalogPath: 'catalog', projectsRoot: 'projects' });
+  const purge = { ...request('purge', 'p', 'head.purge'), payload: { expectedRevision: 'r1', expectedLifecycleGeneration: 1 } };
+  mocks.disposition.mockReturnValue({ kind: 'bound', record: { root: 'trusted-root', binding: { token: 'catalog' } } });
+  // This mock never opens real storage, including in the regression's red state.
+  mocks.open.mockResolvedValue({ ok: false, code: 'io' });
+  await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: false, code: 'folder-purge-unsupported' });
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.operation).not.toHaveBeenCalled();
+  mocks.disposition.mockReturnValue({ kind: 'pending' });
+  await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: false, code: 'recovery' });
+  mocks.disposition.mockReturnValue({ kind: 'unbound' });
+  await expect(runtime.dispatch(purge)).resolves.toMatchObject({ ok: true, value: { kind: 'unbound' } });
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(mocks.operation).not.toHaveBeenCalled();
+});

@@ -133,6 +133,37 @@ export async function readDesktopProjectLifecycle(
   return { kind: 'error' };
 }
 
+/** Require host confirmation even for an existing tombstone: a folder head
+ * tombstone alone is not proof that the complete project was deleted. */
+export async function confirmDesktopProjectPurge(
+  bridge: ProjectHeadIpcBridge,
+  projectId: string,
+  lifecycle?: DesktopProjectLifecycleRead,
+): Promise<void> {
+  if (!isProjectHeadProjectId(projectId) || lifecycle?.kind === 'error')
+    throw new Error('Could not verify the saved project lifecycle.');
+  if (lifecycle?.kind === 'found' && lifecycle.state !== 'trashed')
+    throw new Error('Move the saved project to Trash before permanently deleting it.');
+  const result = await bridge.invoke('desktop.media.project.head.purge', {
+    version: 1,
+    projectId,
+    expectedRevision: lifecycle?.kind === 'found' ? lifecycle.revision : null,
+    ...(lifecycle?.kind === 'found' ? { expectedLifecycleGeneration: lifecycle.generation } : {}),
+  });
+  if (isRecord(result) && result.version === 1 && result.projectId === projectId) {
+    if (result.kind === 'purged') return;
+    if (result.kind === 'publication-in-progress')
+      throw new Error('This project has a render that is publishing. Try again when it finishes.');
+    if (result.kind === 'stale-lifecycle')
+      throw new Error('The project was restored or changed. Refresh the Library before deleting.');
+    if (result.kind === 'folder-purge-unsupported')
+      throw new Error(
+        'Permanent deletion of project folders is not supported by this Desktop build. No further deletion was performed.',
+      );
+  }
+  throw new Error('Could not confirm deletion of the saved revision. Try again.');
+}
+
 export async function transitionDesktopProjectLifecycle(
   bridge: ProjectHeadIpcBridge,
   input: {

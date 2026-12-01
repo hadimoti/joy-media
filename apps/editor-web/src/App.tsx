@@ -2573,33 +2573,8 @@ export function App({ writer }: { readonly writer: ProjectWriterHandle }) {
             storage.getItem(`joy-media.project-head-binding.v1:${entry.id}`) !== null
           )
             throw new Error('The native project is missing; its recovery data was preserved.');
-          const alreadyPurged = lifecycle?.kind === 'purged';
-          const result = alreadyPurged
-            ? { version: 1, projectId: entry.id, kind: 'purged' }
-            : ((await bridge.invoke('desktop.media.project.head.purge', {
-                version: 1,
-                projectId: entry.id,
-                expectedRevision: lifecycle?.kind === 'found' ? lifecycle.revision : null,
-                ...(lifecycle?.kind === 'found'
-                  ? { expectedLifecycleGeneration: lifecycle.generation }
-                  : {}),
-              })) as { version?: number; projectId?: string; kind?: string } | null);
-          if (
-            result?.version === 1 &&
-            result.projectId === entry.id &&
-            result.kind === 'publication-in-progress'
-          ) {
-            throw new Error(
-              'This project has a render that is publishing. Try again when it finishes.',
-            );
-          }
-          if (result?.version !== 1 || result.projectId !== entry.id || result.kind !== 'purged') {
-            if (result?.kind === 'stale-lifecycle')
-              throw new Error(
-                'The project was restored or changed. Refresh the Library before deleting.',
-              );
-            throw new Error('Could not confirm deletion of the saved revision. Try again.');
-          }
+          await native.confirmDesktopProjectPurge(bridge, entry.id, lifecycle);
+          writer.assertActive();
           const { APPROVED_PROJECT_HEAD_PENDING_DATABASE } =
             await import('./native-approved-project-head-client.js');
           for (const databaseName of [undefined, APPROVED_PROJECT_HEAD_PENDING_DATABASE]) {

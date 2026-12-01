@@ -6,6 +6,7 @@ import {
   createDesktopProjectHeadTransport,
   createDesktopFolderProject,
   closeDesktopFolderProject,
+  confirmDesktopProjectPurge,
   readDesktopProjectLifecycle,
   transitionDesktopProjectLifecycle,
   type PendingProjectHeadStore,
@@ -788,4 +789,69 @@ it('retains the exact folder-create request on pending and validates the reply i
   expect(await createDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'error', code: 'changed', cleanupWarning: true }) }, 'New', request))
     .toEqual({ kind: 'error', code: 'changed', cleanupWarning: true });
   expect(await closeDesktopFolderProject({ invoke: async () => ({ version: 1, kind: 'closed', projectId: 'p1' }) }, 'p1')).toBe('closed');
+});
+
+describe('Desktop folder permanent deletion confirmation', () => {
+  it('asks the host even for a tombstone and refuses to treat it as whole-folder deletion', async () => {
+    const sent: unknown[] = [];
+    const bridge = {
+      async invoke(channel: string, payload?: unknown) {
+        sent.push({ channel, payload });
+        return { version: 1, projectId: 'folder', kind: 'folder-purge-unsupported' };
+      },
+    };
+    await expect(confirmDesktopProjectPurge(bridge, 'folder', { kind: 'purged' })).rejects.toThrow(
+      'No further deletion was performed.',
+    );
+    expect(sent).toEqual([
+      {
+        channel: 'desktop.media.project.head.purge',
+        payload: {
+          version: 1,
+          projectId: 'folder',
+          expectedRevision: null,
+        },
+      },
+    ]);
+  });
+  it('confirms an exact legacy purge only with the current head and lifecycle generation', async () => {
+    const sent: unknown[] = [];
+    const bridge = {
+      async invoke(channel: string, payload?: unknown) {
+        sent.push({ channel, payload });
+        return { version: 1, projectId: 'legacy', kind: 'purged' };
+      },
+    };
+    await expect(
+      confirmDesktopProjectPurge(bridge, 'legacy', {
+        kind: 'found',
+        state: 'trashed',
+        revision: 'r1',
+        generation: 1,
+      }),
+    ).resolves.toBeUndefined();
+    expect(sent).toEqual([
+      {
+        channel: 'desktop.media.project.head.purge',
+        payload: {
+          version: 1,
+          projectId: 'legacy',
+          expectedRevision: 'r1',
+          expectedLifecycleGeneration: 1,
+        },
+      },
+    ]);
+  });
+  it('rejects wrong identity and stale lifecycle responses before cleanup', async () => {
+    const wrong = { invoke: async () => ({ version: 1, projectId: 'other', kind: 'purged' }) };
+    const stale = {
+      invoke: async () => ({ version: 1, projectId: 'legacy', kind: 'stale-lifecycle' }),
+    };
+    await expect(confirmDesktopProjectPurge(wrong, 'legacy')).rejects.toThrow(
+      'Could not confirm deletion',
+    );
+    await expect(confirmDesktopProjectPurge(stale, 'legacy')).rejects.toThrow(
+      'Refresh the Library',
+    );
+  });
 });

@@ -290,18 +290,24 @@ export function createProjectFolderWorkerRuntime(config: WorkerConfiguration) {
     'head.commit-with-undo': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.commitWithUndo(commit)); },
     'head.receipt': request => { const commit = commitRequest(request); return inSession(request, false, (_session, database) => readProjectHeadRequestFromDatabase(database, commit)); },
     'head.retire': request => { const commit = commitRequest(request); return inSession(request, true, session => session.heads!.retireApproved(commit)); },
-    'head.purge': request => inSession(request, true, session => {
+    'head.purge': async request => {
       const value = request.payload;
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('Invalid purge');
+      if (typeof value !== 'object' || value === null || Array.isArray(value))
+        throw new InvalidProjectHeadInputError('Invalid purge');
       const data = value as Record<string, unknown>;
       if ((data.expectedRevision !== null && typeof data.expectedRevision !== 'string') ||
           (data.expectedLifecycleGeneration !== undefined &&
            (!Number.isSafeInteger(data.expectedLifecycleGeneration) || (data.expectedLifecycleGeneration as number) < 0)))
-        throw new Error('Invalid purge');
-      session.heads!.purgeHead(request.projectId, data.expectedRevision as string | null,
-        data.expectedLifecycleGeneration as number | undefined);
-      return null;
-    }),
+        throw new InvalidProjectHeadInputError('Invalid purge');
+      // A database-head purge is not whole-folder permanent deletion. Keep
+      // all owned media, history and recovery records intact until a reviewed
+      // folder lifecycle operation is available. Do not open a writable folder.
+      const disposition = catalog.projectDisposition(request.projectId);
+      if (disposition.kind === 'pending') throw new ProjectFolderServiceError('recovery');
+      if (disposition.kind === 'bound') throw new ProjectFolderServiceError('folder-purge-unsupported');
+      if (sessions.has(request.projectId)) throw new ProjectFolderServiceError('changed');
+      return { kind: 'unbound' };
+    },
     'lifecycle.read': request => inSession(request, false, (_session, database) => {
       const state = readSavedProjectLifecycleFromDatabase(database, request.projectId);
       if (state.kind !== 'found') return state;

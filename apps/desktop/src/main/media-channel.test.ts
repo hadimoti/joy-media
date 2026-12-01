@@ -24,8 +24,10 @@ import {
   MEDIA_CHANNELS,
   publicJobError,
   type MediaChannelDeps,
+  type AsyncProjectHeadPort,
 } from './media-channel.js';
 import type { AssetLibraryPort } from '../store/asset-library.js';
+import { ProjectFolderServiceError } from '../store/project-folder-worker-protocol.js';
 
 const tempDirs: string[] = [];
 const require = createRequire(import.meta.url);
@@ -3012,4 +3014,18 @@ describe('desktop.media channels', () => {
       false,
     );
   });
+});
+
+it('reports folder permanent deletion as unsupported rather than purged', async () => {
+  const purgeHead = vi.fn(async () => { throw new ProjectFolderServiceError('folder-purge-unsupported'); });
+  const { db, handlers } = setup(undefined, undefined, {
+    asyncProjectHeads: { purgeHead } as unknown as AsyncProjectHeadPort,
+  });
+  try {
+    const request = { version: 1, projectId: 'folder', expectedRevision: 'r1', expectedLifecycleGeneration: 1 };
+    expect(await handlers['desktop.media.project.head.purge'](request)).toEqual({
+      ok: true, data: { version: 1, projectId: 'folder', kind: 'folder-purge-unsupported' },
+    });
+    expect(purgeHead).toHaveBeenCalledExactlyOnceWith('folder', 'r1', 1);
+  } finally { db.close(); }
 });

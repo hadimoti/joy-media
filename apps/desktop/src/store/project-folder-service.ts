@@ -223,6 +223,7 @@ export function createProjectFolderPorts(
         case 'invalid-input': throw new InvalidProjectHeadInputError('Invalid project request');
         case 'busy': case 'changed': case 'missing': case 'wrong-project': case 'damaged':
         case 'unsafe-path': case 'read-only': case 'closed': case 'unsupported': case 'recovery': case 'io':
+        case 'folder-purge-unsupported':
           throw new ProjectFolderServiceError(response.code);
         default: throw new Error('Project folder operation failed');
       }

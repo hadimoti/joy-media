@@ -325,3 +325,20 @@ it('maps a late transactional legacy admission refusal to recovery', async () =>
   expect(error).toBeInstanceOf(ProjectFolderServiceError);
   expect(error.code).toBe('recovery');
 });
+
+it('keeps folder permanent deletion refusal typed and never falls back to legacy', async () => {
+  const worker = new FakeWorker();
+  const client = new ProjectFolderWorkerClient(worker.asWorker());
+  const legacyPurge = vi.fn();
+  const ports = createProjectFolderPorts(client, { purgeHead: legacyPurge } as unknown as ProjectHeadPort, {} as ProjectDocumentPort);
+  const refused = ports.heads.purgeHead('folder', 'r1', 1);
+  const sent = worker.postMessage.mock.calls[0]?.[0] as { requestId: string };
+  worker.emit('message', { version: 1, requestId: sent.requestId, ok: false, code: 'folder-purge-unsupported' });
+  await expect(refused).rejects.toMatchObject({ name: 'ProjectFolderServiceError', code: 'folder-purge-unsupported' });
+  expect(legacyPurge).not.toHaveBeenCalled();
+  const legacy = ports.heads.purgeHead('legacy', null);
+  const next = worker.postMessage.mock.calls[1]?.[0] as { requestId: string };
+  worker.emit('message', { version: 1, requestId: next.requestId, ok: true, value: { kind: 'unbound' } });
+  await expect(legacy).resolves.toBeUndefined();
+  expect(legacyPurge).toHaveBeenCalledExactlyOnceWith('legacy', null, undefined);
+});
