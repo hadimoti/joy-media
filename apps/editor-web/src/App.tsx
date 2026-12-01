@@ -3124,9 +3124,14 @@ function EditorWorkspace({
   const snappingRef = useRef(snapping);
   snappingRef.current = snapping;
   // A dialog that opens closes every header popup and the palette (OB-18).
-  usePopupsClosedWhile(
-    keyboardShortcutsOpen || agentSettingsOpen || modelDrawerOpen || assetLibrarySettingsOpen,
-  );
+  const dockFocusDialogOpen =
+    keyboardShortcutsOpen || agentSettingsOpen || modelDrawerOpen || assetLibrarySettingsOpen;
+  const dockFocusDialogRef = useRef(dockFocusDialogOpen);
+  dockFocusDialogRef.current = dockFocusDialogOpen;
+  useLayoutEffect(() => {
+    if (dockFocusDialogOpen) workbenchFocusRequest.current += 1;
+  }, [dockFocusDialogOpen]);
+  usePopupsClosedWhile(dockFocusDialogOpen);
   const [viewMode, setViewMode] = useState<EditorViewMode>(
     () => loadEditorUiPreferences(storage).viewMode,
   );
@@ -6498,6 +6503,8 @@ function EditorWorkspace({
 
   const applyDockLayout = useCallback(
     (api: DockviewApi, mode: EditorViewMode, preset = workspacePresetRef.current) => {
+      // Applying even a reused layout supersedes any deferred keyboard handoff.
+      workbenchFocusRequest.current += 1;
       // Restore a saved layout or use the current factory layout for a new workspace.
       const plan = planWorkspaceLayout(storage, preset, mode);
       const focused =
@@ -8766,8 +8773,25 @@ function EditorWorkspace({
     },
     [activatePanel, focusPanelContent],
   );
+  const dockFocusInputOwned = useCallback(
+    () =>
+      workbenchPopupRef.current !== null ||
+      dockFocusDialogRef.current ||
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"]',
+        ),
+      ).some(
+        (overlay) =>
+          overlay.getClientRects().length > 0 &&
+          overlay.closest('[hidden],[inert],[aria-hidden="true"]') === null &&
+          getComputedStyle(overlay).visibility !== 'hidden',
+      ),
+    [],
+  );
   const cyclePanelFocus = useCallback(
     (reverse: boolean): boolean => {
+      if (dockFocusInputOwned()) return false;
       const active = document.activeElement;
       if (
         active instanceof Element &&
@@ -8787,25 +8811,48 @@ function EditorWorkspace({
       });
       const next = nextVisibleDockPanel(visible, api.activePanel?.id, reverse);
       if (next === undefined) return false;
-      api.getPanel(next)?.api.setActive();
-      focusPanelContent(next);
+      const panel = api.getPanel(next);
+      if (panel === undefined || !panel.api.isVisible) return false;
+      panel.api.setActive();
+      // A deferred keyboard handoff must not override a newer owner action,
+      // popup, workspace, or panel activation. Dockview may synchronously
+      // transfer focus while activating the panel, so capture it afterwards.
+      const request = ++workbenchFocusRequest.current;
+      const focusAfterActivation = document.activeElement;
+      focusPanelContent(
+        next,
+        false,
+        () =>
+          workbenchFocusRequest.current === request &&
+          !dockFocusInputOwned() &&
+          dockviewApiRef.current === api &&
+          api.activePanel?.id === next &&
+          panel.api.isVisible &&
+          (document.activeElement === focusAfterActivation ||
+            (focusAfterActivation !== null &&
+              !focusAfterActivation.isConnected &&
+              document.activeElement === document.body)),
+      );
       return true;
     },
-    [focusPanelContent],
+    [dockFocusInputOwned, focusPanelContent],
   );
 
   useEffect(() => {
     const onFocusCycle = (event: KeyboardEvent) => {
       const target = event.target;
-      const withinModal =
-        target instanceof Element &&
-        target.closest('[role="dialog"], [role="alertdialog"], [aria-modal="true"]') !== null;
-      const direction = dockFocusCycleDirection(event, withinModal);
+      const withinPopup =
+        dockFocusInputOwned() ||
+        (target instanceof Element &&
+          target.closest(
+            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"]',
+          ) !== null);
+      const direction = dockFocusCycleDirection(event, withinPopup);
       if (direction !== 0 && cyclePanelFocus(direction < 0)) event.preventDefault();
     };
     window.addEventListener('keydown', onFocusCycle);
     return () => window.removeEventListener('keydown', onFocusCycle);
-  }, [cyclePanelFocus]);
+  }, [cyclePanelFocus, dockFocusInputOwned]);
 
   const showAgentTarget = useCallback(
     (target: JoyAgentTarget, automatic = false) => {
