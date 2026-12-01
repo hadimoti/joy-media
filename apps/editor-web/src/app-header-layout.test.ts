@@ -12,6 +12,30 @@ function compactHeaderCss(): string {
 }
 
 describe('compact application header layout contract', () => {
+  it('reflows supported narrow desktop widths without clipping delivery popovers', () => {
+    const start = appCss.indexOf('@media (min-width: 45.001rem) and (max-width: 80rem)');
+    const nativeStart = appCss.indexOf(
+      '@media (min-width: 45.001rem) and (max-width: 96rem)',
+      start,
+    );
+    const end = appCss.indexOf('@media (max-width: 45rem)', nativeStart);
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(nativeStart).toBeGreaterThan(start);
+    expect(end).toBeGreaterThan(nativeStart);
+    const css = appCss.slice(start, nativeStart);
+    const native = appCss.slice(nativeStart, end);
+    expect(css).toMatch(/\.app-header\s*\{[\s\S]*height:\s*auto;[\s\S]*flex-wrap:\s*wrap;/);
+    expect(css).not.toMatch(/overflow:\s*hidden/);
+    expect(css).toMatch(/\[aria-label='Brand'\]\s*\{[\s\S]*flex:\s*1 1 100%/);
+    expect(native).toMatch(/\.app-header:has\(> \.window-controls\)\s*\{[\s\S]*display:\s*grid;/);
+    expect(native).toContain("grid-template-areas: 'brand spacer windows' 'edit edit deliver'");
+    expect(native).toContain("grid-template-areas: 'windows spacer brand' 'edit edit deliver'");
+    expect(native).toMatch(
+      /\.header-spacer\s*\{[^}]*display:\s*block;[^}]*grid-area:\s*spacer;[^}]*min-width:\s*2rem;[^}]*-webkit-app-region:\s*drag;/,
+    );
+    expect(native).not.toMatch(/overflow:\s*hidden/);
+  });
+
   it('keeps the Brand menu in a bounded row above editing controls', () => {
     const css = compactHeaderCss();
 

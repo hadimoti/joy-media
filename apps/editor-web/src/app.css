@@ -831,6 +831,104 @@ main {
   color: var(--joy-text-secondary);
   font-size: var(--joy-type-xs);
 }
+/* At supported narrow editor widths, reserve a separate menu row before
+ * the longest workspace label can push delivery controls out of view.
+ * Unlike the very narrow scrollable header, leave popovers visible. */
+/* The browser can keep a single row at 1440px; the native shell's
+ * three caption buttons need an earlier breakpoint. */
+@media (min-width: 45.001rem) and (max-width: 80rem) {
+  .app-header {
+    height: auto;
+    min-height: 5.5rem;
+    max-height: none;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 0.1rem;
+    padding-inline: var(--space-2);
+  }
+  .app-header > .header-group[aria-label='Brand'] {
+    flex: 1 1 100%;
+    min-width: 0;
+    min-height: 2.25rem;
+  }
+  .app-header > .header-spacer {
+    display: none;
+  }
+  .app-header > .header-group[aria-label='Edit'] {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 2.25rem;
+  }
+  .app-header > .header-group[aria-label='Deliver'] {
+    flex: 0 0 auto;
+    min-height: 2.25rem;
+  }
+  .app-header > .desktop-project-save-notice {
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+}
+@media (min-width: 45.001rem) and (max-width: 96rem) {
+  .app-header:has(> .window-controls) {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(2rem, 1fr) max-content;
+    grid-template-areas: 'brand spacer windows' 'edit edit deliver';
+    grid-template-rows: minmax(2.25rem, auto) minmax(2.25rem, auto);
+    height: auto;
+    min-height: 5.5rem;
+    max-height: none;
+    align-content: center;
+    gap: 0.1rem;
+    padding-inline: var(--space-2);
+  }
+  .app-header:has(> .window-controls) > .header-group[aria-label='Brand'] {
+    grid-area: brand;
+    min-width: 0;
+  }
+  /* Keep the existing sibling spacer as an actual drag region, not as
+   * blank space inside a no-drag menu or header control group. */
+  .app-header:has(> .window-controls) > .header-spacer {
+    display: block;
+    grid-area: spacer;
+    min-width: 2rem;
+    min-height: 2.25rem;
+    -webkit-app-region: drag;
+  }
+  .app-header:has(> .window-controls) > .header-group[aria-label='Edit'] {
+    grid-area: edit;
+    min-width: 0;
+  }
+  .app-header:has(> .window-controls) > .header-group[aria-label='Deliver'] {
+    grid-area: deliver;
+    justify-self: end;
+  }
+  .app-header:has(> .window-controls) > .desktop-project-save-notice {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .app-header > .window-controls {
+    grid-area: windows;
+    height: 2.25rem;
+    margin: 0;
+    justify-self: end;
+  }
+  .app-header > .window-controls > button {
+    flex: none;
+  }
+  /* Grid areas follow the shell direction. Mirror their logical names so
+   * caption controls remain on the physical right in either direction. */
+  #root main[data-shell-direction='rtl'] .app-header:has(> .window-controls) {
+    grid-template-columns: max-content minmax(2rem, 1fr) minmax(0, max-content);
+    grid-template-areas: 'windows spacer brand' 'edit edit deliver';
+  }
+  #root main[data-shell-direction='rtl'] .app-header > .window-controls {
+    margin: 0;
+    justify-self: start;
+  }
+}
 @media (max-width: 45rem) {
   .app-header {
     /*
