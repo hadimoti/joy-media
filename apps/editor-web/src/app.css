@@ -11076,7 +11076,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   --dv-activegroup-hiddenpanel-tab-color: var(--joy-text-secondary);
   --dv-inactivegroup-visiblepanel-tab-color: var(--joy-text-secondary);
   --dv-inactivegroup-hiddenpanel-tab-color: var(--joy-text-secondary);
-  --dv-separator-border: var(--joy-gap);
+  --dv-separator-border: var(--joy-bg-app);
   --dv-tab-divider-color: transparent;
   --dv-border-radius: var(--joy-radius-panel);
   --dv-drag-over-background-color: rgb(233 185 73 / 18%);
