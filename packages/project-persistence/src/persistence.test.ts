@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { applyTransaction } from '@joy-media/commands';
 import type { CommandTransaction } from '@joy-media/commands';
 import {
@@ -23,6 +36,15 @@ import {
 import type { PersistenceAdapter } from './persistence.js';
 import { JsonFileProjectStore } from './desktop-store.js';
 import { BrowserProjectStore } from './browser-store.js';
+import { SqliteProjectStore } from './sqlite-store.js';
+import {
+  PRE_MIGRATION_BACKUP_DB_FILENAME,
+  PRE_MIGRATION_BACKUP_FORMAT,
+  PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
+  SqliteBackupError,
+  createPreMigrationSqliteBackup,
+  verifyPreMigrationSqliteBackup,
+} from './desktop.js';
 
 const adapter: PersistenceAdapter<SpikeProject, CommandTransaction> = {
   projectId: (project) => project.id,
@@ -376,5 +398,322 @@ describe('local project persistence', () => {
     const persistence = new LocalProjectPersistence(store, adapter);
     persistence.initialize(emptySpikeProject());
     expect(store.listProjectIds()).toEqual(['spike-project']);
+  });
+});
+
+function sha256File(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
+  it('captures uncheckpointed WAL state via SHA-256 verified backup without mutating source or WAL', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-wal-backup-'));
+    const sourceDir = join(root, 'source');
+    const sourceDbPath = join(sourceDir, 'project-store.sqlite3');
+    const backupDir = join(root, 'backup');
+    const restoreDir = join(root, 'restore');
+    let store: SqliteProjectStore<SpikeProject, CommandTransaction> | undefined;
+    let walPinConnection: DatabaseSync | undefined;
+
+    try {
+      mkdirSync(sourceDir, { recursive: true });
+      const initial = emptySpikeProject();
+      store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+      const persistence = new LocalProjectPersistence(store, adapter);
+      persistence.initialize(initial);
+      persistence.saveTransaction(initial, insertAt('clip-1', 0), true);
+
+      // Pin WAL autocheckpoint off on an active connection and write another transaction so
+      // committed frames remain exclusively in the `-wal` file prior to backup.
+      walPinConnection = new DatabaseSync(sourceDbPath);
+      walPinConnection.exec('PRAGMA wal_autocheckpoint = 0');
+      const latest = persistence.saveTransaction(
+        persistence.recover(initial.id).project,
+        insertAt('clip-2', 1_000_000),
+        true,
+      );
+
+      const sourceWalPath = `${sourceDbPath}-wal`;
+      const sourceShmPath = `${sourceDbPath}-shm`;
+      expect(existsSync(sourceWalPath)).toBe(true);
+      expect(statSync(sourceWalPath).size).toBeGreaterThan(0);
+
+      const sourceDbHashBefore = sha256File(sourceDbPath);
+      const sourceWalHashBefore = sha256File(sourceWalPath);
+
+      const backupResult = await createPreMigrationSqliteBackup({
+        sourceDbPath,
+        backupDir,
+      });
+
+      expect(backupResult.manifest.format).toBe(PRE_MIGRATION_BACKUP_FORMAT);
+      expect(backupResult.manifest.source.journalMode.toLowerCase()).toBe('wal');
+      expect(backupResult.manifest.source.hadWalFile).toBe(true);
+      expect(backupResult.manifest.source.walBytes).toBe(statSync(sourceWalPath).size);
+      expect(backupResult.manifest.artifacts).toHaveLength(1);
+      expect(backupResult.manifest.artifacts[0]?.relativePath).toBe(PRE_MIGRATION_BACKUP_DB_FILENAME);
+
+      // Source DB and WAL bytes must be preserved untouched (no checkpoint or truncation).
+      expect(existsSync(sourceWalPath)).toBe(true);
+      expect(sha256File(sourceDbPath)).toBe(sourceDbHashBefore);
+      expect(sha256File(sourceWalPath)).toBe(sourceWalHashBefore);
+
+      // Snapshot verification must succeed without creating backup sidecars or mutating source.
+      const sourceShmHashBeforeVerify = existsSync(sourceShmPath)
+        ? sha256File(sourceShmPath)
+        : null;
+      const snapshotHashBeforeVerify = sha256File(backupResult.snapshotDbPath);
+      const manifestHashBeforeVerify = sha256File(backupResult.manifestPath);
+
+      const verified = verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: backupResult.manifestSha256,
+      });
+
+      expect(verified.manifestSha256).toBe(backupResult.manifestSha256);
+      expect(verified.pageCount).toBe(backupResult.manifest.source.pageCount);
+      expect(readdirSync(backupDir).sort()).toEqual([
+        PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
+        PRE_MIGRATION_BACKUP_DB_FILENAME,
+      ]);
+      expect(sha256File(backupResult.snapshotDbPath)).toBe(snapshotHashBeforeVerify);
+      expect(sha256File(backupResult.manifestPath)).toBe(manifestHashBeforeVerify);
+      expect(sha256File(sourceDbPath)).toBe(sourceDbHashBefore);
+      expect(sha256File(sourceWalPath)).toBe(sourceWalHashBefore);
+      expect(existsSync(sourceShmPath) ? sha256File(sourceShmPath) : null).toBe(
+        sourceShmHashBeforeVerify,
+      );
+
+      // Close source handles and prove the backup alone recovers all WAL-committed edits.
+      walPinConnection.close();
+      walPinConnection = undefined;
+      store.close();
+      store = undefined;
+
+      const restoredDbPath = join(restoreDir, 'restored.sqlite3');
+      mkdirSync(restoreDir, { recursive: true });
+      copyFileSync(verified.snapshotDbPath, restoredDbPath);
+      const restoredStore = new SqliteProjectStore<SpikeProject, CommandTransaction>(
+        restoredDbPath,
+      );
+      try {
+        const recovered = new LocalProjectPersistence(restoredStore, adapter).recover(initial.id);
+        expect(recovered.project).toEqual(latest);
+        expect(recovered.revision).toBe(2);
+        expect(recovered.recoveredWithWarnings).toBe(false);
+      } finally {
+        restoredStore.close();
+      }
+    } finally {
+      try {
+        walPinConnection?.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+      try {
+        store?.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies backup artifacts independently even if source is subsequently modified or removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-backup-indep-'));
+    const sourceDbPath = join(root, 'source.sqlite3');
+    const backupDir = join(root, 'backup');
+    const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+
+    try {
+      const persistence = new LocalProjectPersistence(store, adapter);
+      persistence.initialize(emptySpikeProject());
+    } finally {
+      store.close();
+    }
+
+    try {
+      const created = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
+      unlinkSync(sourceDbPath);
+      const verified = verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: created.manifestSha256,
+      });
+      expect(verified.manifest.source.fileName).toBe('source.sqlite3');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed with typed errors on tampered, truncated, incomplete, or sidecar-contaminated backups', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-backup-tamper-'));
+    const sourceDbPath = join(root, 'source.sqlite3');
+    const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+
+    try {
+      const persistence = new LocalProjectPersistence(store, adapter);
+      persistence.initialize(emptySpikeProject());
+    } finally {
+      store.close();
+    }
+
+    try {
+      // 1. Same-size byte tampering inside snapshot.sqlite -> BACKUP_CHECKSUM_MISMATCH
+      const tamperDir = join(root, 'bak-tamper');
+      await createPreMigrationSqliteBackup({ sourceDbPath, backupDir: tamperDir });
+      const snapPath = join(tamperDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
+      const snapBytes = readFileSync(snapPath);
+      snapBytes[snapBytes.length - 1] = (snapBytes[snapBytes.length - 1]! ^ 0xff) & 0xff;
+      writeFileSync(snapPath, snapBytes);
+      expect(() => verifyPreMigrationSqliteBackup(tamperDir)).toThrowError(SqliteBackupError);
+      try {
+        verifyPreMigrationSqliteBackup(tamperDir);
+      } catch (error) {
+        expect(error).toBeInstanceOf(SqliteBackupError);
+        expect((error as SqliteBackupError).code).toBe('BACKUP_CHECKSUM_MISMATCH');
+      }
+
+      // 2. Truncated snapshot.sqlite -> BACKUP_SIZE_MISMATCH
+      const truncateDir = join(root, 'bak-truncate');
+      await createPreMigrationSqliteBackup({ sourceDbPath, backupDir: truncateDir });
+      const truncSnap = join(truncateDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
+      writeFileSync(truncSnap, readFileSync(truncSnap).subarray(0, 128));
+      try {
+        verifyPreMigrationSqliteBackup(truncateDir);
+        expect.unreachable('expected size mismatch');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_SIZE_MISMATCH');
+      }
+
+      // 3. Missing snapshot.sqlite -> BACKUP_INCOMPLETE
+      const missingSnapDir = join(root, 'bak-missing-snap');
+      await createPreMigrationSqliteBackup({ sourceDbPath, backupDir: missingSnapDir });
+      unlinkSync(join(missingSnapDir, PRE_MIGRATION_BACKUP_DB_FILENAME));
+      try {
+        verifyPreMigrationSqliteBackup(missingSnapDir);
+        expect.unreachable('expected incomplete backup');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_INCOMPLETE');
+      }
+
+      // 4. Missing backup-manifest.json -> BACKUP_INCOMPLETE
+      const missingManifestDir = join(root, 'bak-missing-manifest');
+      await createPreMigrationSqliteBackup({ sourceDbPath, backupDir: missingManifestDir });
+      unlinkSync(join(missingManifestDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME));
+      try {
+        verifyPreMigrationSqliteBackup(missingManifestDir);
+        expect.unreachable('expected incomplete backup');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_INCOMPLETE');
+      }
+
+      // 5. Tampered manifest when expectedManifestSha256 is pinned -> BACKUP_CHECKSUM_MISMATCH
+      const manifestTamperDir = join(root, 'bak-manifest-tamper');
+      const created = await createPreMigrationSqliteBackup({
+        sourceDbPath,
+        backupDir: manifestTamperDir,
+      });
+      const manifestPath = join(manifestTamperDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME);
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+      parsed['createdAt'] = '2020-01-01T00:00:00.000Z';
+      writeFileSync(manifestPath, JSON.stringify(parsed));
+      try {
+        verifyPreMigrationSqliteBackup(manifestTamperDir, {
+          expectedManifestSha256: created.manifestSha256,
+        });
+        expect.unreachable('expected manifest checksum mismatch');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_CHECKSUM_MISMATCH');
+      }
+
+      // 6. Path traversal inside manifest relativePath -> BACKUP_MANIFEST_INVALID
+      parsed['artifacts'] = [
+        {
+          role: 'sqlite-database',
+          relativePath: '../escape.sqlite',
+          sha256: '0'.repeat(64),
+          bytes: 100,
+        },
+      ];
+      writeFileSync(manifestPath, JSON.stringify(parsed));
+      try {
+        verifyPreMigrationSqliteBackup(manifestTamperDir);
+        expect.unreachable('expected invalid manifest');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_MANIFEST_INVALID');
+      }
+
+      // 7. Unexpected WAL sidecar inside backupDir -> BACKUP_INCOMPLETE
+      const sidecarDir = join(root, 'bak-sidecar');
+      await createPreMigrationSqliteBackup({ sourceDbPath, backupDir: sidecarDir });
+      writeFileSync(join(sidecarDir, `${PRE_MIGRATION_BACKUP_DB_FILENAME}-wal`), 'rogue-wal');
+      try {
+        verifyPreMigrationSqliteBackup(sidecarDir);
+        expect.unreachable('expected sidecar rejection');
+      } catch (error) {
+        expect((error as SqliteBackupError).code).toBe('BACKUP_INCOMPLETE');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed on missing, empty, or corrupt sources and existing backup targets', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-backup-source-'));
+    try {
+      // Missing source
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath: join(root, 'missing.sqlite3'),
+          backupDir: join(root, 'bak-missing'),
+        }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_SOURCE_MISSING' });
+
+      // Empty 0-byte source
+      const emptyDb = join(root, 'empty.sqlite3');
+      const emptyBackupDir = join(root, 'bak-empty');
+      writeFileSync(emptyDb, '');
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: emptyDb, backupDir: emptyBackupDir }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_SOURCE_INVALID' });
+      expect(existsSync(emptyBackupDir)).toBe(false);
+
+      // Corrupt non-SQLite source
+      const corruptDb = join(root, 'corrupt.sqlite3');
+      const corruptBackupDir = join(root, 'bak-corrupt');
+      writeFileSync(corruptDb, 'not a valid sqlite database header'.repeat(8));
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: corruptDb, backupDir: corruptBackupDir }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_SOURCE_INVALID' });
+      expect(existsSync(corruptBackupDir)).toBe(false);
+
+      // Existing target refuses overwrite by default
+      const validDb = join(root, 'valid.sqlite3');
+      const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(validDb);
+      try {
+        new LocalProjectPersistence(store, adapter).initialize(emptySpikeProject());
+      } finally {
+        store.close();
+      }
+      const existingDir = join(root, 'bak-existing');
+      await createPreMigrationSqliteBackup({ sourceDbPath: validDb, backupDir: existingDir });
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: validDb, backupDir: existingDir }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_EXISTS' });
+
+      // Unsafe path / invalid input rejections
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: validDb, backupDir: validDb }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_INVALID_INPUT' });
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath: join(root, 'snapshot.sqlite'),
+          backupDir: root,
+        }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError' });
+      expect(() => verifyPreMigrationSqliteBackup('')).toThrowError(
+        expect.objectContaining({ name: 'SqliteBackupError', code: 'BACKUP_INVALID_INPUT' }),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

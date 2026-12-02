@@ -12,6 +12,24 @@ export type { AcquireAssetCatalogLockOptions } from './asset-catalog-lock.js';
 export { JsonFileProjectStore } from './desktop-store.js';
 export { SqliteProjectStore } from './sqlite-store.js';
 export {
+  PRE_MIGRATION_BACKUP_DB_FILENAME,
+  PRE_MIGRATION_BACKUP_FORMAT,
+  PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
+  PRE_MIGRATION_BACKUP_MANIFEST_VERSION,
+  SqliteBackupError,
+  createPreMigrationSqliteBackup,
+  verifyPreMigrationSqliteBackup,
+} from './sqlite-backup.js';
+export type {
+  CreatePreMigrationSqliteBackupOptions,
+  PreMigrationSqliteBackupResult,
+  SqliteBackupArtifactRecord,
+  SqliteBackupErrorCode,
+  SqliteBackupManifest,
+  VerifiedPreMigrationSqliteBackup,
+  VerifyPreMigrationSqliteBackupOptions,
+} from './sqlite-backup.js';
+export {
   assertValidProjectHeadCommitRequest,
   InvalidProjectHeadInputError,
   MAX_PROJECT_HEAD_RESPONSE_BYTES,
