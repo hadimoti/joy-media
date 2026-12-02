@@ -670,4 +670,134 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     expect(existsSync(catalogPath)).toBe(false);
     expect(readdirSync(projectsRoot)).toEqual([]);
   });
+
+  it('fails closed before catalog cutover when a file-backed asset has no usable source path', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const sourceDbPath = join(legacyDir, 'missing-asset-source.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+
+    // Seed an existing catalog entry to verify it stays completely unchanged on failure.
+    const existingId = 'existing-catalog-project';
+    const existingFolder = await createProjectFolder(projectsRoot, 'Existing', existingId);
+    expect(existingFolder.ok).toBe(true);
+    if (!existingFolder.ok) return;
+    const existingBinding = captureProjectFolderBinding(existingFolder.value);
+    await existingFolder.value.close();
+    expect(existingBinding.ok).toBe(true);
+    if (!existingBinding.ok) return;
+    {
+      const seedCatalog = new SqliteProjectFolderCatalog(catalogPath);
+      seedCatalog.setProjectsRoot(projectsRoot);
+      expect(
+        seedCatalog.register({
+          projectId: existingId,
+          root: existingFolder.value.root,
+          binding: existingBinding.value,
+        }),
+      ).toEqual({ kind: 'registered' });
+      seedCatalog.close();
+    }
+    const catalogHashBefore = sha256OfFile(catalogPath);
+    const projectDirsBefore = readdirSync(projectsRoot);
+
+    const projectId = '3f7c2b1a-4d5e-4f6a-8b9c-0d1e2f3a4b5c';
+    const missingBytes = Buffer.from('missing-source-media-payload');
+    const missingSha = createHash('sha256').update(missingBytes).digest('hex');
+    const assetId = `asset-${missingSha}`;
+    const { timeline, visual } = createEmptyEditorProject({
+      projectId,
+      title: 'Missing Asset Source',
+      now: '2026-01-15T10:00:00.000Z',
+      width: 1280,
+      height: 720,
+      fps: 30,
+    });
+
+    const db = new DatabaseSync(sourceDbPath);
+    try {
+      const headStore = new SqliteProjectHeadStore({ database: db });
+      try {
+        headStore.commit({
+          projectId,
+          requestKey: 'legacy-missing-asset-save',
+          expectedRevision: null,
+          policyDigest: 'legacy-v112',
+          operationDigest: 'legacy-missing-asset-op',
+          bundle: {
+            timeline,
+            visual: {
+              ...visual,
+              assets: {
+                [assetId]: {
+                  id: assetId,
+                  kind: 'video',
+                  displayName: 'unbacked-clip.mp4',
+                  sha256: missingSha,
+                  bytes: missingBytes.byteLength,
+                  descriptor: { mimeType: 'video/mp4', durationUs: 1_000_000, width: 1280, height: 720 },
+                },
+              },
+            },
+            lookInstances: emptyLookInstancesDocument(projectId),
+          },
+        });
+      } finally {
+        headStore.close();
+      }
+    } finally {
+      db.close();
+    }
+
+    const sourceHashBefore = sha256OfFile(sourceDbPath);
+    const backupDir = join(root, 'backup-missing-source');
+    const failed = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+    });
+
+    expect(failed.ok).toBe(false);
+    if (failed.ok) return;
+    expect(failed.code).toBe('missing');
+    expect(failed.message).toContain(assetId);
+    expect(failed.recovery).toMatchObject({
+      path: sourceDbPath,
+      projectId,
+      operationId: 'legacy-media-resolution',
+    });
+    expect(failed.backup?.backupDir).toBe(backupDir);
+    expect(sha256OfFile(sourceDbPath)).toBe(sourceHashBefore);
+    expect(sha256OfFile(catalogPath)).toBe(catalogHashBefore);
+    expect(readdirSync(projectsRoot)).toEqual(projectDirsBefore);
+
+    const catalogAfter = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfter.get(projectId)).toBeUndefined();
+      expect(catalogAfter.get(existingId)?.root).toBe(existingFolder.value.root);
+    } finally {
+      catalogAfter.close();
+    }
+
+    // Retrying with an explicit mediaSourcePaths override recovers and succeeds.
+    const recoveredMediaPath = join(legacyDir, 'recovered-clip.mp4');
+    writeFileSync(recoveredMediaPath, missingBytes);
+    const recovered = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId,
+      backupDir: join(root, 'backup-recovered-source'),
+      projectsRoot,
+      catalogPath,
+      mediaSourcePaths: { [assetId]: recoveredMediaPath },
+    });
+    expect(recovered.ok).toBe(true);
+    if (recovered.ok) {
+      expect(recovered.value.importedAssetIds).toEqual([assetId]);
+    }
+  });
 });

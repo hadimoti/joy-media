@@ -749,6 +749,7 @@ function extractLegacyProjectFromVerifiedSnapshot(
     }
 
     const mediaImportsResult = collectMediaImports(
+      projectId,
       bundle.visual.assets,
       localAssets,
       originalSourceDbPath,
@@ -1038,6 +1039,7 @@ function readLegacySnapshotBundle(
 }
 
 function collectMediaImports(
+  projectId: string,
   assets: Readonly<Record<string, AssetRecordV1>>,
   localAssets: ReadonlyMap<string, LegacyLocalAssetRow>,
   originalSourceDbPath: string,
@@ -1093,20 +1095,48 @@ function collectMediaImports(
     const explicitPath = mediaSourcePaths?.[asset.id];
     let resolvedSourcePath: string | undefined;
     if (explicitPath !== undefined) {
+      if (explicitPath.trim().length === 0 || explicitPath.includes('\0')) {
+        return folderError(
+          'invalid-input',
+          `Media binding "${asset.id}" mediaSourcePaths override must be a non-empty path without null bytes.`,
+        );
+      }
       resolvedSourcePath = resolve(explicitPath);
     } else if (localRow?.stored_path !== undefined && localRow.stored_path !== null) {
-      resolvedSourcePath = isAbsolute(localRow.stored_path)
-        ? resolve(localRow.stored_path)
-        : resolve(sourceDir, localRow.stored_path);
-    } else if (asset.sha256 !== undefined && SHA256_RE.test(asset.sha256)) {
-      const candidate = join(sourceDir, 'media', 'originals', `${asset.sha256}.bin`);
-      if (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
-        resolvedSourcePath = candidate;
+      if (localRow.stored_path.includes('\0')) {
+        return folderError(
+          'unsafe-path',
+          `Media binding "${asset.id}" local_assets.stored_path contains a null byte.`,
+        );
+      }
+      if (localRow.stored_path.trim().length > 0) {
+        resolvedSourcePath = isAbsolute(localRow.stored_path)
+          ? resolve(localRow.stored_path)
+          : resolve(sourceDir, localRow.stored_path);
       }
     }
 
     if (resolvedSourcePath === undefined) {
-      continue;
+      const lookupSha256 = asset.sha256 ?? localRow?.sha256;
+      if (lookupSha256 !== undefined && SHA256_RE.test(lookupSha256)) {
+        const candidate = join(sourceDir, 'media', 'originals', `${lookupSha256}.bin`);
+        if (lstatSync(candidate, { throwIfNoEntry: false }) !== undefined) {
+          resolvedSourcePath = candidate;
+        }
+      }
+    }
+
+    if (resolvedSourcePath === undefined) {
+      return folderError(
+        'missing',
+        `Media binding "${asset.id}" has no usable source path (no local_assets.stored_path, mediaSourcePaths override, or media/originals file).`,
+        {
+          path: originalSourceDbPath,
+          projectId,
+          operationId: 'legacy-media-resolution',
+          action: `Provide a valid source file for media binding "${asset.id}" via mediaSourcePaths, local_assets.stored_path, or media/originals, then retry migration.`,
+        },
+      );
     }
 
     const expectedSha256 = asset.sha256 ?? localRow?.sha256;
