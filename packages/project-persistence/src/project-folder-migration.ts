@@ -307,7 +307,11 @@ export async function migrateLegacyProjectToFolder(
     });
   }
 
-  const mediaPreflight = preflightMediaImportSources(extracted.value.mediaImports);
+  const mediaPreflight = preflightMediaImportSources(
+    extracted.value.mediaImports,
+    projectId,
+    sourceDbPath,
+  );
   if (!mediaPreflight.ok) return withBackupDiagnostics(mediaPreflight);
 
   const createdFolder = await createProjectFolder(
@@ -1168,7 +1172,16 @@ function collectMediaImports(
 
 function preflightMediaImportSources(
   mediaImports: readonly PendingMediaImport[],
+  projectId: string,
+  originalSourceDbPath: string,
 ): FolderResult<true> {
+  const mediaRecovery = (assetId: string, detail: string): FolderRecovery => ({
+    path: originalSourceDbPath,
+    projectId,
+    operationId: 'legacy-media-resolution',
+    action: detail,
+  });
+
   for (const media of mediaImports) {
     let stat: Stats | undefined;
     try {
@@ -1177,38 +1190,74 @@ function preflightMediaImportSources(
       return folderError(
         'io',
         `Cannot inspect media source for "${media.assetId}": ${errorMessage(error)}`,
+        mediaRecovery(
+          media.assetId,
+          `Verify read permissions for "${media.sourcePath}" or provide mediaSourcePaths["${media.assetId}"] and retry.`,
+        ),
       );
     }
     if (stat === undefined) {
       return folderError(
         'missing',
         `Media binding "${media.assetId}" source file "${media.sourcePath}" is missing.`,
+        mediaRecovery(
+          media.assetId,
+          `Restore "${media.sourcePath}" or provide a valid mediaSourcePaths["${media.assetId}"] override and retry.`,
+        ),
       );
     }
     if (stat.isSymbolicLink() || !stat.isFile() || realpathSync(media.sourcePath) !== media.sourcePath) {
       return folderError(
         'unsafe-path',
         `Media binding "${media.assetId}" source path "${media.sourcePath}" is a link or alias.`,
+        mediaRecovery(
+          media.assetId,
+          `Replace link/alias "${media.sourcePath}" with a regular file or provide mediaSourcePaths["${media.assetId}"] and retry.`,
+        ),
       );
     }
     if (stat.size < 1 || stat.size > MAX_FOLDER_ORIGINAL_BYTES) {
       return folderError(
         'invalid-input',
         `Media binding "${media.assetId}" size (${stat.size}) is outside supported limits.`,
+        mediaRecovery(
+          media.assetId,
+          `Provide a valid regular media file within size limits for "${media.assetId}" and retry.`,
+        ),
       );
     }
     if (media.expectedBytes !== undefined && stat.size !== media.expectedBytes) {
       return folderError(
         'changed',
         `Media binding "${media.assetId}" byte size mismatch: expected ${media.expectedBytes}, got ${stat.size}.`,
+        mediaRecovery(
+          media.assetId,
+          `Restore the unmodified original (${media.expectedBytes} bytes) for "${media.assetId}" and retry.`,
+        ),
       );
     }
     if (media.expectedSha256 !== undefined) {
-      const actualSha256 = hashRegularFileReadOnly(media.sourcePath);
+      let actualSha256: string;
+      try {
+        actualSha256 = hashRegularFileReadOnly(media.sourcePath);
+      } catch (error) {
+        return folderError(
+          'io',
+          `Cannot hash media source for "${media.assetId}": ${errorMessage(error)}`,
+          mediaRecovery(
+            media.assetId,
+            `Verify read permissions for "${media.sourcePath}" and retry.`,
+          ),
+        );
+      }
       if (actualSha256 !== media.expectedSha256) {
         return folderError(
           'changed',
           `Media binding "${media.assetId}" SHA-256 mismatch: expected ${media.expectedSha256}, got ${actualSha256}.`,
+          mediaRecovery(
+            media.assetId,
+            `Restore the original bytes matching SHA-256 ${media.expectedSha256} for "${media.assetId}" and retry.`,
+          ),
         );
       }
     }

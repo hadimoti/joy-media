@@ -800,4 +800,162 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
       expect(recovered.value.importedAssetIds).toEqual([assetId]);
     }
   });
+
+  it('fails closed on missing or tampered local_assets files and supports media/originals fallback and project_documents migration', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+
+    // 1. local_assets.stored_path pointing to a deleted file fails closed before destination creation.
+    const missingMediaPath = join(legacyDir, 'deleted-clip.bin');
+    writeFileSync(missingMediaPath, Buffer.from('temporary-media-bytes'));
+    const missingDbPath = join(legacyDir, 'missing-stored-path.sqlite');
+    const missingProjectId = '12345678-1234-4123-8123-1234567890ab';
+    createLegacyV112Database({
+      dbPath: missingDbPath,
+      projectId: missingProjectId,
+      title: 'Deleted Stored Path',
+      mediaPath: missingMediaPath,
+      unknownNested: {},
+    });
+    unlinkSync(missingMediaPath);
+
+    const missingResult = await migrateLegacyProjectToFolder({
+      sourceDbPath: missingDbPath,
+      projectId: missingProjectId,
+      backupDir: join(root, 'backup-missing-file'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(missingResult.ok).toBe(false);
+    if (!missingResult.ok) {
+      expect(missingResult.code).toBe('missing');
+      expect(missingResult.recovery).toMatchObject({
+        path: missingDbPath,
+        projectId: missingProjectId,
+        operationId: 'legacy-media-resolution',
+      });
+    }
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 2. Modified local_assets source file fails closed with changed before destination creation.
+    const tamperedMediaPath = join(legacyDir, 'tampered-clip.bin');
+    const originalTamperBytes = Buffer.from('original-expected-bytes-1234');
+    writeFileSync(tamperedMediaPath, originalTamperBytes);
+    const tamperedDbPath = join(legacyDir, 'tampered-media.sqlite');
+    const tamperedProjectId = '22345678-1234-4123-8123-1234567890ab';
+    createLegacyV112Database({
+      dbPath: tamperedDbPath,
+      projectId: tamperedProjectId,
+      title: 'Tampered Media',
+      mediaPath: tamperedMediaPath,
+      unknownNested: {},
+    });
+    writeFileSync(tamperedMediaPath, Buffer.from('modified-unexpected-bytes-999'));
+    const tamperedResult = await migrateLegacyProjectToFolder({
+      sourceDbPath: tamperedDbPath,
+      projectId: tamperedProjectId,
+      backupDir: join(root, 'backup-tampered-file'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(tamperedResult.ok).toBe(false);
+    if (!tamperedResult.ok) {
+      expect(tamperedResult.code).toBe('changed');
+      expect(tamperedResult.recovery?.operationId).toBe('legacy-media-resolution');
+    }
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 3. Legacy project_documents format with media/originals/<sha256>.bin fallback and non-file LUT asset.
+    const docMediaBytes = Buffer.from('project-documents-original-media');
+    const docMediaSha = createHash('sha256').update(docMediaBytes).digest('hex');
+    const originalsDir = join(legacyDir, 'media', 'originals');
+    mkdirSync(originalsDir, { recursive: true });
+    writeFileSync(join(originalsDir, `${docMediaSha}.bin`), docMediaBytes);
+
+    const docProjectId = '32345678-1234-4123-8123-1234567890ab';
+    const docAssetId = `asset-${docMediaSha}`;
+    const lutAssetId = 'lut-film-look';
+    const { visual } = createEmptyEditorProject({
+      projectId: docProjectId,
+      title: 'Legacy Project Document',
+      now: '2026-01-16T08:00:00.000Z',
+      width: 1920,
+      height: 1080,
+      fps: 24,
+    });
+    const visualWithMedia = {
+      ...visual,
+      customDocFlag: { preserved: 'project-documents-v1' },
+      assets: {
+        [docAssetId]: {
+          id: docAssetId,
+          kind: 'video',
+          displayName: 'doc-clip.mp4',
+          sha256: docMediaSha,
+          bytes: docMediaBytes.byteLength,
+          descriptor: { mimeType: 'video/mp4', durationUs: 1_000_000, width: 1920, height: 1080 },
+        },
+        [lutAssetId]: {
+          id: lutAssetId,
+          kind: 'lut',
+          displayName: 'Warm Film',
+        },
+      },
+    };
+    const docDbPath = join(legacyDir, 'legacy-project-documents.sqlite');
+    {
+      const db = new DatabaseSync(docDbPath);
+      db.exec(`CREATE TABLE project_documents (
+        project_id TEXT PRIMARY KEY,
+        revision_id TEXT NOT NULL,
+        document_json TEXT NOT NULL,
+        look_instances_json TEXT,
+        updated_at TEXT NOT NULL
+      )`);
+      db.exec(`CREATE TABLE local_assets (
+        asset_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        stored_path TEXT,
+        descriptor_json TEXT
+      )`);
+      db.prepare('INSERT INTO project_documents VALUES (?, ?, ?, ?, ?)').run(
+        docProjectId,
+        'rev-doc-1',
+        JSON.stringify(visualWithMedia),
+        JSON.stringify(emptyLookInstancesDocument(docProjectId)),
+        '2026-01-16T08:00:00.000Z',
+      );
+      db.prepare('INSERT INTO local_assets VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        docAssetId,
+        'video',
+        'doc-clip.mp4',
+        docMediaSha,
+        docMediaBytes.byteLength,
+        null,
+        JSON.stringify({ mimeType: 'video/mp4' }),
+      );
+      db.close();
+    }
+
+    const docMigrated = await migrateLegacyProjectToFolder({
+      sourceDbPath: docDbPath,
+      projectId: docProjectId,
+      backupDir: join(root, 'backup-doc-project'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(docMigrated.ok).toBe(true);
+    if (!docMigrated.ok) return;
+    expect(docMigrated.value.sourceFormat).toBe('project_documents');
+    expect(docMigrated.value.importedAssetIds).toEqual([docAssetId]);
+  });
 });
