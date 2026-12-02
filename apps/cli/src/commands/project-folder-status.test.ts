@@ -922,4 +922,167 @@ describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-0
       result: { projectId, status: 'found', title: 'Backup Tamper Refusal' },
     });
   });
+
+  it('refuses CLI rollback targeting folder media/db, WAL sidecars, or edited folders while preserving all state', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-cli-port02-audit-'));
+    roots.push(root);
+    const projectId = 'aa7b6c5d-4321-4abc-9def-0123456789ab';
+    const mediaPayload = Buffer.from('audit-preserved-media-payload');
+    const fixtureData = createDisposableLegacyV112Fixture({
+      root,
+      projectId,
+      title: 'CLI Rollback Audit',
+      mediaFileName: 'audit-clip.bin',
+      mediaPayload,
+    });
+
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'profile-catalog.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+
+    const migrated = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--backup-dir',
+      backupDir,
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'audit-migrate-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(migrated.code).toBe(0);
+    const folderRoot = migrated.body.result.folderRoot as string;
+    const backupManifestSha256 = migrated.body.result.backupManifestSha256 as string;
+    const folderRevision = migrated.body.result.revision as string;
+    const folderInventoryBefore = inventory(folderRoot);
+    const ownedOriginalPath = join(folderRoot, 'assets', `${fixtureData.mediaSha256}.bin`);
+
+    // 1. Refuse --restore-db/--replace targeting project DB, owned media original, or catalog sidecar.
+    for (const unsafeTarget of [
+      join(folderRoot, 'project.sqlite'),
+      ownedOriginalPath,
+      `${catalogPath}-wal`,
+    ]) {
+      const unsafeRollback = await runJson([
+        'project',
+        'migrate-rollback',
+        projectId,
+        '--backup-dir',
+        backupDir,
+        '--expected-backup-digest',
+        backupManifestSha256,
+        '--restore-db',
+        unsafeTarget,
+        '--replace',
+        '--idempotency-key',
+        'audit-unsafe-target',
+        '--apply',
+        '--sqlite-path',
+        catalogPath,
+      ]);
+      expect(unsafeRollback.code).toBe(1);
+      expect(unsafeRollback.body).toMatchObject({
+        ok: false,
+        error: { code: 'PROJECT_FOLDER_UNSAFE_PATH' },
+      });
+    }
+    expect(inventory(folderRoot)).toEqual(folderInventoryBefore);
+
+    // 2. Refuse --restore-db/--replace targeting an existing database with WAL/SHM sidecars.
+    const liveWalTarget = join(root, 'concurrent-live.sqlite');
+    {
+      const db = new DatabaseSync(liveWalTarget);
+      try {
+        db.exec("PRAGMA journal_mode = WAL; CREATE TABLE notes (k TEXT); INSERT INTO notes VALUES ('live');");
+      } finally {
+        db.close();
+      }
+    }
+    writeFileSync(`${liveWalTarget}-wal`, Buffer.from('live-uncheckpointed-wal'));
+    writeFileSync(`${liveWalTarget}-shm`, Buffer.from('live-shm'));
+    const liveBytesBefore = readFileSync(liveWalTarget);
+    const liveWalBefore = readFileSync(`${liveWalTarget}-wal`);
+    const liveShmBefore = readFileSync(`${liveWalTarget}-shm`);
+
+    const walRefused = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--restore-db',
+      liveWalTarget,
+      '--replace',
+      '--idempotency-key',
+      'audit-wal-refused',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(walRefused.code).toBe(1);
+    expect(walRefused.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_BUSY' },
+    });
+    expect(readFileSync(liveWalTarget)).toEqual(liveBytesBefore);
+    expect(readFileSync(`${liveWalTarget}-wal`)).toEqual(liveWalBefore);
+    expect(readFileSync(`${liveWalTarget}-shm`)).toEqual(liveShmBefore);
+
+    // 3. Edit the migrated folder via CLI rename, then refuse rollback without unregistering.
+    const renamed = await runJson([
+      'project',
+      'rename',
+      projectId,
+      'CLI Edited After Migration',
+      '--expected-revision',
+      folderRevision,
+      '--idempotency-key',
+      'audit-rename-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(renamed.code).toBe(0);
+
+    const freshRestoreTarget = join(root, 'restored', 'after-edit-refused.sqlite');
+    const editedRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--restore-db',
+      freshRestoreTarget,
+      '--idempotency-key',
+      'audit-edited-rollback',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(editedRollback.code).toBe(1);
+    expect(editedRollback.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_CHANGED' },
+    });
+    expect(existsSync(freshRestoreTarget)).toBe(false);
+
+    const statusAfterEditRefusal = await status([projectId, '--sqlite-path', catalogPath]);
+    expect(statusAfterEditRefusal.code).toBe(0);
+    expect(statusAfterEditRefusal.body).toMatchObject({
+      ok: true,
+      result: { projectId, status: 'found', title: 'CLI Edited After Migration' },
+    });
+    expect(readFileSync(ownedOriginalPath)).toEqual(mediaPayload);
+  });
 });

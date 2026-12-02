@@ -116,7 +116,8 @@ export async function runProjectMigrateRollback(
     flags.projectsRoot !== undefined ||
     flags.output !== undefined ||
     flags.expectedRevision !== undefined ||
-    flags.expectedGeneration !== undefined
+    flags.expectedGeneration !== undefined ||
+    (flags.replace === true && flags.restoreDb === undefined)
   ) {
     throw usageFailure(usage);
   }

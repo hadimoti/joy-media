@@ -21,20 +21,23 @@ import {
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
   renameSync,
   rmSync,
   unlinkSync,
   writeSync,
+  type BigIntStats,
   type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { applyTransaction, type CommandTransaction } from '@joy-media/commands';
@@ -93,6 +96,7 @@ const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$/u;
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const VALID_MEDIA_MIME_RE = /^(audio|video|image)\/[a-z0-9.+-]+$/u;
 const MIGRATION_POLICY_DIGEST = 'legacy-project-folder-migration-v1' as const;
+const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
 
 export type LegacyProjectSourceFormat = 'project_heads' | 'project_documents' | 'snapshots';
 
@@ -676,7 +680,38 @@ export async function rollbackLegacyProjectMigration(
   if (!catalogInspection.ok) return catalogInspection;
 
   const targetFolderRoot = catalogInspection.value.folderRoot ?? folderRoot;
-  if (targetFolderRoot !== undefined && lstatSync(targetFolderRoot, { throwIfNoEntry: false }) !== undefined) {
+  const disjointCheck = validateRollbackPathDisjointness({
+    backupDir: verifiedBackup.backupDir,
+    ...(catalogPath === undefined ? {} : { catalogPath }),
+    ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+    ...(folderRoot === undefined ? {} : { explicitFolderRoot: folderRoot }),
+    ...(restoreDbPath === undefined ? {} : { restoreDbPath }),
+  });
+  if (!disjointCheck.ok) return disjointCheck;
+
+  let restorePreflight: RestoreTargetPreflight | undefined;
+  if (restoreDbPath !== undefined) {
+    const preflight = preflightRestoreTarget({
+      restoreDbPath,
+      overwriteRestoreDb,
+      expectedSnapshotSha256: snapshotSha256,
+      snapshotDbPath: verifiedBackup.snapshotDbPath,
+      backupDir: verifiedBackup.backupDir,
+      ...(catalogPath === undefined ? {} : { catalogPath }),
+      ...(targetFolderRoot === undefined ? {} : { folderRoot: targetFolderRoot }),
+      ...(folderRoot === undefined ? {} : { explicitFolderRoot: folderRoot }),
+      projectId,
+    });
+    if (!preflight.ok) return preflight;
+    restorePreflight = preflight.value;
+  }
+
+  if (catalogPath !== undefined && catalogInspection.value.bound) {
+    const catalogWritable = verifyCatalogWritableBeforeMutation(catalogPath);
+    if (!catalogWritable.ok) return catalogWritable;
+  }
+
+  if (targetFolderRoot !== undefined) {
     const folderCheck = await verifyMigratedFolderForRollback({
       folderRoot: targetFolderRoot,
       projectId,
@@ -685,20 +720,28 @@ export async function rollbackLegacyProjectMigration(
         : { expectedBinding: catalogInspection.value.binding }),
       expectedBackupManifestSha256: verifiedBackup.manifestSha256,
       expectedSnapshotSha256: snapshotSha256,
+      expectedSourceFormat: snapshotPayload.value.sourceFormat,
+      expectedBundle: snapshotPayload.value.bundle,
+      ...(snapshotPayload.value.legacyProjectDocument === undefined
+        ? {}
+        : { expectedLegacyProjectDocument: snapshotPayload.value.legacyProjectDocument }),
       expectedMediaBindings: mediaBindings.value,
     });
     if (!folderCheck.ok) return folderCheck;
   }
 
-  if (restoreDbPath !== undefined) {
+  let wroteFreshRestoreDb = false;
+  if (restoreDbPath !== undefined && restorePreflight !== undefined && !restorePreflight.alreadyRestored) {
     const restored = restoreSnapshotDatabaseAtomically({
       snapshotDbPath: verifiedBackup.snapshotDbPath,
       expectedSnapshotSha256: snapshotSha256,
       restoreDbPath,
       overwriteRestoreDb,
+      preflight: restorePreflight,
       projectId,
     });
     if (!restored.ok) return restored;
+    wroteFreshRestoreDb = !restorePreflight.existedBefore;
   }
 
   let catalogUnregistered = false;
@@ -709,7 +752,16 @@ export async function rollbackLegacyProjectMigration(
       projectId,
       catalogInspection.value.folderRoot,
     );
-    if (!unregisterResult.ok) return unregisterResult;
+    if (!unregisterResult.ok) {
+      if (wroteFreshRestoreDb && restoreDbPath !== undefined) {
+        try {
+          unlinkSync(restoreDbPath);
+        } catch {
+          // Best-effort cleanup of freshly written restore file after catalog failure.
+        }
+      }
+      return unregisterResult;
+    }
     catalogUnregistered = unregisterResult.value.unregistered;
     unregisteredFolderRoot = unregisterResult.value.root;
   }
@@ -791,6 +843,9 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
       'expectedBackupManifestSha256 must be a 64-character lowercase SHA-256 hex digest.',
     );
   }
+  if (overwriteRestoreDb === true && restoreDbPath === undefined) {
+    return folderError('invalid-input', 'overwriteRestoreDb requires restoreDbPath.');
+  }
   const resolvedBackup = resolve(backupDir);
 
   let resolvedCatalog: string | undefined;
@@ -828,23 +883,15 @@ function validateRollbackOptions(options: RollbackLegacyProjectOptions): FolderR
       return folderError('invalid-input', 'restoreDbPath must be an absolute normalized path.');
     }
     resolvedRestoreDb = resolve(restoreDbPath);
-    if (
-      samePath(resolvedRestoreDb, resolvedBackup) ||
-      samePath(resolvedRestoreDb, join(resolvedBackup, PRE_MIGRATION_BACKUP_DB_FILENAME)) ||
-      samePath(resolvedRestoreDb, join(resolvedBackup, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))
-    ) {
-      return folderError(
-        'unsafe-path',
-        'restoreDbPath cannot alias the pre-migration backup directory or its artifacts.',
-      );
-    }
-    if (resolvedCatalog !== undefined && samePath(resolvedRestoreDb, resolvedCatalog)) {
-      return folderError(
-        'unsafe-path',
-        'restoreDbPath cannot alias the project folder catalog database.',
-      );
-    }
   }
+
+  const staticDisjointCheck = validateRollbackPathDisjointness({
+    backupDir: resolvedBackup,
+    ...(resolvedCatalog === undefined ? {} : { catalogPath: resolvedCatalog }),
+    ...(resolvedFolderRoot === undefined ? {} : { folderRoot: resolvedFolderRoot }),
+    ...(resolvedRestoreDb === undefined ? {} : { restoreDbPath: resolvedRestoreDb }),
+  });
+  if (!staticDisjointCheck.ok) return staticDisjointCheck;
 
   return {
     ok: true,
@@ -899,16 +946,25 @@ function validateMigrationOptions(options: MigrateLegacyProjectOptions): FolderR
   if (!isAbsolute(catalogPath) || normalize(catalogPath) !== catalogPath) {
     return folderError('invalid-input', 'catalogPath must be an absolute normalized path.');
   }
-  if (samePath(resolvedSource, resolvedCatalog)) {
+  if (samePath(resolvedSource, resolvedCatalog) || sqliteWithSidecars(resolvedSource).some((sidecar) => samePath(sidecar, resolvedCatalog)) || sqliteWithSidecars(resolvedCatalog).some((sidecar) => samePath(resolvedSource, sidecar))) {
     return folderError(
       'unsafe-path',
-      'catalogPath cannot alias the immutable legacy source database.',
+      'catalogPath cannot alias the immutable legacy source database or its sidecars.',
     );
   }
-  if (samePath(resolvedSource, resolvedBackup)) {
+  if (isSameOrInsidePath(resolvedSource, resolvedBackup) || isSameOrInsidePath(resolvedBackup, resolvedSource)) {
     return folderError(
       'unsafe-path',
-      'backupDir cannot alias the immutable legacy source database.',
+      'backupDir cannot alias or contain the immutable legacy source database.',
+    );
+  }
+  if (
+    isSameOrInsidePath(resolvedCatalog, resolvedBackup) ||
+    sqliteWithSidecars(resolvedCatalog).some((sidecar) => isSameOrInsidePath(sidecar, resolvedBackup))
+  ) {
+    return folderError(
+      'unsafe-path',
+      'catalogPath cannot reside inside the pre-migration backup directory.',
     );
   }
   return {
@@ -1945,12 +2001,432 @@ function isWellFormedUnicode(value: string): boolean {
   return true;
 }
 
+function normalizePathKey(filePath: string): string {
+  const resolved = resolve(filePath);
+  const rootLen = parse(resolved).root.length;
+  const trimmed = resolved.length > rootLen ? resolved.replace(/[\\/]+$/u, '') : resolved;
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed;
+}
+
 function samePath(left: string, right: string): boolean {
-  const normalizePath = (value: string) => {
-    const resolved = resolve(value).replace(/[\\/]+$/u, '');
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  return normalizePathKey(left) === normalizePathKey(right);
+}
+
+function isSameOrInsidePath(candidatePath: string, protectedPath: string): boolean {
+  const rel = relative(normalizePathKey(protectedPath), normalizePathKey(candidatePath));
+  return rel === '' || (rel.split(/[\\/]/u)[0] !== '..' && !isAbsolute(rel));
+}
+
+function sqliteWithSidecars(dbPath: string): readonly string[] {
+  return [dbPath, ...SQLITE_SIDECAR_SUFFIXES.map((suffix) => `${dbPath}${suffix}`)];
+}
+
+function resolveRealpathPreservingTail(targetPath: string): {
+  readonly lexical: string;
+  readonly real: string;
+  readonly deepestExisting: string;
+  readonly deepestExistingReal: string;
+  readonly hasSymlinkOrAlias: boolean;
+} {
+  const lexical = resolve(targetPath);
+  const tail: string[] = [];
+  let probe = lexical;
+  let deepestExistingStat: Stats | undefined;
+  let hasSymlink = false;
+
+  for (;;) {
+    const stat = lstatSync(probe, { throwIfNoEntry: false });
+    if (stat !== undefined) {
+      deepestExistingStat = stat;
+      if (stat.isSymbolicLink()) hasSymlink = true;
+      break;
+    }
+    const parent = dirname(probe);
+    if (parent === probe) break;
+    tail.push(basename(probe));
+    probe = parent;
+  }
+
+  const deepestExisting = probe;
+  // Also inspect all existing ancestors above deepestExisting for symlinks.
+  let cursor = deepestExisting;
+  let ancestor = dirname(cursor);
+  while (ancestor !== cursor) {
+    const stat = lstatSync(ancestor, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      hasSymlink = true;
+      break;
+    }
+    cursor = ancestor;
+    ancestor = dirname(cursor);
+  }
+
+  let deepestExistingReal = deepestExisting;
+  if (deepestExistingStat !== undefined) {
+    try {
+      deepestExistingReal = realpathSync.native(deepestExisting);
+    } catch {
+      deepestExistingReal = deepestExisting;
+      hasSymlink = true;
+    }
+  }
+  const real = tail.length === 0 ? deepestExistingReal : join(deepestExistingReal, ...tail.reverse());
+  const aliasMismatch = !samePath(deepestExistingReal, deepestExisting);
+  return {
+    lexical,
+    real,
+    deepestExisting,
+    deepestExistingReal,
+    hasSymlinkOrAlias: hasSymlink || aliasMismatch,
   };
-  return normalizePath(left) === normalizePath(right);
+}
+
+function hasJoyprojOrProjectFolderAncestor(targetPath: string): boolean {
+  let current = dirname(resolve(targetPath));
+  for (;;) {
+    if (basename(current).toLowerCase().endsWith('.joyproj')) return true;
+    const projectDb = join(current, 'project.sqlite');
+    const anchorDb = join(current, 'assets', '.anchor.sqlite');
+    if (
+      lstatSync(projectDb, { throwIfNoEntry: false }) !== undefined &&
+      lstatSync(anchorDb, { throwIfNoEntry: false }) !== undefined
+    ) {
+      return true;
+    }
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
+function validateRollbackPathDisjointness(input: {
+  readonly backupDir: string;
+  readonly catalogPath?: string;
+  readonly folderRoot?: string;
+  readonly explicitFolderRoot?: string;
+  readonly restoreDbPath?: string;
+}): FolderResult<true> {
+  const backupPaths = [resolve(input.backupDir)];
+  try {
+    if (existsSync(input.backupDir)) backupPaths.push(realpathSync.native(input.backupDir));
+  } catch {
+    // Verified separately by backup verifier.
+  }
+
+  const folderRoots: string[] = [];
+  for (const candidateRoot of [input.folderRoot, input.explicitFolderRoot]) {
+    if (candidateRoot === undefined) continue;
+    folderRoots.push(resolve(candidateRoot));
+    try {
+      if (existsSync(candidateRoot)) folderRoots.push(realpathSync.native(candidateRoot));
+    } catch {
+      // Verified separately by folder verifier.
+    }
+  }
+
+  const catalogPaths: string[] = [];
+  if (input.catalogPath !== undefined) {
+    for (const item of sqliteWithSidecars(input.catalogPath)) {
+      catalogPaths.push(resolve(item));
+      try {
+        if (existsSync(item)) catalogPaths.push(realpathSync.native(item));
+      } catch {
+        // Ignore non-existent sidecars.
+      }
+    }
+  }
+
+  for (const backupPath of backupPaths) {
+    for (const folderPath of folderRoots) {
+      if (isSameOrInsidePath(backupPath, folderPath) || isSameOrInsidePath(folderPath, backupPath)) {
+        return folderError(
+          'unsafe-path',
+          'backupDir cannot overlap with the migrated project folder.',
+        );
+      }
+    }
+    for (const catalogEntry of catalogPaths) {
+      if (isSameOrInsidePath(catalogEntry, backupPath) || isSameOrInsidePath(backupPath, catalogEntry)) {
+        return folderError(
+          'unsafe-path',
+          'catalogPath and its sidecars cannot overlap with the pre-migration backup directory.',
+        );
+      }
+    }
+  }
+
+  for (const catalogEntry of catalogPaths) {
+    for (const folderPath of folderRoots) {
+      if (isSameOrInsidePath(catalogEntry, folderPath) || isSameOrInsidePath(folderPath, catalogEntry)) {
+        return folderError(
+          'unsafe-path',
+          'catalogPath and its sidecars cannot overlap with the migrated project folder.',
+        );
+      }
+    }
+  }
+
+  if (input.restoreDbPath !== undefined) {
+    const resolvedRestore = resolveRealpathPreservingTail(input.restoreDbPath);
+    if (resolvedRestore.hasSymlinkOrAlias) {
+      return folderError(
+        'unsafe-path',
+        `Restore destination "${input.restoreDbPath}" traverses a symbolic link or path alias.`,
+      );
+    }
+    for (const restoreCandidate of [
+      ...sqliteWithSidecars(resolvedRestore.lexical),
+      ...sqliteWithSidecars(resolvedRestore.real),
+    ]) {
+      for (const backupPath of backupPaths) {
+        if (isSameOrInsidePath(restoreCandidate, backupPath) || isSameOrInsidePath(backupPath, restoreCandidate)) {
+          return folderError(
+            'unsafe-path',
+            'restoreDbPath and its sidecars cannot touch or overlap the pre-migration backup tree.',
+          );
+        }
+      }
+      for (const catalogEntry of catalogPaths) {
+        if (isSameOrInsidePath(restoreCandidate, catalogEntry) || isSameOrInsidePath(catalogEntry, restoreCandidate)) {
+          return folderError(
+            'unsafe-path',
+            'restoreDbPath and its sidecars cannot alias the project folder catalog or its sidecars.',
+          );
+        }
+      }
+      for (const folderPath of folderRoots) {
+        if (isSameOrInsidePath(restoreCandidate, folderPath) || isSameOrInsidePath(folderPath, restoreCandidate)) {
+          return folderError(
+            'unsafe-path',
+            'restoreDbPath and its sidecars cannot target or reside inside the migrated project folder.',
+          );
+        }
+      }
+      if (
+        hasJoyprojOrProjectFolderAncestor(resolvedRestore.lexical) ||
+        hasJoyprojOrProjectFolderAncestor(resolvedRestore.real)
+      ) {
+        return folderError(
+          'unsafe-path',
+          'restoreDbPath cannot target a path inside a JOY project folder.',
+        );
+      }
+    }
+  }
+
+  return { ok: true, value: true };
+}
+
+interface RestoreTargetPreflight {
+  readonly existedBefore: boolean;
+  readonly alreadyRestored: boolean;
+  readonly existingDev?: bigint;
+  readonly existingIno?: bigint;
+}
+
+function collectProtectedFileIdentities(input: {
+  readonly backupDir: string;
+  readonly snapshotDbPath: string;
+  readonly catalogPath?: string;
+  readonly folderRoot?: string;
+}): ReadonlyArray<{ readonly dev: bigint; readonly ino: bigint }> {
+  const result: Array<{ readonly dev: bigint; readonly ino: bigint }> = [];
+  const addFile = (filePath: string) => {
+    const stat = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+    if (stat !== undefined && stat.isFile() && !stat.isSymbolicLink()) {
+      result.push({ dev: stat.dev, ino: stat.ino });
+    }
+  };
+  const walkTree = (dirPath: string) => {
+    const dirStat = lstatSync(dirPath, { throwIfNoEntry: false });
+    if (dirStat === undefined || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return;
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      const fullPath = join(dirPath, entry.name);
+      if (entry.isDirectory()) walkTree(fullPath);
+      else if (entry.isFile()) addFile(fullPath);
+    }
+  };
+
+  addFile(input.snapshotDbPath);
+  walkTree(input.backupDir);
+  if (input.catalogPath !== undefined) {
+    for (const item of sqliteWithSidecars(input.catalogPath)) addFile(item);
+  }
+  if (input.folderRoot !== undefined) {
+    walkTree(input.folderRoot);
+  }
+  return result;
+}
+
+function isProtectedJoySqliteDatabase(filePath: string): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    const uri = `${pathToFileURL(filePath).href}?immutable=1`;
+    db = new DatabaseSync(uri, { readOnly: true });
+    const row = db
+      .prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name IN ('joy_folder_metadata', 'joy_folder_assets', 'project_folder_catalog') LIMIT 1",
+      )
+      .get();
+    return row !== undefined;
+  } catch {
+    return false;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error.
+    }
+  }
+}
+
+function preflightRestoreTarget(input: {
+  readonly restoreDbPath: string;
+  readonly overwriteRestoreDb: boolean;
+  readonly expectedSnapshotSha256: string;
+  readonly snapshotDbPath: string;
+  readonly backupDir: string;
+  readonly catalogPath?: string;
+  readonly folderRoot?: string;
+  readonly explicitFolderRoot?: string;
+  readonly projectId: string;
+}): FolderResult<RestoreTargetPreflight> {
+  const recovery = (action: string): FolderRecovery => ({
+    path: input.restoreDbPath,
+    projectId: input.projectId,
+    operationId: 'legacy-migration-rollback',
+    action,
+  });
+
+  const protectedIds = collectProtectedFileIdentities({
+    backupDir: input.backupDir,
+    snapshotDbPath: input.snapshotDbPath,
+    ...(input.catalogPath === undefined ? {} : { catalogPath: input.catalogPath }),
+    ...(input.folderRoot === undefined ? {} : { folderRoot: input.folderRoot }),
+  });
+  const matchesProtectedInode = (stat: BigIntStats): boolean =>
+    protectedIds.some((id) => id.dev === stat.dev && id.ino === stat.ino);
+
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+    const sidecarPath = `${input.restoreDbPath}${suffix}`;
+    const sidecarStat = lstatSync(sidecarPath, { bigint: true, throwIfNoEntry: false });
+    if (sidecarStat === undefined) continue;
+    if (sidecarStat.isSymbolicLink() || !sidecarStat.isFile() || sidecarStat.nlink > 1n || matchesProtectedInode(sidecarStat)) {
+      return folderError(
+        'unsafe-path',
+        `Restore destination sidecar "${sidecarPath}" is a symlink, hardlink, or non-regular file; rollback refused without modifying disk or catalog.`,
+        recovery('Choose a fresh --restore-db path away from active or linked SQLite sidecars.'),
+      );
+    }
+    return folderError(
+      'busy',
+      `Restore destination has existing SQLite sidecar "${sidecarPath}" (active or uncheckpointed state); rollback refused rather than deleting or overwriting live data.`,
+      recovery('Choose a fresh --restore-db path instead of targeting a database with active or uncheckpointed sidecars.'),
+    );
+  }
+
+  const existing = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
+  if (existing === undefined) {
+    return { ok: true, value: { existedBefore: false, alreadyRestored: false } };
+  }
+  if (existing.isSymbolicLink() || !existing.isFile()) {
+    return folderError(
+      'unsafe-path',
+      `Restore destination "${input.restoreDbPath}" is not a regular file.`,
+      recovery('Choose a fresh --restore-db regular file path.'),
+    );
+  }
+  if (existing.nlink > 1n || matchesProtectedInode(existing)) {
+    return folderError(
+      'unsafe-path',
+      `Restore destination "${input.restoreDbPath}" is a hardlink or aliases a protected file; rollback refused.`,
+      recovery('Choose a fresh, unlinked --restore-db path.'),
+    );
+  }
+  if (isProtectedJoySqliteDatabase(input.restoreDbPath)) {
+    return folderError(
+      'unsafe-path',
+      `Restore destination "${input.restoreDbPath}" is a JOY project folder or catalog database; rollback refused.`,
+      recovery('Choose a fresh --restore-db path that does not target a JOY folder or catalog database.'),
+    );
+  }
+
+  if (!input.overwriteRestoreDb) {
+    if (hashRegularFileReadOnly(input.restoreDbPath) === input.expectedSnapshotSha256) {
+      return {
+        ok: true,
+        value: {
+          existedBefore: true,
+          alreadyRestored: true,
+          existingDev: existing.dev,
+          existingIno: existing.ino,
+        },
+      };
+    }
+    return folderError(
+      'exists',
+      `Restore destination "${input.restoreDbPath}" already exists; choose a fresh path or pass --replace only for a safe non-live destination.`,
+      recovery('Specify a fresh --restore-db path (preferred) or --replace to restore the verified legacy SQLite snapshot.'),
+    );
+  }
+
+  // Verify destination is writable / not exclusively locked before any mutations.
+  const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  let fd: number | undefined;
+  try {
+    fd = openSync(input.restoreDbPath, constants.O_RDWR | noFollow);
+  } catch (error) {
+    return folderError(
+      'busy',
+      `Restore destination "${input.restoreDbPath}" cannot be safely replaced (${errorMessage(error)}); rollback refused.`,
+      recovery('Close any process using the destination file or choose a fresh --restore-db path.'),
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    value: {
+      existedBefore: true,
+      alreadyRestored: false,
+      existingDev: existing.dev,
+      existingIno: existing.ino,
+    },
+  };
+}
+
+function verifyCatalogWritableBeforeMutation(catalogPath: string): FolderResult<true> {
+  const resolved = resolveRealpathPreservingTail(catalogPath);
+  if (resolved.hasSymlinkOrAlias) {
+    return folderError('unsafe-path', `Catalog path "${catalogPath}" traverses a symbolic link or alias.`);
+  }
+  const stat = lstatSync(catalogPath, { bigint: true, throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isFile() || stat.nlink > 1n) {
+    return folderError('unsafe-path', `Catalog path "${catalogPath}" is not a safe regular file.`);
+  }
+  const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  let fd: number | undefined;
+  try {
+    fd = openSync(catalogPath, constants.O_RDWR | noFollow);
+  } catch (error) {
+    return folderError('busy', `Catalog database "${catalogPath}" is not writable: ${errorMessage(error)}`);
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+  return { ok: true, value: true };
 }
 
 function inspectCatalogForRollback(
@@ -2024,8 +2500,18 @@ async function verifyMigratedFolderForRollback(input: {
   readonly expectedBinding?: ProjectFolderBinding;
   readonly expectedBackupManifestSha256: string;
   readonly expectedSnapshotSha256: string;
+  readonly expectedSourceFormat: LegacyProjectSourceFormat;
+  readonly expectedBundle: ProjectDocumentBundle;
+  readonly expectedLegacyProjectDocument?: ExtractedLegacyProject['legacyProjectDocument'];
   readonly expectedMediaBindings: readonly ExpectedMediaBinding[];
 }): Promise<FolderResult<true>> {
+  const editRecovery = (detail: string): FolderRecovery => ({
+    path: input.folderRoot,
+    projectId: input.projectId,
+    operationId: 'legacy-migration-rollback',
+    action: `${detail} Export or preserve the edited project folder instead of rolling back without preserving edits.`,
+  });
+
   const inspected = await inspectProjectFolder(input.folderRoot);
   if (!inspected.ok) return inspected;
   if (inspected.value.projectId !== input.projectId) {
@@ -2051,23 +2537,33 @@ async function verifyMigratedFolderForRollback(input: {
       input.projectId,
       false,
       (db) => {
-        const hasMigrationTable =
-          db
-            .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'joy_folder_migration'")
-            .get() !== undefined;
-        if (!hasMigrationTable) {
+        const tableExists = (name: string): boolean =>
+          db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined;
+        const tableCount = (name: string): number =>
+          (db.prepare(`SELECT COUNT(*) AS count FROM "${name}"`).get() as { readonly count: number }).count;
+
+        if (!tableExists('joy_folder_migration')) {
           return folderError(
             'wrong-project',
             `Folder "${input.folderRoot}" does not carry migration provenance metadata.`,
           );
         }
+        if (tableCount('joy_folder_migration') !== 1) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" has unexpected migration provenance rows; rollback refused.`,
+            editRecovery('Migration provenance changed after migration.'),
+          );
+        }
         const row = db
           .prepare(
-            'SELECT project_id, backup_manifest_sha256, snapshot_sha256 FROM joy_folder_migration WHERE project_id = ?',
+            'SELECT project_id, source_format, source_sha256, backup_manifest_sha256, snapshot_sha256 FROM joy_folder_migration WHERE project_id = ?',
           )
           .get(input.projectId) as
           | {
               readonly project_id: string;
+              readonly source_format: string;
+              readonly source_sha256: string;
               readonly backup_manifest_sha256: string;
               readonly snapshot_sha256: string;
             }
@@ -2080,13 +2576,249 @@ async function verifyMigratedFolderForRollback(input: {
         }
         if (
           row.backup_manifest_sha256 !== input.expectedBackupManifestSha256 ||
-          row.snapshot_sha256 !== input.expectedSnapshotSha256
+          row.snapshot_sha256 !== input.expectedSnapshotSha256 ||
+          row.source_format !== input.expectedSourceFormat ||
+          !SHA256_RE.test(row.source_sha256)
         ) {
           return folderError(
             'changed',
-            'Backup manifest or snapshot digest does not match this migrated project folder.',
+            'Backup manifest, source format, or snapshot digest does not match this migrated project folder.',
           );
         }
+
+        const expectedMigrationDigest = createHash('sha256')
+          .update(
+            JSON.stringify({
+              version: 1,
+              projectId: input.projectId,
+              sourceFormat: row.source_format,
+              sourceSha256: row.source_sha256,
+              backupManifestSha256: input.expectedBackupManifestSha256,
+              snapshotSha256: input.expectedSnapshotSha256,
+            }),
+            'utf8',
+          )
+          .digest('hex');
+        const expectedRequestKeyDigest = createHash('sha256')
+          .update(`legacy-migration-${expectedMigrationDigest}`, 'utf8')
+          .digest('hex');
+        const expectedPolicyHash = createHash('sha256').update(MIGRATION_POLICY_DIGEST, 'utf8').digest('hex');
+        const expectedOperationHash = createHash('sha256').update(expectedMigrationDigest, 'utf8').digest('hex');
+
+        if (!tableExists('project_head_receipts') || !tableExists('project_heads')) {
+          return folderError(
+            'damaged',
+            `Folder "${input.folderRoot}" is missing project head or receipt tables.`,
+          );
+        }
+        if (tableCount('project_head_receipts') !== 1) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" has post-migration operations recorded; rollback refused without unregistering or discarding edits.`,
+            editRecovery('Additional post-migration receipts were found in the project folder.'),
+          );
+        }
+        const receiptRow = db
+          .prepare(
+            `SELECT project_id, request_key_digest, base_revision, input_digest, policy_digest_hash, operation_digest_hash, resulting_revision
+             FROM project_head_receipts WHERE project_id = ? AND request_key_digest = ?`,
+          )
+          .get(input.projectId, expectedRequestKeyDigest) as
+          | {
+              readonly project_id: string;
+              readonly request_key_digest: string;
+              readonly base_revision: string | null;
+              readonly input_digest: string;
+              readonly policy_digest_hash: string;
+              readonly operation_digest_hash: string;
+              readonly resulting_revision: string;
+            }
+          | undefined;
+        if (
+          receiptRow === undefined ||
+          receiptRow.base_revision !== null ||
+          receiptRow.policy_digest_hash !== expectedPolicyHash ||
+          receiptRow.operation_digest_hash !== expectedOperationHash
+        ) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" migration receipt was modified or replaced after migration; rollback refused.`,
+            editRecovery('The initial migration receipt no longer matches.'),
+          );
+        }
+        if (input.expectedSourceFormat !== 'snapshots') {
+          const expectedBundleDigest = createHash('sha256')
+            .update(JSON.stringify(input.expectedBundle), 'utf8')
+            .digest('hex');
+          if (receiptRow.input_digest !== expectedBundleDigest) {
+            return folderError(
+              'changed',
+              `Folder "${input.folderRoot}" project payload no longer matches the T1 backup snapshot; rollback refused.`,
+              editRecovery('Project contents differ from the pre-migration backup snapshot.'),
+            );
+          }
+        }
+
+        if (tableCount('project_heads') !== 1) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" has modified project head rows; rollback refused without unregistering or discarding edits.`,
+            editRecovery('Unexpected project head rows were found in the folder database.'),
+          );
+        }
+        const headRow = db
+          .prepare('SELECT revision, bundle_json FROM project_heads WHERE project_id = ?')
+          .get(input.projectId) as { readonly revision: string; readonly bundle_json: string } | undefined;
+        const savedHead = readSavedProjectHeadFromDatabase(db, input.projectId);
+        if (
+          headRow === undefined ||
+          savedHead === undefined ||
+          headRow.revision !== receiptRow.resulting_revision ||
+          savedHead.revision !== receiptRow.resulting_revision
+        ) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" has post-migration edits (head revision changed); rollback refused without unregistering or discarding edits.`,
+            editRecovery('The migrated project folder head revision advanced after migration.'),
+          );
+        }
+        const actualBundleDigest = createHash('sha256').update(headRow.bundle_json, 'utf8').digest('hex');
+        if (actualBundleDigest !== receiptRow.input_digest) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" has post-migration edits (project head payload modified); rollback refused without unregistering or discarding edits.`,
+            editRecovery('The migrated project folder payload was modified after migration.'),
+          );
+        }
+
+        for (const nonEmptyTable of [
+          'project_head_retired_requests',
+          'project_head_tombstones',
+          'project_head_undo',
+          'project_lifecycle_v1',
+        ] as const) {
+          if (tableExists(nonEmptyTable) && tableCount(nonEmptyTable) > 0) {
+            return folderError(
+              'changed',
+              `Folder "${input.folderRoot}" has post-migration ${nonEmptyTable} state; rollback refused without unregistering or discarding edits.`,
+              editRecovery(`Post-migration state was recorded in ${nonEmptyTable}.`),
+            );
+          }
+        }
+
+        const sessionTables = db
+          .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'joy_code_session_%'")
+          .all() as Array<{ readonly name: string }>;
+        for (const sessionTable of sessionTables) {
+          if (tableCount(sessionTable.name) > 0) {
+            return folderError(
+              'changed',
+              `Folder "${input.folderRoot}" has post-migration session edits (${sessionTable.name}); rollback refused without unregistering or discarding edits.`,
+              editRecovery(`Post-migration session records exist in ${sessionTable.name}.`),
+            );
+          }
+        }
+
+        if (tableExists('project_documents')) {
+          if (input.expectedLegacyProjectDocument === undefined) {
+            if (tableCount('project_documents') > 0) {
+              return folderError(
+                'changed',
+                `Folder "${input.folderRoot}" has unexpected project_documents edits; rollback refused.`,
+                editRecovery('Unexpected project_documents rows were added after migration.'),
+              );
+            }
+          } else {
+            if (tableCount('project_documents') !== 1) {
+              return folderError(
+                'changed',
+                `Folder "${input.folderRoot}" project_documents row count changed after migration; rollback refused.`,
+                editRecovery('project_documents rows changed after migration.'),
+              );
+            }
+            const docRow = db
+              .prepare(
+                'SELECT revision_id, document_json, look_instances_json FROM project_documents WHERE project_id = ?',
+              )
+              .get(input.projectId) as
+              | {
+                  readonly revision_id: string;
+                  readonly document_json: string;
+                  readonly look_instances_json: string | null;
+                }
+              | undefined;
+            if (
+              docRow === undefined ||
+              docRow.revision_id !== input.expectedLegacyProjectDocument.revisionId ||
+              docRow.document_json !== input.expectedLegacyProjectDocument.documentJson ||
+              docRow.look_instances_json !== input.expectedLegacyProjectDocument.lookInstancesJson
+            ) {
+              return folderError(
+                'changed',
+                `Folder "${input.folderRoot}" project_documents payload was edited after migration; rollback refused.`,
+                editRecovery('project_documents payload changed after migration.'),
+              );
+            }
+          }
+        } else if (input.expectedLegacyProjectDocument !== undefined) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" is missing migrated project_documents row; rollback refused.`,
+            editRecovery('project_documents row is missing.'),
+          );
+        }
+
+        if (!tableExists('joy_folder_assets')) {
+          return folderError('damaged', `Folder "${input.folderRoot}" is missing joy_folder_assets table.`);
+        }
+        const folderAssets = db
+          .prepare('SELECT asset_id, kind, sha256, bytes, relative_path FROM joy_folder_assets ORDER BY asset_id')
+          .all() as Array<{
+          readonly asset_id: string;
+          readonly kind: string;
+          readonly sha256: string;
+          readonly bytes: number;
+          readonly relative_path: string;
+        }>;
+        if (folderAssets.length !== input.expectedMediaBindings.length) {
+          return folderError(
+            'changed',
+            `Folder "${input.folderRoot}" media assets changed after migration; rollback refused without unregistering or discarding edits.`,
+            editRecovery('Media assets were added or removed in the migrated folder.'),
+          );
+        }
+        const expectedFileNames = new Set<string>();
+        for (let i = 0; i < folderAssets.length; i += 1) {
+          const actual = folderAssets[i]!;
+          const expected = input.expectedMediaBindings[i]!;
+          if (
+            actual.asset_id !== expected.assetId ||
+            actual.kind !== expected.kind ||
+            (expected.expectedSha256 !== undefined && actual.sha256 !== expected.expectedSha256) ||
+            (expected.expectedBytes !== undefined && actual.bytes !== expected.expectedBytes) ||
+            !SHA256_RE.test(actual.sha256) ||
+            actual.relative_path !== `assets/${actual.sha256}.bin`
+          ) {
+            return folderError(
+              'changed',
+              `Folder "${input.folderRoot}" media asset "${actual.asset_id}" differs from the pre-migration snapshot; rollback refused.`,
+              editRecovery(`Media asset "${actual.asset_id}" changed after migration.`),
+            );
+          }
+          expectedFileNames.add(`${actual.sha256}.bin`);
+        }
+
+        const assetsEntries = readdirSync(join(input.folderRoot, 'assets'));
+        for (const entryName of assetsEntries) {
+          if (entryName !== '.anchor.sqlite' && !expectedFileNames.has(entryName)) {
+            return folderError(
+              'changed',
+              `Folder "${input.folderRoot}" contains unexpected asset file "${entryName}" added after migration; rollback refused.`,
+              editRecovery(`Unexpected asset file "${entryName}" exists in the migrated folder.`),
+            );
+          }
+        }
+
         return { ok: true as const, value: true as const };
       },
     );
@@ -2132,38 +2864,18 @@ function restoreSnapshotDatabaseAtomically(input: {
   readonly expectedSnapshotSha256: string;
   readonly restoreDbPath: string;
   readonly overwriteRestoreDb: boolean;
+  readonly preflight: RestoreTargetPreflight;
   readonly projectId: string;
 }): FolderResult<true> {
-  const existing = lstatSync(input.restoreDbPath, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isFile()) {
-      return folderError(
-        'unsafe-path',
-        `Restore destination "${input.restoreDbPath}" is not a regular file.`,
-      );
-    }
-    if (!input.overwriteRestoreDb) {
-      const hasSidecars = ['-wal', '-shm', '-journal'].some(
-        (suffix) => lstatSync(`${input.restoreDbPath}${suffix}`, { throwIfNoEntry: false }) !== undefined,
-      );
-      if (!hasSidecars && hashRegularFileReadOnly(input.restoreDbPath) === input.expectedSnapshotSha256) {
-        return { ok: true, value: true };
-      }
-      return folderError(
-        'exists',
-        `Restore destination "${input.restoreDbPath}" already exists; pass overwriteRestoreDb or choose a fresh path.`,
-        {
-          path: input.restoreDbPath,
-          projectId: input.projectId,
-          operationId: 'legacy-migration-rollback',
-          action: 'Specify --replace or a fresh --restore-db path to restore the verified legacy SQLite snapshot.',
-        },
-      );
-    }
-  }
-
   const parentDir = dirname(input.restoreDbPath);
   mkdirSync(parentDir, { recursive: true });
+  const parentCheck = resolveRealpathPreservingTail(parentDir);
+  if (parentCheck.hasSymlinkOrAlias) {
+    return folderError(
+      'unsafe-path',
+      `Restore parent directory "${parentDir}" traverses a symbolic link or path alias.`,
+    );
+  }
   const stageDir = mkdtempSync(join(parentDir, '.joy-rollback-stage-'));
   const stagedPath = join(stageDir, 'restored.sqlite');
   try {
@@ -2213,13 +2925,66 @@ function restoreSnapshotDatabaseAtomically(input: {
       }
     }
 
-    renameSync(stagedPath, input.restoreDbPath);
-    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+    for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
       const sidecar = `${input.restoreDbPath}${suffix}`;
-      const sidecarStat = lstatSync(sidecar, { throwIfNoEntry: false });
-      if (sidecarStat !== undefined && sidecarStat.isFile() && !sidecarStat.isSymbolicLink()) {
-        unlinkSync(sidecar);
+      if (lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined) {
+        return folderError(
+          'busy',
+          `Restore destination sidecar "${sidecar}" appeared before commit; rollback refused without overwriting or deleting live data.`,
+        );
       }
+    }
+
+    if (!input.overwriteRestoreDb) {
+      try {
+        linkSync(stagedPath, input.restoreDbPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+          return folderError(
+            'exists',
+            `Restore destination "${input.restoreDbPath}" appeared concurrently; choose a fresh path.`,
+          );
+        }
+        throw error;
+      }
+      try {
+        unlinkSync(stagedPath);
+      } catch {
+        // Stage cleanup in finally will remove the remaining entry if needed.
+      }
+    } else {
+      const current = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
+      if (input.preflight.existedBefore) {
+        if (
+          current === undefined ||
+          current.isSymbolicLink() ||
+          !current.isFile() ||
+          current.nlink > 1n ||
+          current.dev !== input.preflight.existingDev ||
+          current.ino !== input.preflight.existingIno
+        ) {
+          return folderError(
+            'changed',
+            `Restore destination "${input.restoreDbPath}" changed or became unsafe before commit; rollback refused.`,
+          );
+        }
+      } else if (current !== undefined) {
+        return folderError(
+          'exists',
+          `Restore destination "${input.restoreDbPath}" appeared concurrently before commit; rollback refused.`,
+        );
+      }
+      renameSync(stagedPath, input.restoreDbPath);
+    }
+
+    const finalStat = lstatSync(input.restoreDbPath, { bigint: true, throwIfNoEntry: false });
+    if (
+      finalStat === undefined ||
+      finalStat.isSymbolicLink() ||
+      !finalStat.isFile() ||
+      finalStat.nlink !== 1n
+    ) {
+      return folderError('unsafe-path', 'Restored database destination failed final link/type verification.');
     }
     if (hashRegularFileReadOnly(input.restoreDbPath) !== input.expectedSnapshotSha256) {
       return folderError('changed', 'Restored database digest verification failed after commit.');

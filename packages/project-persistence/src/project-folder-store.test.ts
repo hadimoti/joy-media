@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -1063,6 +1063,290 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
           expect(sha256OfFile(materialized.value.path)).toBe(legacy.mediaSha256);
           await materialized.value.dispose();
         }
+      } finally {
+        await reopened.value.close();
+      }
+    }
+  });
+
+  it('refuses rollback targeting project-owned media/db, hardlinks/aliases, and live WAL/journal sidecars without touching disk or catalog', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'protected-media.bin');
+    const sourceDbPath = join(legacyDir, 'legacy-protected.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    writeFileSync(mediaPath, Buffer.from('protected-project-owned-original-media-v112'));
+
+    const projectId = '55556666-7777-4888-9999-000011112222';
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Protected Target Refusal',
+      mediaPath,
+      unknownNested: { keep: true },
+    });
+
+    const migrated = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+    });
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    const folderRoot = migrated.value.folderRoot;
+    const ownedOriginalPath = join(folderRoot, 'assets', `${legacy.mediaSha256}.bin`);
+    const folderDbPath = join(folderRoot, 'project.sqlite');
+    const anchorDbPath = join(folderRoot, 'assets', '.anchor.sqlite');
+    const snapshotBefore = sha256OfFile(join(backupDir, 'snapshot.sqlite'));
+    const manifestBefore = sha256OfFile(join(backupDir, 'backup-manifest.json'));
+    const originalMediaHashBefore = sha256OfFile(ownedOriginalPath);
+    const folderDbHashBefore = sha256OfFile(folderDbPath);
+    const anchorDbHashBefore = sha256OfFile(anchorDbPath);
+
+    // 1. Refuse targeting project folder DB, anchor DB, owned media original, catalog sidecars, and backup subtree.
+    const unsafeTargets = [
+      folderDbPath,
+      ownedOriginalPath,
+      anchorDbPath,
+      `${catalogPath}-wal`,
+      `${catalogPath}-shm`,
+      `${catalogPath}-journal`,
+      join(backupDir, 'nested', 'restore.sqlite'),
+    ];
+    for (const target of unsafeTargets) {
+      for (const overwriteRestoreDb of [false, true] as const) {
+        const refused = await rollbackLegacyProjectMigration({
+          projectId,
+          backupDir,
+          expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+          catalogPath,
+          restoreDbPath: target,
+          overwriteRestoreDb,
+        });
+        expect(refused.ok).toBe(false);
+        if (!refused.ok) expect(refused.code).toBe('unsafe-path');
+      }
+    }
+
+    // 2. Refuse hardlink alias pointing to owned original media or folder DB.
+    const hardlinkMediaAlias = join(root, 'hardlink-to-media.sqlite');
+    linkSync(ownedOriginalPath, hardlinkMediaAlias);
+    const hardlinkRefused = await rollbackLegacyProjectMigration({
+      projectId,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath: hardlinkMediaAlias,
+      overwriteRestoreDb: true,
+    });
+    expect(hardlinkRefused.ok).toBe(false);
+    if (!hardlinkRefused.ok) expect(hardlinkRefused.code).toBe('unsafe-path');
+
+    // 3. Refuse directory junction / symlink alias pointing to the migrated project folder.
+    const folderAlias = join(root, 'folder-alias');
+    symlinkSync(folderRoot, folderAlias, process.platform === 'win32' ? 'junction' : 'dir');
+    const symlinkAliasRefused = await rollbackLegacyProjectMigration({
+      projectId,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath: join(folderAlias, 'assets', `${legacy.mediaSha256}.bin`),
+      overwriteRestoreDb: true,
+    });
+    expect(symlinkAliasRefused.ok).toBe(false);
+    if (!symlinkAliasRefused.ok) expect(symlinkAliasRefused.code).toBe('unsafe-path');
+
+    // 4. Refuse existing destinations with active/uncheckpointed WAL/SHM or rollback journal sidecars,
+    // and orphaned sidecars without base DB, preserving every byte without unlinking sidecars.
+    const liveWalDb = join(root, 'live-wal', 'concurrent.sqlite');
+    mkdirSync(join(root, 'live-wal'), { recursive: true });
+    {
+      const liveDb = new DatabaseSync(liveWalDb);
+      liveDb.exec('PRAGMA journal_mode = WAL; CREATE TABLE live_work (id INTEGER PRIMARY KEY, note TEXT);');
+      liveDb.prepare('INSERT INTO live_work VALUES (1, ?)').run('uncheckpointed-concurrent-data');
+      // Leave WAL/SHM uncheckpointed on disk before closing or keep sidecar bytes intact.
+      liveDb.close();
+    }
+    writeFileSync(`${liveWalDb}-wal`, Buffer.from('synthetic-uncheckpointed-wal-frames'));
+    writeFileSync(`${liveWalDb}-shm`, Buffer.from('synthetic-shm-index'));
+    const liveDbHashBefore = sha256OfFile(liveWalDb);
+    const liveWalHashBefore = sha256OfFile(`${liveWalDb}-wal`);
+    const liveShmHashBefore = sha256OfFile(`${liveWalDb}-shm`);
+
+    for (const overwriteRestoreDb of [false, true] as const) {
+      const walRefused = await rollbackLegacyProjectMigration({
+        projectId,
+        backupDir,
+        expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+        catalogPath,
+        restoreDbPath: liveWalDb,
+        overwriteRestoreDb,
+      });
+      expect(walRefused.ok).toBe(false);
+      if (!walRefused.ok) expect(walRefused.code).toBe('busy');
+    }
+    expect(sha256OfFile(liveWalDb)).toBe(liveDbHashBefore);
+    expect(sha256OfFile(`${liveWalDb}-wal`)).toBe(liveWalHashBefore);
+    expect(sha256OfFile(`${liveWalDb}-shm`)).toBe(liveShmHashBefore);
+
+    const orphanWalBase = join(root, 'live-wal', 'orphan.sqlite');
+    writeFileSync(`${orphanWalBase}-journal`, Buffer.from('active-rollback-journal-bytes'));
+    const orphanRefused = await rollbackLegacyProjectMigration({
+      projectId,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath: orphanWalBase,
+      overwriteRestoreDb: true,
+    });
+    expect(orphanRefused.ok).toBe(false);
+    if (!orphanRefused.ok) expect(orphanRefused.code).toBe('busy');
+    expect(existsSync(orphanWalBase)).toBe(false);
+    expect(readFileSync(`${orphanWalBase}-journal`)).toEqual(Buffer.from('active-rollback-journal-bytes'));
+
+    // Verify all protected project/backup/catalog files remain untouched and bound.
+    expect(sha256OfFile(ownedOriginalPath)).toBe(originalMediaHashBefore);
+    expect(sha256OfFile(folderDbPath)).toBe(folderDbHashBefore);
+    expect(sha256OfFile(anchorDbPath)).toBe(anchorDbHashBefore);
+    expect(sha256OfFile(join(backupDir, 'snapshot.sqlite'))).toBe(snapshotBefore);
+    expect(sha256OfFile(join(backupDir, 'backup-manifest.json'))).toBe(manifestBefore);
+    {
+      const catalogAfterRefusals = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+      try {
+        expect(catalogAfterRefusals.get(projectId)?.root).toBe(folderRoot);
+      } finally {
+        catalogAfterRefusals.close();
+      }
+    }
+
+    // 5. Rolling back to a fresh destination succeeds cleanly and preserves independent project media.
+    const freshRestorePath = join(root, 'fresh-restore', 'legacy-restored.sqlite');
+    const cleanRollback = await rollbackLegacyProjectMigration({
+      projectId,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath: freshRestorePath,
+    });
+    expect(cleanRollback.ok).toBe(true);
+    expect(sha256OfFile(freshRestorePath)).toBe(snapshotBefore);
+    expect(sha256OfFile(ownedOriginalPath)).toBe(originalMediaHashBefore);
+  });
+
+  it('refuses rollback without unregistering when the migrated folder has post-migration edits', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'edited-folder-clip.bin');
+    const sourceDbPath = join(legacyDir, 'legacy-edited.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    writeFileSync(mediaPath, Buffer.from('edited-folder-media-original-bytes'));
+
+    const projectId = '66667777-8888-4999-8000-111122223333';
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Before Post-Migration Edit',
+      mediaPath,
+      unknownNested: { stage: 'pre-edit' },
+    });
+
+    const migrated = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+    });
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    // Apply a real post-migration edit inside the .joyproj folder.
+    let editedRevision: string;
+    const opened = await openProjectFolder(migrated.value.folderRoot, projectId, 'write');
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    try {
+      const committed = await withProjectFolderOperation(opened.value, projectId, true, (db) => {
+        const headStore = new SqliteProjectHeadStore({ database: db });
+        try {
+          const current = headStore.readHead(projectId);
+          expect(current?.revision).toBe(migrated.value.revision);
+          const nextBundle = {
+            ...current!.bundle,
+            visual: {
+              ...current!.bundle.visual,
+              title: 'Edited After Migration',
+              updatedAt: '2026-02-01T12:00:00.000Z',
+            },
+          };
+          return headStore.commitWithUndo({
+            projectId,
+            requestKey: 'post-migration-edit-1',
+            expectedRevision: current!.revision,
+            bundle: nextBundle,
+            policyDigest: 'post-migration-edit-policy',
+            operationDigest: 'a'.repeat(64),
+          });
+        } finally {
+          headStore.close();
+        }
+      });
+      expect(committed.ok).toBe(true);
+      if (!committed.ok) return;
+      editedRevision = committed.value.resultingRevision;
+    } finally {
+      await opened.value.close();
+    }
+
+    const restoreAttemptPath = join(root, 'should-not-create-after-edit.sqlite');
+    const refused = await rollbackLegacyProjectMigration({
+      projectId,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath: restoreAttemptPath,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) {
+      expect(refused.code).toBe('changed');
+      expect(refused.message).toMatch(/post-migration|edited|changed/iu);
+    }
+    expect(existsSync(restoreAttemptPath)).toBe(false);
+
+    // Catalog entry remains bound and post-migration edits & original media remain intact.
+    const catalogAfter = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfter.get(projectId)?.root).toBe(migrated.value.folderRoot);
+    } finally {
+      catalogAfter.close();
+    }
+    const reopened = await openProjectFolder(migrated.value.folderRoot, projectId, 'read-only');
+    expect(reopened.ok).toBe(true);
+    if (reopened.ok) {
+      try {
+        const readHead = await withProjectFolderOperation(reopened.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
+        expect(readHead.ok && readHead.value?.revision === editedRevision).toBe(true);
+        expect(readHead.ok && readHead.value?.bundle.visual.title).toBe('Edited After Migration');
+        const materialized = await materializeProjectFolderAsset(
+          reopened.value,
+          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          root,
+        );
+        expect(materialized.ok).toBe(true);
+        if (materialized.ok) await materialized.value.dispose();
       } finally {
         await reopened.value.close();
       }
