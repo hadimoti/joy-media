@@ -791,4 +791,228 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('serializes concurrent backup publishers exclusively and blocks mid-publish verification', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-backup-concurrent-'));
+    const sourceA = join(root, 'source-a.sqlite3');
+    const sourceB = join(root, 'source-b.sqlite3');
+    const backupDir = join(root, 'shared-backup');
+
+    try {
+      const storeA = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceA);
+      try {
+        const pA = new LocalProjectPersistence(storeA, adapter);
+        const initA = emptySpikeProject();
+        pA.initialize(initA);
+        pA.saveTransaction(initA, insertAt('clip-a', 0), true);
+      } finally {
+        storeA.close();
+      }
+
+      const storeB = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceB);
+      try {
+        const pB = new LocalProjectPersistence(storeB, adapter);
+        const initB = emptySpikeProject();
+        pB.initialize(initB);
+        pB.saveTransaction(initB, insertAt('clip-b-1', 0), true);
+        pB.saveTransaction(pB.recover(initB.id).project, insertAt('clip-b-2', 1_000_000), true);
+      } finally {
+        storeB.close();
+      }
+
+      let signalPaused!: () => void;
+      let releasePublisherA!: () => void;
+      const pausedPromise = new Promise<void>((resolve) => {
+        signalPaused = resolve;
+      });
+      const resumePromise = new Promise<void>((resolve) => {
+        releasePublisherA = resolve;
+      });
+
+      const publisherAPromise = createPreMigrationSqliteBackup({
+        sourceDbPath: sourceA,
+        backupDir,
+        beforePublish: async () => {
+          signalPaused();
+          await resumePromise;
+        },
+      });
+
+      await pausedPromise;
+
+      // While Publisher A holds the exclusive publication lock, verification must fail closed
+      // and concurrent publishers (with or without overwrite) must be rejected without clobbering.
+      expect(() => verifyPreMigrationSqliteBackup(backupDir)).toThrowError(
+        expect.objectContaining({ name: 'SqliteBackupError', code: 'BACKUP_INCOMPLETE' }),
+      );
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: sourceB, backupDir }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_BUSY' });
+      await expect(
+        createPreMigrationSqliteBackup({ sourceDbPath: sourceB, backupDir, overwrite: true }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_BUSY' });
+
+      releasePublisherA();
+      const publishedA = await publisherAPromise;
+
+      const verified = verifyPreMigrationSqliteBackup(backupDir, {
+        expectedManifestSha256: publishedA.manifestSha256,
+      });
+      expect(verified.manifest.source.fileName).toBe('source-a.sqlite3');
+      expect(readdirSync(backupDir).sort()).toEqual([
+        PRE_MIGRATION_BACKUP_MANIFEST_FILENAME,
+        PRE_MIGRATION_BACKUP_DB_FILENAME,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses overwriting or deleting another publisher files during raced non-overwrite publication', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-backup-exclusive-race-'));
+    const sourceDbPath = join(root, 'source.sqlite3');
+
+    try {
+      const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+      try {
+        new LocalProjectPersistence(store, adapter).initialize(emptySpikeProject());
+      } finally {
+        store.close();
+      }
+
+      // Case 1: External actor drops snapshot.sqlite right before publication -> BACKUP_TARGET_EXISTS, file untouched.
+      const beforeDir = join(root, 'race-before');
+      const externalBeforeBytes = Buffer.from('external-publisher-snapshot-before-publish');
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath,
+          backupDir: beforeDir,
+          beforePublish: ({ snapshotDbPath }) => {
+            writeFileSync(snapshotDbPath, externalBeforeBytes);
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_EXISTS' });
+      expect(readFileSync(join(beforeDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toEqual(
+        externalBeforeBytes,
+      );
+      expect(existsSync(join(beforeDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toBe(false);
+
+      // Case 2: External actor creates backup-manifest.json after our snapshot.sqlite link ->
+      // Exclusive link fails EEXIST; retain the snapshot and lock for safe recovery.
+      const manifestRaceDir = join(root, 'race-manifest');
+      const externalManifestBytes = Buffer.from('{"external":"manifest-only"}\n');
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath,
+          backupDir: manifestRaceDir,
+          afterSnapshotPublish: ({ manifestPath }) => {
+            writeFileSync(manifestPath, externalManifestBytes);
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_EXISTS' });
+      expect(existsSync(join(manifestRaceDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toBe(true);
+      expect(() => verifyPreMigrationSqliteBackup(manifestRaceDir)).toThrowError(
+        expect.objectContaining({ code: 'BACKUP_INCOMPLETE' }),
+      );
+      expect(readFileSync(join(manifestRaceDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toEqual(
+        externalManifestBytes,
+      );
+
+      // Case 3: External actor replaces BOTH snapshot.sqlite and backup-manifest.json after snapshot publish ->
+      // rollback sees snapshot.sqlite inode is no longer ours and preserves both external files untouched.
+      const bothRaceDir = join(root, 'race-both');
+      const externalSnapBytes = Buffer.from('external-publisher-replaced-snapshot');
+      const externalBothManifestBytes = Buffer.from('{"external":"both-files"}\n');
+      await expect(
+        createPreMigrationSqliteBackup({
+          sourceDbPath,
+          backupDir: bothRaceDir,
+          afterSnapshotPublish: ({ snapshotDbPath, manifestPath }) => {
+            unlinkSync(snapshotDbPath);
+            writeFileSync(snapshotDbPath, externalSnapBytes);
+            writeFileSync(manifestPath, externalBothManifestBytes);
+          },
+        }),
+      ).rejects.toMatchObject({ name: 'SqliteBackupError', code: 'BACKUP_TARGET_BUSY' });
+      expect(readFileSync(join(bothRaceDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toEqual(
+        externalSnapBytes,
+      );
+      expect(readFileSync(join(bothRaceDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toEqual(
+        externalBothManifestBytes,
+      );
+
+      const snapshotRaceDir = join(root, 'race-snapshot-only');
+      await expect(createPreMigrationSqliteBackup({
+        sourceDbPath,
+        backupDir: snapshotRaceDir,
+        afterSnapshotPublish: ({ snapshotDbPath }) => {
+          unlinkSync(snapshotDbPath);
+          writeFileSync(snapshotDbPath, externalSnapBytes);
+        },
+      })).rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
+      expect(readFileSync(join(snapshotRaceDir, PRE_MIGRATION_BACKUP_DB_FILENAME))).toEqual(externalSnapBytes);
+      expect(existsSync(join(snapshotRaceDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses overwrite of an existing verified backup without changing its bytes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-backup-no-replacement-'));
+    try {
+      const sourceDbPath = join(root, 'source.sqlite3');
+      const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+      new LocalProjectPersistence(store, adapter).initialize(emptySpikeProject());
+      store.close();
+      const backupDir = join(root, 'backup');
+      const original = await createPreMigrationSqliteBackup({ sourceDbPath, backupDir });
+      const dbBytes = readFileSync(original.snapshotDbPath);
+      const manifestBytes = readFileSync(original.manifestPath);
+      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }))
+        .rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+      expect(readFileSync(original.snapshotDbPath)).toEqual(dbBytes);
+      expect(readFileSync(original.manifestPath)).toEqual(manifestBytes);
+      verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: original.manifestSha256 });
+
+      for (const fileName of [PRE_MIGRATION_BACKUP_DB_FILENAME, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME]) {
+        const partialDir = join(root, `partial-${fileName}`);
+        mkdirSync(partialDir);
+        const partialPath = join(partialDir, fileName);
+        const partialBytes = Buffer.from(`existing ${fileName}`);
+        writeFileSync(partialPath, partialBytes);
+        await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir: partialDir, overwrite: true }))
+          .rejects.toMatchObject({ code: 'BACKUP_TARGET_EXISTS' });
+        expect(readFileSync(partialPath)).toEqual(partialBytes);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves an interrupted publication locked and refuses further attempts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-backup-crash-'));
+    try {
+      const sourceDbPath = join(root, 'source.sqlite3');
+      const store = new SqliteProjectStore<SpikeProject, CommandTransaction>(sourceDbPath);
+      new LocalProjectPersistence(store, adapter).initialize(emptySpikeProject());
+      store.close();
+      const backupDir = join(root, 'backup');
+      mkdirSync(backupDir);
+      const lockPath = join(backupDir, '.joy-backup-publish.lock');
+      const lockBytes = Buffer.from('interrupted publisher');
+      writeFileSync(lockPath, lockBytes);
+      const partial = Buffer.from('partial snapshot');
+      const snapshotPath = join(backupDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
+      writeFileSync(snapshotPath, partial);
+      expect(() => verifyPreMigrationSqliteBackup(backupDir)).toThrowError(
+        expect.objectContaining({ code: 'BACKUP_INCOMPLETE' }),
+      );
+      await expect(createPreMigrationSqliteBackup({ sourceDbPath, backupDir, overwrite: true }))
+        .rejects.toMatchObject({ code: 'BACKUP_TARGET_BUSY' });
+      expect(readFileSync(lockPath)).toEqual(lockBytes);
+      expect(readFileSync(snapshotPath)).toEqual(partial);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

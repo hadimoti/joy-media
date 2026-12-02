@@ -7,22 +7,23 @@
  * backup directory with `?immutable=1` and never touches the source database.
  */
 import { Buffer } from 'node:buffer';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readSync,
   realpathSync,
-  renameSync,
   rmSync,
   unlinkSync,
   writeSync,
+  type BigIntStats,
   type Stats,
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -40,6 +41,7 @@ const MAX_BACKUP_MANIFEST_BYTES = 1024 * 1024;
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/u;
 const SQLITE_SIDECAR_SUFFIXES = ['-wal', '-shm', '-journal'] as const;
+const PUBLISH_LOCK_FILENAME = '.joy-backup-publish.lock' as const;
 
 export type SqliteBackupErrorCode =
   | 'BACKUP_INVALID_INPUT'
@@ -48,6 +50,7 @@ export type SqliteBackupErrorCode =
   | 'BACKUP_SOURCE_INVALID'
   | 'BACKUP_SOURCE_WAL_SHM_MISSING'
   | 'BACKUP_TARGET_EXISTS'
+  | 'BACKUP_TARGET_BUSY'
   | 'BACKUP_WRITE_FAILED'
   | 'BACKUP_INCOMPLETE'
   | 'BACKUP_MANIFEST_INVALID'
@@ -99,8 +102,22 @@ export interface SqliteBackupManifest {
 export interface CreatePreMigrationSqliteBackupOptions {
   readonly sourceDbPath: string;
   readonly backupDir: string;
+  /** Existing artifacts are always preserved; use a fresh directory even when set. */
   readonly overwrite?: boolean;
   readonly busyTimeoutMs?: number;
+  /** Optional lifecycle hook invoked after staging & verification and before target publication. */
+  readonly beforePublish?: (context: {
+    readonly backupDir: string;
+    readonly stageDir: string;
+    readonly snapshotDbPath: string;
+    readonly manifestPath: string;
+  }) => Promise<void> | void;
+  /** Optional lifecycle hook invoked after snapshot.sqlite is published and before backup-manifest.json is published. */
+  readonly afterSnapshotPublish?: (context: {
+    readonly backupDir: string;
+    readonly snapshotDbPath: string;
+    readonly manifestPath: string;
+  }) => Promise<void> | void;
 }
 
 export interface PreMigrationSqliteBackupResult {
@@ -135,20 +152,24 @@ export async function createPreMigrationSqliteBackup(
 ): Promise<PreMigrationSqliteBackupResult> {
   const sourceDbPath = normalizeInputPath(options.sourceDbPath, 'sourceDbPath');
   const backupDir = normalizeInputPath(options.backupDir, 'backupDir');
-  const overwrite = options.overwrite === true;
   const busyTimeoutMs = normalizeBusyTimeout(options.busyTimeoutMs);
 
   const sourceSidecar = inspectSourceDatabase(sourceDbPath);
-  prepareBackupDirectory(sourceDbPath, backupDir, overwrite);
+  prepareBackupDirectory(sourceDbPath, backupDir);
 
   const finalDbPath = join(backupDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
   const finalManifestPath = join(backupDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME);
-  const stageDir = mkdtempSync(join(backupDir, '.joy-backup-stage-'));
-  const stagedDbPath = join(stageDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
-  const stagedManifestPath = join(stageDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME);
-  let movedDb = false;
+  const publishLock = acquireBackupPublishLock(backupDir);
+  let keepPublishLockOnExit = false;
+  let stageDir: string | undefined;
 
   try {
+    assertSafePublishTargets(finalDbPath, finalManifestPath);
+
+    stageDir = mkdtempSync(join(backupDir, '.joy-backup-stage-'));
+    const stagedDbPath = join(stageDir, PRE_MIGRATION_BACKUP_DB_FILENAME);
+    const stagedManifestPath = join(stageDir, PRE_MIGRATION_BACKUP_MANIFEST_FILENAME);
+
     const { journalMode, pageSize, pagesTransferred } = await copySourceViaOnlineBackup(
       sourceDbPath,
       stagedDbPath,
@@ -184,12 +205,40 @@ export async function createPreMigrationSqliteBackup(
     writeAndSyncFile(stagedManifestPath, manifestBytes);
     const manifestSha256 = createHash('sha256').update(manifestBytes).digest('hex');
 
-    if (overwrite && lstatOrNull(finalManifestPath) !== null) {
-      unlinkSync(finalManifestPath);
+    const stagedDbIdentity = captureFileIdentity(stagedDbPath, 'BACKUP_WRITE_FAILED');
+
+    if (options.beforePublish !== undefined) {
+      await options.beforePublish({
+        backupDir,
+        stageDir,
+        snapshotDbPath: finalDbPath,
+        manifestPath: finalManifestPath,
+      });
     }
-    renameSync(stagedDbPath, finalDbPath);
-    movedDb = true;
-    renameSync(stagedManifestPath, finalManifestPath);
+
+    assertSafePublishTargets(finalDbPath, finalManifestPath);
+    linkExclusiveOrThrow(stagedDbPath, finalDbPath, backupDir);
+    // Once any final artifact exists, retain the lock on failure; never delete a
+    // pathname that another process could have replaced since an identity check.
+    keepPublishLockOnExit = true;
+
+    if (options.afterSnapshotPublish !== undefined) {
+      await options.afterSnapshotPublish({
+        backupDir,
+        snapshotDbPath: finalDbPath,
+        manifestPath: finalManifestPath,
+      });
+    }
+
+    const currentSnapshot = lstatBigIntOrNull(finalDbPath);
+    if (currentSnapshot === null || currentSnapshot.isSymbolicLink() || !currentSnapshot.isFile() ||
+        !sameRegularFileIdentity(identityFromBigIntStats(currentSnapshot), stagedDbIdentity)) {
+      throw new SqliteBackupError('BACKUP_TARGET_BUSY',
+        `Backup snapshot "${finalDbPath}" changed during publication; refusing publication.`,
+        { artifactPath: finalDbPath });
+    }
+    linkExclusiveOrThrow(stagedManifestPath, finalManifestPath, backupDir);
+    keepPublishLockOnExit = false;
 
     return {
       backupDir,
@@ -200,13 +249,6 @@ export async function createPreMigrationSqliteBackup(
       pagesTransferred,
     };
   } catch (error) {
-    if (movedDb && !overwrite) {
-      try {
-        unlinkSync(finalDbPath);
-      } catch {
-        // Best-effort cleanup of unmanifested staged snapshot.
-      }
-    }
     if (error instanceof SqliteBackupError) throw error;
     throw new SqliteBackupError(
       'BACKUP_WRITE_FAILED',
@@ -214,10 +256,15 @@ export async function createPreMigrationSqliteBackup(
       { artifactPath: backupDir, cause: error },
     );
   } finally {
-    try {
-      rmSync(stageDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort stage cleanup.
+    if (stageDir !== undefined) {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort stage cleanup.
+      }
+    }
+    if (!keepPublishLockOnExit) {
+      publishLock.release();
     }
   }
 }
@@ -262,6 +309,15 @@ export function verifyPreMigrationSqliteBackup(
       'BACKUP_INVALID_INPUT',
       `Backup path "${backupDir}" is not a directory.`,
       { artifactPath: backupDir },
+    );
+  }
+
+  const publishLockPath = join(backupDir, PUBLISH_LOCK_FILENAME);
+  if (lstatOrNull(publishLockPath) !== null) {
+    throw new SqliteBackupError(
+      'BACKUP_INCOMPLETE',
+      `Backup directory "${backupDir}" has an active or interrupted publication lock ("${PUBLISH_LOCK_FILENAME}"); refuse unverified recovery.`,
+      { artifactPath: publishLockPath },
     );
   }
 
@@ -384,6 +440,194 @@ function lstatOrNull(targetPath: string): Stats | null {
   }
 }
 
+function lstatBigIntOrNull(targetPath: string): BigIntStats | null {
+  try {
+    return lstatSync(targetPath, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+interface RegularFileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly birthtimeNs: bigint;
+  readonly size: bigint;
+}
+
+function identityFromBigIntStats(stat: BigIntStats): RegularFileIdentity {
+  return {
+    dev: stat.dev,
+    ino: stat.ino,
+    birthtimeNs: stat.birthtimeNs,
+    size: stat.size,
+  };
+}
+
+function sameRegularFileIdentity(a: RegularFileIdentity, b: RegularFileIdentity): boolean {
+  if (a.dev === 0n || a.ino === 0n || b.dev === 0n || b.ino === 0n) return false;
+  if (a.dev !== b.dev || a.ino !== b.ino || a.size !== b.size) return false;
+  if (a.birthtimeNs > 0n && b.birthtimeNs > 0n && a.birthtimeNs !== b.birthtimeNs) return false;
+  return true;
+}
+
+function captureFileIdentity(
+  filePath: string,
+  errorCode: 'BACKUP_WRITE_FAILED' | 'BACKUP_UNSAFE_PATH',
+): RegularFileIdentity {
+  const stat = lstatBigIntOrNull(filePath);
+  if (stat === null || stat.isSymbolicLink() || !stat.isFile()) {
+    throw new SqliteBackupError(
+      errorCode,
+      `Backup artifact "${filePath}" is missing or not a regular file.`,
+      { artifactPath: filePath },
+    );
+  }
+  return identityFromBigIntStats(stat);
+}
+
+function acquireBackupPublishLock(backupDir: string): { readonly release: () => void } {
+  const lockPath = join(backupDir, PUBLISH_LOCK_FILENAME);
+  const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+  let fd: number | undefined;
+  let createdByUs = false;
+  let preWriteIdentity: RegularFileIdentity | undefined;
+  let lockIdentity: RegularFileIdentity;
+  try {
+    fd = openSync(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow, 0o600);
+    createdByUs = true;
+    preWriteIdentity = identityFromBigIntStats(fstatSync(fd, { bigint: true }));
+    const token = Buffer.from(`joy-backup-publish-lock-v1:${process.pid}:${randomUUID()}\n`, 'utf8');
+    let offset = 0;
+    while (offset < token.byteLength) {
+      offset += writeSync(fd, token, offset, token.byteLength - offset);
+    }
+    fsyncSync(fd);
+    lockIdentity = identityFromBigIntStats(fstatSync(fd, { bigint: true }));
+    closeSync(fd);
+    fd = undefined;
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+      fd = undefined;
+    }
+    if (createdByUs && preWriteIdentity !== undefined) {
+      try {
+        const current = lstatBigIntOrNull(lockPath);
+        if (
+          current !== null &&
+          !current.isSymbolicLink() &&
+          current.isFile() &&
+          current.dev === preWriteIdentity.dev &&
+          current.ino === preWriteIdentity.ino &&
+          current.dev !== 0n &&
+          current.ino !== 0n
+        ) {
+          unlinkSync(lockPath);
+        }
+      } catch {
+        // Best-effort cleanup of our newly created empty/partial lock file.
+      }
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') {
+      throw new SqliteBackupError(
+        'BACKUP_TARGET_BUSY',
+        `Backup target "${backupDir}" is locked by an active or interrupted publisher; refusing concurrent or unsafe publication.`,
+        { artifactPath: lockPath, cause: error },
+      );
+    }
+    throw new SqliteBackupError(
+      'BACKUP_WRITE_FAILED',
+      `Failed to acquire exclusive publication lock in "${backupDir}": ${(error as Error).message}`,
+      { artifactPath: lockPath, cause: error },
+    );
+  }
+
+  let released = false;
+  return {
+    release: () => {
+      if (released) return;
+      released = true;
+      try {
+        const current = lstatBigIntOrNull(lockPath);
+        if (
+          current !== null &&
+          !current.isSymbolicLink() &&
+          current.isFile() &&
+          sameRegularFileIdentity(identityFromBigIntStats(current), lockIdentity)
+        ) {
+          unlinkSync(lockPath);
+        }
+      } catch {
+        // Best-effort release only for our own verified lock inode.
+      }
+    },
+  };
+}
+
+function assertSafePublishTargets(
+  finalDbPath: string,
+  finalManifestPath: string,
+): void {
+  for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
+    const sidecarPath = `${finalDbPath}${suffix}`;
+    const sidecarStat = lstatOrNull(sidecarPath);
+    if (sidecarStat !== null) {
+      throw new SqliteBackupError(
+        sidecarStat.isSymbolicLink() ? 'BACKUP_UNSAFE_PATH' : 'BACKUP_INCOMPLETE',
+        `Backup target contains unexpected SQLite sidecar "${sidecarPath}"; refusing publication.`,
+        { artifactPath: sidecarPath },
+      );
+    }
+  }
+
+  const dbStat = lstatBigIntOrNull(finalDbPath);
+  if (dbStat !== null && (dbStat.isSymbolicLink() || !dbStat.isFile())) {
+    throw new SqliteBackupError(
+      'BACKUP_UNSAFE_PATH',
+      `Backup snapshot path "${finalDbPath}" exists and is not a regular file.`,
+      { artifactPath: finalDbPath },
+    );
+  }
+  const manifestStat = lstatBigIntOrNull(finalManifestPath);
+  if (manifestStat !== null && (manifestStat.isSymbolicLink() || !manifestStat.isFile())) {
+    throw new SqliteBackupError(
+      'BACKUP_UNSAFE_PATH',
+      `Backup manifest path "${finalManifestPath}" exists and is not a regular file.`,
+      { artifactPath: finalManifestPath },
+    );
+  }
+
+  if (dbStat !== null || manifestStat !== null) {
+    throw new SqliteBackupError(
+      'BACKUP_TARGET_EXISTS',
+      `Backup target "${dirname(finalDbPath)}" already contains a snapshot or manifest; choose a fresh directory.`,
+      { artifactPath: dirname(finalDbPath) },
+    );
+  }
+}
+
+function linkExclusiveOrThrow(stagedPath: string, finalPath: string, backupDir: string): void {
+  try {
+    linkSync(stagedPath, finalPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new SqliteBackupError(
+        'BACKUP_TARGET_EXISTS',
+        `Backup artifact "${finalPath}" already exists (appeared concurrently); refusing to overwrite.`,
+        { artifactPath: backupDir, cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
 function openReadOnlyFlags(): number {
   const noFollow = (constants as { readonly O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
   return constants.O_RDONLY | noFollow;
@@ -457,7 +701,7 @@ function inspectSourceDatabase(sourceDbPath: string): {
   return { hadWalFile, walBytes };
 }
 
-function prepareBackupDirectory(sourceDbPath: string, backupDir: string, overwrite: boolean): void {
+function prepareBackupDirectory(sourceDbPath: string, backupDir: string): void {
   const resolvedSourceReal = realpathSync(sourceDbPath);
   const existingBackupStat = lstatOrNull(backupDir);
   if (existingBackupStat !== null) {
@@ -507,10 +751,19 @@ function prepareBackupDirectory(sourceDbPath: string, backupDir: string, overwri
     );
   }
 
-  if (!overwrite && (lstatOrNull(finalDbPath) !== null || lstatOrNull(finalManifestPath) !== null)) {
+  const publishLockPath = join(backupDir, PUBLISH_LOCK_FILENAME);
+  if (lstatOrNull(publishLockPath) !== null) {
+    throw new SqliteBackupError(
+      'BACKUP_TARGET_BUSY',
+      `Backup target "${backupDir}" is locked by an active or interrupted publisher; refusing concurrent or unsafe publication.`,
+      { artifactPath: publishLockPath },
+    );
+  }
+
+  if (lstatOrNull(finalDbPath) !== null || lstatOrNull(finalManifestPath) !== null) {
     throw new SqliteBackupError(
       'BACKUP_TARGET_EXISTS',
-      `Backup target "${backupDir}" already contains a snapshot or manifest; choose a fresh directory or set overwrite.`,
+      `Backup target "${backupDir}" already contains a snapshot or manifest; choose a fresh directory.`,
       { artifactPath: backupDir },
     );
   }
