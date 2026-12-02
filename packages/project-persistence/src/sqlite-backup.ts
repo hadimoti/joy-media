@@ -46,6 +46,7 @@ export type SqliteBackupErrorCode =
   | 'BACKUP_UNSAFE_PATH'
   | 'BACKUP_SOURCE_MISSING'
   | 'BACKUP_SOURCE_INVALID'
+  | 'BACKUP_SOURCE_WAL_SHM_MISSING'
   | 'BACKUP_TARGET_EXISTS'
   | 'BACKUP_WRITE_FAILED'
   | 'BACKUP_INCOMPLETE'
@@ -417,6 +418,7 @@ function inspectSourceDatabase(sourceDbPath: string): {
 
   let hadWalFile = false;
   let walBytes = 0;
+  let hasShmFile = false;
   for (const suffix of SQLITE_SIDECAR_SUFFIXES) {
     const sidecarPath = `${sourceDbPath}${suffix}`;
     const sidecarStat = lstatOrNull(sidecarPath);
@@ -438,7 +440,17 @@ function inspectSourceDatabase(sourceDbPath: string): {
     if (suffix === '-wal') {
       hadWalFile = true;
       walBytes = sidecarStat.size;
+    } else if (suffix === '-shm') {
+      hasShmFile = true;
     }
+  }
+
+  if (hadWalFile && !hasShmFile) {
+    throw new SqliteBackupError(
+      'BACKUP_SOURCE_WAL_SHM_MISSING',
+      `Source SQLite WAL database "${sourceDbPath}" has a "-wal" sidecar without a "-shm" shared-memory sidecar; cannot snapshot safely without risking source directory mutation (SQLite would create "-shm").`,
+      { artifactPath: `${sourceDbPath}-shm` },
+    );
   }
 
   assertSqliteFileHeader(sourceDbPath, 'BACKUP_SOURCE_INVALID');

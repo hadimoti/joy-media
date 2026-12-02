@@ -716,4 +716,79 @@ describe('pre-migration SQLite/WAL backup snapshotter (PORT-02-T1)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('fails closed when a WAL source has -wal without -shm and does not mutate source or publish backup', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-media-wal-no-shm-'));
+    const origDir = join(root, 'orig');
+    const fixtureDir = join(root, 'fixture');
+    const backupDir = join(root, 'backup');
+    const origDbPath = join(origDir, 'source.sqlite3');
+    const fixtureDbPath = join(fixtureDir, 'source.sqlite3');
+    let origStore: SqliteProjectStore<SpikeProject, CommandTransaction> | undefined;
+    let walPinConnection: DatabaseSync | undefined;
+
+    try {
+      mkdirSync(origDir, { recursive: true });
+      mkdirSync(fixtureDir, { recursive: true });
+
+      const initial = emptySpikeProject();
+      origStore = new SqliteProjectStore<SpikeProject, CommandTransaction>(origDbPath);
+      const persistence = new LocalProjectPersistence(origStore, adapter);
+      persistence.initialize(initial);
+
+      walPinConnection = new DatabaseSync(origDbPath);
+      walPinConnection.exec('PRAGMA wal_autocheckpoint = 0');
+      persistence.saveTransaction(initial, insertAt('clip-1', 0), true);
+
+      expect(existsSync(`${origDbPath}-wal`)).toBe(true);
+      expect(existsSync(`${origDbPath}-shm`)).toBe(true);
+
+      // Snapshot raw files into a disposable fixture copy so handles can be closed cleanly,
+      // then delete only the -shm sidecar while keeping -wal.
+      copyFileSync(origDbPath, fixtureDbPath);
+      copyFileSync(`${origDbPath}-wal`, `${fixtureDbPath}-wal`);
+      copyFileSync(`${origDbPath}-shm`, `${fixtureDbPath}-shm`);
+      walPinConnection.close();
+      walPinConnection = undefined;
+      origStore.close();
+      origStore = undefined;
+
+      unlinkSync(`${fixtureDbPath}-shm`);
+      expect(existsSync(`${fixtureDbPath}-wal`)).toBe(true);
+      expect(existsSync(`${fixtureDbPath}-shm`)).toBe(false);
+
+      const dbHashBefore = sha256File(fixtureDbPath);
+      const walHashBefore = sha256File(`${fixtureDbPath}-wal`);
+
+      let caught: unknown;
+      try {
+        await createPreMigrationSqliteBackup({ sourceDbPath: fixtureDbPath, backupDir });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(SqliteBackupError);
+      expect((caught as SqliteBackupError).code).toBe('BACKUP_SOURCE_WAL_SHM_MISSING');
+      expect((caught as SqliteBackupError).message).toContain('-wal');
+      expect((caught as SqliteBackupError).message).toContain('-shm');
+
+      // No -shm created, source DB and WAL bytes unchanged, and no backup directory published.
+      expect(existsSync(`${fixtureDbPath}-shm`)).toBe(false);
+      expect(sha256File(fixtureDbPath)).toBe(dbHashBefore);
+      expect(sha256File(`${fixtureDbPath}-wal`)).toBe(walHashBefore);
+      expect(existsSync(backupDir)).toBe(false);
+    } finally {
+      try {
+        walPinConnection?.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+      try {
+        origStore?.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
