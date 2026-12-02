@@ -14,6 +14,7 @@ import {
   resetWorkspaceStorage,
   restoreWorkspaceResetSnapshot,
   WORKSPACE_RESET_SNAPSHOT_KEY,
+  WORKSPACE_PRESETS,
   workspacePresetLayoutKey,
   workspacePresetLayout,
 } from './workspace-presets.js';
@@ -100,6 +101,15 @@ function leafActiveView(layout: unknown, id: string): string | undefined {
 describe('workspace presets', () => {
   it('keeps the edit preset as the normal seeded layout', () => {
     expect(workspacePresetLayout('edit', 'vertical')).toBeDefined();
+  });
+
+  it('keeps Joy Code available in every preset and canvas mode', () => {
+    expect(WORKSPACE_PRESETS.length).toBeGreaterThan(0);
+    for (const preset of WORKSPACE_PRESETS) {
+      for (const mode of ['vertical', 'widescreen'] as const) {
+        expect(leafIds(workspacePresetLayout(preset.id, mode))).toContain('agent-col');
+      }
+    }
   });
 
   it('changes the active group to the task intent without changing panel IDs', () => {

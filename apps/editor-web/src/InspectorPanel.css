@@ -562,7 +562,7 @@
   .property-row.inspector-grid-row,
   .inspector-grid-row-plain {
     grid-template-columns:
-      var(--insp-label-w) var(--insp-value-w) minmax(0, 1fr) var(--insp-btn)
+      minmax(0, 1fr) minmax(0, var(--insp-value-w)) 0 var(--insp-btn)
       var(--insp-btn);
   }
 

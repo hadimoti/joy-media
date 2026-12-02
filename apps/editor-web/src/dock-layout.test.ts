@@ -567,6 +567,10 @@ describe('dock focus cycle', () => {
     expect(dockFocusCycleDirection({ ...plain, ctrlKey: true }, false)).toBe(0);
     expect(dockFocusCycleDirection({ ...plain, defaultPrevented: true }, false)).toBe(0);
     expect(dockFocusCycleDirection({ ...plain, key: 'Tab' }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, shiftKey: true, key: 'Tab' }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, altKey: true }, false)).toBe(0);
+    expect(dockFocusCycleDirection({ ...plain, metaKey: true }, false)).toBe(0);
+    expect(nextVisibleDockPanel(['media', 'monitor', 'timeline'], undefined, true)).toBe('timeline');
   });
 });
 

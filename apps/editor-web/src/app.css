@@ -12,38 +12,32 @@ textarea:focus:not(:focus-visible) {
 }
 
 :root {
-  /* Surfaces — CapCut shell: black canvas, gray panel tiles (DESIGN.md §1, §3b) */
-  /* UI polish 1 (12 Nov 2026, Fable 5.2 review): a quiet blue-graphite family instead of neutral
-     grays, an off-black app background, softer panel corners and wider gaps so the picture and the
-     timeline stand out. The accent stays the same. */
-  --joy-bg-app: #151619;
-  --joy-bg-panel: #202226;
-  --joy-bg-chrome: #222327;
-  --joy-bg-elevated: #2a2b30;
-  --joy-bg-raised: #303137;
-  --joy-bg-inset: #131416;
-  --joy-bg-control: #34353b;
-  --joy-bg-hover: #2c2d33;
-  --joy-bg-active: #3a3b42;
-  --joy-bg-input: #111214;
-  --joy-bg-deep: #000000;
+  /* Shared graphite surfaces for every registered workspace preset. */
+  --joy-bg-app: #1e1e1e;
+  --joy-bg-panel: #232324;
+  --joy-bg-chrome: #2b2b2d;
+  --joy-bg-elevated: #303033;
+  --joy-bg-raised: #2a2a2c;
+  --joy-bg-inset: #202022;
+  --joy-bg-control: #333335;
+  --joy-bg-hover: #3f3f42;
+  --joy-bg-active: #48484b;
+  --joy-bg-input: #1a1a1b;
+  --joy-bg-deep: #101011;
   --joy-border-subtle: rgba(255, 255, 255, 0.07);
-  --joy-border: #2f3036;
-  --joy-border-strong: #3d3e46;
-  --joy-border-hover: #5a5a62;
+  --joy-border: #3d3d40;
+  --joy-border-strong: #4d4d51;
+  --joy-border-hover: #6b6b72;
   --joy-border-soft: rgba(255, 255, 255, 0.08);
-  --joy-bg-surface: #1a1b1e;
-  --joy-gap: #0c0c0e;
-  --joy-shell-gap: 6px;
+  --joy-bg-surface: #242426;
+  --joy-gap: #141414;
   --joy-radius-panel: 10px;
   --joy-radius-inner: 8px;
-  /* Three text roles and one disabled state (T-D09). Every piece of text in
-     the app uses one of the three roles: primary for what the user must read,
-     secondary for supporting copy and control labels, faint for metadata and
-     hints. On the panel background, primary is 14.9:1 and secondary 7.9:1. */
-  --joy-text: #f4f3ef;
-  --joy-text-secondary: #bec2c9;
-  --joy-text-faint: #8b8d97;
+  /* Three text roles and one disabled state. On the panel surface the first
+     two roles stay above 7:1 contrast; faint text is reserved for metadata. */
+  --joy-text: #e4e4e6;
+  --joy-text-secondary: #b7b7bb;
+  --joy-text-faint: #9d9da1;
   --joy-text-disabled: rgba(255, 255, 255, 0.28);
   --joy-accent: #ffd568;
   --joy-accent-hover: #ffc94f;
@@ -64,6 +58,7 @@ textarea:focus:not(:focus-visible) {
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
+  --joy-shell-gap: var(--space-1);
   --control-sm: 28px;
   --control-md: 32px;
   --control-lg: 38px;
@@ -72,12 +67,12 @@ textarea:focus:not(:focus-visible) {
   --radius-md: 8px;
   --radius-lg: 10px;
 
-  /* Type floors: metadata stays compact without dropping below readable UI sizes. */
-  --joy-type-2xs: 0.6875rem;
+  /* Shared semantic type scale: the smallest token is 12 px. */
+  --joy-type-2xs: 0.75rem;
   --joy-type-xs: 0.75rem;
   --joy-type-sm: 0.8125rem;
   --joy-type-md: 0.875rem;
-  /* T-D16 type steps: 11 = 2xs, 12 = xs, 13 = sm, 14 = md, and the three below. */
+  /* Type steps: 12 = 2xs/xs, 13 = sm, 14 = md, then 15/18/24 px. */
   --joy-type-lg: 0.9375rem;
   --joy-type-xl: 1.125rem;
   --joy-type-2xl: 1.5rem;
@@ -194,8 +189,8 @@ input[type='checkbox']:focus-visible {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  padding: 0.55rem 0.65rem;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   box-sizing: border-box;
   background: transparent;
   font-size: var(--joy-type-sm);
@@ -206,9 +201,12 @@ input[type='checkbox']:focus-visible {
    outer columns keep the title centered even when the groups differ in width. */
 .joy-panel-header {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto) minmax(0, 1fr);
   align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
   min-height: var(--control-sm);
+  overflow: visible;
   flex-shrink: 0;
 }
 .joy-panel-title {
@@ -216,13 +214,15 @@ input[type='checkbox']:focus-visible {
   justify-self: center;
   display: flex;
   align-items: center;
-  gap: 0.35rem;
+  gap: var(--space-1);
   margin: 0;
   min-width: 0;
+  max-width: 100%;
   color: var(--joy-text);
   font-size: var(--joy-type-sm);
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .joy-panel-title-icon {
   width: 1rem;
@@ -251,8 +251,11 @@ input[type='checkbox']:focus-visible {
 .joy-panel-actions,
 .joy-panel-leading-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.1rem;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
 }
 /* An engaged toggle (favourites-on, solo, record) is one of the six places
    amber is allowed to appear. */
@@ -264,7 +267,7 @@ input[type='checkbox']:focus-visible {
 /* Search stays collapsed until the ⌕ toggle asks for it. */
 .joy-panel-search {
   display: flex;
-  gap: 0.3rem;
+  gap: var(--space-1);
   flex-shrink: 0;
 }
 .joy-panel-search input {
@@ -284,7 +287,7 @@ input[type='checkbox']:focus-visible {
   display: flex;
   justify-content: flex-start;
   flex-wrap: nowrap;
-  gap: 0.25rem;
+  gap: var(--space-1);
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: thin;
@@ -299,8 +302,8 @@ input[type='checkbox']:focus-visible {
 .joy-panel-tab {
   display: inline-flex;
   align-items: center;
-  gap: 0.28rem;
-  padding: 0.2rem 0.55rem;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -352,7 +355,7 @@ input[type='checkbox']:focus-visible {
 .joy-panel-note {
   flex-shrink: 0;
   margin: 0;
-  padding: 0.15rem 0;
+  padding: var(--space-1) 0;
   color: var(--joy-text-faint);
   font-size: var(--joy-type-xs);
   text-align: center;
@@ -390,7 +393,7 @@ input[type='checkbox']:focus-visible {
 .joy-panel-hint {
   flex-shrink: 0;
   margin: 0;
-  padding: 0.15rem 0;
+  padding: var(--space-1) 0;
   color: var(--joy-text-faint);
   font-size: var(--joy-type-xs);
   text-align: center;
@@ -410,7 +413,7 @@ input[type='checkbox']:focus-visible {
 .joy-panel-body {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: var(--space-2);
   container-type: inline-size;
 }
 
@@ -447,17 +450,26 @@ input[type='checkbox']:focus-visible {
   }
 }
 @container (max-width: 18rem) {
-  .joy-panel-header:has(.joy-panel-leading-actions) {
+  .joy-panel-header {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-rows: auto auto;
+    row-gap: var(--space-1);
   }
-  .joy-panel-header:has(.joy-panel-leading-actions) .joy-panel-title {
+  .joy-panel-header .joy-panel-title {
     grid-column: 1 / -1;
-    grid-row: 2;
-    margin-top: 0.15rem;
-  }
-  .joy-panel-header:has(.joy-panel-leading-actions) .joy-panel-leading-actions,
-  .joy-panel-header:has(.joy-panel-leading-actions) .joy-panel-actions {
     grid-row: 1;
+    justify-self: stretch;
+    text-align: center;
+  }
+  .joy-panel-header .joy-panel-leading-actions {
+    grid-column: 1;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .joy-panel-header .joy-panel-actions {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: end;
   }
 }
 
@@ -11060,14 +11072,14 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   justify-content: flex-end;
   margin-top: 0.1rem;
 }
-/* Dockview chrome — CapCut shell: black canvas, gray tiles, 2px gaps (DESIGN.md §3b).
+/* Dockview chrome — graphite canvas, gray tiles, 4px gutters (DESIGN.md §3b).
    dockview.css loads after this file, so the selector needs #root to win.
    IMPORTANT: --dv-group-view-background-color also paints .dv-dockview (the
-   canvas behind rounded tiles). Keep it black; paint gray only on .dv-groupview. */
+   canvas behind rounded tiles). Keep it on the app token; paint panel gray on .dv-groupview. */
 #root .workspace {
   --dv-group-view-background-color: var(--joy-bg-app);
   --dv-tabs-and-actions-container-background-color: transparent;
-  --dv-tabs-and-actions-container-font-size: 0.78rem;
+  --dv-tabs-and-actions-container-font-size: var(--joy-type-xs);
   --dv-activegroup-visiblepanel-tab-background-color: transparent;
   --dv-activegroup-hiddenpanel-tab-background-color: transparent;
   --dv-inactivegroup-visiblepanel-tab-background-color: transparent;
@@ -11079,7 +11091,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   --dv-separator-border: var(--joy-bg-app);
   --dv-tab-divider-color: transparent;
   --dv-border-radius: var(--joy-radius-panel);
-  --dv-drag-over-background-color: rgb(233 185 73 / 18%);
+  --dv-drag-over-background-color: color-mix(in srgb, var(--joy-accent) 18%, transparent);
   --dv-drag-over-border-color: var(--joy-accent);
   --dv-paneview-active-outline-color: var(--joy-accent);
   padding: var(--joy-shell-gap);
@@ -11119,7 +11131,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
   content: '';
   position: absolute;
   inset: 0;
-  border: 1px solid #4a4b54;
+  border: 1px solid var(--joy-border-strong);
   border-radius: max(0px, calc(var(--joy-radius-panel) - var(--joy-shell-gap)));
   pointer-events: none;
   z-index: 30;
@@ -15940,7 +15952,7 @@ body:has(.joy-code-composer[data-agent-processing='true'])
 }
 .asset-library > .joy-panel-tabs .joy-panel-tab {
   /* Each tab is as wide as its glyph, name and count, so a long count is never cut off or run into the next tab. */
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 .asset-library > .joy-panel-tabs .joy-panel-tab:focus-visible {

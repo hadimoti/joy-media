@@ -153,7 +153,10 @@ export function NumericPropertyControl({
       onKeyDown={(event) => {
         const handled = scrub && scrubBindings.onKeyDown(event);
         if (!handled) cancelOnEscape(event, adapter);
-        commitOnEnter(event, adapter);
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
       }}
     />
   );

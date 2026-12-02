@@ -7,6 +7,8 @@ import { createBrowserPixiRenderer, pixiTextDirectionOf } from '@joy-media/rende
 import { withCaptionBurnIn, withCaptionBurnInNodes } from './caption-burn-in.js';
 import { INITIAL_EDITOR_PROJECT } from './editor-project.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
+import { textObjectWithDraftText } from './TextPanel.js';
+import { resolveShellDirection } from './shell-direction.js';
 
 const harness = vi.hoisted(() => ({
   stages: [] as unknown[],
@@ -159,6 +161,41 @@ afterEach(() => {
 });
 
 describe('browser text direction', () => {
+  it('preserves edited Persian and bidi controls through rendering across shell locale switches', async () => {
+    const template = TEXT_TEMPLATES.find((item) => item.id === 'rtl-editorial-title');
+    if (template === undefined) throw new Error('expected the RTL title template');
+    const transform = {
+      x: 540,
+      y: 200,
+      scaleX: 1,
+      scaleY: 1,
+      rotationDeg: 0,
+      opacity: 1,
+      crop: { left: 0, top: 0, right: 0, bottom: 0 },
+    };
+    const draft = '\u200fمی\u200cخواهم JOY ۱۲۳\u200e';
+    const object = textObjectWithDraftText(
+      {
+        id: 'edited-rtl',
+        kind: 'text',
+        transform,
+        textDocument: template.document,
+        textStyle: template.style,
+      },
+      draft,
+    );
+    const node = visualObjectToRenderNode({ object, transform } as ResolvedObject);
+    if (node === undefined || node.kind !== 'text') throw new Error('expected a text node');
+    const renderer = await createBrowserPixiRenderer();
+
+    for (const locale of ['fa-IR', 'en-US', 'fa-IR']) {
+      expect(resolveShellDirection('system', locale)).toBe(locale === 'en-US' ? 'ltr' : 'rtl');
+      renderer.render(frame([node]));
+      expect(renderedTextContent(node.id)).toBe(draft);
+      expect(directionOfRendered(renderedText(node.id))).toBe('rtl');
+    }
+    renderer.destroy();
+  });
   it('passes the Render IR direction to Pixi text drawing', async () => {
     const node = {
       kind: 'text',
