@@ -125,6 +125,10 @@ export interface CliFlags {
   sqlitePath: string | undefined;
   projectsRoot?: string | undefined;
   projectFolder?: string | undefined;
+  sourceDb?: string | undefined;
+  backupDir?: string | undefined;
+  restoreDb?: string | undefined;
+  expectedBackupDigest?: string | undefined;
   preset: string | undefined;
   out: string | undefined;
   concurrency: number | undefined;
@@ -235,6 +239,10 @@ export const CLI_OPTIONS = {
   'sqlite-path': { type: 'string' },
   'projects-root': { type: 'string' },
   'project-folder': { type: 'string' },
+  'source-db': { type: 'string' },
+  'backup-dir': { type: 'string' },
+  'restore-db': { type: 'string' },
+  'expected-backup-digest': { type: 'string' },
   'desktop-profile': { type: 'string' },
   'expected-profile-revision': { type: 'string' },
   'frame-extent': { type: 'string', numeric: true },
@@ -413,6 +421,8 @@ const COMMAND_HELP: Readonly<Record<string, CommandHelp>> = {
       ['trash <catalog-id>', 'Move a saved native project to reversible Trash'],
       ['restore <catalog-id>', 'Restore a trashed native project'],
       ['status <catalog-id>', 'Read saved lifecycle state and capabilities, including an explicit folder'],
+      ['migrate <project-id>', 'Migrate a legacy v1.1.2 SQLite project into a .joyproj folder after verified T1 backup'],
+      ['migrate-rollback <project-id>', 'Verify T1 backup and roll back a legacy migration cleanly without touching backup or media'],
       ['export <id>', 'Export a project to JSON'],
       ['import <file.json>', 'Import a project from JSON'],
       [
@@ -1125,6 +1135,10 @@ function parseFlags(v: Record<string, string | boolean | undefined>): CliFlags {
     sqlitePath: str('sqlite-path'),
     projectsRoot: str('projects-root'),
     projectFolder: str('project-folder'),
+    sourceDb: str('source-db'),
+    backupDir: str('backup-dir'),
+    restoreDb: str('restore-db'),
+    expectedBackupDigest: str('expected-backup-digest'),
     desktopProfile: str('desktop-profile'),
     expectedProfileRevision: str('expected-profile-revision'),
     frameExtent: parseFloatFlag('frame-extent', v['frame-extent']),
@@ -1392,13 +1406,26 @@ async function dispatchParsed(
     );
     return 2;
   }
-  if (flags.projectsRoot !== undefined && !(command === 'project' && (subArgs[0] === 'create' || subArgs[0] === 'duplicate' ||
+  if (flags.projectsRoot !== undefined && !(command === 'project' && (subArgs[0] === 'create' || subArgs[0] === 'duplicate' || subArgs[0] === 'migrate' ||
       (subArgs[0] === 'package' && subArgs[1] === 'unpack')))) {
-    reportUsageError(command, '--projects-root is only valid for project create, duplicate or package unpack.', flags.json);
+    reportUsageError(command, '--projects-root is only valid for project create, duplicate, migrate or package unpack.', flags.json);
+    return 2;
+  }
+  if (flags.sourceDb !== undefined && !(command === 'project' && subArgs[0] === 'migrate')) {
+    reportUsageError(command, '--source-db is only valid for project migrate.', flags.json);
+    return 2;
+  }
+  if (flags.backupDir !== undefined && !(command === 'project' && (subArgs[0] === 'migrate' || subArgs[0] === 'migrate-rollback'))) {
+    reportUsageError(command, '--backup-dir is only valid for project migrate or migrate-rollback.', flags.json);
+    return 2;
+  }
+  if ((flags.restoreDb !== undefined || flags.expectedBackupDigest !== undefined) &&
+      !(command === 'project' && subArgs[0] === 'migrate-rollback')) {
+    reportUsageError(command, '--restore-db and --expected-backup-digest are only valid for project migrate-rollback.', flags.json);
     return 2;
   }
   if (flags.projectFolder !== undefined && !(
-    (command === 'project' && (['open', 'show', 'duplicate', 'status', 'trash', 'restore'].includes(subArgs[0] ?? '') ||
+    (command === 'project' && (['open', 'show', 'duplicate', 'status', 'trash', 'restore', 'migrate-rollback'].includes(subArgs[0] ?? '') ||
       (subArgs[0] === 'package' && subArgs[1] === 'pack'))) ||
     (command === 'assets' && subArgs[0] === 'inspect') ||
     (command === 'render' && subArgs[0] === 'encode') ||

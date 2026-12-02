@@ -42,6 +42,8 @@ export const MACHINE_COMMAND_ROUTES: Readonly<Record<string, readonly string[]>>
     'trash',
     'restore',
     'status',
+    'migrate',
+    'migrate-rollback',
     'export',
     'import',
     'package',
@@ -505,6 +507,8 @@ const SPECIFIC_FAILURES = new Set([
   'PROJECT_FOLDER_IO',
   'PROJECT_FOLDER_CATALOG_UNREADABLE',
   'PROJECT_FOLDER_BINDING_UNVERIFIED',
+  'PROJECT_MIGRATION_BACKUP_FAILED',
+  'PROJECT_MIGRATION_CATALOG_CONFLICT',
   'PROJECT_HEAD_REQUEST_CONFLICT',
   'PROJECT_PACKAGE_IMPORT_PROJECT_CONFLICT',
   'PROJECT_PACKAGE_IMPORT_REQUEST_RETIRED',
@@ -797,7 +801,9 @@ export async function runMachineCommand(
       command === 'project rename' ||
       command === 'project duplicate' ||
       command === 'project trash' ||
-      command === 'project restore';
+      command === 'project restore' ||
+      command === 'project migrate' ||
+      command === 'project migrate-rollback';
     if (
       (values['expected-generation'] !== undefined &&
         command !== 'project trash' &&

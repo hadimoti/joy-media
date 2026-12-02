@@ -1,12 +1,18 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import {
   createProjectFolder,
+  materializeProjectFolderAsset,
+  openProjectFolder,
+  readSavedProjectHeadFromDatabase,
+  SqliteProjectFolderCatalog,
   SqliteProjectHeadStore,
+  verifyPreMigrationSqliteBackup,
   withProjectFolderOperation,
 } from '@joy-media/project-persistence/desktop';
 import { runCli } from '../cli.js';
@@ -476,5 +482,444 @@ describe('explicit folder project lifecycle status', () => {
       result: { kind: 'project-restored', projectId: f1.id, replayed: false },
     });
     expect(existsSync(f1.profile)).toBe(false);
+  });
+});
+
+function createDisposableLegacyV112Fixture(options: {
+  readonly root: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly mediaFileName: string;
+  readonly mediaPayload: Buffer;
+}) {
+  const legacyDir = join(options.root, 'legacy');
+  mkdirSync(legacyDir, { recursive: true });
+  const mediaPath = join(legacyDir, options.mediaFileName);
+  writeFileSync(mediaPath, options.mediaPayload);
+  const mediaSha256 = createHash('sha256').update(options.mediaPayload).digest('hex');
+  const assetId = `asset-${mediaSha256}`;
+  const sourceDbPath = join(legacyDir, 'legacy-v112.sqlite');
+
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId: options.projectId,
+    title: options.title,
+    now: '2026-01-15T10:00:00.000Z',
+    width: 1280,
+    height: 720,
+    fps: 30,
+  });
+
+  const db = new DatabaseSync(sourceDbPath);
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    const headStore = new SqliteProjectHeadStore({ database: db });
+    try {
+      headStore.commit({
+        projectId: options.projectId,
+        requestKey: 'legacy-v112-seed',
+        expectedRevision: null,
+        policyDigest: 'legacy-v112',
+        operationDigest: 'legacy-v112-op',
+        bundle: {
+          timeline,
+          visual: {
+            ...visual,
+            legacyField: { v: '1.1.2', tags: ['fa', 'en'] },
+            assets: {
+              [assetId]: {
+                id: assetId,
+                kind: 'video',
+                displayName: options.mediaFileName,
+                sha256: mediaSha256,
+                bytes: options.mediaPayload.byteLength,
+                descriptor: { mimeType: 'video/mp4', durationUs: 1_000_000, width: 1280, height: 720 },
+              },
+            },
+          } as typeof visual,
+          lookInstances: emptyLookInstancesDocument(options.projectId),
+        },
+      });
+    } finally {
+      headStore.close();
+    }
+    db.exec(`CREATE TABLE IF NOT EXISTS local_assets (
+      asset_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      stored_path TEXT,
+      descriptor_json TEXT
+    )`);
+    db.prepare(
+      'INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, descriptor_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      assetId,
+      'video',
+      options.mediaFileName,
+      mediaSha256,
+      options.mediaPayload.byteLength,
+      options.mediaFileName,
+      JSON.stringify({ mimeType: 'video/mp4' }),
+    );
+  } finally {
+    db.close();
+  }
+
+  return { sourceDbPath, mediaPath, mediaSha256, assetId };
+}
+
+describe('CLI legacy v1.1.2 migration rollback and corrupt-input refusal (PORT-02-T3)', () => {
+  it('migrates a disposable v1.1.2 fixture, verifies T1 backup before rollback, and preserves identity, media bindings, and backup bytes', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-cli-port02-t3-'));
+    roots.push(root);
+    const projectId = '8a7b6c5d-4321-4abc-9def-0123456789ab';
+    const mediaPayload = Buffer.from('disposable-v112-video-bytes');
+    const fixtureData = createDisposableLegacyV112Fixture({
+      root,
+      projectId,
+      title: 'CLI Migration Rollback',
+      mediaFileName: 'sample-v112.bin',
+      mediaPayload,
+    });
+
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'profile-catalog.sqlite');
+    const restoreDbPath = join(root, 'restored', 'legacy-restored.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+
+    const sourceBytesBefore = readFileSync(fixtureData.sourceDbPath);
+
+    // 1. Approval gate refuses migration without --apply and touches nothing.
+    const deniedMigrate = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--backup-dir',
+      backupDir,
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'migrate-denied-1',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(deniedMigrate.code).toBe(1);
+    expect(deniedMigrate.body).toMatchObject({ ok: false, error: { code: 'APPROVAL_REQUIRED' } });
+    expect(existsSync(backupDir)).toBe(false);
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 2. Approved CLI migration creates verified T1 backup, .joyproj folder, and catalog pointer.
+    const migrated = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--backup-dir',
+      backupDir,
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'migrate-apply-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(migrated.code).toBe(0);
+    expect(migrated.body).toMatchObject({
+      ok: true,
+      result: {
+        kind: 'project-migrated',
+        projectId,
+        importedAssetIds: [fixtureData.assetId],
+      },
+    });
+    const folderRoot = migrated.body.result.folderRoot as string;
+    const backupManifestSha256 = migrated.body.result.backupManifestSha256 as string;
+    const snapshotSha256 = migrated.body.result.snapshotSha256 as string;
+    expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBytesBefore);
+
+    const statusBeforeRollback = await status([projectId, '--sqlite-path', catalogPath]);
+    expect(statusBeforeRollback.code).toBe(0);
+    expect(statusBeforeRollback.body).toMatchObject({
+      ok: true,
+      result: { projectId, status: 'found', title: 'CLI Migration Rollback' },
+    });
+
+    const backupSnapshotBytesBefore = readFileSync(join(backupDir, 'snapshot.sqlite'));
+    const backupManifestBytesBefore = readFileSync(join(backupDir, 'backup-manifest.json'));
+
+    // 3. Approval gate refuses rollback without --apply and preserves catalog + backup.
+    const deniedRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--restore-db',
+      restoreDbPath,
+      '--idempotency-key',
+      'rollback-denied-1',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(deniedRollback.code).toBe(1);
+    expect(deniedRollback.body).toMatchObject({ ok: false, error: { code: 'APPROVAL_REQUIRED' } });
+    expect(existsSync(restoreDbPath)).toBe(false);
+
+    // 4. Approved CLI rollback verifies T1 backup, restores legacy DB, and unregisters catalog pointer.
+    const rolledBack = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      backupDir,
+      '--expected-backup-digest',
+      backupManifestSha256,
+      '--restore-db',
+      restoreDbPath,
+      '--idempotency-key',
+      'rollback-apply-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(rolledBack.code).toBe(0);
+    expect(rolledBack.body).toMatchObject({
+      ok: true,
+      result: {
+        kind: 'project-migration-rolled-back',
+        projectId,
+        backupManifestSha256,
+        snapshotSha256,
+        catalogUnregistered: true,
+        unregisteredFolderRoot: folderRoot,
+        preservedAssetIds: [fixtureData.assetId],
+        restoredDbPath: restoreDbPath,
+      },
+    });
+
+    // T1 backup bytes, restored DB snapshot, source DB, UUID, and folder media bindings stay intact.
+    expect(readFileSync(join(backupDir, 'snapshot.sqlite'))).toEqual(backupSnapshotBytesBefore);
+    expect(readFileSync(join(backupDir, 'backup-manifest.json'))).toEqual(backupManifestBytesBefore);
+    expect(readFileSync(fixtureData.sourceDbPath)).toEqual(sourceBytesBefore);
+    expect(
+      createHash('sha256').update(readFileSync(restoreDbPath)).digest('hex'),
+    ).toBe(snapshotSha256);
+    expect(
+      verifyPreMigrationSqliteBackup(backupDir, { expectedManifestSha256: backupManifestSha256 })
+        .manifestSha256,
+    ).toBe(backupManifestSha256);
+
+    const statusAfterRollback = await status([projectId, '--sqlite-path', catalogPath]);
+    expect(statusAfterRollback.code).toBe(0);
+    expect(statusAfterRollback.body).toMatchObject({
+      ok: true,
+      result: { projectId, status: 'missing', revision: null },
+    });
+
+    const catalogAfter = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfter.get(projectId)).toBeUndefined();
+    } finally {
+      catalogAfter.close();
+    }
+
+    const reopenedFolder = await openProjectFolder(folderRoot, projectId, 'read-only');
+    expect(reopenedFolder.ok).toBe(true);
+    if (reopenedFolder.ok) {
+      try {
+        const readHead = await withProjectFolderOperation(reopenedFolder.value, projectId, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, projectId),
+        );
+        expect(readHead.ok && readHead.value?.projectId === projectId).toBe(true);
+        const materialized = await materializeProjectFolderAsset(
+          reopenedFolder.value,
+          {
+            id: fixtureData.assetId,
+            kind: 'video',
+            sha256: fixtureData.mediaSha256,
+            bytes: mediaPayload.byteLength,
+          },
+          root,
+        );
+        expect(materialized.ok).toBe(true);
+        if (materialized.ok) {
+          expect(
+            createHash('sha256').update(readFileSync(materialized.value.path)).digest('hex'),
+          ).toBe(fixtureData.mediaSha256);
+          await materialized.value.dispose();
+        }
+      } finally {
+        await reopenedFolder.value.close();
+      }
+    }
+  });
+
+  it('refuses corrupt legacy input and corrupt or mismatched T1 backups non-destructively via CLI', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'joy-cli-port02-corrupt-'));
+    roots.push(root);
+    const projectId = '9a7b6c5d-4321-4abc-9def-0123456789ab';
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+
+    // 1. Corrupt non-SQLite legacy input is refused with typed error and zero catalog/folder creation.
+    const corruptSourceDb = join(root, 'corrupt-v112.sqlite');
+    writeFileSync(corruptSourceDb, 'corrupt-legacy-bytes-not-sqlite');
+    const corruptBefore = readFileSync(corruptSourceDb);
+    const corruptMigrate = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      corruptSourceDb,
+      '--backup-dir',
+      join(root, 'backup-corrupt-input'),
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'corrupt-migrate-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(corruptMigrate.code).toBe(1);
+    expect(corruptMigrate.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_MIGRATION_BACKUP_FAILED' },
+    });
+    expect(readFileSync(corruptSourceDb)).toEqual(corruptBefore);
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 2. Corrupt JSON inside valid SQLite DB is refused with PROJECT_FOLDER_DAMAGED before cutover.
+    const corruptJsonDb = join(root, 'corrupt-json-v112.sqlite');
+    {
+      const db = new DatabaseSync(corruptJsonDb);
+      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
+      db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(projectId, 'rev-1', '{bad-json');
+      db.close();
+    }
+    const corruptJsonMigrate = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      corruptJsonDb,
+      '--backup-dir',
+      join(root, 'backup-corrupt-json'),
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'corrupt-json-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(corruptJsonMigrate.code).toBe(1);
+    expect(corruptJsonMigrate.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_FOLDER_DAMAGED' },
+    });
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 3. Migrate a valid fixture, then refuse rollback when T1 backup or expected digest is corrupt/mismatched.
+    const fixtureData = createDisposableLegacyV112Fixture({
+      root,
+      projectId,
+      title: 'Backup Tamper Refusal',
+      mediaFileName: 'keep.bin',
+      mediaPayload: Buffer.from('keep-this-media-intact'),
+    });
+    const validBackupDir = join(root, 'backup-valid');
+    const validMigrate = await runJson([
+      'project',
+      'migrate',
+      projectId,
+      '--source-db',
+      fixtureData.sourceDbPath,
+      '--backup-dir',
+      validBackupDir,
+      '--projects-root',
+      projectsRoot,
+      '--idempotency-key',
+      'valid-migrate-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(validMigrate.code).toBe(0);
+    const folderRoot = validMigrate.body.result.folderRoot as string;
+    const validManifestSha256 = validMigrate.body.result.backupManifestSha256 as string;
+    const folderInventoryBefore = inventory(folderRoot);
+
+    const tamperedBackupDir = join(root, 'backup-tampered');
+    cpSync(validBackupDir, tamperedBackupDir, { recursive: true });
+    writeFileSync(join(tamperedBackupDir, 'snapshot.sqlite'), Buffer.from('corrupt-backup-snapshot'));
+    const restoreAttemptPath = join(root, 'should-not-exist.sqlite');
+
+    const tamperedRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      tamperedBackupDir,
+      '--restore-db',
+      restoreAttemptPath,
+      '--idempotency-key',
+      'tampered-rollback-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(tamperedRollback.code).toBe(1);
+    expect(tamperedRollback.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_MIGRATION_BACKUP_FAILED' },
+    });
+    expect(existsSync(restoreAttemptPath)).toBe(false);
+    expect(inventory(folderRoot)).toEqual(folderInventoryBefore);
+
+    const wrongDigestRollback = await runJson([
+      'project',
+      'migrate-rollback',
+      projectId,
+      '--backup-dir',
+      validBackupDir,
+      '--expected-backup-digest',
+      '0'.repeat(64),
+      '--restore-db',
+      restoreAttemptPath,
+      '--idempotency-key',
+      'wrong-digest-rollback-1',
+      '--apply',
+      '--sqlite-path',
+      catalogPath,
+    ]);
+    expect(wrongDigestRollback.code).toBe(1);
+    expect(wrongDigestRollback.body).toMatchObject({
+      ok: false,
+      error: { code: 'PROJECT_MIGRATION_BACKUP_FAILED' },
+    });
+    expect(existsSync(restoreAttemptPath)).toBe(false);
+    expect(inventory(folderRoot)).toEqual(folderInventoryBefore);
+    expect(verifyPreMigrationSqliteBackup(validBackupDir).manifestSha256).toBe(validManifestSha256);
+
+    // Catalog binding remains intact after refused rollbacks.
+    const statusStillFound = await status([projectId, '--sqlite-path', catalogPath]);
+    expect(statusStillFound.code).toBe(0);
+    expect(statusStillFound.body).toMatchObject({
+      ok: true,
+      result: { projectId, status: 'found', title: 'Backup Tamper Refusal' },
+    });
   });
 });

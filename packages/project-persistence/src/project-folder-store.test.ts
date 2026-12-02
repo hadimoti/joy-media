@@ -6,7 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
 import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
-import { migrateLegacyProjectToFolder } from './project-folder-migration.js';
+import {
+  migrateLegacyProjectToFolder,
+  rollbackLegacyProjectMigration,
+} from './project-folder-migration.js';
 import { materializeProjectFolderAsset } from './project-folder-resolver.js';
 import { createProjectFolder, resumeProjectFolder, captureProjectFolderBinding, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
 import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
@@ -957,5 +960,112 @@ describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => 
     if (!docMigrated.ok) return;
     expect(docMigrated.value.sourceFormat).toBe('project_documents');
     expect(docMigrated.value.importedAssetIds).toEqual([docAssetId]);
+  });
+
+  it('rolls back a migrated folder from a verified T1 backup while preserving UUID, media bindings, folder originals, and backup bytes (PORT-02-T3)', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'rollback-clip.bin');
+    const sourceDbPath = join(legacyDir, 'legacy-rollback.sqlite');
+    const restoreDbPath = join(root, 'restored', 'legacy-restored.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    const mediaBytes = Buffer.from('rollback-media-original-bytes-v112');
+    writeFileSync(mediaPath, mediaBytes);
+
+    const canonicalUuid = '44445555-6666-4777-8888-9999aaaabbbb';
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId: canonicalUuid,
+      title: 'Rollback Fixture',
+      mediaPath,
+      unknownNested: { preserve: true },
+    });
+
+    const migrated = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId: canonicalUuid,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+    });
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    const snapshotBytesBefore = sha256OfFile(join(backupDir, 'snapshot.sqlite'));
+    const manifestBytesBefore = sha256OfFile(join(backupDir, 'backup-manifest.json'));
+
+    // Tampered backup must be refused BEFORE modifying catalog or creating restoreDbPath.
+    const tamperedBackupDir = join(root, 'backup-tampered');
+    cpSync(backupDir, tamperedBackupDir, { recursive: true });
+    writeFileSync(join(tamperedBackupDir, 'snapshot.sqlite'), Buffer.from('tampered-snapshot-bytes'));
+    const tamperedRollback = await rollbackLegacyProjectMigration({
+      projectId: canonicalUuid,
+      backupDir: tamperedBackupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath,
+    });
+    expect(tamperedRollback.ok).toBe(false);
+    if (!tamperedRollback.ok) expect(tamperedRollback.code).toBe('backup-failed');
+    expect(existsSync(restoreDbPath)).toBe(false);
+    {
+      const catalogCheck = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+      try {
+        expect(catalogCheck.get(canonicalUuid)?.root).toBe(migrated.value.folderRoot);
+      } finally {
+        catalogCheck.close();
+      }
+    }
+
+    // Valid rollback verifies backup first, restores legacy snapshot, and unregisters catalog pointer.
+    const rolledBack = await rollbackLegacyProjectMigration({
+      projectId: canonicalUuid,
+      backupDir,
+      expectedBackupManifestSha256: migrated.value.backupManifestSha256,
+      catalogPath,
+      restoreDbPath,
+    });
+    expect(rolledBack.ok).toBe(true);
+    if (!rolledBack.ok) return;
+    expect(rolledBack.value.projectId).toBe(canonicalUuid);
+    expect(rolledBack.value.catalogUnregistered).toBe(true);
+    expect(rolledBack.value.unregisteredFolderRoot).toBe(migrated.value.folderRoot);
+    expect(rolledBack.value.preservedAssetIds).toEqual([legacy.assetId]);
+    expect(rolledBack.value.restoredDbPath).toBe(restoreDbPath);
+
+    // Backup bytes and manifest remain byte-for-byte identical.
+    expect(sha256OfFile(join(backupDir, 'snapshot.sqlite'))).toBe(snapshotBytesBefore);
+    expect(sha256OfFile(join(backupDir, 'backup-manifest.json'))).toBe(manifestBytesBefore);
+    expect(sha256OfFile(restoreDbPath)).toBe(snapshotBytesBefore);
+
+    // Catalog pointer is removed while folder media original remains preserved on disk.
+    const catalogAfter = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfter.get(canonicalUuid)).toBeUndefined();
+    } finally {
+      catalogAfter.close();
+    }
+    const reopened = await openProjectFolder(migrated.value.folderRoot, canonicalUuid, 'read-only');
+    expect(reopened.ok).toBe(true);
+    if (reopened.ok) {
+      try {
+        const materialized = await materializeProjectFolderAsset(
+          reopened.value,
+          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          root,
+        );
+        expect(materialized.ok).toBe(true);
+        if (materialized.ok) {
+          expect(sha256OfFile(materialized.value.path)).toBe(legacy.mediaSha256);
+          await materialized.value.dispose();
+        }
+      } finally {
+        await reopened.value.close();
+      }
+    }
   });
 });

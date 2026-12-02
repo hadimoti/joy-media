@@ -65,6 +65,7 @@ import {
   withExclusiveLock,
   writeFileAtomic,
 } from '../utils/project-loader.js';
+import { runProjectMigrate, runProjectMigrateRollback } from './project-folder-migration.js';
 import { tryDuplicateFolderProject, FolderDuplicateCleanupFailure, FOLDER_DUPLICATE_CLEANUP_WARNING } from './project-folder-duplicate.js';
 import { FOLDER_CREATION_CLEANUP_WARNING } from '../utils/folder-cleanup-warning.js';
 import { packFolderProjectPackage, packSavedProjectPackage, ProjectPackagePackError } from './project-package-pack.js';
@@ -94,6 +95,8 @@ const SUBCOMMANDS = [
   'trash',
   'restore',
   'status',
+  'migrate',
+  'migrate-rollback',
   'package',
 ] as const;
 
@@ -117,13 +120,13 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
     // Never silently ignore an explicit folder destination or selector while
     // the shared creation and independent-open paths are being connected.
     const folderImport = sub === 'package' && args[1] === 'unpack' && flags.projectsRoot !== undefined;
-    if (flags.projectsRoot !== undefined && sub !== 'create' && sub !== 'duplicate' && !folderImport)
-      throw usageFailure('--projects-root is only valid for project create, duplicate or package unpack.');
+    if (flags.projectsRoot !== undefined && sub !== 'create' && sub !== 'duplicate' && sub !== 'migrate' && !folderImport)
+      throw usageFailure('--projects-root is only valid for project create, duplicate, migrate or package unpack.');
     if (folderImport && flags.native)
       throw usageFailure('--projects-root cannot be combined with --native.');
     if (flags.projectFolder !== undefined && sub !== 'open' && sub !== 'show' && sub !== 'duplicate' && sub !== 'status' &&
-        sub !== 'trash' && sub !== 'restore' && !(sub === 'package' && args[1] === 'pack'))
-      throw usageFailure('--project-folder is only valid for project open, show, duplicate, status, trash, restore or package pack.');
+        sub !== 'trash' && sub !== 'restore' && sub !== 'migrate-rollback' && !(sub === 'package' && args[1] === 'pack'))
+      throw usageFailure('--project-folder is only valid for project open, show, duplicate, status, trash, restore, migrate-rollback or package pack.');
     // Until these operations use the folder binding, never operate on a legacy
     // project that happens to share a registered folder project ID.
     const folderTarget = sub === 'package' ? (args[1] === 'pack' || folderImport ? undefined : flags.project)
@@ -155,6 +158,10 @@ export async function handleProjectCommand(args: string[], flags: CliFlags): Pro
         return await runProjectLifecycleTransition(args, flags, json, sub);
       case 'status':
         return await runProjectLifecycleStatus(args, flags, json);
+      case 'migrate':
+        return await runProjectMigrate(args, flags, json);
+      case 'migrate-rollback':
+        return await runProjectMigrateRollback(args, flags, json);
       default:
         throw usageFailure(
           `Unknown project subcommand: ${sub}. Available: ${SUBCOMMANDS.join(', ')}.`,

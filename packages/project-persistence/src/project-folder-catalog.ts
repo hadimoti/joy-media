@@ -232,5 +232,50 @@ export class SqliteProjectFolderCatalog {
   list(): ProjectFolderCatalogRecord[] {
     const rows = this.db.prepare('SELECT project_id FROM project_folder_catalog ORDER BY project_id').all();
     return rows.map(row => this.get(row['project_id'] as string)!);
-  }  close(): void { this.db.close(); }
+  }
+  /** Remove a folder catalog pointer during verified migration rollback without touching folder files. */
+  unregister(
+    projectId: string,
+    expectedRoot?: string,
+  ):
+    | { readonly kind: 'unregistered'; readonly root: string }
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'conflict'; readonly existingRoot: string } {
+    if (this.readOnly) throw new Error('Folder catalog is read-only');
+    if (!projectId || projectId.length > 256 || /[\u0000-\u001f]/u.test(projectId)) {
+      throw new Error('Invalid folder catalog project ID');
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const table = this.db
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'project_folder_catalog'")
+        .get();
+      if (table === undefined) {
+        this.db.exec('COMMIT');
+        return { kind: 'missing' };
+      }
+      const row = this.db
+        .prepare('SELECT folder_root FROM project_folder_catalog WHERE project_id = ?')
+        .get(projectId) as { readonly folder_root: string } | undefined;
+      if (row === undefined) {
+        this.db.exec('COMMIT');
+        return { kind: 'missing' };
+      }
+      if (expectedRoot !== undefined && row.folder_root !== expectedRoot) {
+        this.db.exec('COMMIT');
+        return { kind: 'conflict', existingRoot: row.folder_root };
+      }
+      this.db.prepare('DELETE FROM project_folder_catalog WHERE project_id = ?').run(projectId);
+      this.db.exec('COMMIT');
+      return { kind: 'unregistered', root: row.folder_root };
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // Preserve original failure.
+      }
+      throw error;
+    }
+  }
+  close(): void { this.db.close(); }
 }
