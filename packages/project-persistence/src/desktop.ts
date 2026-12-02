@@ -101,6 +101,15 @@ export type { FolderErrorCode, FolderResult, FolderRecovery, ProjectFolderHandle
 export { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
 export type { ProjectFolderCatalogRecord, ProjectFolderCatalogRegistration } from './project-folder-catalog.js';
 
+export { migrateLegacyProjectToFolder } from './project-folder-migration.js';
+export type {
+  LegacyProjectSourceFormat,
+  MigrateLegacyProjectOptions,
+  MigrateLegacyProjectResult,
+  MigratedFolderProject,
+  ProjectMigrationErrorCode,
+} from './project-folder-migration.js';
+
 export { createFolderProject, validateFolderProjectInitialOriginals } from './project-folder-create.js';
 export type { CreateFolderProjectOptions, CreatedFolderProject, CreateFolderProjectResult } from './project-folder-create.js';
 

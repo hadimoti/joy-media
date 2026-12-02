@@ -1,9 +1,16 @@
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createEmptyEditorProject, emptyLookInstancesDocument } from '@joy-media/project-schema';
+import { SqliteProjectFolderCatalog } from './project-folder-catalog.js';
+import { migrateLegacyProjectToFolder } from './project-folder-migration.js';
+import { materializeProjectFolderAsset } from './project-folder-resolver.js';
 import { createProjectFolder, resumeProjectFolder, captureProjectFolderBinding, openProjectFolder, openProjectFolderDiscover, inspectProjectFolder, projectFolderName, withProjectFolderOperation } from './project-folder-store.js';
+import { readSavedProjectHeadFromDatabase, SqliteProjectHeadStore } from './project-head-store.js';
+import { verifyPreMigrationSqliteBackup } from './sqlite-backup.js';
 
 const dirs: string[] = [];
 function fixture(): string { const path = mkdtempSync(join(tmpdir(), 'joy-folder-')); dirs.push(path); return path; }
@@ -126,5 +133,541 @@ describe('project folder identity', () => {
     const before = readFileSync(databasePath);
     expect(await openProjectFolder(root, 'p', 'read-only')).toMatchObject({ok:false,code:'damaged'});
     expect(readFileSync(databasePath)).toEqual(before);
+  });
+});
+
+function sha256OfFile(filePath: string): string {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+function createLegacyV112Database(options: {
+  readonly dbPath: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly mediaPath: string;
+  readonly unknownNested: Record<string, unknown>;
+  readonly pinUncheckpointedWal?: boolean;
+}): {
+  readonly assetId: string;
+  readonly mediaSha256: string;
+  readonly mediaBytes: number;
+  readonly walPin?: DatabaseSync;
+} {
+  const mediaContent = readFileSync(options.mediaPath);
+  const mediaSha256 = createHash('sha256').update(mediaContent).digest('hex');
+  const mediaBytes = mediaContent.byteLength;
+  const assetId = 'legacy-asset-video-1';
+  const { timeline, visual } = createEmptyEditorProject({
+    projectId: options.projectId,
+    title: options.title,
+    now: '2026-01-15T10:00:00.000Z',
+    width: 1280,
+    height: 720,
+    fps: 30,
+  });
+
+  const bundleWithUnknownAndMedia = {
+    timeline,
+    visual: {
+      ...visual,
+      assets: {
+        [assetId]: {
+          id: assetId,
+          kind: 'video' as const,
+          displayName: 'legacy-sample.mp4',
+          sha256: mediaSha256,
+          bytes: mediaBytes,
+          descriptor: { mimeType: 'video/mp4', durationUs: 2_000_000, width: 1280, height: 720 },
+          customAssetTag: { preserved: true, layer: 'asset-level' },
+        },
+      },
+      legacyUnknownRoot: options.unknownNested,
+    },
+    lookInstances: emptyLookInstancesDocument(options.projectId),
+    bundleCustomMeta: { migratedFrom: 'v1.1.2', nested: { flags: [1, 2, 3] } },
+  };
+
+  const db = new DatabaseSync(options.dbPath);
+  let walPin: DatabaseSync | undefined;
+  try {
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec(`CREATE TABLE IF NOT EXISTS local_assets (
+      asset_id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      bytes INTEGER NOT NULL,
+      stored_path TEXT,
+      created_at TEXT NOT NULL,
+      descriptor_json TEXT,
+      internal INTEGER NOT NULL DEFAULT 0
+    )`);
+    db.prepare(
+      `INSERT INTO local_assets (asset_id, kind, display_name, sha256, bytes, stored_path, created_at, descriptor_json, internal)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+    ).run(
+      assetId,
+      'video',
+      'legacy-sample.mp4',
+      mediaSha256,
+      mediaBytes,
+      options.mediaPath,
+      '2026-01-15T10:00:00.000Z',
+      JSON.stringify({ mimeType: 'video/mp4', durationUs: 2_000_000, width: 1280, height: 720 }),
+    );
+
+    if (options.pinUncheckpointedWal) {
+      db.exec('PRAGMA wal_autocheckpoint = 0');
+      walPin = new DatabaseSync(options.dbPath);
+      walPin.exec('PRAGMA wal_autocheckpoint = 0');
+      walPin.prepare('SELECT 1 FROM sqlite_schema LIMIT 1').get();
+    }
+
+    const headStore = new SqliteProjectHeadStore({ database: db });
+    try {
+      headStore.commit({
+        projectId: options.projectId,
+        requestKey: 'legacy-initial-save',
+        expectedRevision: null,
+        policyDigest: 'legacy-v112',
+        operationDigest: 'legacy-v112-save',
+        bundle: bundleWithUnknownAndMedia as never,
+      });
+    } finally {
+      headStore.close();
+    }
+    if (walPin !== undefined) {
+      walPin.exec('BEGIN');
+      walPin.prepare('SELECT COUNT(*) AS count FROM project_heads').get();
+    }
+  } finally {
+    db.close();
+  }
+
+  return { assetId, mediaSha256, mediaBytes, ...(walPin ? { walPin } : {}) };
+}
+
+describe('legacy v1.1.2 to v1.1.4 project folder migration (PORT-02-T2)', () => {
+  it('migrates preserving canonical UUID, nested unknown JSON fields, media bindings, legacy source hash, and verified T1 backup', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'sample-video.bin');
+    const sourceDbPath = join(legacyDir, 'legacy-v112.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    writeFileSync(mediaPath, Buffer.from('legacy-video-payload-bytes-v112'));
+
+    const canonicalUuid = '550e8400-e29b-41d4-a716-446655440000';
+    const unknownNested = {
+      pluginVersion: '1.1.2',
+      deep: { enabled: true, tags: ['color', 'rtl'], counts: { passes: 3 } },
+    };
+
+    const legacy = createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId: canonicalUuid,
+      title: 'Legacy Project',
+      mediaPath,
+      unknownNested,
+      pinUncheckpointedWal: true,
+    });
+
+    try {
+      const sourceHashBefore = sha256OfFile(sourceDbPath);
+      const sourceWalPath = `${sourceDbPath}-wal`;
+      expect(existsSync(sourceWalPath)).toBe(true);
+      expect(statSync(sourceWalPath).size).toBeGreaterThan(0);
+      const sourceWalHashBefore = sha256OfFile(sourceWalPath);
+
+      const migrated = await migrateLegacyProjectToFolder({
+        sourceDbPath,
+        projectId: canonicalUuid,
+        backupDir,
+        projectsRoot,
+        catalogPath,
+      });
+
+      expect(migrated.ok).toBe(true);
+      if (!migrated.ok) return;
+
+      // Canonical UUID preserved across result, folder inspection, reopened document, and catalog.
+      expect(migrated.value.projectId).toBe(canonicalUuid);
+      expect(migrated.value.sourceSha256).toBe(sourceHashBefore);
+      expect(migrated.value.importedAssetIds).toEqual([legacy.assetId]);
+
+      // Legacy source DB and WAL bytes must remain completely untouched.
+      expect(sha256OfFile(sourceDbPath)).toBe(sourceHashBefore);
+      expect(sha256OfFile(sourceWalPath)).toBe(sourceWalHashBefore);
+
+      // Verified T1 backup remains valid and intact.
+      const verifiedBackup = verifyPreMigrationSqliteBackup(migrated.value.backupDir, {
+        expectedManifestSha256: migrated.value.backupManifestSha256,
+      });
+      expect(verifiedBackup.manifestSha256).toBe(migrated.value.backupManifestSha256);
+
+      // Close source WAL connection and verify destination folder is self-contained & reopenable.
+      legacy.walPin?.close();
+
+      const inspected = await inspectProjectFolder(migrated.value.folderRoot);
+      expect(inspected).toEqual({ ok: true, value: { projectId: canonicalUuid } });
+
+      const reopened = await openProjectFolder(migrated.value.folderRoot, canonicalUuid, 'read-only');
+      expect(reopened.ok).toBe(true);
+      if (!reopened.ok) return;
+      try {
+        const readHead = await withProjectFolderOperation(reopened.value, canonicalUuid, false, (db) =>
+          readSavedProjectHeadFromDatabase(db, canonicalUuid),
+        );
+        expect(readHead.ok).toBe(true);
+        if (!readHead.ok) return;
+        expect(readHead.value?.projectId).toBe(canonicalUuid);
+        expect(readHead.value?.bundle.timeline.id).toBe(canonicalUuid);
+        expect(readHead.value?.bundle.visual.id).toBe(canonicalUuid);
+        expect(readHead.value?.bundle.lookInstances.id).toBe(canonicalUuid);
+
+        // Nested unknown JSON fields preserved losslessly.
+        const visualRecord = readHead.value?.bundle.visual as unknown as Record<string, unknown>;
+        const bundleRecord = readHead.value?.bundle as unknown as Record<string, unknown>;
+        expect(visualRecord['legacyUnknownRoot']).toEqual(unknownNested);
+        expect((visualRecord['assets'] as Record<string, Record<string, unknown>>)[legacy.assetId]?.['customAssetTag']).toEqual({
+          preserved: true,
+          layer: 'asset-level',
+        });
+        expect(bundleRecord['bundleCustomMeta']).toEqual({
+          migratedFrom: 'v1.1.2',
+          nested: { flags: [1, 2, 3] },
+        });
+
+        // Media binding preserved and self-contained inside destination folder even after removing original source media.
+        rmSync(mediaPath);
+        const materialized = await materializeProjectFolderAsset(
+          reopened.value,
+          { id: legacy.assetId, kind: 'video', sha256: legacy.mediaSha256, bytes: legacy.mediaBytes },
+          root,
+        );
+        expect(materialized.ok).toBe(true);
+        if (materialized.ok) {
+          expect(sha256OfFile(materialized.value.path)).toBe(legacy.mediaSha256);
+          await materialized.value.dispose();
+        }
+      } finally {
+        await reopened.value.close();
+      }
+
+      // Catalog entry identifies the exact same canonical UUID and verified folder binding.
+      const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+      try {
+        const entry = catalog.get(canonicalUuid);
+        expect(entry).toEqual({
+          projectId: canonicalUuid,
+          root: migrated.value.folderRoot,
+          binding: migrated.value.binding,
+        });
+      } finally {
+        catalog.close();
+      }
+    } finally {
+      try {
+        legacy.walPin?.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+    }
+  });
+
+  it('switches the catalog pointer only after a complete, verified folder is ready', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const backupDir = join(root, 'backup');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'clip.bin');
+    const sourceDbPath = join(legacyDir, 'legacy.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    writeFileSync(mediaPath, Buffer.from('catalog-ordering-check'));
+
+    const projectId = '7b6b5c4d-1111-4222-8333-444455556666';
+    createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId,
+      title: 'Ordering Check',
+      mediaPath,
+      unknownNested: { orderCheck: { ok: true } },
+    });
+
+    let cutoverChecked = false;
+    const migrated = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId,
+      backupDir,
+      projectsRoot,
+      catalogPath,
+      beforeCatalogCutover: async ({ folderRoot }) => {
+        cutoverChecked = true;
+        // Catalog must not exist / must not point to the folder before cutover.
+        expect(existsSync(catalogPath)).toBe(false);
+        // Meanwhile the destination folder is already complete, closed, and reopenable.
+        expect(await inspectProjectFolder(folderRoot)).toEqual({ ok: true, value: { projectId } });
+        const reopened = await openProjectFolder(folderRoot, projectId, 'read-only');
+        expect(reopened.ok).toBe(true);
+        if (reopened.ok) {
+          const head = await withProjectFolderOperation(reopened.value, projectId, false, (db) =>
+            readSavedProjectHeadFromDatabase(db, projectId),
+          );
+          expect(head.ok && head.value?.projectId === projectId).toBe(true);
+          await reopened.value.close();
+        }
+      },
+    });
+
+    expect(cutoverChecked).toBe(true);
+    expect(migrated.ok).toBe(true);
+    if (!migrated.ok) return;
+
+    const catalog = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalog.get(projectId)?.root).toBe(migrated.value.folderRoot);
+    } finally {
+      catalog.close();
+    }
+  });
+
+  it('leaves original catalog pointer and legacy source unchanged on simulated failure and does not publish a partial destination', async () => {
+    const root = fixture();
+    const legacyDir = join(root, 'legacy');
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+    const mediaPath = join(legacyDir, 'clip.bin');
+    const sourceDbPath = join(legacyDir, 'legacy.sqlite');
+    mkdirSync(legacyDir, { recursive: true });
+    mkdirSync(projectsRoot, { recursive: true });
+    writeFileSync(mediaPath, Buffer.from('failure-immutability-media'));
+
+    // Seed an existing catalog entry to prove original catalog pointers stay untouched.
+    const existingId = 'existing-project-0';
+    const existingFolder = await createProjectFolder(projectsRoot, 'Existing', existingId);
+    expect(existingFolder.ok).toBe(true);
+    if (!existingFolder.ok) return;
+    const existingBinding = captureProjectFolderBinding(existingFolder.value);
+    await existingFolder.value.close();
+    expect(existingBinding.ok).toBe(true);
+    if (!existingBinding.ok) return;
+
+    const seedCatalog = new SqliteProjectFolderCatalog(catalogPath);
+    seedCatalog.setProjectsRoot(projectsRoot);
+    expect(
+      seedCatalog.register({
+        projectId: existingId,
+        root: existingFolder.value.root,
+        binding: existingBinding.value,
+      }),
+    ).toEqual({ kind: 'registered' });
+    const catalogBeforeList = seedCatalog.list();
+    seedCatalog.close();
+
+    const catalogHashBefore = sha256OfFile(catalogPath);
+
+    const legacyUuid = '9c8d7e6f-aaaa-4bbb-8ccc-ddddeeeeffff';
+    createLegacyV112Database({
+      dbPath: sourceDbPath,
+      projectId: legacyUuid,
+      title: 'Partial Failure',
+      mediaPath,
+      unknownNested: { keep: { v: 1 } },
+    });
+    const sourceHashBefore = sha256OfFile(sourceDbPath);
+
+    // Case A: fail mid-folder population before head commit (leaves partial folder on disk).
+    const partialBackupDir = join(root, 'backup-partial');
+    let partialRoot = '';
+    const partialFailure = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId: legacyUuid,
+      backupDir: partialBackupDir,
+      projectsRoot,
+      catalogPath,
+      beforeHeadCommit: ({ folderRoot }) => {
+        partialRoot = folderRoot;
+        throw new Error('simulated crash before head commit');
+      },
+    });
+
+    expect(partialFailure.ok).toBe(false);
+    if (partialFailure.ok) return;
+    expect(partialFailure.recovery?.path).toBe(partialRoot);
+    expect(partialFailure.backup?.backupDir).toBe(partialBackupDir);
+    expect(sha256OfFile(sourceDbPath)).toBe(sourceHashBefore);
+    expect(sha256OfFile(catalogPath)).toBe(catalogHashBefore);
+    expect(verifyPreMigrationSqliteBackup(partialBackupDir).manifestSha256).toBe(
+      partialFailure.backup?.manifestSha256,
+    );
+
+    const catalogAfterPartial = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfterPartial.list()).toEqual(catalogBeforeList);
+      expect(catalogAfterPartial.get(legacyUuid)).toBeUndefined();
+    } finally {
+      catalogAfterPartial.close();
+    }
+
+    // Partial folder must not contain a valid migrated head.
+    const partialOpen = await openProjectFolder(partialRoot, legacyUuid, 'read-only');
+    expect(partialOpen.ok).toBe(true);
+    if (partialOpen.ok) {
+      const partialHead = await withProjectFolderOperation(partialOpen.value, legacyUuid, false, (db) =>
+        readSavedProjectHeadFromDatabase(db, legacyUuid),
+      );
+      expect(partialHead).toEqual({ ok: true, value: undefined });
+      await partialOpen.value.close();
+    }
+
+    // Clean up partial folder for Case B, then simulate failure right before catalog cutover.
+    rmSync(partialRoot, { recursive: true, force: true });
+    const cutoverBackupDir = join(root, 'backup-cutover');
+    const cutoverFailure = await migrateLegacyProjectToFolder({
+      sourceDbPath,
+      projectId: legacyUuid,
+      backupDir: cutoverBackupDir,
+      projectsRoot,
+      catalogPath,
+      beforeCatalogCutover: () => {
+        throw new Error('simulated failure before catalog cutover');
+      },
+    });
+
+    expect(cutoverFailure.ok).toBe(false);
+    if (cutoverFailure.ok) return;
+    expect(cutoverFailure.code).toBe('recovery');
+    expect(sha256OfFile(sourceDbPath)).toBe(sourceHashBefore);
+    expect(sha256OfFile(catalogPath)).toBe(catalogHashBefore);
+
+    const catalogAfterCutoverFailure = new SqliteProjectFolderCatalog(catalogPath, { readOnly: true });
+    try {
+      expect(catalogAfterCutoverFailure.list()).toEqual(catalogBeforeList);
+      expect(catalogAfterCutoverFailure.get(legacyUuid)).toBeUndefined();
+    } finally {
+      catalogAfterCutoverFailure.close();
+    }
+  });
+
+  it('refuses invalid or corrupt legacy input before catalog cutover', async () => {
+    const root = fixture();
+    const projectsRoot = join(root, 'projects');
+    const catalogPath = join(root, 'catalog.sqlite');
+    mkdirSync(projectsRoot, { recursive: true });
+    const targetId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+    // 1. Corrupt non-SQLite database bytes.
+    const corruptFile = join(root, 'corrupt.sqlite');
+    writeFileSync(corruptFile, 'not-a-sqlite-file');
+    const corruptHashBefore = sha256OfFile(corruptFile);
+    const corruptRes = await migrateLegacyProjectToFolder({
+      sourceDbPath: corruptFile,
+      projectId: targetId,
+      backupDir: join(root, 'backup-corrupt-file'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(corruptRes).toMatchObject({ ok: false, code: 'backup-failed' });
+    expect(sha256OfFile(corruptFile)).toBe(corruptHashBefore);
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 2. Valid SQLite DB with corrupt JSON payload in project_heads.
+    const corruptJsonDb = join(root, 'corrupt-json.sqlite');
+    {
+      const db = new DatabaseSync(corruptJsonDb);
+      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
+      db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(targetId, 'rev-1', '{not-valid-json');
+      db.close();
+    }
+    const corruptJsonHashBefore = sha256OfFile(corruptJsonDb);
+    const corruptJsonRes = await migrateLegacyProjectToFolder({
+      sourceDbPath: corruptJsonDb,
+      projectId: targetId,
+      backupDir: join(root, 'backup-corrupt-json'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(corruptJsonRes).toMatchObject({ ok: false, code: 'damaged' });
+    expect(sha256OfFile(corruptJsonDb)).toBe(corruptJsonHashBefore);
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 3. Valid SQLite DB with mismatched inner UUID (visual.id !== projectId).
+    const mismatchDb = join(root, 'mismatch-uuid.sqlite');
+    {
+      const { timeline, visual } = createEmptyEditorProject({
+        projectId: targetId,
+        title: 'Mismatch',
+        now: '2026-01-15T10:00:00.000Z',
+        width: 1280,
+        height: 720,
+        fps: 30,
+      });
+      const db = new DatabaseSync(mismatchDb);
+      db.exec('CREATE TABLE project_heads (project_id TEXT PRIMARY KEY, revision TEXT NOT NULL, bundle_json TEXT NOT NULL)');
+      db.prepare('INSERT INTO project_heads VALUES (?, ?, ?)').run(
+        targetId,
+        'rev-1',
+        JSON.stringify({
+          timeline,
+          visual: { ...visual, id: 'different-uuid' },
+          lookInstances: emptyLookInstancesDocument(targetId),
+        }),
+      );
+      db.close();
+    }
+    const mismatchRes = await migrateLegacyProjectToFolder({
+      sourceDbPath: mismatchDb,
+      projectId: targetId,
+      backupDir: join(root, 'backup-mismatch'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(mismatchRes).toMatchObject({ ok: false, code: 'wrong-project' });
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 4. Legacy WAL DB missing its -shm sidecar must be refused by T1 backup precondition.
+    const walNoShmDb = join(root, 'wal-no-shm.sqlite');
+    const dummyMedia = join(root, 'dummy.bin');
+    writeFileSync(dummyMedia, 'dummy');
+    createLegacyV112Database({
+      dbPath: walNoShmDb,
+      projectId: targetId,
+      title: 'Wal Missing Shm',
+      mediaPath: dummyMedia,
+      unknownNested: {},
+      pinUncheckpointedWal: false,
+    });
+    writeFileSync(`${walNoShmDb}-wal`, 'unpaired-wal-bytes');
+    if (existsSync(`${walNoShmDb}-shm`)) unlinkSync(`${walNoShmDb}-shm`);
+    const walRes = await migrateLegacyProjectToFolder({
+      sourceDbPath: walNoShmDb,
+      projectId: targetId,
+      backupDir: join(root, 'backup-wal-no-shm'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(walRes).toMatchObject({ ok: false, code: 'backup-failed' });
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
+
+    // 5. Missing project UUID in an otherwise valid SQLite DB.
+    const missingRes = await migrateLegacyProjectToFolder({
+      sourceDbPath: walNoShmDb.replace('wal-no-shm.sqlite', 'mismatch-uuid.sqlite'),
+      projectId: '11111111-2222-4333-8444-555555555555',
+      backupDir: join(root, 'backup-missing-id'),
+      projectsRoot,
+      catalogPath,
+    });
+    expect(missingRes).toMatchObject({ ok: false, code: 'missing' });
+    expect(existsSync(catalogPath)).toBe(false);
+    expect(readdirSync(projectsRoot)).toEqual([]);
   });
 });
