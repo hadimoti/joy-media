@@ -115,6 +115,29 @@ function pointer(target: HTMLElement, type: string, clientX: number): void {
 }
 
 describe('Inspector numeric scrubbing', () => {
+  it('preserves a fractional scale when scrubbing in whole steps', () => {
+    const onDispatch = mount({
+      ...OBJECT,
+      transform: { ...OBJECT.transform, scaleX: 1.5 },
+    });
+    const input = element<HTMLInputElement>('#insp-scaleX');
+    input.setPointerCapture = vi.fn();
+
+    pointer(input, 'pointerdown', 0);
+    pointer(input, 'pointermove', 4);
+    expect(input.value).toBe('2.5');
+    expect(onDispatch).not.toHaveBeenCalled();
+    pointer(input, 'pointerup', 4);
+
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+    expect(onDispatch.mock.calls[0]?.[0].commands).toEqual([
+      {
+        type: 'object.setTransformProperty',
+        payload: { objectId: 'image-1', key: 'scaleX', value: 2.5 },
+      },
+    ]);
+  });
+
   it('previews crop edits and commits one clamped command when the drag ends', () => {
     const onDispatch = mount(OBJECT);
     const input = element<HTMLInputElement>('#crop-left');

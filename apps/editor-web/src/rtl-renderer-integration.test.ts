@@ -189,7 +189,7 @@ describe('browser text direction', () => {
     const renderer = await createBrowserPixiRenderer();
 
     for (const locale of ['fa-IR', 'en-US', 'fa-IR']) {
-      expect(resolveShellDirection('system', locale)).toBe(locale === 'en-US' ? 'ltr' : 'rtl');
+      expect(resolveShellDirection('system', locale)).toBe('ltr');
       renderer.render(frame([node]));
       expect(renderedTextContent(node.id)).toBe(draft);
       expect(directionOfRendered(renderedText(node.id))).toBe('rtl');

@@ -9,7 +9,7 @@ import { createBlankProjectDocuments, seedsForCatalogEntry } from './project-fac
 import type { ProjectCatalogEntry } from './project-catalog.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { createProjectPackageFromBundle } from './project-package.js';
-import { TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
+import { buildTimelineElementsShowcase, TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
 
 /**
  * The C1-C5 collision cases through the two exporter paths that read media bytes:
@@ -120,14 +120,7 @@ async function exported(
 
 /** The Showcase as saved before its records named their files (no checksums or sizes). */
 const showcase = () => {
-  const seeds = seedsForCatalogEntry({
-    id: TIMELINE_ELEMENTS_SHOWCASE.id,
-    title: 'Showcase',
-    createdAt: 'x',
-    updatedAt: 'x',
-    timelineProjectId: TIMELINE_ELEMENTS_SHOWCASE.id,
-    visualProjectId: TIMELINE_ELEMENTS_SHOWCASE.id,
-  });
+  const seeds = buildTimelineElementsShowcase('Showcase', 'x');
   const assets = Object.fromEntries(
     Object.entries(seeds.visual.assets).map(([id, record]) => {
       const { sha256: _sha256, bytes: _bytes, ...unhashed } = record;

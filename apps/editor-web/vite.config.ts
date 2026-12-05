@@ -33,6 +33,12 @@ function editorChunk(id: string): string | undefined {
   }
   if (moduleId.includes('/node_modules/dockview/')) return 'dockview';
   if (
+    moduleId.endsWith('/apps/editor-web/src/keyboard-shortcuts.ts') ||
+    moduleId.endsWith('/apps/editor-web/src/custom-shortcuts.ts')
+  ) {
+    return 'joy-shortcuts';
+  }
+  if (
     moduleId.includes('/node_modules/pixi.js/') ||
     moduleId.includes('/node_modules/earcut/') ||
     moduleId.includes('/node_modules/eventemitter3/')

@@ -757,10 +757,10 @@ main {
 .workspace-switcher-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: var(--space-1);
   height: 1.75rem;
   min-width: 6rem;
-  padding: 0 0.55rem;
+  padding: 0 var(--space-2);
   border: 1px solid var(--joy-border);
   border-radius: var(--joy-radius-inner);
   background: var(--joy-bg-control);
@@ -794,12 +794,12 @@ main {
 }
 .workspace-switcher-menu {
   position: absolute;
-  top: calc(100% + 0.25rem);
+  top: calc(100% + var(--space-1));
   right: 0;
   z-index: 40;
   display: grid;
   min-width: 15rem;
-  padding: 0.25rem;
+  padding: var(--space-1);
   border: 1px solid var(--joy-border-strong);
   border-radius: var(--radius-md);
   background: var(--joy-bg-elevated);
@@ -809,9 +809,9 @@ main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--space-3);
   width: 100%;
-  padding: 0.45rem 0.55rem;
+  padding: var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -827,7 +827,7 @@ main {
 }
 .workspace-switcher-menu > button > span:first-child {
   display: grid;
-  gap: 0.1rem;
+  gap: var(--space-1);
 }
 .workspace-switcher-menu strong {
   font-size: var(--joy-type-xs);
@@ -837,7 +837,7 @@ main {
   font-size: var(--joy-type-xs);
 }
 .workspace-switcher-menu .workspace-switcher-reset {
-  margin-top: 0.25rem;
+  margin-top: var(--space-1);
   border-top: 1px solid var(--joy-border);
   border-radius: 0;
   color: var(--joy-text-secondary);

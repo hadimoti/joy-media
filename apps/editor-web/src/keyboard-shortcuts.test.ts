@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import { SHORTCUT_REFERENCE } from './shortcut-reference.js';
 import {
-  SHORTCUT_REFERENCE,
   canUseEditorSpaceTarget,
   interactiveTargetOwnsAction,
   isEditableTarget,

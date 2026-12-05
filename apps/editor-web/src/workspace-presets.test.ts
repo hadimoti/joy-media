@@ -98,9 +98,92 @@ function leafActiveView(layout: unknown, id: string): string | undefined {
   return activeView;
 }
 
+function cssRuleBody(stylesheet: string, selector: string, fromIndex = 0): string {
+  const ruleStart = stylesheet.indexOf(`${selector} {`, fromIndex);
+  if (ruleStart < 0) throw new Error(`Missing CSS rule for ${selector}`);
+  const openingBrace = stylesheet.indexOf('{', ruleStart);
+  let depth = 0;
+  for (let index = openingBrace; index < stylesheet.length; index += 1) {
+    if (stylesheet[index] === '{') depth += 1;
+    if (stylesheet[index] === '}') {
+      depth -= 1;
+      if (depth === 0) return stylesheet.slice(openingBrace + 1, index);
+    }
+  }
+  throw new Error(`Unclosed CSS rule for ${selector}`);
+}
+
 describe('workspace presets', () => {
   it('keeps the edit preset as the normal seeded layout', () => {
     expect(workspacePresetLayout('edit', 'vertical')).toBeDefined();
+  });
+
+  it('shares graphite tokens and keeps panel headers readable across presets', async () => {
+    const stylesheet = await readFile(new URL('./app.css', import.meta.url), 'utf8');
+    const appSource = await readFile(new URL('./App.tsx', import.meta.url), 'utf8');
+    const tokens = cssRuleBody(stylesheet, ':root');
+
+    expect(tokens).toMatch(/--joy-bg-app:\s*#1e1e1e;/);
+    expect(tokens).toMatch(/--joy-bg-panel:\s*#232324;/);
+    expect(tokens).toMatch(/--joy-bg-chrome:\s*#2b2b2d;/);
+    expect(tokens).toMatch(/--space-1:\s*4px;/);
+    expect(tokens).toMatch(/--space-2:\s*8px;/);
+    expect(tokens).toMatch(/--space-3:\s*12px;/);
+    expect(tokens).toMatch(/--space-4:\s*16px;/);
+    expect(tokens).toMatch(/--space-5:\s*24px;/);
+    expect(tokens).toMatch(/--space-6:\s*32px;/);
+    expect(tokens).toMatch(/--joy-type-xs:\s*0\.75rem;/);
+    expect(tokens).toMatch(/--joy-type-sm:\s*0\.8125rem;/);
+    expect(tokens).toMatch(/--joy-type-md:\s*0\.875rem;/);
+    expect(tokens).toMatch(/--joy-font-ui:[\s\S]*?Vazirmatn Variable[\s\S]*?Noto Sans Arabic/);
+
+    expect(appSource).toMatch(/className="workspace"/);
+    const workspace = cssRuleBody(stylesheet, '.workspace');
+    const presetTrigger = cssRuleBody(stylesheet, '.workspace-switcher-trigger');
+    const presetMenu = cssRuleBody(stylesheet, '.workspace-switcher-menu');
+    const presetMenuItem = cssRuleBody(stylesheet, '.workspace-switcher-menu > button');
+    const panelRoot = cssRuleBody(stylesheet, '.joy-panel-root');
+    const header = cssRuleBody(stylesheet, '.joy-panel-header');
+    const title = cssRuleBody(stylesheet, '.joy-panel-title');
+    expect(workspace).toMatch(/background:\s*var\(--joy-bg-app\);/);
+    expect(presetTrigger).toMatch(/gap:\s*var\(--space-1\);/);
+    expect(presetTrigger).toMatch(/padding:\s*0\s+var\(--space-2\);/);
+    expect(presetTrigger).toMatch(/font-size:\s*var\(--joy-type-xs\);/);
+    expect(presetMenu).toMatch(/background:\s*var\(--joy-bg-elevated\);/);
+    expect(presetMenu).toMatch(/padding:\s*var\(--space-1\);/);
+    expect(presetMenuItem).toMatch(/gap:\s*var\(--space-3\);/);
+    expect(presetMenuItem).toMatch(/padding:\s*var\(--space-2\);/);
+    expect(panelRoot).toMatch(/gap:\s*var\(--space-2\);/);
+    expect(panelRoot).toMatch(/padding:\s*var\(--space-2\)\s+var\(--space-3\);/);
+    expect(panelRoot).toMatch(/font-size:\s*var\(--joy-type-sm\);/);
+    expect(header).toMatch(/display:\s*grid;/);
+    expect(header).toMatch(
+      /grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(0,\s*auto\)\s+minmax\(0,\s*1fr\);/,
+    );
+    expect(header).toMatch(/min-width:\s*0;/);
+    expect(header).toMatch(/overflow:\s*visible;/);
+    expect(header).toMatch(/flex-shrink:\s*0;/);
+    expect(title).toMatch(/max-width:\s*100%;/);
+    expect(title).toMatch(/white-space:\s*normal;/);
+    expect(title).toMatch(/overflow-wrap:\s*anywhere;/);
+    expect(stylesheet).toMatch(
+      /\.joy-panel-actions,\s*\.joy-panel-leading-actions\s*\{[^}]*flex-wrap:\s*wrap;/s,
+    );
+
+    const narrowQuery = stylesheet.indexOf('@container (max-width: 18rem)');
+    expect(narrowQuery).toBeGreaterThanOrEqual(0);
+    const narrowHeader = cssRuleBody(stylesheet, '.joy-panel-header', narrowQuery);
+    const narrowTitle = cssRuleBody(stylesheet, '.joy-panel-header .joy-panel-title', narrowQuery);
+    const narrowLeadingActions = cssRuleBody(
+      stylesheet,
+      '.joy-panel-header .joy-panel-leading-actions',
+      narrowQuery,
+    );
+    const narrowActions = cssRuleBody(stylesheet, '.joy-panel-header .joy-panel-actions', narrowQuery);
+    expect(narrowHeader).toMatch(/grid-template-rows:\s*auto auto;/);
+    expect(narrowTitle).toMatch(/grid-column:\s*1\s*\/\s*-1;/);
+    expect(narrowLeadingActions).toMatch(/grid-row:\s*2;/);
+    expect(narrowActions).toMatch(/grid-row:\s*2;/);
   });
 
   it('keeps Joy Code available in every preset and canvas mode', () => {

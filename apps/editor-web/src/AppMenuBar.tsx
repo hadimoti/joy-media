@@ -9,11 +9,7 @@ import {
   type JoyAgentTarget,
 } from './agent-presence.js';
 import { panelLabel } from './panel-tab-icons.js';
-import {
-  horizontalMenuStep,
-  type ShellDirection,
-  type ShellDirectionPreference,
-} from './shell-direction.js';
+import { horizontalMenuStep } from './shell-direction.js';
 
 // An action that deliberately focused its destination can retain that focus on dismissal.
 export type AppMenuActionResult = void | 'preserve-focus';
@@ -25,8 +21,6 @@ export interface AppMenuBarProps {
   /** True when the selected clip is a video clip, the only kind with a Speed tab. */
   readonly supportsSpeed: boolean;
   readonly exporting: boolean;
-  readonly shellDirection?: ShellDirection;
-  readonly shellDirectionPreference?: ShellDirectionPreference;
   readonly followedAgentRunId?: string | undefined;
   readonly onAction: (id: AppMenuActionId) => AppMenuActionResult;
   readonly onToggleFollowAgentTarget: () => void;
@@ -167,7 +161,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
     <nav
       className="app-menubar"
       aria-label="Application menu"
-      dir={props.shellDirection}
+      dir="ltr"
       onKeyDown={(event) => {
         if (
           event.defaultPrevented ||
@@ -178,7 +172,7 @@ export function AppMenuBar(props: AppMenuBarProps) {
           event.shiftKey
         )
           return;
-        const step = horizontalMenuStep(event.key, props.shellDirection ?? 'ltr');
+        const step = horizontalMenuStep(event.key, 'ltr');
         if (step === 0 || !(event.target instanceof Element)) return;
         const trigger = event.target.closest<HTMLButtonElement>('.app-menu-trigger');
         const currentId =
@@ -282,9 +276,6 @@ export function AppMenuBar(props: AppMenuBarProps) {
                           : item.id === 'agent.stop'
                             ? activity.runId === undefined || terminal
                             : itemDisabled(item, props);
-                  const directionChoice = item.id.startsWith('view.direction.')
-                    ? item.id.slice('view.direction.'.length)
-                    : undefined;
                   const showSeparator = item.separatorAfter === true && index < items.length - 1;
                   const previous = items[index - 1];
                   const sectionHeading =
@@ -298,22 +289,10 @@ export function AppMenuBar(props: AppMenuBarProps) {
                       )}
                       <button
                         type="button"
-                        role={
-                          directionChoice !== undefined
-                            ? 'menuitemradio'
-                            : item.id === 'agent.follow'
-                              ? 'menuitemcheckbox'
-                              : 'menuitem'
-                        }
+                        role={item.id === 'agent.follow' ? 'menuitemcheckbox' : 'menuitem'}
                         className="app-menu-item"
                         disabled={disabled}
-                        aria-checked={
-                          directionChoice !== undefined
-                            ? directionChoice === (props.shellDirectionPreference ?? 'system')
-                            : item.id === 'agent.follow'
-                              ? followAgentTarget
-                              : undefined
-                        }
+                        aria-checked={item.id === 'agent.follow' ? followAgentTarget : undefined}
                         onClick={() => {
                           if (disabled) return;
                           let actionResult: AppMenuActionResult = undefined;
@@ -355,13 +334,6 @@ export function AppMenuBar(props: AppMenuBarProps) {
                         </span>
                         {item.id === 'agent.follow' && (
                           <span aria-hidden="true">{followAgentTarget ? '✓' : ''}</span>
-                        )}
-                        {directionChoice !== undefined && (
-                          <span aria-hidden="true">
-                            {directionChoice === (props.shellDirectionPreference ?? 'system')
-                              ? '\u2713'
-                              : ''}
-                          </span>
                         )}
                         {item.shortcut !== undefined && (
                           <kbd className="app-menu-item-shortcut">{item.shortcut}</kbd>

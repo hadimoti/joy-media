@@ -12,6 +12,14 @@ describe('app-menu catalog', () => {
     expect(new Set(paletteIds).size).toBe(paletteIds.length);
   });
 
+  it('does not offer a shell reading direction toggle', () => {
+    const ids = APP_MENU_GROUPS.flatMap((group) => group.items.map((item) => String(item.id)));
+    for (const id of ['view.direction.system', 'view.direction.ltr', 'view.direction.rtl']) {
+      expect(ids).not.toContain(id);
+      expect(searchActions('').map((action) => String(action.id))).not.toContain(id);
+    }
+  });
+
   it('lists the command palette once, under Edit', () => {
     const paletteItems = APP_MENU_GROUPS.flatMap((group) =>
       group.items

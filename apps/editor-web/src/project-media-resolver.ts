@@ -4,6 +4,7 @@ import type { OpfsOriginalAssetCache } from './opfs-original-asset-cache.js';
 import { isDesktopHost, resolveDesktopAssetUrl } from './desktop-client.js';
 import { MediaUnavailableError } from './media-unavailable-error.js';
 import { folderMediaPreview } from './folder-media-preview.js';
+import { potentialSharpShowcase, sharpShowcasePreview } from './showcase-sharp-preview.js';
 import {
   catalogIntegrityClaim,
   integrityClaims,
@@ -37,6 +38,8 @@ export interface ProjectMediaObservationSource {
 
 export interface ProjectMediaResolverOptions {
   readonly projectId: string;
+  /** Local opened editor identity, distinct from the opaque control-plane binding. */
+  readonly editorProjectId?: string;
   /** Project-scoped API calls wait until the authenticated owner is known. */
   readonly controlPlaneReady?: boolean;
   readonly project?: JoyProjectV1;
@@ -61,6 +64,9 @@ function mediaMimeType(asset: BrowserAsset | undefined, blob: Blob): string {
 export class ProjectMediaResolver {
   readonly #options: ProjectMediaResolverOptions;
   readonly #sources = new Map<string, ProjectMediaSource>();
+  readonly #previewSources = new Map<string, ProjectMediaSource>();
+  readonly #previewReleases = new Map<string, () => void>();
+  readonly #previewPending = new Map<string, Promise<ProjectMediaSource>>();
   readonly #streamReleases = new Map<string, () => void>();
   readonly #observationSources = new Map<string, ProjectMediaObservationSource>();
   readonly #pending = new Map<string, Promise<ProjectMediaSource>>();
@@ -76,6 +82,61 @@ export class ProjectMediaResolver {
     originalCache: ProjectMediaResolverOptions['originalCache'] = this.#options.originalCache,
   ): ProjectMediaResolver {
     return new ProjectMediaResolver({ ...this.#options, project, originalCache });
+  }
+
+  /** Monitor-only sample upgrade; ordinary and export resolution use their own cache. */
+  resolvePreview(assetId: string): Promise<ProjectMediaSource> {
+    const project = this.#options.project;
+    const own = project?.assets[assetId];
+    if (!potentialSharpShowcase(this.#options.editorProjectId, project, own)) return this.resolve(assetId);
+    const existing = this.#previewSources.get(assetId);
+    if (existing !== undefined) return Promise.resolve(existing);
+    const pending = this.#previewPending.get(assetId);
+    if (pending !== undefined) return pending;
+    const epoch = this.#epoch;
+    const request = this.#resolvePreview(assetId, epoch).finally(() => {
+      if (this.#previewPending.get(assetId) === request) this.#previewPending.delete(assetId);
+      this.#assertEpoch(epoch);
+    });
+    this.#previewPending.set(assetId, request);
+    return request;
+  }
+
+  async #resolvePreview(assetId: string, epoch: number): Promise<ProjectMediaSource> {
+    const project = this.#options.project!;
+    const own = project.assets[assetId]!;
+    const descriptor = await this.#descriptor(assetId);
+    this.#assertEpoch(epoch);
+    this.#assertResolvedIdentity(assetId);
+    const claims = integrityClaims(own, descriptor);
+    const sharp = sharpShowcasePreview(this.#options.editorProjectId, project, own, claims);
+    if (!sharp) return this.resolve(assetId);
+    const folder = await folderMediaPreview(project.id, own, claims, 'read');
+    if (folder.kind === 'stream') {
+      return this.#rememberPreview(assetId, { url: folder.url, mimeType: folder.mimeType, source: 'desktop' }, epoch, folder.release);
+    }
+    this.#assertEpoch(epoch);
+    this.#assertResolvedIdentity(assetId);
+    if (folder.kind === 'ready') {
+      return this.#rememberPreview(assetId, { url: URL.createObjectURL(folder.blob), mimeType: folder.blob.type, source: 'desktop' }, epoch);
+    }
+    if (folder.kind !== 'unbound' && folder.kind !== 'not-declared')
+      throw new MediaUnavailableError('The saved folder original is unavailable for local preview.');
+    return this.#rememberPreview(assetId, { url: sharp.url, mimeType: sharp.mimeType, source: 'reference' }, epoch);
+  }
+
+  #rememberPreview(assetId: string, source: ProjectMediaSource, epoch: number, release?: () => void): ProjectMediaSource {
+    const dispose = () => {
+      if (release) release();
+      else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
+    };
+    try { this.#assertEpoch(epoch); this.#assertResolvedIdentity(assetId); }
+    catch (error) { dispose(); throw error; }
+    const existing = this.#previewSources.get(assetId);
+    if (existing !== undefined) { dispose(); return existing; }
+    this.#previewSources.set(assetId, source);
+    if (release) this.#previewReleases.set(source.url, release);
+    return source;
   }
 
   async resolve(assetId: string): Promise<ProjectMediaSource> {
@@ -113,6 +174,9 @@ export class ProjectMediaResolver {
 
   ownsUrl(url: string | null | undefined): boolean {
     if (url === null || url === undefined || url === '') return false;
+    for (const source of this.#previewSources.values()) {
+      if (source.url === url || (source.url.startsWith('/') && url.endsWith(source.url))) return true;
+    }
     for (const source of this.#sources.values()) {
       if (source.url === url) return true;
       if (source.url.startsWith('/') && url.endsWith(source.url)) return true;
@@ -155,6 +219,14 @@ export class ProjectMediaResolver {
     }
     this.#streamReleases.clear();
     this.#sources.clear();
+    for (const source of this.#previewSources.values()) {
+      const release = this.#previewReleases.get(source.url);
+      if (release) release();
+      else if (source.url.startsWith('blob:')) revokeDetachedObjectUrl(source.url);
+    }
+    this.#previewSources.clear();
+    this.#previewReleases.clear();
+    this.#previewPending.clear();
     this.#observationSources.clear();
     this.#pending.clear();
   }

@@ -102,7 +102,7 @@ export function useNumberScrub({
       normalize: normalizeValue,
     } = optionsRef.current;
     const safeStep = Number.isFinite(increment) && increment > 0 ? increment : 1;
-    const precision = precisionFor(safeStep);
+    const precision = Math.max(precisionFor(safeStep), precisionFor(gesture.startValue));
     const raw = gesture.startValue + Math.trunc(delta / 4) * safeStep;
     const clamped = Math.min(upper, Math.max(lower, raw));
     const rounded = Number(clamped.toFixed(precision));

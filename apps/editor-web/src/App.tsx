@@ -30,11 +30,6 @@ export type { AnimationGraphFocusRequest };
 import { AppMenuBar, itemDisabled, type AppMenuActionResult } from './AppMenuBar.js';
 import { panelIdFromMenuAction, type AppMenuActionId } from './app-menu.js';
 import {
-  normalizeShellDirectionPreference,
-  resolveShellDirection,
-  type ShellDirectionPreference,
-} from './shell-direction.js';
-import {
   createHtmlMediaDecoder,
   createHtmlVideoMediaClock,
   PlaybackDiagnosticsSession,
@@ -240,6 +235,9 @@ function useOwnerVisibleDockviewPanel(api: IDockviewPanelProps['api']): boolean 
 const CLIP_FRAME_CACHE_LIMIT = 120;
 /** Pinned Look definitions by id — for mapping a committed keyframe back to a Look binding. */
 const LOOK_DEFINITIONS_BY_ID = new Map(BUILT_IN_LOOK_PACKS.map((pack) => [pack.id, pack]));
+const ShortcutEditor = lazy(() =>
+  import('./ShortcutEditor.js').then((module) => ({ default: module.ShortcutEditor })),
+);
 const MotionStudioShell = lazy(() =>
   import('./motion-studio/index.js').then((module) => ({ default: module.MotionStudioShell })),
 );
@@ -625,17 +623,16 @@ import {
   nextVisibleDockPanel,
   saveViewMode,
 } from './dock-layout.js';
+import { SHORTCUT_STORAGE_KEY, parseShortcutOverrides, resolveCustomShortcut, type ShortcutOverrides } from './custom-shortcuts.js';
 import { panelLabel, panelTabIconUrl } from './panel-tab-icons.js';
 import { PanelShell } from './PanelShell.js';
 import {
-  SHORTCUT_REFERENCE,
   canUseEditorSpaceTarget,
   isEditableTarget,
   actionYieldsToSelectedText,
   interactiveTargetOwnsAction,
   isInteractiveTarget,
   pageTextIsSelected,
-  resolveShortcut,
   scopedKeyTable,
 } from './keyboard-shortcuts.js';
 import {
@@ -3215,17 +3212,14 @@ function EditorWorkspace({
     }[]
   >([]);
   const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = useState(false);
-  const [shellDirectionPreference, setShellDirectionPreference] =
-    useState<ShellDirectionPreference>(() =>
-      normalizeShellDirectionPreference(loadEditorUiPreferences(storage).shellDirection),
-    );
-  const [shellLocale, setShellLocale] = useState(() => navigator.language);
-  useEffect(() => {
-    const update = () => setShellLocale(navigator.language);
-    window.addEventListener('languagechange', update);
-    return () => window.removeEventListener('languagechange', update);
-  }, []);
-  const shellDirection = resolveShellDirection(shellDirectionPreference, shellLocale);
+  const [shortcutOverrides, setShortcutOverrides] = useState<ShortcutOverrides>(() => {
+    try { return parseShortcutOverrides(localStorage.getItem(SHORTCUT_STORAGE_KEY)); } catch { return {}; }
+  });
+  const changeShortcutOverrides = (next: ShortcutOverrides) => {
+    setShortcutOverrides(next);
+    try { localStorage.setItem(SHORTCUT_STORAGE_KEY, JSON.stringify(next)); } catch { /* Storage may be unavailable. */ }
+  };
+  const shellDirection = 'ltr';
   // The editor's portals are attached to body. Keep their reading direction
   // aligned while mounted, but leave document language and project content alone.
   useLayoutEffect(() => {
@@ -4291,6 +4285,7 @@ function EditorWorkspace({
     () =>
       new ProjectMediaResolver({
         projectId: controlPlaneProject.controlPlaneProjectId,
+        editorProjectId: projectId,
         controlPlaneReady: controlPlaneProjectReady,
         project: session.visualProject,
         client: mediaControlPlaneClient,
@@ -4298,7 +4293,7 @@ function EditorWorkspace({
           get: (assetId) => originalAssetCachePromise.then((cache) => cache.get(assetId)),
         },
       }),
-    [controlPlaneProject.controlPlaneProjectId, controlPlaneProjectReady, session.visualProject],
+    [controlPlaneProject.controlPlaneProjectId, controlPlaneProjectReady, projectId, session.visualProject],
   );
   const invalidateMediaResolver = useCallback(
     () =>
@@ -4657,7 +4652,7 @@ function EditorWorkspace({
         if (clip === undefined) continue;
         const resolvedAssetId = playbackAssetId(session.visualProject, clip);
         const assetKind = session.visualProject.assets[resolvedAssetId]?.kind ?? clip.kind;
-        const source = await mediaResolver.resolve(resolvedAssetId);
+        const source = await mediaResolver.resolvePreview(resolvedAssetId);
         const sourceUrl = new URL(source.url, window.location.href).href;
         if (assetKind === 'image') {
           if (
@@ -4759,7 +4754,7 @@ function EditorWorkspace({
         composition === undefined
       )
         return false;
-      const source = await mediaResolver.resolve(playbackAssetId(session.visualProject, clip));
+      const source = await mediaResolver.resolvePreview(playbackAssetId(session.visualProject, clip));
       if (!operation.isCurrent(epoch)) return false;
       const clipAudioConfig = audioState.clips[clip.id];
       const replacementAssetId =
@@ -6731,18 +6726,6 @@ function EditorWorkspace({
     [storage],
   );
 
-  const chooseShellDirection = useCallback(
-    (next: ShellDirectionPreference) => {
-      const current = loadEditorUiPreferences(storage);
-      if (saveEditorUiPreferences(storage, { ...current, shellDirection: next })) {
-        setShellDirectionPreference(next);
-      } else {
-        showToast('Reading direction could not be saved; existing profile was preserved.', 'error');
-      }
-    },
-    [storage, showToast],
-  );
-
   const switchWorkspacePreset = useCallback(
     (next: WorkspacePresetId) => {
       if (next === workspacePresetRef.current) return;
@@ -6765,9 +6748,6 @@ function EditorWorkspace({
   const resetWorkspace = useCallback(() => {
     invalidateMediaImports();
     const target = resetWorkspaceStorage(storage);
-    setShellDirectionPreference(
-      normalizeShellDirectionPreference(loadEditorUiPreferences(storage).shellDirection),
-    );
     workspacePresetRef.current = target.preset;
     setWorkspacePreset(target.preset);
     setEnhanceTool('effects');
@@ -6818,7 +6798,6 @@ function EditorWorkspace({
     if (!restoreWorkspaceResetSnapshot(storage)) return;
     invalidateMediaImports();
     const previous = loadEditorUiPreferences(storage);
-    setShellDirectionPreference(normalizeShellDirectionPreference(previous.shellDirection));
     workspacePresetRef.current = previous.workspacePreset;
     viewModeRef.current = previous.viewMode;
     setWorkspacePreset(previous.workspacePreset);
@@ -6966,14 +6945,14 @@ function EditorWorkspace({
     // in a text field Space types a space.
     const space = createSpaceKeyHandlers(monitorSpaceGesture, togglePlayback);
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.isComposing || keyboardShortcutsOpen) return;
       // A part of the editor that has the pointer or focus (the Monitor) wins;
       // otherwise the global key applies (ADR-0046 B5).
       if (scopedKeyTable.dispatch(event)) {
         event.preventDefault();
         return;
       }
-      const action = resolveShortcut(event);
+      const action = resolveCustomShortcut(event, shortcutOverrides);
       if (action === undefined) return;
       if (action === 'playback.toggle' && event.isComposing) return;
       // Escape must close the palette even while its search input has focus.
@@ -6988,7 +6967,7 @@ function EditorWorkspace({
       // Text selected on the page (a chat reply) is copied by the browser, not the selected clip.
       if (actionYieldsToSelectedText(action) && pageTextIsSelected()) return;
       // Space with Shift, Ctrl, Alt or Meta does nothing (no play, no hold).
-      if (action === 'playback.toggle' && hasKeyModifier(event)) return;
+      if (action === 'playback.toggle' && event.key === ' ' && hasKeyModifier(event)) return;
       if (action === 'playback.toggle' && event.repeat) {
         event.preventDefault();
         return;
@@ -7003,7 +6982,8 @@ function EditorWorkspace({
       switch (action) {
         case 'playback.toggle':
           // Key-down only starts the Space gesture; key-up decides tap or hold.
-          space.keyDown(event);
+          if (event.key === ' ') space.keyDown(event);
+          else togglePlayback();
           break;
         case 'history.undo':
           undo();
@@ -7152,6 +7132,8 @@ function EditorWorkspace({
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    keyboardShortcutsOpen,
+    shortcutOverrides,
     closePopup,
     copySelectedClips,
     duplicateSelectedClips,
@@ -9187,15 +9169,6 @@ function EditorWorkspace({
           break;
         case 'agent.active':
           break;
-        case 'view.direction.system':
-          chooseShellDirection('system');
-          break;
-        case 'view.direction.ltr':
-          chooseShellDirection('ltr');
-          break;
-        case 'view.direction.rtl':
-          chooseShellDirection('rtl');
-          break;
         case 'view.fullscreen':
           if (isDesktopHost()) {
             void toggleFullscreenDesktopWindow()
@@ -9224,7 +9197,6 @@ function EditorWorkspace({
     [
       activatePanel,
       focusPanelContent,
-      chooseShellDirection,
       copySelectedClips,
       cutSelectedClips,
       exportEditableProject,
@@ -11533,8 +11505,6 @@ function EditorWorkspace({
                 hasSelection={state.selectedIds.length > 0}
                 supportsSpeed={supportsSpeed}
                 exporting={exporting}
-                shellDirection={shellDirection}
-                shellDirectionPreference={shellDirectionPreference}
                 followedAgentRunId={followedAgentRunId}
                 onToggleFollowAgentTarget={toggleFollowAgentTarget}
                 onClearFollowAgentTarget={clearFollowAgentTarget}
@@ -11554,7 +11524,6 @@ function EditorWorkspace({
                 </button>
               </div>
             )}
-            <div className="header-spacer" aria-hidden="true" />
             <div className="header-group" role="group" aria-label="Edit">
               <button
                 className="icon-button"
@@ -11656,6 +11625,7 @@ function EditorWorkspace({
                 <PngMaskIcon src="/assets/24_keyboard.png" size={14} />
               </button>
             </div>
+            <div className="header-spacer" aria-hidden="true" />
             <div className="header-group" role="group" aria-label="Deliver">
               <div className="header-menu" ref={formatMenu.rootRef}>
                 <button
@@ -12308,17 +12278,9 @@ function EditorWorkspace({
                   </button>
                 </header>
                 <div className="shortcuts-list">
-                  {SHORTCUT_REFERENCE.map((group) => (
-                    <section key={group.title} className="shortcut-group" aria-label={group.title}>
-                      <h3 className="shortcut-group-heading">{group.title}</h3>
-                      {group.rows.map(({ keys, action }) => (
-                        <div key={keys} className="shortcut-row">
-                          <span className="shortcut-action">{action}</span>
-                          <kbd className="shortcut-keys">{keys}</kbd>
-                        </div>
-                      ))}
-                    </section>
-                  ))}
+                  <Suspense fallback={<p role="status">Loading shortcut settings…</p>}>
+                    <ShortcutEditor overrides={shortcutOverrides} onChange={changeShortcutOverrides} />
+                  </Suspense>
                 </div>
               </div>
             </div>

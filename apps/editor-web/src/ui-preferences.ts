@@ -46,7 +46,7 @@ export interface EditorUiPreferencesV2 {
   readonly monitorView?: MonitorViewOptions;
   /** The timeline snapping switch (N). Missing means on. Per user, never project data. */
   readonly timelineSnapping?: boolean;
-  /** Optional additive shell preference. Missing means follow the system locale. */
+  /** Legacy field retained when reading and saving older profiles; the shell is always LTR. */
   readonly shellDirection?: ShellDirectionPreference;
 }
 

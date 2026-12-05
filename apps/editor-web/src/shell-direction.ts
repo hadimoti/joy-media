@@ -1,53 +1,17 @@
 /** Reading direction is a per-profile shell preference, not a content language. */
 export type ShellDirection = 'ltr' | 'rtl';
 export type ShellDirectionPreference = 'system' | ShellDirection;
-const RTL_SCRIPTS = new Set([
-  'Arab',
-  'Hebr',
-  'Syrc',
-  'Thaa',
-  'Nkoo',
-  'Adlm',
-  'Rohg',
-  'Mand',
-  'Samr',
-  'Mend',
-  'Yezi',
-  'Chrs',
-  'Sogd',
-  'Sogo',
-  'Elym',
-  'Hatr',
-  'Hung',
-  'Khar',
-  'Lydi',
-  'Mani',
-  'Narb',
-  'Nbat',
-  'Orkh',
-  'Palm',
-  'Phli',
-  'Phlp',
-  'Phnx',
-  'Prti',
-  'Sarb',
-]);
-
+/** Legacy values are retained when reading older profiles, but no longer change the shell. */
 export function normalizeShellDirectionPreference(value: unknown): ShellDirectionPreference {
   return value === 'ltr' || value === 'rtl' ? value : 'system';
 }
 
+/** App chrome is always LTR; project content retains its own direction. */
 export function resolveShellDirection(
-  preference: ShellDirectionPreference,
-  locale: string,
+  _preference: ShellDirectionPreference,
+  _locale: string,
 ): ShellDirection {
-  if (preference !== 'system') return preference;
-  try {
-    const script = new Intl.Locale(locale).maximize().script;
-    return script !== undefined && RTL_SCRIPTS.has(script) ? 'rtl' : 'ltr';
-  } catch {
-    return 'ltr';
-  }
+  return 'ltr';
 }
 
 /** Horizontal menu traversal follows the visible inline reading order. */

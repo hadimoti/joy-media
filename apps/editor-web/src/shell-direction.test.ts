@@ -13,9 +13,9 @@ import {
 
 describe('shell reading direction', () => {
   it.each(['fa-IR', 'ar-SA', 'he-IL', 'ur-PK', 'az-Arab', 'ks-Arab'])(
-    'resolves RTL script locale %s',
+    'keeps chrome LTR for RTL script locale %s',
     (locale) => {
-      expect(resolveShellDirection('system', locale)).toBe('rtl');
+      expect(resolveShellDirection('system', locale)).toBe('ltr');
     },
   );
   it.each(['en-US', 'az-Latn', 'az-AZ', 'fa-Latn', 'not a locale', ''])(
@@ -24,9 +24,9 @@ describe('shell reading direction', () => {
       expect(resolveShellDirection('system', locale)).toBe('ltr');
     },
   );
-  it('honors an explicit override and normalizes old/invalid preferences', () => {
+  it('ignores a legacy RTL preference and normalizes old/invalid preferences', () => {
     expect(resolveShellDirection('ltr', 'fa-IR')).toBe('ltr');
-    expect(resolveShellDirection('rtl', 'en-US')).toBe('rtl');
+    expect(resolveShellDirection('rtl', 'en-US')).toBe('ltr');
     for (const value of [undefined, null, 'auto', 'bad', false, {}])
       expect(normalizeShellDirectionPreference(value)).toBe('system');
     expect(normalizeShellDirectionPreference('rtl')).toBe('rtl');
@@ -41,7 +41,7 @@ describe('shell reading direction', () => {
 });
 
 describe('shell menu Follow focus ownership', () => {
-  it.each(['ltr', 'rtl'] as const)(
+  it.each(['ltr'] as const)(
     'clears a stale pointer textarea on keyboard entry (%s)',
     async (direction) => {
       const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -87,7 +87,6 @@ describe('shell menu Follow focus ownership', () => {
                   hasSelection: true,
                   supportsSpeed: true,
                   exporting: false,
-                  shellDirection: direction,
                   onAction: vi.fn(),
                   onToggleFollowAgentTarget: onToggle,
                   onClearFollowAgentTarget: vi.fn(),
@@ -135,7 +134,7 @@ describe('shell menu Follow focus ownership', () => {
         await tick(() =>
           document.activeElement?.dispatchEvent(
             new KeyboardEvent('keydown', {
-              key: direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight',
+              key: 'ArrowRight',
               bubbles: true,
               cancelable: true,
             }),
@@ -156,7 +155,7 @@ describe('shell menu Follow focus ownership', () => {
 });
 
 describe('shell traversal through all-disabled menus', () => {
-  it.each(['ltr', 'rtl'] as const)('keeps horizontal traversal alive (%s)', async (direction) => {
+  it.each(['ltr'] as const)('keeps horizontal traversal alive (%s)', async (direction) => {
     const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
     const previous = env.IS_REACT_ACT_ENVIRONMENT;
     env.IS_REACT_ACT_ENVIRONMENT = true;
@@ -187,7 +186,6 @@ describe('shell traversal through all-disabled menus', () => {
                 hasSelection: false,
                 supportsSpeed: false,
                 exporting: false,
-                shellDirection: direction,
                 onAction: vi.fn(),
                 onToggleFollowAgentTarget: vi.fn(),
                 onClearFollowAgentTarget: vi.fn(),
@@ -206,8 +204,8 @@ describe('shell traversal through all-disabled menus', () => {
       const joy = trigger('Joy Code'),
         clip = trigger('Clip'),
         edit = trigger('Edit');
-      const previousKey = direction === 'rtl' ? 'ArrowRight' : 'ArrowLeft';
-      const nextKey = direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+      const previousKey = 'ArrowLeft';
+      const nextKey = 'ArrowRight';
       const press = async (key: string) =>
         tick(() =>
           document.activeElement?.dispatchEvent(

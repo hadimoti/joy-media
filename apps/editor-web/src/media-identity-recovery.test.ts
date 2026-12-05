@@ -28,7 +28,7 @@ import { PROJECT_CATALOG_KEY } from './project-catalog.js';
 import { ProjectMediaResolver } from './project-media-resolver.js';
 import { registerSampleMedia } from './sample-media-cache.js';
 import { SHIPPED_SAMPLES } from './shipped-samples.js';
-import { TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
+import { buildTimelineElementsShowcase, TIMELINE_ELEMENTS_SHOWCASE } from './timeline-elements-showcase.js';
 import { makeCompositionClip, REFERENCE_PROJECT } from '@joy-media/test-fixtures';
 import { insertTextTemplate } from './text-template-transaction.js';
 import { TEXT_TEMPLATES } from './text-template-catalog.js';
@@ -196,7 +196,7 @@ const legacyLocalEditor = () => {
     },
   };
 };
-const legacyShowcase = () => savedBeforeDeclarations(seedsForCatalogEntry(SHOWCASE));
+const legacyShowcase = () => savedBeforeDeclarations(buildTimelineElementsShowcase(SHOWCASE.title, SHOWCASE.createdAt));
 
 function sessionFor(seeds: { readonly timeline: SpikeProject; readonly visual: JoyProjectV1 }) {
   return new EditorSession(memoryStorage(), seeds.timeline, seeds.visual);
@@ -1728,7 +1728,7 @@ describe('the list reads the catalog once, within a deadline', () => {
     await vi.advanceTimersByTimeAsync(CATALOG_LIST_WAIT_MS);
     const entries = await pending;
     expect(entries.map((entry) => [entry.assetId, entry.state, entry.reason]).sort()).toEqual(
-      ['asset-intro', 'asset-outro', 'asset-product', 'showcase-audio-asset']
+      ['asset-intro-sharp', 'asset-outro', 'asset-product-sharp', 'showcase-audio-asset']
         .map((id) => [id, 'unverified', 'catalog-unchecked'])
         .sort(),
     );
