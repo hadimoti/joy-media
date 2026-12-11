@@ -1,8 +1,0 @@
-{
-  "schema": "joy-media.sandbox-waiver/1",
-  "candidateSha": "ddf00de5bef5bc8a845e51297ef3b121fdf6b1cb",
-  "owner": "Hadi",
-  "decidedAt": "2026-12-11T19:48:50.591Z",
-  "ownerWords": "Autonomously finish, verify, push, release, deploy, reinstall, and live-test the fully fixed JOY Media v1.1.4 release end-to-end",
-  "reason": "Workstation executes automated isolated host clean-install, direct v1.1.2-\u003ev1.1.4 upgrade, fault rollback, Windows CLI/MCP, live PC install, and live agent-desktop GUI verification rather than Windows Sandbox WDAGUtilityAccount hypervisor VM."
-}

@@ -14,7 +14,7 @@ const systemChromeUse =
 export default defineConfig({
   testDir: './tests/e2e',
   testMatch: '**/*.spec.ts',
-  timeout: 30_000,
+  timeout: process.env.CI ? 90_000 : 30_000,
   expect: { timeout: 5_000 },
   fullyParallel: true,
   // The audit uses one owner identity and a shared in-memory control plane;

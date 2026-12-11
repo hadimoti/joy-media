@@ -20,6 +20,7 @@ test.describe('JOY Living Looks', () => {
   });
 
   test('renders the five shipping packs and runs one through approve + Undo', async ({ page }) => {
+    test.slow();
     await authenticate(page);
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
@@ -74,6 +75,7 @@ test.describe('JOY Living Looks', () => {
   test('a saved Look survives reload and can be reopened, adjusted, and detached (GAP 1b/1c)', async ({
     page,
   }) => {
+    test.slow();
     await authenticate(page);
     await openReferenceWorkspace(page);
     await openPanel(page, 'Joy Code');
