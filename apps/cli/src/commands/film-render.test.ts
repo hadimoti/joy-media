@@ -49,6 +49,7 @@ function buildMultiLayerTestBundle(options: {
   readonly durationUs?: number;
   readonly fpsNum?: number;
   readonly fpsDen?: number;
+  readonly scenePreset?: 'default-cube' | 'proportioned-human';
 }) {
   const w = options.width ?? 1920;
   const h = options.height ?? 1080;
@@ -66,7 +67,7 @@ function buildMultiLayerTestBundle(options: {
     durationUs,
   });
   const base = created.visual;
-  const sceneDoc = buildPresetSceneDocument('default-cube', {
+  const sceneDoc = buildPresetSceneDocument(options.scenePreset ?? 'default-cube', {
     sceneId: 'scene-main',
   });
 
@@ -753,7 +754,8 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
     const store = new SqliteProjectHeadStore(sqlitePath);
     const bundle = buildMultiLayerTestBundle({
       projectId: 'timeout-worker-1',
-      durationUs: 4_000_000,
+      durationUs: 6_000_000,
+      scenePreset: 'proportioned-human',
     });
     const commit = store.commit({
       projectId: 'timeout-worker-1',
@@ -790,7 +792,7 @@ describe('S4 film workprint, master & anti-stall qualification', () => {
           '--sqlite-path',
           sqlitePath,
           '--budget-ms',
-          '550',
+          '250',
           '--json',
         ],
         {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { fstatSync, mkdtempSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { fstatSync, mkdtempSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { createVoiceConsentManager, requireVoiceConsent } from '@joy-media/provider-sdk';
 import {
   ProjectHeadRequestConflictError,
@@ -117,6 +117,37 @@ export interface SpeechCommandServices {
 
 function usage(message: string): never {
   throw new SpeechCommandError('USAGE', message, 2);
+}
+
+function isExecutableFilePath(candidate: string): boolean {
+  if (!isAbsolute(candidate)) return false;
+  const stat = statSync(candidate, { throwIfNoEntry: false });
+  if (stat === undefined || !stat.isFile()) return false;
+  return process.platform === 'win32' || (stat.mode & 0o111) !== 0;
+}
+
+function resolveLinuxSpeechPython(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (process.platform !== 'linux') return undefined;
+  const candidates: string[] = [];
+  for (const value of [
+    env.JOY_MEDIA_SPEECH_SUPERVISOR_PYTHON?.trim(),
+    env.JOY_MEDIA_TEST_PYTHON?.trim(),
+    '/usr/bin/python3',
+    '/usr/local/bin/python3',
+    '/bin/python3',
+  ]) {
+    if (value) candidates.push(value);
+  }
+  const pathEnv = env.PATH;
+  if (typeof pathEnv === 'string' && pathEnv.trim().length > 0) {
+    for (const dir of pathEnv.split(delimiter)) {
+      const trimmed = dir.trim();
+      if (trimmed.length > 0 && isAbsolute(trimmed)) {
+        candidates.push(join(trimmed, 'python3'));
+      }
+    }
+  }
+  return candidates.find((candidate) => isExecutableFilePath(candidate));
 }
 
 /** Direct local inference produces a new file and never edits the saved project. */
@@ -346,7 +377,7 @@ export async function handleSpeechCommand(
         }
         const normalized = normalizeSpeechInputText(speechText!);
         const endpoint = validateConfiguredSpeechEndpoint(flags.baseUrl!, '/audio/speech');
-        workspace = createSpeechWorkspace(flags.output);
+        workspace = createSpeechWorkspace(flags.output, resolveLinuxSpeechPython());
         const voiceId =
           flags.name?.trim() || (flags.language === 'fa-IR' ? 'fa_expressive' : 'alloy');
         const configuredResult = await runConfiguredSpeechTts({
@@ -417,7 +448,7 @@ export async function handleSpeechCommand(
         flags.expectedRevision,
         { allowUnplacedReference: false },
       );
-      workspace = createSpeechWorkspace(flags.output);
+      workspace = createSpeechWorkspace(flags.output, resolveLinuxSpeechPython());
       heldSource = await retainSpeechSource(binding.source, workspace.directory, signal);
       const audioBytes = await runWithSpeechSourceGuards(binding, async () =>
         readHeldSourceWavBytes(heldSource!.fd, binding.source.bytes),
@@ -755,6 +786,7 @@ async function handleSpeechCaptions(
       }
       const ws = createSpeechWorkspace(
         join(dirname(resolve(database)), `.joy-speech-captions-${randomUUID()}.json`),
+        resolveLinuxSpeechPython(),
       );
       setWorkspace(ws);
       const held = await retainSpeechSource(binding.source, ws.directory, signal);
@@ -1062,7 +1094,7 @@ async function handleSpeechEvaluate(
   }
 
   if (typeof flags.output === 'string' && flags.output.trim().length > 0) {
-    const ws = createSpeechWorkspace(flags.output);
+    const ws = createSpeechWorkspace(flags.output, resolveLinuxSpeechPython());
     setWorkspace(ws);
     const bytes = Buffer.from(`${JSON.stringify(report, null, 2)}\n`, 'utf8');
     const sha256 = createHash('sha256').update(bytes).digest('hex');

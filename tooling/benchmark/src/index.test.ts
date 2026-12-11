@@ -1,4 +1,12 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +24,43 @@ import {
 } from './index.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+function createFixtureReleaseRepoRoot(sourceRoot: string): string {
+  const fixtureRoot = mkdtempSync(join(tmpdir(), 'joy-rel01-repo-'));
+  const copyOrStubFile = (relPath: string, stubContent: string): void => {
+    const src = join(sourceRoot, relPath);
+    const dest = join(fixtureRoot, relPath);
+    mkdirSync(dirname(dest), { recursive: true });
+    if (existsSync(src)) {
+      cpSync(src, dest);
+    } else {
+      writeFileSync(dest, stubContent, 'utf8');
+    }
+  };
+  const copyDirRequired = (relDir: string): void => {
+    const src = join(sourceRoot, relDir);
+    const dest = join(fixtureRoot, relDir);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(src, dest, { recursive: true });
+  };
+
+  copyOrStubFile('pnpm-lock.yaml', 'lockfileVersion: 9.0\npackages:\n');
+  copyOrStubFile('apps/cli/bin/joy-media.mjs', '#!/usr/bin/env node\n');
+  copyOrStubFile('.codex-plugin/plugin.json', '{"name":"joy-media"}\n');
+  copyOrStubFile('.mcp.json', '{"mcpServers":{}}\n');
+  copyOrStubFile('THIRD_PARTY_NOTICES.md', '# Third Party Notices\n');
+  copyDirRequired('skills/joy-media-desktop');
+  copyDirRequired('skills/joy-media-cli');
+  copyDirRequired('skills/joy-film-craft');
+
+  // `pnpm check` runs tests before `pnpm build`; seed built dist artifacts when absent.
+  copyOrStubFile('apps/cli/dist/joy-media-bundle.mjs', '// fixture cli bundle\n');
+  copyOrStubFile('apps/editor-web/dist/index.html', '<!doctype html><html></html>\n');
+  copyOrStubFile('apps/editor-web/dist/assets/index.js', '// fixture editor-web chunk\n');
+  copyOrStubFile('apps/worker/dist/index.js', '// fixture worker entry\n');
+
+  return fixtureRoot;
+}
 
 describe('@joy-media/benchmark', () => {
   it('uses the versioned scaled-down fixture while viewport work stays track-scoped', () => {
@@ -120,9 +165,10 @@ describe('@joy-media/benchmark', () => {
 
   it('generates and verifies local v1.1.4 RC release notes, notices, CycloneDX SBOM, and SHA256SUMS cleanly', () => {
     const outDir = mkdtempSync(join(tmpdir(), 'joy-rel01-t3-'));
+    const fixtureRepoRoot = createFixtureReleaseRepoRoot(REPO_ROOT);
     try {
       const bundle = generateLocalReleaseCandidateBundle({
-        repoRoot: REPO_ROOT,
+        repoRoot: fixtureRepoRoot,
         outputDir: outDir,
         releaseGatePassed: true,
         timestamp: '2026-12-10T20:30:00.000Z',
@@ -130,7 +176,7 @@ describe('@joy-media/benchmark', () => {
 
       const verified = verifySha256SumsManifest({
         sha256SumsPath: bundle.sha256SumsPath,
-        repoRoot: REPO_ROOT,
+        repoRoot: fixtureRepoRoot,
         outputDir: outDir,
       });
       const logicalPaths = verified.map((v) => v.logicalPath);
@@ -153,7 +199,7 @@ describe('@joy-media/benchmark', () => {
       expect(() =>
         verifySha256SumsManifest({
           sha256SumsPath: bundle.sha256SumsPath,
-          repoRoot: REPO_ROOT,
+          repoRoot: fixtureRepoRoot,
           outputDir: outDir,
         }),
       ).toThrowError(ReleaseRightsValidationError);
@@ -170,12 +216,24 @@ describe('@joy-media/benchmark', () => {
         expect(() =>
           verifySha256SumsManifest({
             sha256SumsPath: maliciousSums,
-            repoRoot: REPO_ROOT,
+            repoRoot: fixtureRepoRoot,
             outputDir: outDir,
           }),
         ).toThrowError(ReleaseRightsValidationError);
       }
+
+      // Missing mandatory release build artifact must fail closed
+      rmSync(join(fixtureRepoRoot, 'apps/editor-web/dist/index.html'));
+      expect(() =>
+        generateLocalReleaseCandidateBundle({
+          repoRoot: fixtureRepoRoot,
+          outputDir: outDir,
+          releaseGatePassed: true,
+          timestamp: '2026-12-10T20:30:00.000Z',
+        }),
+      ).toThrowError(ReleaseRightsValidationError);
     } finally {
+      rmSync(fixtureRepoRoot, { recursive: true, force: true });
       rmSync(outDir, { recursive: true, force: true });
     }
   });

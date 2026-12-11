@@ -528,26 +528,14 @@ export function syncVerifiedPreMigrationBackupForFence(
     }
 
     const assertUnchanged = () => {
+      const currentMountInfo = readFileSync('/proc/self/mountinfo', 'utf8');
       if (
         realpathSync(backup.backupDir) !== backup.backupDir ||
-        readFileSync('/proc/self/mountinfo', 'utf8') !== mountInfo
+        requireSingleLinuxRootMount(currentMountInfo, paths, unsupported) !== fsType
       ) {
         throw new Error('Backup path or mount table changed during directory sync.');
       }
-      for (const entry of [...directories, ...files]) {
-        const named = lstatSync(entry.path, { bigint: true });
-        const opened = fstatSync(entry.fd, { bigint: true });
-        const same = (stat: BigIntStats) =>
-          stat.dev === entry.stat.dev &&
-          stat.ino === entry.stat.ino &&
-          stat.birthtimeNs === entry.stat.birthtimeNs &&
-          stat.mtimeNs === entry.stat.mtimeNs &&
-          stat.ctimeNs === entry.stat.ctimeNs &&
-          stat.size === entry.stat.size;
-        if (named.isSymbolicLink() || !same(named) || !same(opened)) {
-          throw new Error(`Backup path "${entry.path}" changed during directory sync.`);
-        }
-      }
+      assertBackupSyncEntriesUnchanged([directories[0]!, ...files], directories.slice(1));
     };
     const reverify = () => {
       const verified = verifyPreMigrationSqliteBackup(backup.backupDir, {
@@ -739,37 +727,7 @@ function syncVerifiedWindowsNtfsBackup(
       if (!sameWindowsCanonicalPath(realpathSync.native(resolvedBackupDir), resolvedBackupDir)) {
         throw new Error('Backup path canonical target changed during directory sync.');
       }
-      // Owned targets (backupDir + backup files) must not change timestamps, size, or identity;
-      // shared ancestor directories (e.g. %TEMP%) must keep stable inode/dev/birthtime/canonical path.
-      const strictEntries = [syncDirectories[0]!, ...files];
-      for (const entry of strictEntries) {
-        const named = lstatSync(entry.path, { bigint: true });
-        const opened = fstatSync(entry.fd, { bigint: true });
-        const same = (stat: BigIntStats) =>
-          stat.dev === entry.stat.dev &&
-          stat.ino === entry.stat.ino &&
-          stat.birthtimeNs === entry.stat.birthtimeNs &&
-          stat.mtimeNs === entry.stat.mtimeNs &&
-          stat.ctimeNs === entry.stat.ctimeNs &&
-          stat.size === entry.stat.size;
-        if (named.isSymbolicLink() || !same(named) || !same(opened)) {
-          throw new Error(`Backup path "${entry.path}" changed during directory sync.`);
-        }
-      }
-      for (const entry of syncDirectories.slice(1)) {
-        const named = lstatSync(entry.path, { bigint: true });
-        const opened = fstatSync(entry.fd, { bigint: true });
-        const sameDirIdentity = (stat: BigIntStats) =>
-          stat.isDirectory() &&
-          stat.dev === entry.stat.dev &&
-          stat.ino === entry.stat.ino &&
-          stat.birthtimeNs === entry.stat.birthtimeNs;
-        if (named.isSymbolicLink() || !sameDirIdentity(named) || !sameDirIdentity(opened)) {
-          throw new Error(
-            `Backup ancestor "${entry.path}" changed identity during directory sync.`,
-          );
-        }
-      }
+      assertBackupSyncEntriesUnchanged([syncDirectories[0]!, ...files], syncDirectories.slice(1));
     };
     const reverify = () => {
       const verified = verifyPreMigrationSqliteBackup(backup.backupDir, {
@@ -815,6 +773,50 @@ function syncVerifiedWindowsNtfsBackup(
   }
 }
 
+/**
+ * Verify owned backup targets stay byte/timestamp/identity-stable while shared ancestor
+ * directories (e.g. /tmp or %TEMP%) keep stable inode, device, and birthtime.
+ */
+function assertBackupSyncEntriesUnchanged(
+  ownedEntries: ReadonlyArray<{
+    readonly path: string;
+    readonly fd: number;
+    readonly stat: BigIntStats;
+  }>,
+  ancestorEntries: ReadonlyArray<{
+    readonly path: string;
+    readonly fd: number;
+    readonly stat: BigIntStats;
+  }>,
+): void {
+  for (const entry of ownedEntries) {
+    const named = lstatSync(entry.path, { bigint: true });
+    const opened = fstatSync(entry.fd, { bigint: true });
+    const same = (stat: BigIntStats) =>
+      stat.dev === entry.stat.dev &&
+      stat.ino === entry.stat.ino &&
+      stat.birthtimeNs === entry.stat.birthtimeNs &&
+      stat.mtimeNs === entry.stat.mtimeNs &&
+      stat.ctimeNs === entry.stat.ctimeNs &&
+      stat.size === entry.stat.size;
+    if (named.isSymbolicLink() || !same(named) || !same(opened)) {
+      throw new Error(`Backup path "${entry.path}" changed during directory sync.`);
+    }
+  }
+  for (const entry of ancestorEntries) {
+    const named = lstatSync(entry.path, { bigint: true });
+    const opened = fstatSync(entry.fd, { bigint: true });
+    const sameDirIdentity = (stat: BigIntStats) =>
+      stat.isDirectory() &&
+      stat.dev === entry.stat.dev &&
+      stat.ino === entry.stat.ino &&
+      stat.birthtimeNs === entry.stat.birthtimeNs;
+    if (named.isSymbolicLink() || !sameDirIdentity(named) || !sameDirIdentity(opened)) {
+      throw new Error(`Backup ancestor "${entry.path}" changed identity during directory sync.`);
+    }
+  }
+}
+
 /** @internal Parse Linux mount metadata; successful parsing is not a durability receipt. */
 export function requireSingleLinuxRootMount(
   mountInfo: string,
@@ -840,7 +842,11 @@ export function requireSingleLinuxRootMount(
     }
     const root = unescapeMountPath(fields[3]!);
     const mountPoint = unescapeMountPath(fields[4]!);
-    if (!root.startsWith('/') || !mountPoint.startsWith('/')) {
+    // Namespace mounts (nsfs, e.g. /run/docker/netns/default) use kernel pseudo-dentry roots like net:[inode].
+    if (
+      !mountPoint.startsWith('/') ||
+      (!root.startsWith('/') && !(type === 'nsfs' && mountPoint !== '/'))
+    ) {
       return unsupported('the Linux mount table contains a non-absolute path.');
     }
     if (mountPoint === '/') roots.push({ root, type });

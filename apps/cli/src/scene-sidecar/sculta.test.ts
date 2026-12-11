@@ -1,17 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_MIT_SCENE_PRESET_IDS, exportSceneDocumentToGlb } from '@joy-media/project-schema';
 import { buildBuiltinMitPresetGeometryScene } from '@joy-media/project-schema';
@@ -28,19 +30,276 @@ import {
 import { detectStrictDiagnosticViolation, generatePropWithScultaOrFallback } from './sculta.js';
 
 const CSC_EXE = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
+const EXE_EXT = process.platform === 'win32' ? '.exe' : '';
+
+function compilePosixScultaFixture(
+  targetDir: string,
+  fileName: string,
+  mode: 'full' | 'slow-probe',
+): string {
+  const exePath = join(targetDir, fileName);
+  const cPath = join(targetDir, `${fileName}.c`);
+  const cSource =
+    mode === 'slow-probe'
+      ? `#include <stdio.h>
+#include <unistd.h>
+
+int main(void) {
+  sleep(4);
+  printf("sculta 0.0.0-slow\\n");
+  fflush(stdout);
+  return 0;
+}
+`
+      : `#define _POSIX_C_SOURCE 200809L
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+static char *read_entire_file(const char *path, size_t *out_len) {
+  FILE *fp = fopen(path, "rb");
+  if (!fp) return NULL;
+  size_t cap = 4096;
+  size_t len = 0;
+  char *buf = (char *)malloc(cap);
+  if (!buf) {
+    fclose(fp);
+    return NULL;
+  }
+  for (;;) {
+    if (len + 4096 + 1 > cap) {
+      size_t next_cap = cap * 2;
+      char *next_buf = (char *)realloc(buf, next_cap);
+      if (!next_buf) {
+        free(buf);
+        fclose(fp);
+        return NULL;
+      }
+      buf = next_buf;
+      cap = next_cap;
+    }
+    size_t n = fread(buf + len, 1, 4096, fp);
+    len += n;
+    if (n < 4096) break;
+  }
+  fclose(fp);
+  buf[len] = '\\0';
+  if (out_len) *out_len = len;
+  return buf;
+}
+
+static int write_all(const char *path, const unsigned char *data, size_t len) {
+  FILE *fp = fopen(path, "wb");
+  if (!fp) return -1;
+  size_t written = len == 0 ? 0 : fwrite(data, 1, len, fp);
+  int close_rc = fclose(fp);
+  return (written == len && close_rc == 0) ? 0 : -1;
+}
+
+static int b64_val(unsigned char c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+static int decode_b64_line(const char *line, unsigned char **out_buf, size_t *out_len) {
+  size_t max_chars = 0;
+  while (line[max_chars] && line[max_chars] != '\\r' && line[max_chars] != '\\n') {
+    max_chars++;
+  }
+  unsigned char *buf = (unsigned char *)malloc((max_chars * 3) / 4 + 4);
+  if (!buf) return -1;
+  unsigned int val = 0;
+  int bits = 0;
+  size_t n = 0;
+  for (size_t i = 0; i < max_chars; i++) {
+    unsigned char c = (unsigned char)line[i];
+    if (c == '=') break;
+    int v = b64_val(c);
+    if (v >= 0) {
+      val = (val << 6) | (unsigned int)v;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        buf[n++] = (unsigned char)((val >> bits) & 0xFF);
+      }
+    }
+  }
+  *out_buf = buf;
+  *out_len = n;
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+    printf("sculta 0.9.1-fixture-mit-boundary\\n");
+    return 0;
+  }
+  if (argc >= 6 && strcmp(argv[1], "eval") == 0) {
+    const char *out_path = NULL;
+    const char *src_path = NULL;
+    for (int i = 2; i < argc; i++) {
+      if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
+        out_path = argv[++i];
+      } else if (argv[i][0] != '-') {
+        src_path = argv[i];
+      }
+    }
+    if (!src_path || !out_path) {
+      fprintf(stderr, "missing --out or source file\\n");
+      return 2;
+    }
+    size_t src_len = 0;
+    char *src = read_entire_file(src_path, &src_len);
+    if (!src) {
+      fprintf(stderr, "missing source file\\n");
+      return 2;
+    }
+    if (strstr(src, "CHECK_ENV") != NULL) {
+      int has_secret = getenv("JOY_SECRET") != NULL ||
+                       getenv("OPENAI_API_KEY") != NULL ||
+                       getenv("HTTP_PROXY") != NULL;
+      const char *no_net = getenv("NO_NETWORK");
+      if (!no_net) no_net = "";
+      char cwd[PATH_MAX];
+      if (!getcwd(cwd, sizeof(cwd))) {
+        cwd[0] = '\\0';
+      }
+      printf("ENV_AUDIT hasSecret=%s NO_NETWORK=%s cwd=%s\\n",
+             has_secret ? "true" : "false",
+             no_net,
+             cwd);
+      fflush(stdout);
+      if (has_secret || strcmp(no_net, "1") != 0) {
+        fprintf(stderr, "environment leak detected\\n");
+        free(src);
+        return 4;
+      }
+    }
+    if (strstr(src, "HANG_WITH_CHILD") != NULL) {
+      pid_t child = fork();
+      if (child < 0) {
+        free(src);
+        return 5;
+      }
+      if (child == 0) {
+        for (;;) sleep(30);
+        _exit(0);
+      }
+      printf("{\\"childPid\\":%ld}\\n", (long)child);
+      fflush(stdout);
+      free(src);
+      for (;;) sleep(30);
+      return 0;
+    }
+    if (strstr(src, "CORRUPT_BYTES") != NULL) {
+      const char *corrupt = "NOT_A_VALID_GLB_FILE";
+      int rc = write_all(out_path, (const unsigned char *)corrupt, strlen(corrupt));
+      free(src);
+      return rc == 0 ? 0 : 5;
+    }
+    if (strstr(src, "OVERSIZED_BYTES") != NULL) {
+      size_t big_len = 17u * 1024u * 1024u;
+      unsigned char *big = (unsigned char *)calloc(1, big_len);
+      if (!big) {
+        free(src);
+        return 5;
+      }
+      big[0] = 0x67;
+      big[1] = 0x6C;
+      big[2] = 0x54;
+      big[3] = 0x46;
+      big[4] = 2;
+      int rc = write_all(out_path, big, big_len);
+      free(big);
+      free(src);
+      return rc == 0 ? 0 : 5;
+    }
+    const char *cursor = src;
+    while (*cursor) {
+      while (*cursor == '\\r' || *cursor == '\\n') cursor++;
+      if (!*cursor) break;
+      if (strncmp(cursor, "GLB_BASE64:", 11) == 0) {
+        const char *b64 = cursor + 11;
+        while (*b64 == ' ' || *b64 == '\\t') b64++;
+        unsigned char *payload = NULL;
+        size_t payload_len = 0;
+        if (decode_b64_line(b64, &payload, &payload_len) != 0) {
+          free(src);
+          return 5;
+        }
+        int rc = write_all(out_path, payload, payload_len);
+        free(payload);
+        if (rc != 0) {
+          free(src);
+          return 5;
+        }
+        break;
+      }
+      while (*cursor && *cursor != '\\r' && *cursor != '\\n') cursor++;
+    }
+    if (strstr(src, "STRICT_DIAG_FAIL") != NULL) {
+      printf("{\\"strict\\":false,\\"failedSolids\\":1,\\"warnings\\":[\\"non-manifold shell\\"]}\\n");
+      fflush(stdout);
+    }
+    if (strstr(src, "EXIT_NON_STRICT") != NULL) {
+      fprintf(stderr, "strict mode failed solid: non-manifold edge\\n");
+      free(src);
+      return 3;
+    }
+    free(src);
+    return 0;
+  }
+  fprintf(stderr, "unsupported args\\n");
+  return 1;
+}
+`;
+
+  writeFileSync(cPath, cSource, 'utf8');
+  const candidates = [process.env['CC'], 'cc', 'gcc', 'clang'].filter(
+    (entry): entry is string => typeof entry === 'string' && entry.trim().length > 0,
+  );
+  let lastError = 'No POSIX C compiler found (tried cc, gcc, clang).';
+  for (const compiler of candidates) {
+    try {
+      execFileSync(compiler, ['-O2', '-o', exePath, cPath], { encoding: 'utf8' });
+      chmodSync(exePath, 0o755);
+      return exePath;
+    } catch (err) {
+      const e = err as {
+        code?: string;
+        stdout?: Buffer | string;
+        stderr?: Buffer | string;
+        message: string;
+      };
+      if (e.code === 'ENOENT') {
+        lastError = `${compiler} not found`;
+        continue;
+      }
+      throw new Error(
+        `${compiler} failed: ${e.message}\nSTDOUT: ${String(e.stdout ?? '')}\nSTDERR: ${String(e.stderr ?? '')}`,
+      );
+    }
+  }
+  throw new Error(`Native POSIX test fixture compilation failed: ${lastError}`);
+}
 
 function compileNativeScultaFixture(
   targetDir: string,
   fileName: string,
   mode: 'full' | 'slow-probe',
 ): string {
+  if (process.platform !== 'win32') {
+    return compilePosixScultaFixture(targetDir, fileName, mode);
+  }
   const exePath = join(targetDir, fileName);
   const csPath = join(targetDir, `${fileName}.cs`);
-  if (process.platform !== 'win32') {
-    throw new Error(
-      'Native test fixture compilation in this workspace test expects win32 csc.exe.',
-    );
-  }
   if (!existsSync(CSC_EXE)) {
     throw new Error(`Missing C# compiler at ${CSC_EXE}`);
   }
@@ -186,7 +445,7 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
   let validGlbBase64: string;
 
   beforeAll(() => {
-    suiteRoot = mkdtempSync(join(tmpdir(), 'joy-s5-sculta-suite-'));
+    suiteRoot = realpathSync(mkdtempSync(join(tmpdir(), 'joy-s5-sculta-suite-')));
     trustedDir = join(suiteRoot, 'trusted-bin');
     allowlistDir = join(suiteRoot, 'allowlist-bin');
     projectDir = join(suiteRoot, 'active-project');
@@ -194,9 +453,13 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
     mkdirSync(allowlistDir, { recursive: true });
     mkdirSync(projectDir, { recursive: true });
 
-    validExe = compileNativeScultaFixture(trustedDir, 'fixture-sculta.exe', 'full');
-    allowlistExe = compileNativeScultaFixture(allowlistDir, 'sculta.exe', 'full');
-    slowProbeExe = compileNativeScultaFixture(trustedDir, 'slow-probe-sculta.exe', 'slow-probe');
+    validExe = compileNativeScultaFixture(trustedDir, `fixture-sculta${EXE_EXT}`, 'full');
+    allowlistExe = compileNativeScultaFixture(allowlistDir, `sculta${EXE_EXT}`, 'full');
+    slowProbeExe = compileNativeScultaFixture(
+      trustedDir,
+      `slow-probe-sculta${EXE_EXT}`,
+      'slow-probe',
+    );
 
     const beaconScene = buildBuiltinMitPresetGeometryScene('wayfinder-beacon', {
       sceneId: 'sculta-generated-prop',
@@ -232,16 +495,20 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
     const cmdWrapper = join(trustedDir, 'fake-sculta.cmd');
     const batWrapper = join(trustedDir, 'fake-sculta.bat');
     const ps1Wrapper = join(trustedDir, 'fake-sculta.ps1');
-    const shebangExe = join(trustedDir, 'shebang-fake.exe');
-    const projectExe = join(projectDir, 'sculta-in-project.exe');
-    const symlinkExe = join(trustedDir, 'link-sculta.exe');
+    const shebangExe = join(trustedDir, `shebang-fake${EXE_EXT}`);
+    const projectExe = join(projectDir, `sculta-in-project${EXE_EXT}`);
+    const symlinkExe = join(trustedDir, `link-sculta${EXE_EXT}`);
     const symlinkParentDir = join(suiteRoot, 'link-bin-dir');
 
     writeFileSync(cmdWrapper, '@echo sculta 1.0.0\r\n', 'utf8');
     writeFileSync(batWrapper, '@echo sculta 1.0.0\r\n', 'utf8');
     writeFileSync(ps1Wrapper, 'Write-Output "sculta 1.0.0"\n', 'utf8');
-    writeFileSync(shebangExe, '#!/usr/bin/env sh\necho hi\n', 'utf8');
+    writeFileSync(shebangExe, '#!/usr/bin/env sh\necho hi\n', { encoding: 'utf8', mode: 0o755 });
     writeFileSync(projectExe, readFileSync(validExe));
+    if (process.platform !== 'win32') {
+      chmodSync(shebangExe, 0o755);
+      chmodSync(projectExe, 0o755);
+    }
 
     let createdFileSymlink = false;
     try {
@@ -257,9 +524,12 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
       'sculta',
       'sculta.exe',
       '.\\sculta.exe',
-      `${trustedDir}\\..\\trusted-bin\\fixture-sculta.exe`,
+      './sculta',
+      `${trustedDir}\\..\\trusted-bin\\fixture-sculta${EXE_EXT}`,
+      `${trustedDir}/../trusted-bin/fixture-sculta${EXE_EXT}`,
       'https://example.com/sculta.exe',
       '\\\\server\\share\\sculta.exe',
+      '//server/share/sculta',
       cmdWrapper,
       batWrapper,
       ps1Wrapper,
@@ -301,7 +571,7 @@ describe('sculta geometry sidecar discovery, confinement, supervision, and MIT p
 
     // Junction/symlink parent dir is always rejected
     const junctionRejected = await discoverGeometrySidecar({
-      explicitBin: join(symlinkParentDir, 'fixture-sculta.exe'),
+      explicitBin: join(symlinkParentDir, basename(validExe)),
       env: {},
       allowTempDirForUnitTest: true,
     });

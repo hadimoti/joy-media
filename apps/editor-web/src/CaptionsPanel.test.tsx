@@ -17,12 +17,16 @@ import { withSpeechCaptionClipPlacement } from './speech-voice-placement.js';
 import { buildCaptionLayerInsertion, createCaptionLayerToken } from './caption-layer.js';
 
 async function waitForSpeechPanel(container: HTMLElement): Promise<void> {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (container.querySelector('.speech-generation-panel') !== null) return;
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-  }
+  if (container.querySelector('.speech-generation-panel') !== null) return;
+  await vi.waitFor(
+    async () => {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      expect(container.querySelector('.speech-generation-panel')).not.toBeNull();
+    },
+    { timeout: 5_000, interval: 10 },
+  );
 }
 
 describe('transcript word trim affordance', () => {

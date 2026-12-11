@@ -95,19 +95,25 @@ it('encodes and fully checks synthetic transparent ProRes and PCM', async () => 
       'error',
       '-select_streams',
       'v:0',
+      '-read_intervals',
+      '%+#1',
       '-show_entries',
-      'stream=color_range,color_space,color_transfer,color_primaries',
+      'stream=color_range,color_space,color_transfer,color_primaries:frame=color_range',
       '-of',
       'json',
       output,
     ]);
     expect(probe.status, probe.stderr.toString()).toBe(0);
-    expect(JSON.parse(probe.stdout.toString()).streams[0]).toMatchObject({
-      color_range: 'tv',
+    const probed = JSON.parse(probe.stdout.toString()) as {
+      streams: Array<Record<string, unknown>>;
+      frames?: Array<Record<string, unknown>>;
+    };
+    expect(probed.streams[0]).toMatchObject({
       color_space: 'bt709',
       color_transfer: 'iec61966-2-1',
       color_primaries: 'bt709',
     });
+    expect(probed.streams[0]?.color_range ?? probed.frames?.[0]?.color_range).toBe('tv');
     const alpha = spawnSync('ffmpeg', [
       '-v',
       'error',

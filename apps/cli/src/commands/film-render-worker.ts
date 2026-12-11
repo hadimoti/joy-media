@@ -131,20 +131,37 @@ export async function executeFilmRenderPipeline(
   hooks.onStageDir?.(stageDir);
 
   const localAbort = new AbortController();
+  let deadlineExceeded = false;
+  const createAbortError = (): Error => {
+    if (deadlineExceeded && hooks.signal?.aborted !== true) {
+      const err = new Error('Workprint render exceeded stage deadline.');
+      (err as { code?: string }).code = 'RENDER_TIMEOUT';
+      return err;
+    }
+    const err = new Error('RENDER_CANCELLED');
+    (err as { code?: string }).code = 'RENDER_CANCELLED';
+    return err;
+  };
   const onParentAbort = () => localAbort.abort();
   if (hooks.signal?.aborted === true) {
     localAbort.abort();
   } else {
     hooks.signal?.addEventListener('abort', onParentAbort, { once: true });
   }
-  const deadlineTimer = setTimeout(() => localAbort.abort(), Math.max(100, spec.deadlineMs));
+  const deadlineTimer = setTimeout(
+    () => {
+      deadlineExceeded = true;
+      localAbort.abort();
+    },
+    Math.max(100, spec.deadlineMs),
+  );
   deadlineTimer.unref?.();
 
   let activeChild: ReturnType<typeof spawnManagedTreeProcess> | undefined;
 
   try {
     if (localAbort.signal.aborted) {
-      throw new Error('RENDER_CANCELLED');
+      throw createAbortError();
     }
     if (hooks.checkFence && !hooks.checkFence()) {
       throw new Error('PUBLICATION_FENCED');
@@ -281,11 +298,11 @@ export async function executeFilmRenderPipeline(
     const producer = (async () => {
       try {
         for (let frameIndex = 0; frameIndex < plan.frameCount; frameIndex += 1) {
-          if (localAbort.signal.aborted) throw new Error('RENDER_CANCELLED');
+          if (localAbort.signal.aborted) throw createAbortError();
           if (frameIndex % 2 === 0) {
             // Yield so incoming parentPort abort messages preempt long synchronous compositing loops.
             await new Promise<void>((resolveYield) => setImmediate(resolveYield));
-            if (localAbort.signal.aborted) throw new Error('RENDER_CANCELLED');
+            if (localAbort.signal.aborted) throw createAbortError();
           }
           if (hooks.checkFence && !hooks.checkFence()) throw new Error('PUBLICATION_FENCED');
 
@@ -294,7 +311,7 @@ export async function executeFilmRenderPipeline(
               notifyProducer = resolveWait;
             });
           }
-          if (localAbort.signal.aborted) throw new Error('RENDER_CANCELLED');
+          if (localAbort.signal.aborted) throw createAbortError();
 
           const composed = composeFilmFrameAtIndex(
             spec.bundle,
@@ -353,7 +370,7 @@ export async function executeFilmRenderPipeline(
             });
           }
           if (queue.length === 0 && producerDone) break;
-          if (localAbort.signal.aborted) throw new Error('RENDER_CANCELLED');
+          if (localAbort.signal.aborted) throw createAbortError();
 
           const frameBuf = queue.shift();
           notifyProducer?.();
@@ -372,7 +389,7 @@ export async function executeFilmRenderPipeline(
               };
               const onAb = () => {
                 cleanup();
-                rejectDrain(new Error('RENDER_CANCELLED'));
+                rejectDrain(createAbortError());
               };
               const cleanup = () => {
                 stdin.removeListener('drain', onDrain);
@@ -403,7 +420,7 @@ export async function executeFilmRenderPipeline(
     localAbort.signal.removeEventListener('abort', onKill);
 
     if (localAbort.signal.aborted) {
-      throw new Error('RENDER_TIMEOUT_OR_CANCELLED');
+      throw createAbortError();
     }
     if (encodeOutcome.code !== 0) {
       throw new Error(`FFmpeg encode failed (${encodeOutcome.code}): ${stderrText.trim()}`);
@@ -445,7 +462,10 @@ export async function executeFilmRenderPipeline(
       abortSignal: localAbort.signal,
     });
 
-    if (localAbort.signal.aborted || (hooks.checkFence && !hooks.checkFence())) {
+    if (localAbort.signal.aborted) {
+      throw createAbortError();
+    }
+    if (hooks.checkFence && !hooks.checkFence()) {
       throw new Error('PUBLICATION_FENCED');
     }
 

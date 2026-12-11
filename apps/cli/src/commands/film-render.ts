@@ -460,9 +460,8 @@ async function runSpecInTerminableWorker(
           new FilmRenderCommandError('RENDER_TIMEOUT', 'Workprint render exceeded stage deadline.'),
         );
       },
-      Math.max(500, spec.deadlineMs),
+      Math.max(100, spec.deadlineMs),
     );
-    timer.unref?.();
 
     const onAbort = (): void => {
       void killAll(
@@ -683,6 +682,15 @@ export async function runWorkprintRender(input: {
   } catch (error) {
     if (error instanceof FilmRenderCommandError) throw error;
     const msg = error instanceof Error ? error.message : String(error);
+    const explicitCode =
+      error !== null &&
+      typeof error === 'object' &&
+      typeof (error as { code?: unknown }).code === 'string'
+        ? (error as { code: string }).code
+        : undefined;
+    if (explicitCode === 'RENDER_TIMEOUT' || explicitCode === 'RENDER_CANCELLED') {
+      throw new FilmRenderCommandError(explicitCode, msg, 1);
+    }
     if (msg.includes('WORKPRINT_RANGE_EXCEEDED')) {
       throw new FilmRenderCommandError('WORKPRINT_RANGE_EXCEEDED', msg, 1);
     }

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -29,18 +29,25 @@ afterEach(() => {
 describe('external agent discovery and no silent paid fallback (OF-028)', () => {
   it('discovers installed disposable external agent shims while rejecting symlinks and traversal', () => {
     const dir = makeTempDir('joy-ext-agents-');
-    const codexShim = join(dir, 'codex.mjs');
-    const claudeShim = join(dir, 'claude.mjs');
-    const targetFile = join(dir, 'real-target.mjs');
-    writeFileSync(
+    const shimExt = process.platform === 'win32' ? '.mjs' : '';
+    const codexShim = join(dir, `codex${shimExt}`);
+    const claudeShim = join(dir, `claude${shimExt}`);
+    const targetFile = join(dir, `real-target${shimExt}`);
+    const writeExecutableShim = (filePath: string, body: string): void => {
+      writeFileSync(filePath, `#!/usr/bin/env node\n${body}\n`, {
+        encoding: 'utf8',
+        mode: 0o755,
+      });
+      chmodSync(filePath, 0o755);
+    };
+    writeExecutableShim(
       codexShim,
       'process.stdout.write(JSON.stringify({ ok: true, agent: "codex-mock", envKeyPresent: Boolean(process.env.OPENAI_API_KEY) }));',
-      'utf8',
     );
-    writeFileSync(claudeShim, 'console.log("claude-mock");', 'utf8');
-    writeFileSync(targetFile, 'console.log("target");', 'utf8');
+    writeExecutableShim(claudeShim, 'console.log("claude-mock");');
+    writeExecutableShim(targetFile, 'console.log("target");');
 
-    const symlinkPath = join(dir, 'cursor-agent.mjs');
+    const symlinkPath = join(dir, `cursor-agent${shimExt}`);
     let symlinkCreated = false;
     try {
       symlinkSync(targetFile, symlinkPath);
@@ -170,16 +177,18 @@ describe('external agent discovery and no silent paid fallback (OF-028)', () => 
 
   it('executes a verified disposable external-agent shim with shell:false and scrubs env secrets', async () => {
     const dir = makeTempDir('joy-ext-exec-');
-    const shim = join(dir, 'codex.mjs');
+    const shim = join(dir, process.platform === 'win32' ? 'codex.mjs' : 'codex');
     const secretVal = 'sk-test-secret-0123456789abcdef';
     writeFileSync(
       shim,
-      [
+      `${[
+        '#!/usr/bin/env node',
         'const leakedEnv = Boolean(process.env.OPENAI_API_KEY);',
         `process.stdout.write(JSON.stringify({ ok: true, leakedEnv, echo: "${secretVal}" }));`,
-      ].join('\n'),
-      'utf8',
+      ].join('\n')}\n`,
+      { encoding: 'utf8', mode: 0o755 },
     );
+    chmodSync(shim, 0o755);
 
     const report = discoverInstalledExternalAgents({ searchPaths: [dir] });
     const codex = report.agents.find((a) => a.agentId === 'codex')!;

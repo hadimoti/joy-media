@@ -845,7 +845,52 @@ function compositeRgbaOver(
   opacity: number,
 ): void {
   const clampedOpacity = Math.max(0, Math.min(1, opacity));
-  if (clampedOpacity <= 0) return;
+  if (clampedOpacity <= 0 || srcW <= 0 || srcH <= 0 || targetW <= 0 || targetH <= 0) return;
+
+  if (srcW * srcH <= 16) {
+    let hasVisibleAlpha = false;
+    for (let i = 3; i < src.length; i += 4) {
+      if (src[i]! > 0) {
+        hasVisibleAlpha = true;
+        break;
+      }
+    }
+    if (!hasVisibleAlpha) return;
+  }
+
+  if (
+    destX === 0 &&
+    destY === 0 &&
+    targetW === srcW &&
+    targetH === srcH &&
+    destW === srcW &&
+    destH === srcH &&
+    clampedOpacity === 1
+  ) {
+    const len = destW * destH * 4;
+    for (let off = 0; off < len; off += 4) {
+      const srcA = src[off + 3]!;
+      if (srcA === 0) continue;
+      if (srcA === 255) {
+        dest[off] = src[off]!;
+        dest[off + 1] = src[off + 1]!;
+        dest[off + 2] = src[off + 2]!;
+        dest[off + 3] = 255;
+        continue;
+      }
+      const sa = srcA / 255;
+      const da = dest[off + 3]! / 255;
+      const outA = sa + da * (1 - sa);
+      if (outA <= 0) continue;
+      const daFactor = da * (1 - sa);
+      dest[off] = Math.round((src[off]! * sa + dest[off]! * daFactor) / outA);
+      dest[off + 1] = Math.round((src[off + 1]! * sa + dest[off + 1]! * daFactor) / outA);
+      dest[off + 2] = Math.round((src[off + 2]! * sa + dest[off + 2]! * daFactor) / outA);
+      dest[off + 3] = Math.round(outA * 255);
+    }
+    return;
+  }
+
   const x0 = Math.max(0, Math.floor(destX));
   const y0 = Math.max(0, Math.floor(destY));
   const x1 = Math.min(destW, Math.ceil(destX + targetW));

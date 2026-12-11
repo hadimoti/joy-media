@@ -284,6 +284,31 @@ export async function verifyNativeProres(
       ? frameRate.split('/').map(Number)
       : [];
   const rate = { num: rateParts[0] ?? 0, den: rateParts[1] ?? 0 };
+  let resolvedColorRange = video?.color_range;
+  if (expected !== undefined && resolvedColorRange === undefined && video !== undefined) {
+    // FFmpeg 6.x MOV demuxers omit stream-level color_range on ProRes colr atoms, while
+    // the ProRes frame bitstream header preserves color_range. Probe frame 0 as fallback.
+    const frameJson = await run(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-read_intervals',
+        '%+#1',
+        '-show_entries',
+        'frame=color_range',
+        ...safeInput,
+        '-of',
+        'json',
+        input,
+      ],
+      signal,
+    );
+    const frameData = JSON.parse(frameJson) as { frames?: { color_range?: unknown }[] };
+    resolvedColorRange = frameData.frames?.[0]?.color_range;
+  }
   if (
     videos.length !== 1 ||
     audios.length !== 1 ||
@@ -314,7 +339,7 @@ export async function verifyNativeProres(
     audio.time_base !== '1/48000' ||
     !Number.isSafeInteger(audio.duration_ts) ||
     (expected !== undefined &&
-      (video.color_range !== 'tv' ||
+      (resolvedColorRange !== 'tv' ||
         video.color_space !== 'bt709' ||
         video.color_transfer !== 'iec61966-2-1' ||
         video.color_primaries !== 'bt709' ||

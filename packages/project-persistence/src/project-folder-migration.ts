@@ -17,6 +17,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  accessSync,
   closeSync,
   constants,
   existsSync,
@@ -1826,10 +1827,15 @@ function verifySourceNotActivelyLocked(
     }
     let fd: number | undefined;
     try {
-      fd = openSync(candidate, constants.O_RDWR | noFollow);
+      // Avoid openSync+closeSync on Linux: closing any fd drops same-process POSIX fcntl locks on that inode.
+      if (process.platform === 'linux') {
+        accessSync(candidate, constants.R_OK | constants.W_OK);
+      } else {
+        fd = openSync(candidate, constants.O_RDWR | noFollow);
+      }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'EROFS') {
         return folderError(
           'busy',
           `Legacy database file "${candidate}" is exclusively locked (${code}) by an active process; close JOY Media v1.1.2 before migrating.`,
@@ -1899,7 +1905,8 @@ function verifySourceNotActivelyLocked(
   // Probe active SQLite write locks without triggering WAL cleanup checkpointing or mutating source/WAL/SHM bytes.
   const walStat = lstatSync(`${sourceDbPath}-wal`, { bigint: true, throwIfNoEntry: false });
   const shmStat = lstatSync(`${sourceDbPath}-shm`, { bigint: true, throwIfNoEntry: false });
-  if (hasSqliteMagicHeader(sourceDbPath)) {
+  const hasUnpairedWalWithoutShm = walStat !== undefined && shmStat === undefined;
+  if (!hasUnpairedWalWithoutShm && hasSqliteMagicHeader(sourceDbPath)) {
     if (process.platform === 'win32') {
       const shmPath = shmStat !== undefined ? `${sourceDbPath}-shm` : undefined;
       const winBusy = probeWindowsSqliteWriteLocks(sourceDbPath, shmPath, busyTimeoutMs);
@@ -1909,7 +1916,7 @@ function verifySourceNotActivelyLocked(
           `Legacy source database "${sourceDbPath}" has an active SQLite write transaction; close JOY Media v1.1.2 before migrating.`,
         );
       }
-    } else if (walStat !== undefined && walStat.size > 0n) {
+    } else if (walStat !== undefined) {
       let roPin: DatabaseSync | undefined;
       let probeDb: DatabaseSync | undefined;
       try {

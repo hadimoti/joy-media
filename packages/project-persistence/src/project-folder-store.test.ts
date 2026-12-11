@@ -232,6 +232,49 @@ describe('project folder identity', () => {
     });
     expect(readFileSync(databasePath)).toEqual(before);
   });
+
+  it('reports missing .joyproj folders as missing rather than unsupported', async () => {
+    const parent = fixture();
+    const missing = join(parent, 'absent.joyproj');
+    expect(await openProjectFolder(missing, 'p', 'read-only')).toMatchObject({
+      ok: false,
+      code: 'missing',
+    });
+    expect(await openProjectFolderDiscover(missing, 'read-only')).toMatchObject({
+      ok: false,
+      code: 'missing',
+    });
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    'rejects non-WAL SQLite folders as unsupported and symlinked folders as unsafe-path on Linux',
+    async () => {
+      const parent = fixture();
+      const created = await createProjectFolder(parent, 'NonWal', 'p');
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+      const { root, databasePath } = created.value;
+      await created.value.close();
+
+      const db = new DatabaseSync(databasePath);
+      try {
+        db.exec('PRAGMA journal_mode = DELETE');
+      } finally {
+        db.close();
+      }
+      expect(await openProjectFolder(root, 'p', 'read-only')).toMatchObject({
+        ok: false,
+        code: 'unsupported',
+      });
+
+      const linked = join(parent, 'linked.joyproj');
+      symlinkSync(root, linked, 'dir');
+      expect(await openProjectFolder(linked, 'p', 'read-only')).toMatchObject({
+        ok: false,
+        code: 'unsafe-path',
+      });
+    },
+  );
 });
 
 function sha256OfFile(filePath: string): string {

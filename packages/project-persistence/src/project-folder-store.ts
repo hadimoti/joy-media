@@ -15,7 +15,7 @@ import {
   realpathSync,
   statfsSync,
 } from 'node:fs';
-import { basename, join, parse, resolve } from 'node:path';
+import { basename, dirname, join, parse, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   folderError,
@@ -110,21 +110,33 @@ function immutablePath(path: string): string {
 /** Restrict the implementation to the host/filesystem combination with a tested anchor. */
 function qualified(root: string): boolean {
   if (process.platform === 'linux') {
-    let fd: number | undefined;
-    try {
-      fd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      if (Number(statfsSync(`/proc/self/fd/${fd}`).type) !== 0xef53) return false;
-      const info = readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
-      const id = /^mnt_id:\s*(\d+)$/mu.exec(info)?.[1];
-      if (!id) return false;
-      const line = readFileSync('/proc/self/mountinfo', 'utf8')
-        .split('\n')
-        .find((entry) => entry.split(' ', 1)[0] === id);
-      return line?.split(' - ')[1]?.split(' ', 1)[0] === 'ext4';
-    } catch {
-      return false;
-    } finally {
-      if (fd !== undefined) closeSync(fd);
+    // Walk up past missing entries, symlinks, or non-directories so ENOENT/unsafe-path
+    // surface from validateFolderPaths on qualified ext4 volumes rather than returning unsupported.
+    let current = resolve(root);
+    while (true) {
+      let fd: number | undefined;
+      try {
+        fd = openSync(current, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        if (Number(statfsSync(`/proc/self/fd/${fd}`).type) !== 0xef53) return false;
+        const info = readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
+        const id = /^mnt_id:\s*(\d+)$/mu.exec(info)?.[1];
+        if (!id) return false;
+        const line = readFileSync('/proc/self/mountinfo', 'utf8')
+          .split('\n')
+          .find((entry) => entry.split(' ', 1)[0] === id);
+        return line?.split(' - ')[1]?.split(' ', 1)[0] === 'ext4';
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR') {
+          const parent = dirname(current);
+          if (parent === current) return false;
+          current = parent;
+          continue;
+        }
+        return false;
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
     }
   }
   if (process.platform !== 'win32') return false;
@@ -169,17 +181,22 @@ function existsNoFollow(path: string): boolean {
     throw error;
   }
 }
-function hasWalHeader(path: string, expected: Identity): boolean {
+function inspectWalHeader(
+  path: string,
+  expected: Identity,
+): 'wal' | 'non-wal' | 'damaged' | 'changed' {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    if (!equal(fstatSync(fd, { bigint: true }), expected)) return false;
+    if (!equal(fstatSync(fd, { bigint: true }), expected)) return 'changed';
     const header = Buffer.alloc(100);
-    if (readSync(fd, header, 0, header.length, 0) !== header.length) return false;
-    return (
-      header.subarray(0, 16).equals(Buffer.from('SQLite format 3\0')) &&
-      header[18] === 2 &&
-      header[19] === 2
-    );
+    if (
+      readSync(fd, header, 0, header.length, 0) !== header.length ||
+      !header.subarray(0, 16).equals(Buffer.from('SQLite format 3\0'))
+    )
+      return 'damaged';
+    if (header[18] === 2 && header[19] === 2) return 'wal';
+    if (header[18] === 1 && header[19] === 1) return 'non-wal';
+    return 'damaged';
   } finally {
     closeSync(fd);
   }
@@ -619,7 +636,13 @@ async function attach(
     if (!paths.map(identity).every((entry, i) => equal(entry, before[i]!)))
       return folderError('changed', 'Project binding changed while acquiring access');
     if (process.platform === 'linux') {
-      if (!hasWalHeader(databasePath, before[2]!) || !hasWalHeader(anchorPath, before[3]!))
+      const dbHeader = inspectWalHeader(databasePath, before[2]!);
+      const anchorHeader = inspectWalHeader(anchorPath, before[3]!);
+      if (dbHeader === 'changed' || anchorHeader === 'changed')
+        return folderError('changed', 'Project binding changed during open');
+      if (dbHeader === 'damaged' || anchorHeader === 'damaged')
+        return folderError('damaged', 'Project database header is invalid or corrupt');
+      if (dbHeader === 'non-wal' || anchorHeader === 'non-wal')
         return folderError(
           'unsupported',
           'Project database requires WAL on a qualified ext4 volume',

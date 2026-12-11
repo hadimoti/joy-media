@@ -47,6 +47,24 @@ it('rejects synthetic submounts and unsupported filesystems', () => {
       refuseMount,
     ),
   ).toThrow(/filesystem root/u);
+
+  const nsfsMount =
+    '735 116 0:4 net:[4026531833] /run/docker/netns/default rw shared:438 - nsfs nsfs rw\n';
+  expect(requireSingleLinuxRootMount(ext4Root + nsfsMount, backupPaths, refuseMount)).toBe(0xef53n);
+  expect(() =>
+    requireSingleLinuxRootMount(
+      ext4Root + nsfsMount,
+      ['/run/docker/netns/default/backup'],
+      refuseMount,
+    ),
+  ).toThrow(/mount point/u);
+  expect(() =>
+    requireSingleLinuxRootMount(
+      ext4Root + '735 116 0:4 relative /run/other rw - ext4 /dev/sda1 rw\n',
+      backupPaths,
+      refuseMount,
+    ),
+  ).toThrow(/non-absolute path/u);
 });
 
 // These Windows-only fixtures exercise real NTFS fixed volumes and fail-closed refusal on junctions/non-NTFS/UNC.

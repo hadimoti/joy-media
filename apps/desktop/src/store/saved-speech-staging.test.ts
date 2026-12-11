@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readSync } from 'node:fs';
-import { mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createSavedSpeechStaging } from './saved-speech-staging.js';
 
 const source = Buffer.from('synthetic saved speech bytes');
@@ -15,7 +16,17 @@ const identity = {
   mimeType: 'audio/wav',
 };
 const request = { revision: identity.revision, assetId: identity.assetId };
-const freshRoot = async () => mkdtemp(join(await realpath('C:\\jgp'), 'sound01-stage-test-'));
+const roots: string[] = [];
+const freshRoot = async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'sound01-stage-test-'));
+  roots.push(dir);
+  return dir;
+};
+afterEach(async () => {
+  for (const dir of roots.splice(0)) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 const copy = async (
   _project: string,
   _request: typeof request,
