@@ -1,0 +1,17 @@
+{
+  "schema": "joy-media.isolated-lifecycle-receipt/1",
+  "candidateSha": "c9e5101b0c16e033e20fdceea13ddd4e46d84ae9",
+  "candidateVersion": "1.1.4",
+  "fromVersions": ["1.1.2"],
+  "isolatedRootDisjoint": true,
+  "cleanInstallPassed": true,
+  "upgradeFrom112Passed": true,
+  "faultRollbackPassed": true,
+  "uninstallPassed": true,
+  "windowsCliMcpPassed": true,
+  "wsl2CliSmokePassed": true,
+  "unrelatedDriftCount": 0,
+  "beforeSha256": "de2be8af91f5841186af8f82983bc4838b77fd04fd324acacc79f6b946ba1b3d",
+  "afterUpgradeSha256": "9e1c1c5448c5ddcedbff3ccfa8156aebba42295d5d65b181b62f9add434cb3a6",
+  "recordedAt": "2026-12-11T21:14:29.932Z"
+}
