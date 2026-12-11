@@ -55,12 +55,13 @@ if (!existsSync(standaloneExe)) {
     );
     const skillsResult = spawnSync(
       'cmd.exe',
-      ['/d', '/s', '/c', `"${standaloneCli}" skills list --json`],
+      ['/d', '/s', '/c', `""${standaloneCli}" skills list --json"`],
       {
         cwd: resolve(desktopRoot, 'dist', 'joy-media-win32-x64'),
         env: { ...process.env, NODE_ENV: 'production' },
         encoding: 'utf8',
         timeout: 15000,
+        windowsVerbatimArguments: true,
       },
     );
     let skillsPayload = null;
